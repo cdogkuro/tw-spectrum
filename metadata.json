@@ -1,0 +1,6 @@
+{
+  "name": "台灣耐震反應譜計算系統",
+  "description": "專為 Android 平板打造的離線建築物耐震設計反應譜與地震力計算應用程式，完整支援台灣耐震設計規範、台北盆地分區、近斷層效應、阻尼修正、土層 Vs30 計算與本機案件管理。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

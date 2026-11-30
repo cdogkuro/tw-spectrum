@@ -1,0 +1,660 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Shield,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  type AccessRequestDoc,
+  type AllowedUserDoc,
+  useAuth,
+} from '../auth/AuthContext';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  DISPLAY_NAME_MAX_LENGTH,
+  EMAIL_MAX_LENGTH,
+  OperationType,
+  db,
+  handleFirestoreError,
+  hashEmail,
+  isValidEmailInput,
+  normalizeEmail,
+} from '../firebase';
+
+interface AllowlistManagerModalProps {
+  open: boolean;
+  onClose: () => void;
+  onToast: (message: string) => void;
+}
+
+type ModalTab = 'allowlist' | 'requests';
+
+export const AllowlistManagerModal: React.FC<AllowlistManagerModalProps> = ({
+  open,
+  onClose,
+  onToast,
+}) => {
+  const { user, isAdmin, isBootstrapAdmin } = useAuth();
+  const [tab, setTab] = useState<ModalTab>('allowlist');
+  const [allowedUsers, setAllowedUsers] = useState<AllowedUserDoc[]>([]);
+  const [requests, setRequests] = useState<AccessRequestDoc[]>([]);
+  const [newEmail, setNewEmail] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newRole, setNewRole] = useState<'user' | 'admin'>('user');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  useEffect(() => {
+    if (!open || !isAdmin) return;
+
+    const unsubUsers = onSnapshot(
+      collection(db, 'allowed_users'),
+      (snap) => {
+        const list: AllowedUserDoc[] = [];
+        snap.forEach((docSnap) => {
+          const d = docSnap.data();
+          list.push({
+            id: docSnap.id,
+            email: String(d.email ?? ''),
+            displayName: String(d.displayName ?? ''),
+            role: d.role === 'admin' ? 'admin' : 'user',
+            enabled: Boolean(d.enabled),
+            addedByUid: String(d.addedByUid ?? ''),
+            addedByEmail: String(d.addedByEmail ?? ''),
+            createdAt: d.createdAt ?? null,
+            updatedAt: d.updatedAt ?? null,
+          });
+        });
+        list.sort((a, b) => a.email.localeCompare(b.email));
+        setAllowedUsers(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'allowed_users');
+        } catch (e) {
+          setFatalError(e instanceof Error ? e : new Error(String(e)));
+        }
+      }
+    );
+
+    const unsubReqs = onSnapshot(
+      collection(db, 'access_requests'),
+      (snap) => {
+        const list: AccessRequestDoc[] = [];
+        snap.forEach((docSnap) => {
+          const d = docSnap.data();
+          list.push({
+            id: docSnap.id,
+            uid: String(d.uid ?? ''),
+            email: String(d.email ?? ''),
+            displayName: String(d.displayName ?? ''),
+            note: String(d.note ?? ''),
+            status:
+              d.status === 'approved' || d.status === 'rejected' ? d.status : 'pending',
+            createdAt: d.createdAt ?? null,
+            updatedAt: d.updatedAt ?? null,
+          });
+        });
+        const order = { pending: 0, approved: 1, rejected: 2 };
+        list.sort((a, b) => order[a.status] - order[b.status] || a.email.localeCompare(b.email));
+        setRequests(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'access_requests');
+        } catch (e) {
+          setFatalError(e instanceof Error ? e : new Error(String(e)));
+        }
+      }
+    );
+
+    return () => {
+      unsubUsers();
+      unsubReqs();
+    };
+  }, [open, isAdmin]);
+
+  const pendingCount = useMemo(
+    () => requests.filter((r) => r.status === 'pending').length,
+    [requests]
+  );
+
+  if (!open || !isAdmin || !user || !user.email) return null;
+
+  const adminEmail = normalizeEmail(user.email);
+
+  const handleAddUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    const normalized = normalizeEmail(newEmail);
+    if (!isValidEmailInput(normalized)) {
+      setFormError('請輸入有效的 Google Email 地址。');
+      return;
+    }
+
+    if (normalized === BOOTSTRAP_ADMIN_EMAIL) {
+      setFormError('系統主要管理員帳號已預設具備永久管理權限，無需重複新增。');
+      return;
+    }
+
+    const cleanName = newName.trim().slice(0, DISPLAY_NAME_MAX_LENGTH);
+    const assignedRole: 'user' | 'admin' = isBootstrapAdmin ? newRole : 'user';
+
+    setBusyId('add-form');
+    try {
+      const emailHash = await hashEmail(normalized);
+      const existingEntry = allowedUsers.find((u) => u.id === emailHash);
+      const path = `allowed_users/${emailHash}`;
+      const docRef = doc(db, 'allowed_users', emailHash);
+
+      if (existingEntry) {
+        if (existingEntry.role === 'admin' && !isBootstrapAdmin) {
+          setFormError('僅系統主要管理員可修改管理員層級帳號。');
+          return;
+        }
+        await updateDoc(docRef, {
+          displayName: cleanName || existingEntry.displayName,
+          role: isBootstrapAdmin ? assignedRole : existingEntry.role,
+          enabled: true,
+          updatedAt: serverTimestamp(),
+        });
+        onToast(`已更新並啟用「${normalized}」`);
+      } else {
+        await setDoc(docRef, {
+          email: normalized,
+          displayName: cleanName,
+          role: assignedRole,
+          enabled: true,
+          addedByUid: user.uid,
+          addedByEmail: adminEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        onToast(`已將「${normalized}」加入白名單`);
+      }
+
+      setNewEmail('');
+      setNewName('');
+      setNewRole('user');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'allowed_users');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleEnabled = async (entry: AllowedUserDoc) => {
+    if (entry.role === 'admin' && !isBootstrapAdmin) return;
+    setBusyId(entry.id);
+    const path = `allowed_users/${entry.id}`;
+    try {
+      await updateDoc(doc(db, 'allowed_users', entry.id), {
+        enabled: !entry.enabled,
+        updatedAt: serverTimestamp(),
+      });
+      onToast(entry.enabled ? `已暫停「${entry.email}」存取權限` : `已重新啟用「${entry.email}」`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleRole = async (entry: AllowedUserDoc) => {
+    if (!isBootstrapAdmin) return;
+    setBusyId(entry.id);
+    const path = `allowed_users/${entry.id}`;
+    const nextRole = entry.role === 'admin' ? 'user' : 'admin';
+    try {
+      await updateDoc(doc(db, 'allowed_users', entry.id), {
+        role: nextRole,
+        updatedAt: serverTimestamp(),
+      });
+      onToast(
+        nextRole === 'admin'
+          ? `已將「${entry.email}」設為管理員`
+          : `已將「${entry.email}」調整為一般使用者`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteAllowed = async (entry: AllowedUserDoc) => {
+    if (entry.role === 'admin' && !isBootstrapAdmin) return;
+    setBusyId(entry.id);
+    const path = `allowed_users/${entry.id}`;
+    try {
+      await deleteDoc(doc(db, 'allowed_users', entry.id));
+      onToast(`已從白名單移除「${entry.email}」`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleApproveRequest = async (req: AccessRequestDoc) => {
+    setBusyId(req.id);
+    const normalized = normalizeEmail(req.email);
+    try {
+      const emailHash = await hashEmail(normalized);
+      const existingEntry = allowedUsers.find((u) => u.id === emailHash);
+      const batch = writeBatch(db);
+      const allowRef = doc(db, 'allowed_users', emailHash);
+      const reqRef = doc(db, 'access_requests', req.id);
+
+      if (existingEntry) {
+        batch.update(allowRef, {
+          enabled: true,
+          displayName: (req.displayName || existingEntry.displayName).slice(
+            0,
+            DISPLAY_NAME_MAX_LENGTH
+          ),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(allowRef, {
+          email: normalized,
+          displayName: req.displayName.slice(0, DISPLAY_NAME_MAX_LENGTH),
+          role: 'user',
+          enabled: true,
+          addedByUid: user.uid,
+          addedByEmail: adminEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      batch.update(reqRef, {
+        status: 'approved',
+        updatedAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+      onToast(`已核准「${normalized}」並加入白名單`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `access_requests/${req.id}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRejectRequest = async (req: AccessRequestDoc) => {
+    setBusyId(req.id);
+    const path = `access_requests/${req.id}`;
+    try {
+      await updateDoc(doc(db, 'access_requests', req.id), {
+        status: 'rejected',
+        updatedAt: serverTimestamp(),
+      });
+      onToast(`已駁回「${req.email}」之存取申請`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteRequest = async (req: AccessRequestDoc) => {
+    setBusyId(req.id);
+    const path = `access_requests/${req.id}`;
+    try {
+      await deleteDoc(doc(db, 'access_requests', req.id));
+      onToast('已刪除該筆申請紀錄');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <Shield className="h-5 w-5 text-blue-600 dark:text-sky-400" />
+            <div>
+              <h2 className="text-base font-bold text-slate-950 dark:text-white">
+                授權使用者白名單管理
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                僅列入名單且為啟用狀態之 Google 帳號可進入計算系統
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="關閉白名單管理"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Tabs */}
+        <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-2.5 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setTab('allowlist')}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+              tab === 'allowlist'
+                ? 'bg-blue-600 text-white dark:bg-sky-600'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            白名單帳號（{allowedUsers.length + 1}）
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('requests')}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+              tab === 'requests'
+                ? 'bg-blue-600 text-white dark:bg-sky-600'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            <UserCheck className="h-3.5 w-3.5" />
+            存取申請審核
+            {pendingCount > 0 && (
+              <span className="rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                {pendingCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-5">
+          {tab === 'allowlist' ? (
+            <div className="space-y-5">
+              {/* Add Authorized Email Form */}
+              <form
+                onSubmit={handleAddUser}
+                className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/50"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <UserPlus className="h-4 w-4 text-blue-600 dark:text-sky-400" />
+                  新增授權 Google 帳號
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1.4fr_1fr]">
+                  <input
+                    type="email"
+                    required
+                    maxLength={EMAIL_MAX_LENGTH}
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="使用者 Google Email（例如 name@gmail.com）"
+                    className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                  <input
+                    type="text"
+                    maxLength={DISPLAY_NAME_MAX_LENGTH}
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="姓名或單位備註（選填）"
+                    className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {isBootstrapAdmin ? (
+                    <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                      <span>權限角色</span>
+                      <select
+                        value={newRole}
+                        onChange={(e) =>
+                          setNewRole(e.target.value === 'admin' ? 'admin' : 'user')
+                        }
+                        className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      >
+                        <option value="user">一般授權使用者</option>
+                        <option value="admin">協同管理員（可管理一般名單）</option>
+                      </select>
+                    </label>
+                  ) : (
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      新增帳號預設為「一般授權使用者」
+                    </span>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={busyId === 'add-form'}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    加入白名單
+                  </button>
+                </div>
+
+                {formError && (
+                  <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                    {formError}
+                  </p>
+                )}
+              </form>
+
+              {/* Allowlist Entries */}
+              <div className="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                {/* Pinned Bootstrap Admin Row */}
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-blue-50/50 px-4 py-3 dark:bg-sky-950/25">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                        {BOOTSTRAP_ADMIN_EMAIL}
+                      </span>
+                      <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white dark:bg-sky-600">
+                        系統主要管理員
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      永久保留最高管理權限，無法被停用或刪除
+                    </p>
+                  </div>
+                </div>
+
+                {allowedUsers.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                    目前尚未新增其他授權帳號，請於上方輸入 Email 加入白名單。
+                  </div>
+                ) : (
+                  allowedUsers.map((entry) => {
+                    const canManage = isBootstrapAdmin || entry.role === 'user';
+                    const isBusy = busyId === entry.id;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-3 dark:bg-slate-900"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`truncate font-mono text-xs font-semibold ${
+                                entry.enabled
+                                  ? 'text-slate-900 dark:text-slate-100'
+                                  : 'text-slate-400 line-through dark:text-slate-500'
+                              }`}
+                            >
+                              {entry.email}
+                            </span>
+                            {entry.role === 'admin' && (
+                              <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+                                管理員
+                              </span>
+                            )}
+                            {!entry.enabled && (
+                              <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300">
+                                已停用
+                              </span>
+                            )}
+                          </div>
+                          {entry.displayName && (
+                            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                              {entry.displayName}
+                            </p>
+                          )}
+                        </div>
+
+                        {canManage && (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {isBootstrapAdmin && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleToggleRole(entry)}
+                                className="min-h-[34px] rounded-lg border border-slate-200 px-2.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                              >
+                                {entry.role === 'admin' ? '降為一般' : '設為管理員'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleToggleEnabled(entry)}
+                              className={`min-h-[34px] rounded-lg border px-2.5 text-[11px] font-medium disabled:opacity-50 ${
+                                entry.enabled
+                                  ? 'border-amber-200 text-amber-800 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/50'
+                                  : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/50'
+                              }`}
+                            >
+                              {entry.enabled ? '暫停' : '啟用'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleDeleteAllowed(entry)}
+                              aria-label={`移除 ${entry.email}`}
+                              className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-slate-200 text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:border-slate-700 dark:text-rose-400 dark:hover:bg-rose-950/50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {requests.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 px-4 py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  目前沒有任何使用者存取申請紀錄。
+                </div>
+              ) : (
+                requests.map((req) => {
+                  const isBusy = busyId === req.id;
+                  return (
+                    <div
+                      key={req.id}
+                      className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                              {req.email}
+                            </span>
+                            {req.status === 'pending' && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                                待審核
+                              </span>
+                            )}
+                            {req.status === 'approved' && (
+                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                                已核准
+                              </span>
+                            )}
+                            {req.status === 'rejected' && (
+                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:bg-rose-950 dark:text-rose-300">
+                                已駁回
+                              </span>
+                            )}
+                          </div>
+                          {req.displayName && (
+                            <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                              申請人：{req.displayName}
+                            </p>
+                          )}
+                          {req.note && (
+                            <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                              備註：{req.note}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {req.status !== 'approved' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleApproveRequest(req)}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              核准加入
+                            </button>
+                          )}
+                          {req.status === 'pending' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleRejectRequest(req)}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-rose-200 px-3 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/50"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              駁回
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteRequest(req)}
+                            aria-label="刪除申請紀錄"
+                            className="flex h-[36px] w-[36px] items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

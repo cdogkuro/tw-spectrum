@@ -1,0 +1,290 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0 / Phase 4.1: Global Safety Net (default deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Phase 3: Hardened Global Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailHash(id) {
+      return id is string
+        && id.size() == 64
+        && id.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 5
+        && email.size() <= 254
+        && email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function emailToHash(email) {
+      return hashing.sha256(email.lower().toUtf8()).toHexString().lower();
+    }
+
+    function myEmailHash() {
+      return emailToHash(request.auth.token.email);
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'cdogkuro@gmail.com';
+    }
+
+    function isAllowlistAdmin() {
+      return isVerifiedSignedIn()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/allowed_users/$(myEmailHash()))
+        && get(/databases/$(database)/documents/allowed_users/$(myEmailHash())).data.role == 'admin'
+        && get(/databases/$(database)/documents/allowed_users/$(myEmailHash())).data.enabled == true;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (
+          isVerifiedSignedIn()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        )
+        || isAllowlistAdmin();
+    }
+
+    // --- Validation Blueprints (Pillar 2: Anti-Update-Gap) ---
+    function isValidAllowedUser(data) {
+      return data.keys().hasAll([
+          'email',
+          'displayName',
+          'role',
+          'enabled',
+          'addedByUid',
+          'addedByEmail',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email',
+          'displayName',
+          'role',
+          'enabled',
+          'addedByUid',
+          'addedByEmail',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidEmail(data.email)
+        && data.displayName is string
+        && data.displayName.size() <= 100
+        && data.role is string
+        && data.role in ['user', 'admin']
+        && data.enabled is bool
+        && isValidId(data.addedByUid)
+        && isValidEmail(data.addedByEmail)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll([
+          'email',
+          'displayName',
+          'grantedByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'email',
+          'displayName',
+          'grantedByUid',
+          'createdAt'
+        ])
+        && isValidEmail(data.email)
+        && data.displayName is string
+        && data.displayName.size() <= 100
+        && isValidId(data.grantedByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAccessRequest(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'note',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'note',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidEmail(data.email)
+        && data.displayName is string
+        && data.displayName.size() <= 100
+        && data.note is string
+        && data.note.size() <= 200
+        && data.status is string
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection 1: /allowed_users/{emailHash} ---
+    match /allowed_users/{emailHash} {
+      // PII isolation: non-admin can ONLY get their own allowlist doc by email hash.
+      allow get: if isVerifiedSignedIn()
+        && isValidEmailHash(emailHash)
+        && (
+          (request.auth.token.email is string && emailHash == myEmailHash())
+          || isAdmin()
+        );
+
+      // Only admins can list the full allowlist.
+      allow list: if isAdmin();
+
+      // Tiered create: only bootstrap admin can grant 'admin' role; regular admins can add 'user' entries.
+      allow create: if isVerifiedSignedIn()
+        && isValidEmailHash(emailHash)
+        && isValidAllowedUser(incoming())
+        && incoming().addedByUid == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().addedByEmail == request.auth.token.email.lower()
+        && emailHash == emailToHash(incoming().email)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isBootstrapAdmin()
+          || (incoming().role == 'user' && isAdmin())
+        );
+
+      // Action-based update wrapped by isValidAllowedUser; immutable fields protected.
+      allow update: if isVerifiedSignedIn()
+        && isValidEmailHash(emailHash)
+        && isValidAllowedUser(incoming())
+        && incoming().email == existing().email
+        && incoming().addedByUid == existing().addedByUid
+        && incoming().addedByEmail == existing().addedByEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'enabled', 'updatedAt'])
+        && (
+          isBootstrapAdmin()
+          || (
+            existing().role == 'user'
+            && incoming().role == 'user'
+            && isAdmin()
+          )
+        );
+
+      // Tiered delete: only bootstrap admin can delete admin entries; regular admins can delete user entries.
+      allow delete: if isVerifiedSignedIn()
+        && isValidEmailHash(emailHash)
+        && (
+          isBootstrapAdmin()
+          || (existing().role == 'user' && isAdmin())
+        );
+    }
+
+    // --- Collection 2: /admins/{adminUid} ---
+    match /admins/{adminUid} {
+      allow get: if isVerifiedSignedIn()
+        && isValidId(adminUid)
+        && (adminUid == request.auth.uid || isBootstrapAdmin());
+
+      allow list: if isBootstrapAdmin();
+
+      allow create: if isBootstrapAdmin()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming())
+        && incoming().grantedByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isBootstrapAdmin()
+        && isValidId(adminUid);
+    }
+
+    // --- Collection 3: /access_requests/{requestUid} ---
+    match /access_requests/{requestUid} {
+      // PII isolation: owner can read own request; admins can read any request.
+      allow get: if isVerifiedSignedIn()
+        && isValidId(requestUid)
+        && (requestUid == request.auth.uid || isAdmin());
+
+      allow list: if isAdmin();
+
+      // Signed-in verified user can submit one pending request under their own UID.
+      allow create: if isVerifiedSignedIn()
+        && isValidId(requestUid)
+        && requestUid == request.auth.uid
+        && isValidAccessRequest(incoming())
+        && incoming().uid == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().email == request.auth.token.email.lower()
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Action-based update with Terminal State Locking + admin override.
+      allow update: if isVerifiedSignedIn()
+        && isValidId(requestUid)
+        && isValidAccessRequest(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            requestUid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'note', 'updatedAt'])
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && isAdmin()
+          )
+        );
+
+      // Terminal state locking on delete: users may only withdraw while pending; admins may delete any.
+      allow delete: if isVerifiedSignedIn()
+        && isValidId(requestUid)
+        && (
+          (requestUid == request.auth.uid && existing().status == 'pending')
+          || isAdmin()
+        );
+    }
+  }
+}

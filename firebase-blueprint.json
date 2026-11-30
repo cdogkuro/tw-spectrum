@@ -1,0 +1,167 @@
+{
+  "entities": {
+    "AllowedUser": {
+      "title": "AllowedUser",
+      "description": "An authorized user email record in the application allowlist, keyed by the SHA-256 hex digest of the lowercase email.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Lowercase email address of the authorized Google account.",
+          "minLength": 5,
+          "maxLength": 254,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional display name or remark assigned by an administrator.",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "description": "Authorization role of the allowlisted account.",
+          "enum": ["user", "admin"]
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this allowlist entry currently grants access."
+        },
+        "addedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator who created this entry.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "addedByEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Lowercase email address of the administrator who created this entry.",
+          "minLength": 5,
+          "maxLength": 254,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the allowlist entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the allowlist entry was last updated."
+        }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "role",
+        "enabled",
+        "addedByUid",
+        "addedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator registry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Lowercase email address of the administrator.",
+          "minLength": 5,
+          "maxLength": 254,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional display name of the administrator.",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "grantedByUid": {
+          "type": "string",
+          "description": "UID of the bootstrap administrator who granted admin privileges.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin privileges were granted."
+        }
+      },
+      "required": ["email", "displayName", "grantedByUid", "createdAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Access request submitted by a signed-in Google user who is not yet on the allowlist, keyed by the requester's Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the requester.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified lowercase email address of the requester.",
+          "minLength": 5,
+          "maxLength": 254,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name provided by the requester.",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional request note such as organization or purpose.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "description": "Workflow status of the access request.",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "note", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/allowed_users/{emailHash}": {
+      "schema": { "$ref": "#/entities/AllowedUser" },
+      "description": "Authorized user allowlist keyed by SHA-256 hex hash of the lowercase email. Users may only read their own document; admins manage all entries."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted administrator UID registry managed exclusively by the bootstrap administrator."
+    },
+    "/access_requests/{requestUid}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Pending and processed access requests submitted by signed-in users awaiting allowlist approval."
+    }
+  }
+}
