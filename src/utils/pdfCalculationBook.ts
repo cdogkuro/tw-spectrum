@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { APP_VERSION } from '../config/version';
 import { PERIOD_METHOD_LABELS } from '../engine/spectrumEngine';
 import type { SpectrumResult } from '../types/spectrum';
 import {
@@ -73,10 +74,12 @@ class A4PdfComposer {
   private y = MARGIN_TOP;
   private readonly docTitle: string;
   private readonly dateStr: string;
+  private readonly appVersion: string;
 
-  constructor(docTitle: string, dateStr: string) {
+  constructor(docTitle: string, dateStr: string, appVersion: string = APP_VERSION) {
     this.docTitle = docTitle;
     this.dateStr = dateStr;
+    this.appVersion = appVersion;
     this.newPage();
   }
 
@@ -155,7 +158,7 @@ class A4PdfComposer {
     // Date on right
     this.setFont(9.5, '400', true);
     ctx.fillStyle = COLORS.muted;
-    const dateLabel = `製作日期：${this.dateStr}`;
+    const dateLabel = `製作日期：${this.dateStr} ｜ ${this.appVersion}`;
     const dw = ctx.measureText(dateLabel).width;
     ctx.fillText(dateLabel, MARGIN_X + CONTENT_W - dw, this.y);
     this.y += 19;
@@ -590,7 +593,7 @@ class A4PdfComposer {
         ctx.fillStyle = COLORS.muted;
         ctx.textBaseline = 'top';
         ctx.fillText(
-          '依內政部《建築物耐震設計規範及解說》核算 · 本計算書由台灣耐震反應譜計算系統自動產生',
+          `依內政部《建築物耐震設計規範及解說》核算 · 台灣耐震設計反應譜及地震力計算系統 ${this.appVersion}`,
           MARGIN_X,
           footerRuleY + 8
         );
@@ -625,7 +628,8 @@ export async function exportPdfCalculationBook(
   projectName: string,
   res: SpectrumResult,
   spectrumChart: PdfChartImage | null,
-  storyChart: PdfChartImage | null
+  storyChart: PdfChartImage | null,
+  appVersion: string = APP_VERSION
 ): Promise<void> {
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     try {
@@ -641,7 +645,7 @@ export async function exportPdfCalculationBook(
     day: '2-digit',
   });
 
-  const composer = new A4PdfComposer(title, todayStr);
+  const composer = new A4PdfComposer(title, todayStr, appVersion);
   const sadDer = deriveSaFormula('DBE', res);
   const samDer = deriveSaFormula('MCE', res);
   const fuDbeDer = deriveFuFormula('DBE', res);

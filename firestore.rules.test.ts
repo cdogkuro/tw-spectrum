@@ -171,4 +171,46 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Non-admin authorized user write attempt on app_settings/version_info',
+    actor: 'regularUser',
+    operation: 'update',
+    path: 'app_settings/version_info',
+    payload: {
+      currentVersion: 'v9.9.9',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'Unauthenticated read on app_settings/user_manual',
+    actor: 'anonymous',
+    operation: 'get',
+    path: 'app_settings/user_manual',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 15,
+    name: 'Shadow field injection on app_settings/version_info',
+    actor: 'admin',
+    operation: 'update',
+    path: 'app_settings/version_info',
+    payload: {
+      currentVersion: 'v1.1.0',
+      ghostFlag: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 16,
+    name: 'Arbitrary document ID injection under app_settings',
+    actor: 'admin',
+    operation: 'create',
+    path: 'app_settings/arbitrary_doc',
+    payload: {
+      title: 'Unauthorized singleton',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

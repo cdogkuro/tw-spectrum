@@ -18,6 +18,31 @@ export const EMAIL_REGEX = new RegExp(EMAIL_PATTERN);
 export const DISPLAY_NAME_MAX_LENGTH = 100;
 export const NOTE_MAX_LENGTH = 200;
 
+export const VERSION_PATTERN = '^v[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.\\-]+)?$';
+export const VERSION_REGEX = new RegExp(VERSION_PATTERN);
+export const VERSION_MAX_LENGTH = 32;
+export const AUTHOR_MAX_LENGTH = 80;
+export const DATE_PATTERN = '^[0-9]{4}-[0-9]{2}-[0-9]{2}$';
+export const DATE_REGEX = new RegExp(DATE_PATTERN);
+export const SEMVER_TITLE_MAX_LENGTH = 120;
+export const SEMVER_DESC_MAX_LENGTH = 1000;
+export const CHANGELOG_MAX_ENTRIES = 30;
+export const CHANGELOG_SUMMARY_MAX_LENGTH = 300;
+export const CHANGELOG_CHANGES_MAX_ITEMS = 30;
+export const CHANGELOG_CHANGE_MAX_LENGTH = 500;
+
+export const MANUAL_TITLE_MAX_LENGTH = 120;
+export const MANUAL_SUBTITLE_MAX_LENGTH = 160;
+export const MANUAL_SYSTEM_NAME_MAX_LENGTH = 200;
+export const MANUAL_CODE_MAX_LENGTH = 300;
+export const MANUAL_AUDIENCE_MAX_LENGTH = 200;
+export const MANUAL_PLATFORMS_MAX_LENGTH = 250;
+export const MANUAL_QUICK_TITLE_MAX_LENGTH = 160;
+export const MANUAL_QUICK_BODY_MAX_LENGTH = 1500;
+export const MANUAL_CHAPTERS_MAX_COUNT = 25;
+export const MANUAL_CHAPTER_TITLE_MAX_LENGTH = 160;
+export const MANUAL_CHAPTER_BODY_MAX_LENGTH = 15000;
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',

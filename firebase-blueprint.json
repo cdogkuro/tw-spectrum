@@ -148,6 +148,167 @@
         }
       },
       "required": ["uid", "email", "displayName", "note", "status", "createdAt", "updatedAt"]
+    },
+    "VersionInfoConfig": {
+      "title": "VersionInfoConfig",
+      "description": "Administrator-editable application version metadata and release changelog stored at /app_settings/version_info.",
+      "type": "object",
+      "properties": {
+        "currentVersion": {
+          "type": "string",
+          "description": "Current semantic version label (e.g. v1.0.0).",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.\\-]+)?$"
+        },
+        "releaseDate": {
+          "type": "string",
+          "description": "Release date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "author": {
+          "type": "string",
+          "description": "Author name displayed in version information and documentation.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "semverTitle": {
+          "type": "string",
+          "description": "Heading for the versioning policy callout box.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "semverDescription": {
+          "type": "string",
+          "description": "Body description explaining semantic versioning and version tracking.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "changelog": {
+          "type": "array",
+          "description": "Bounded native list (1..30) of release history map objects containing version, date, summary, and changes."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator who last updated this document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this configuration was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this configuration was last updated."
+        }
+      },
+      "required": [
+        "currentVersion",
+        "releaseDate",
+        "author",
+        "semverTitle",
+        "semverDescription",
+        "changelog",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserManualConfig": {
+      "title": "UserManualConfig",
+      "description": "Administrator-editable APP user manual metadata and structured chapters stored at /app_settings/user_manual.",
+      "type": "object",
+      "properties": {
+        "docTitle": {
+          "type": "string",
+          "description": "Main title on the exported Word user manual cover.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "docSubtitle": {
+          "type": "string",
+          "description": "Subtitle on the exported Word user manual cover.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "systemName": {
+          "type": "string",
+          "description": "System name displayed in the manual cover info table.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "applicableCode": {
+          "type": "string",
+          "description": "Applicable seismic design code reference.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "targetAudience": {
+          "type": "string",
+          "description": "Intended engineering audience description.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "supportedPlatforms": {
+          "type": "string",
+          "description": "Supported operating systems and browsers.",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "quickGuideTitle": {
+          "type": "string",
+          "description": "Optional quick guide callout heading.",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "quickGuideBody": {
+          "type": "string",
+          "description": "Optional quick guide callout body.",
+          "minLength": 0,
+          "maxLength": 1500
+        },
+        "chapters": {
+          "type": "array",
+          "description": "Bounded native list (1..25) of manual chapter map objects containing id, title, and body."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator who last updated this manual.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this manual configuration was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this manual configuration was last updated."
+        }
+      },
+      "required": [
+        "docTitle",
+        "docSubtitle",
+        "systemName",
+        "applicableCode",
+        "targetAudience",
+        "supportedPlatforms",
+        "quickGuideTitle",
+        "quickGuideBody",
+        "chapters",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -162,6 +323,14 @@
     "/access_requests/{requestUid}": {
       "schema": { "$ref": "#/entities/AccessRequest" },
       "description": "Pending and processed access requests submitted by signed-in users awaiting allowlist approval."
+    },
+    "/app_settings/version_info": {
+      "schema": { "$ref": "#/entities/VersionInfoConfig" },
+      "description": "Singleton document storing editable version number, release date, versioning policy, and release changelog. Readable by authorized users; writable only by administrators."
+    },
+    "/app_settings/user_manual": {
+      "schema": { "$ref": "#/entities/UserManualConfig" },
+      "description": "Singleton document storing editable APP installation and user manual content exported to Word (.docx). Readable by authorized users; writable only by administrators."
     }
   }
 }

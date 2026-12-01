@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  BookOpen,
   Database,
+  FileEdit,
   FileText,
-  Info,
   LogOut,
   Moon,
   Save,
@@ -14,6 +15,10 @@ import {
 import { useAuth } from './auth/AuthContext';
 import { AllowlistManagerModal } from './components/AllowlistManagerModal';
 import { CalculationBookView } from './components/CalculationBookView';
+import {
+  ContentAdminModal,
+  type ContentAdminTab,
+} from './components/ContentAdminModal';
 import { ParameterPanel } from './components/ParameterPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SavedRecordsView } from './components/SavedRecordsView';
@@ -25,6 +30,7 @@ import {
   DEFAULT_SPECTRUM_INPUT,
   calculateSpectrum,
 } from './engine/spectrumEngine';
+import { useAppDocs } from './hooks/useAppDocs';
 import {
   type SpectrumDraft,
   createRecordId,
@@ -43,6 +49,7 @@ import type {
   SpectrumDisplayMode,
   SpectrumInput,
 } from './types/spectrum';
+import { exportUserManualDocx } from './utils/userManualDocx';
 
 type ActiveTab = 'spectrum' | 'report' | 'saved';
 
@@ -80,24 +87,40 @@ export default function App() {
   });
 
   const { user, isAdmin, pendingRequestCount, signOut } = useAuth();
+  const {
+    versionInfo,
+    userManual,
+    versionCustomized,
+    manualCustomized,
+    saveVersionInfo,
+    resetVersionInfo,
+    saveUserManual,
+    resetUserManual,
+  } = useAppDocs();
   const [savedRecords, setSavedRecords] = useState<SavedSpectrumRecord[]>([]);
   const [compareRecordId, setCompareRecordId] = useState<string | null>(null);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [vs30ModalOpen, setVs30ModalOpen] = useState(false);
   const [allowlistModalOpen, setAllowlistModalOpen] = useState(false);
+  const [contentAdminModalOpen, setContentAdminModalOpen] = useState(false);
+  const [contentAdminInitialTab, setContentAdminInitialTab] =
+    useState<ContentAdminTab>('version');
   const [draftName, setDraftName] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
   const [toast, setToast] = useState<string | null>(null);
-  const [rGuideModalOpen, setRGuideModalOpen] = useState(false);
+  const [versionModalOpen, setVersionModalOpen] = useState(false);
+  const [exportingManual, setExportingManual] = useState(false);
 
   useEffect(() => {
-    if (!rGuideModalOpen) return;
+    if (!versionModalOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setRGuideModalOpen(false);
+      if (e.key === 'Escape') {
+        setVersionModalOpen(false);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [rGuideModalOpen]);
+  }, [versionModalOpen]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -349,15 +372,43 @@ export default function App() {
     setInput((prev) => ({ ...prev, spectrumDisplay: mode }));
   };
 
+  const handleExportUserManual = async () => {
+    if (exportingManual) return;
+    setExportingManual(true);
+    try {
+      await exportUserManualDocx(userManual, versionInfo);
+      showToast('已匯出使用說明書 Word 檔 (.docx)');
+    } catch {
+      showToast('使用說明書匯出失敗，請重試');
+    } finally {
+      setExportingManual(false);
+    }
+  };
+
+  const openContentAdmin = (initialTab: ContentAdminTab) => {
+    setContentAdminInitialTab(initialTab);
+    setContentAdminModalOpen(true);
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
       {/* Top Bar Contract: 3 single-line zones with iOS Dynamic Island / Notch safe-area inset */}
       <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white/95 pt-safe px-safe backdrop-blur-sm dark:border-slate-800 dark:bg-slate-950/90">
         <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:gap-8 sm:px-6">
-          {/* Zone 1: Brand Wordmark */}
-          <span className="min-w-0 truncate text-sm font-bold tracking-tight text-slate-950 sm:text-base dark:text-white">
-            台灣耐震設計反應譜及地震力計算系統
-          </span>
+          {/* Zone 1: Brand Wordmark + Version */}
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate text-sm font-bold tracking-tight text-slate-950 sm:text-base dark:text-white">
+              台灣耐震設計反應譜及地震力計算系統
+            </span>
+            <button
+              type="button"
+              onClick={() => setVersionModalOpen(true)}
+              title={`目前版本 ${versionInfo.currentVersion}（點擊檢視版本紀錄）`}
+              className="shrink-0 rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:border-sky-600 dark:hover:bg-sky-950/60 dark:hover:text-sky-300"
+            >
+              {versionInfo.currentVersion}
+            </button>
+          </div>
 
           {/* Zone 2: Clean Single-Line Navigation Links */}
           <nav className="hidden items-center gap-7 text-sm font-medium md:flex">
@@ -481,22 +532,42 @@ export default function App() {
               <span>{isDark ? '淺色' : '深色'}</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => void handleExportUserManual()}
+              disabled={exportingManual}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              <BookOpen className="h-4 w-4 text-blue-600 dark:text-sky-400" />
+              <span>{exportingManual ? '產生說明書中…' : '使用說明 (Word)'}</span>
+            </button>
+
             <PWAInstallButton />
 
             {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setAllowlistModalOpen(true)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-950 whitespace-nowrap shrink-0"
-              >
-                <Shield className="h-4 w-4" />
-                <span>白名單管理</span>
-                {pendingRequestCount > 0 && (
-                  <span className="rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                    {pendingRequestCount}
-                  </span>
-                )}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => openContentAdmin('version')}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap shrink-0"
+                >
+                  <FileEdit className="h-4 w-4 text-blue-600 dark:text-sky-400" />
+                  <span>說明後台</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllowlistModalOpen(true)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-950 whitespace-nowrap shrink-0"
+                >
+                  <Shield className="h-4 w-4" />
+                  <span>白名單管理</span>
+                  {pendingRequestCount > 0 && (
+                    <span className="rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                      {pendingRequestCount}
+                    </span>
+                  )}
+                </button>
+              </>
             )}
 
             {user?.email && (
@@ -915,7 +986,6 @@ export default function App() {
                             note: result.isTaipei
                               ? '臺北盆地公式 2-11：Ra = 1 + (R − 1) / 2.0'
                               : '一般／近斷層公式 2-10：Ra = 1 + (R − 1) / 1.5',
-                            isRRow: true,
                           },
                           {
                             symbol: 'Fu / FuM',
@@ -960,7 +1030,6 @@ export default function App() {
                           value: string;
                           note: string;
                           highlight?: boolean;
-                          isRRow?: boolean;
                         }>
                       ).map((row) => (
                         <tr
@@ -975,20 +1044,7 @@ export default function App() {
                             {row.symbol}
                           </td>
                           <td className="px-3 py-2 text-slate-700 dark:text-slate-300">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span>{row.label}</span>
-                              {row.isRRow && (
-                                <button
-                                  type="button"
-                                  onClick={() => setRGuideModalOpen(true)}
-                                  aria-label="檢視 R / Ra 選取準則與韌性容量說明"
-                                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50/80 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-900/70"
-                                >
-                                  <Info className="h-3 w-3 shrink-0" />
-                                  <span>選取準則</span>
-                                </button>
-                              )}
-                            </div>
+                            {row.label}
                           </td>
                           <td className="px-3 py-2 font-mono font-semibold tabular-nums text-slate-950 dark:text-white">
                             {row.value}
@@ -1008,28 +1064,6 @@ export default function App() {
                 result={result}
                 isDark={isDark}
                 recordName={activeRecordName || result.locationLabel}
-                onStoryCountChange={(nextCount) =>
-                  setInput((prev) => ({
-                    ...prev,
-                    storyCount: nextCount,
-                    customStories: [],
-                  }))
-                }
-                onCustomStoriesChange={(customStories, totalHeight, totalWeight) =>
-                  setInput((prev) => ({
-                    ...prev,
-                    storyCount: customStories.length,
-                    buildingHeight: totalHeight,
-                    weight: totalWeight,
-                    customStories,
-                  }))
-                }
-                onResetUniformStories={() =>
-                  setInput((prev) => ({
-                    ...prev,
-                    customStories: [],
-                  }))
-                }
               />
             </div>
           </div>
@@ -1042,6 +1076,7 @@ export default function App() {
             showIndividualFaults={input.showIndividualFaults}
             showEnvelope={input.showEnvelope}
             isDark={isDark}
+            appVersion={versionInfo.currentVersion}
           />
         ) : (
           <SavedRecordsView
@@ -1189,209 +1224,120 @@ export default function App() {
         </div>
       )}
 
-      {/* R / Ra Structural Ductility Capacity Audit Guide Modal */}
-      {rGuideModalOpen && (
+      {/* Version & Changelog Modal */}
+      {versionModalOpen && (
         <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onClick={() => setVersionModalOpen(false)}
           role="dialog"
           aria-modal="true"
-          aria-labelledby="r-guide-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
-          onClick={() => setRGuideModalOpen(false)}
+          aria-labelledby="version-modal-title"
         >
           <div
-            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+            className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Modal Header */}
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
               <div>
                 <h3
-                  id="r-guide-modal-title"
-                  className="text-base font-bold text-slate-900 dark:text-slate-100"
+                  id="version-modal-title"
+                  className="text-sm font-bold text-slate-950 sm:text-base dark:text-white"
                 >
-                  R / Ra 韌性容量選取準則與結構系統對照（規範表 1-3 &amp; 2.9 節）
+                  系統版本資訊與更新紀錄
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  供結構技師快速覆核鋼構、RC、SRC、剪力牆與斜撐系統之 R 值選取依據與耐震意涵
+                  <span className="font-mono">
+                    目前版本：{versionInfo.currentVersion} · 發佈日期：{versionInfo.releaseDate}
+                  </span>
+                  {versionInfo.author && (
+                    <span> · 作者：{versionInfo.author}</span>
+                  )}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setRGuideModalOpen(false)}
-                aria-label="關閉 R/Ra 選取準則視窗"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                onClick={() => setVersionModalOpen(false)}
+                aria-label="關閉版本資訊視窗"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Modal Scrollable Body */}
-            <div className="space-y-4 overflow-y-auto px-5 py-4 text-xs leading-relaxed">
-              {/* Current Case Audit Strip */}
-              <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3.5 dark:border-sky-800/80 dark:bg-sky-950/40">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-blue-950 dark:text-sky-100">
-                    本案目前採用系統：{result.structuralSystemLabel}
-                  </span>
-                  <span className="font-mono font-bold tabular-nums text-blue-700 dark:text-sky-300">
-                    R = {result.R.toFixed(2)} · Ra = {result.Ra.toFixed(3)} · Fu = {result.fuDbe.toFixed(3)} / FuM = {result.fuMce.toFixed(3)}
-                  </span>
+            <div className="space-y-4 overflow-y-auto px-5 py-4 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+              {(versionInfo.semverTitle || versionInfo.semverDescription) && (
+                <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 dark:border-sky-800/70 dark:bg-sky-950/35">
+                  {versionInfo.semverTitle && (
+                    <div className="font-semibold text-blue-900 dark:text-sky-200">
+                      {versionInfo.semverTitle}
+                    </div>
+                  )}
+                  {versionInfo.semverDescription && (
+                    <p className="mt-1 whitespace-pre-line text-[11px] text-blue-800/90 dark:text-sky-300/90">
+                      {versionInfo.semverDescription}
+                    </p>
+                  )}
                 </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
-                  <span>
-                    折減轉換：{result.isTaipei ? '臺北盆地 Ra = 1 + (R − 1) / 2.0' : '一般／近斷層 Ra = 1 + (R − 1) / 1.5'}
-                  </span>
-                  <span>
-                    規範高度上限：{result.heightLimit !== null ? `${result.heightLimit} m（現值 ${result.buildingHeight.toFixed(1)} m${result.heightExceedsLimit ? ' · 已超限' : ' · 符合'}）` : '無高度限制'}
-                  </span>
-                </div>
-              </div>
+              )}
 
-              {/* Physical Meaning of R and Ra */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
-                  <div className="font-semibold text-slate-900 dark:text-slate-100">
-                    R：結構系統韌性容量（極限耐震消能）
+              <div className="space-y-3">
+                {versionInfo.changelog.map((entry, idx) => (
+                  <div
+                    key={`${entry.version}-${idx}`}
+                    className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-slate-950/50"
+                  >
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-sm font-bold text-slate-950 dark:text-white">
+                          {entry.version}
+                        </span>
+                        {idx === 0 && (
+                          <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white dark:bg-sky-500">
+                            目前版本
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        {entry.date}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-xs font-medium text-slate-800 dark:text-slate-200">
+                      {entry.summary}
+                    </p>
+                    {entry.changes.length > 0 && (
+                      <ul className="mt-2 space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                        {entry.changes.map((item, i) => (
+                          <li key={i}>• {item}</li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
-                    衡量結構在<strong>最大考量地震（MCE）</strong>下進入非彈性塑鉸變形而不致崩塌之總體消能潛力。R 值越高代表容許較大地震力折減，但結構細部須符合對應之韌性配筋或接頭耐震規定。用於計算{' '}
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">FuM(R)</span> 與崩塌檢核{' '}
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">Vm</span>。
-                  </p>
-                </div>
-
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
-                  <div className="font-semibold text-slate-900 dark:text-slate-100">
-                    Ra：容許韌性容量（設計地震修復界限）
-                  </div>
-                  <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
-                    於<strong>設計地震（DBE）</strong>下不應耗盡全數韌性，須保留安全餘裕以避免結構無法修復。規範對一般／近斷層折減係數採{' '}
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">1.5</span>，臺北盆地因長延時反覆振動效應從嚴採{' '}
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">2.0</span>，用於計算{' '}
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">Fu(Ra)</span> 與{' '}
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">V</span>。
-                  </p>
-                </div>
-              </div>
-
-              {/* Steel vs RC Comparison Table */}
-              <div>
-                <h4 className="mb-2 text-xs font-bold text-slate-900 dark:text-slate-100">
-                  鋼構 vs. RC / SRC 常見結構系統 R 值選取準則對照（表 1-3）
-                </h4>
-                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                  <table className="w-full border-collapse text-left text-[11px]">
-                    <thead className="bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
-                      <tr className="border-b border-slate-200 dark:border-slate-800">
-                        <th className="px-3 py-2 font-semibold">結構系統分類</th>
-                        <th className="px-3 py-2 font-semibold">鋼構（SC）</th>
-                        <th className="px-3 py-2 font-semibold">RC / SRC</th>
-                        <th className="px-3 py-2 font-semibold">高度上限與稽核關鍵</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 text-slate-700 dark:divide-slate-800 dark:text-slate-300">
-                      <tr>
-                        <td className="px-3 py-2 font-semibold text-slate-900 dark:text-slate-100">
-                          特殊抗彎矩構架（SMRF）
-                        </td>
-                        <td className="px-3 py-2 font-mono font-bold text-blue-700 dark:text-sky-400">
-                          R = 4.8
-                        </td>
-                        <td className="px-3 py-2 font-mono font-bold text-blue-700 dark:text-sky-400">
-                          R = 4.8
-                        </td>
-                        <td className="px-3 py-2">
-                          無高度限制；RC 須滿足強柱弱梁與緊密箍筋耐震特別規定，鋼構須具耐震梁柱接頭與側向支撐。
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="px-3 py-2 font-semibold text-slate-900 dark:text-slate-100">
-                          部分勁度抗彎矩構架（IMRF）
-                        </td>
-                        <td className="px-3 py-2 font-mono font-bold text-blue-700 dark:text-sky-400">
-                          R = 3.2
-                        </td>
-                        <td className="px-3 py-2 font-mono font-bold text-amber-700 dark:text-amber-400">
-                          R = 2.8
-                        </td>
-                        <td className="px-3 py-2">
-                          上限 12 m；未採特別耐震細部時，RC 脆性剪力／接頭破壞風險較鋼構高，故 R 值較低。
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="px-3 py-2 font-semibold text-slate-900 dark:text-slate-100">
-                          二元系統（SMRF＋剪力牆／斜撐）
-                        </td>
-                        <td className="px-3 py-2 font-mono font-bold text-blue-700 dark:text-sky-400">
-                          R = 4.2～4.8
-                        </td>
-                        <td className="px-3 py-2 font-mono font-bold text-blue-700 dark:text-sky-400">
-                          R = 4.8
-                        </td>
-                        <td className="px-3 py-2">
-                          無高度限制；EBF／BRB／剪力牆二元系統可達 4.8（SCBF 為 4.2），抗彎矩構架須獨立承擔 ≥ 25% 設計地震力。
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="px-3 py-2 font-semibold text-slate-900 dark:text-slate-100">
-                          構架系統（剪力牆／斜撐）
-                        </td>
-                        <td className="px-3 py-2 font-mono font-bold text-blue-700 dark:text-sky-400">
-                          R = 2.0～4.8
-                        </td>
-                        <td className="px-3 py-2 font-mono font-bold text-amber-700 dark:text-amber-400">
-                          R = 3.6
-                        </td>
-                        <td className="px-3 py-2">
-                          多數上限 50 m；鋼構 BRB 4.8、EBF 4.2、SCBF 3.6、普通同心斜撐受挫屈控制僅 2.0（上限 12 m）；RC 剪力牆 3.6。
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="px-3 py-2 font-semibold text-slate-900 dark:text-slate-100">
-                          承重牆系統
-                        </td>
-                        <td className="px-3 py-2 font-mono text-slate-500 dark:text-slate-400">
-                          R = 2.4～3.2
-                        </td>
-                        <td className="px-3 py-2 font-mono font-bold text-amber-700 dark:text-amber-400">
-                          R = 3.2
-                        </td>
-                        <td className="px-3 py-2">
-                          RC 剪力牆配置邊界構架上限 50 m；輕構架剪力嵌版 3.2（12 m）／剪角斜撐 2.4（20 m），冗餘度較低。
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Structural Engineer Audit Tips */}
-              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
-                <div className="font-semibold text-slate-900 dark:text-slate-100">
-                  結構技師快速稽核要點
-                </div>
-                <ul className="mt-1.5 space-y-1 text-[11px] text-slate-600 dark:text-slate-300">
-                  <li>
-                    • <strong>雙向分別認定</strong>：若 X、Y 兩向採用不同抗震系統（例如一向抗彎矩構架、另一向含剪力牆），兩向應分別依表 1-3 選取 R 值與經驗週期公式。
-                  </li>
-                  <li>
-                    • <strong>混合系統從嚴取小</strong>：立面上下層採不同結構系統時，除規範特別允許者外，整體結構 R 值應取較小值，避免高韌性折減導致低韌性樓層提前破壞。
-                  </li>
-                  <li>
-                    • <strong>細部設計一致</strong>：取用高 R 值（如 R = 4.8）時，結構圖說須落實對應耐震細部（RC 特別耐震配筋、鋼構塑鉸區寬厚比與接頭強接設計），並留意 αy 搭配（極限設計法鋼構 1.2、RC 1.5、容許應力法 1.0）。
-                  </li>
-                </ul>
+                ))}
               </div>
             </div>
 
-            {/* Modal Footer */}
-            <div className="flex justify-end border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+              <div>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVersionModalOpen(false);
+                      openContentAdmin('version');
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-950"
+                  >
+                    <FileEdit className="h-3.5 w-3.5" />
+                    後台編輯版本與說明
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={() => setRGuideModalOpen(false)}
+                onClick={() => setVersionModalOpen(false)}
                 className="min-h-[38px] rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
               >
-                了解，關閉說明
+                關閉
               </button>
             </div>
           </div>
@@ -1414,6 +1360,23 @@ export default function App() {
         onClose={() => setAllowlistModalOpen(false)}
         onToast={showToast}
       />
+
+      {isAdmin && (
+        <ContentAdminModal
+          open={contentAdminModalOpen}
+          initialTab={contentAdminInitialTab}
+          versionInfo={versionInfo}
+          userManual={userManual}
+          versionCustomized={versionCustomized}
+          manualCustomized={manualCustomized}
+          onSaveVersionInfo={saveVersionInfo}
+          onResetVersionInfo={resetVersionInfo}
+          onSaveUserManual={saveUserManual}
+          onResetUserManual={resetUserManual}
+          onClose={() => setContentAdminModalOpen(false)}
+          onToast={showToast}
+        />
+      )}
 
       <OfflineIndicator />
     </div>

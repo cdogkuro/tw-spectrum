@@ -16,6 +16,7 @@ import {
 import { PERIOD_METHOD_LABELS } from '../engine/spectrumEngine';
 import { downloadBlob } from '../storage/spectrumStorage';
 import type { SpectrumResult } from '../types/spectrum';
+import { APP_VERSION } from '../config/version';
 
 export interface FormulaDerivation {
   zoneLabel: string;
@@ -158,7 +159,11 @@ export function describeRatioModification(ratio: number, modified: number, symbo
   return `因 ${symbol} = ${ratio.toFixed(4)} ≥ 0.80，故 (${symbol})m = 0.70 × ${ratio.toFixed(4)} = ${modified.toFixed(4)}`;
 }
 
-export function buildPlainTextCalculationBook(projectName: string, res: SpectrumResult): string {
+export function buildPlainTextCalculationBook(
+  projectName: string,
+  res: SpectrumResult,
+  appVersion: string = APP_VERSION
+): string {
   const now = new Date().toLocaleString('zh-TW', { hour12: false });
   const hr = '='.repeat(64);
   const subHr = '-'.repeat(64);
@@ -172,6 +177,7 @@ export function buildPlainTextCalculationBook(projectName: string, res: Spectrum
     '建築物耐震設計反應譜及設計地震力計算報告書',
     `專案名稱：${projectName || `${res.locationLabel} 耐震分析`}`,
     `計算日期：${now}`,
+    `系統版本：${appVersion}`,
     hr,
     '',
     '一、工址資訊',
@@ -467,7 +473,8 @@ export async function exportDocxCalculationBook(
   projectName: string,
   res: SpectrumResult,
   chartPngBytes?: Uint8Array | null,
-  storyChartPngBytes?: Uint8Array | null
+  storyChartPngBytes?: Uint8Array | null,
+  appVersion: string = APP_VERSION
 ): Promise<void> {
   const dateStr = new Date().toLocaleDateString('zh-TW', {
     year: 'numeric',
@@ -497,7 +504,7 @@ export async function exportDocxCalculationBook(
       alignment: AlignmentType.CENTER,
       children: [
         new TextRun({
-          text: `專案名稱：${titleName}　｜　計算日期：${dateStr}`,
+          text: `專案名稱：${titleName}　｜　計算日期：${dateStr}　｜　系統版本：${appVersion}`,
           size: 20,
           color: '475569',
         }),

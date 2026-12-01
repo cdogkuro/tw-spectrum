@@ -9,6 +9,7 @@ import {
   Plus,
   RotateCcw,
 } from 'lucide-react';
+import { APP_VERSION } from '../config/version';
 import { PERIOD_METHOD_LABELS } from '../engine/spectrumEngine';
 import { exportSpectrumCsv, renderSvgToPngBuffer } from '../storage/spectrumStorage';
 import type { SpectrumDisplayMode, SpectrumResult } from '../types/spectrum';
@@ -31,6 +32,7 @@ interface CalculationBookViewProps {
   showIndividualFaults: boolean;
   showEnvelope: boolean;
   isDark: boolean;
+  appVersion?: string;
 }
 
 export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
@@ -41,6 +43,7 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
   showIndividualFaults,
   showEnvelope,
   isDark,
+  appVersion = APP_VERSION,
 }) => {
   const chartSvgRef = useRef<SVGSVGElement | null>(null);
   const storyChartSvgRef = useRef<SVGSVGElement | null>(null);
@@ -75,7 +78,7 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
         const renderedStory = await renderSvgToPngBuffer(storyChartSvgRef.current, '#FFFFFF');
         storyPngBytes = renderedStory?.bytes ?? null;
       }
-      await exportDocxCalculationBook(reportTitle, result, pngBytes, storyPngBytes);
+      await exportDocxCalculationBook(reportTitle, result, pngBytes, storyPngBytes, appVersion);
       setStatusMsg('已成功輸出 Word 計算書 (.docx)');
       setTimeout(() => setStatusMsg(null), 3000);
     } catch {
@@ -111,7 +114,7 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
           };
         }
       }
-      await exportPdfCalculationBook(reportTitle, result, spectrumChart, storyChart);
+      await exportPdfCalculationBook(reportTitle, result, spectrumChart, storyChart, appVersion);
       setStatusMsg('已成功輸出 A4 排版 PDF 計算書 (.pdf)');
       setTimeout(() => setStatusMsg(null), 3200);
     } catch {
@@ -123,7 +126,7 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
   };
 
   const handleCopyPlainText = async () => {
-    const text = buildPlainTextCalculationBook(reportTitle, result);
+    const text = buildPlainTextCalculationBook(reportTitle, result, appVersion);
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -235,6 +238,8 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
             <span>計算日期：{todayStr}</span>
             <span aria-hidden="true">·</span>
             <span>規範依據：台灣建築物耐震設計規範及解說</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono">系統版本：{appVersion}</span>
           </div>
         </header>
 

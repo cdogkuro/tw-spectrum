@@ -11,6 +11,7 @@ import type {
   StoryForceRow,
   StructuralSystemOption,
   VerticalDistributionResult,
+  VerticalForceResult,
   Vs30Result,
 } from '../types/spectrum';
 
@@ -294,10 +295,11 @@ export function calculateSaWithDamping(
 
 /** 查詢指定縣市行政區的鄰近活動斷層清單 */
 export function getAvailableFaultsForDistrict(city: string, district: string): string[] {
-  if (!city || !district || city === '台北盆地' || city === '自訂') return [];
-  const location = `${city}-${district}`;
-  const allCounty = `${city}-全縣`;
-  const allCity = `${city}-全市`;
+  if (!city || !district || city === '台北盆地' || city === '臺北盆地' || city === '自訂') return [];
+  const normalizedCity = city.replace(/^台/, '臺');
+  const location = `${normalizedCity}-${district}`;
+  const allCounty = `${normalizedCity}-全縣`;
+  const allCity = `${normalizedCity}-全市`;
   const results: string[] = [];
 
   for (const [faultName, data] of Object.entries(FAULT_DATABASE)) {
@@ -334,7 +336,8 @@ export function interpolateFaultCoefficient(
   const faultData = FAULT_DATABASE[faultName];
   if (!faultData) return null;
 
-  const cityPrefix = location ? location.split('-')[0] : '';
+  const normalizedLocation = location ? location.replace(/^台/, '臺') : undefined;
+  const cityPrefix = normalizedLocation ? normalizedLocation.split('-')[0] : '';
   const allCounty = cityPrefix ? `${cityPrefix}-全縣` : '';
   const allCity = cityPrefix ? `${cityPrefix}-全市` : '';
 
@@ -342,9 +345,9 @@ export function interpolateFaultCoefficient(
   if (faultData.coefficients) {
     for (const group of Object.values(faultData.coefficients)) {
       if (
-        location &&
+        normalizedLocation &&
         group.districts &&
-        (group.districts.includes(location) ||
+        (group.districts.includes(normalizedLocation) ||
           (allCounty && group.districts.includes(allCounty)) ||
           (allCity && group.districts.includes(allCity)))
       ) {
@@ -387,8 +390,80 @@ function generatePeriodGrid(tMax: number, keyPeriods: number[]): number[] {
   return Array.from(points).sort((a, b) => a - b);
 }
 
+/**
+ * 規範 2.18 節解說：柱垂直地震力單位長度係數計算
+ * - 一般區域與臺北盆地工址：0.40 * SDS * I / (2 * αy)
+ * - 近斷層工址：0.80 * SDS * I / (3 * αy)
+ */
+export function calculateColumnVerticalForce(params: {
+  isTaipei: boolean;
+  isNearFaultZone: boolean;
+  nearFaultActive: boolean;
+  city: string;
+  district: string;
+  Sds: number;
+  importanceFactor: number;
+  alphaY: number;
+}): VerticalForceResult {
+  const { isTaipei, isNearFaultZone, nearFaultActive, city, district, Sds, importanceFactor, alphaY } =
+    params;
+
+  const siteCategory: 'taipei' | 'near_fault' | 'general' = isTaipei
+    ? 'taipei'
+    : isNearFaultZone
+      ? 'near_fault'
+      : 'general';
+
+  if (siteCategory === 'near_fault') {
+    const columnUnitLengthCoeff =
+      alphaY > 0 ? (0.8 * Sds * importanceFactor) / (3 * alphaY) : 0;
+    return {
+      siteCategory: 'near_fault',
+      siteCategoryLabel: '近斷層工址',
+      isNearFaultZone: true,
+      ratio: 2 / 3,
+      ratioLabel: '2/3',
+      regionNote: nearFaultActive
+        ? '近斷層工址（規範 2.18 節解說，已採近斷層包絡 SDS，係數 0.80 SDS I / 3αy）'
+        : `近斷層工址（${city}${district}屬規範表列鄰近斷層區域，係數 0.80 SDS I / 3αy；可於左側 04 設定斷層距離更新包絡 SDS）`,
+      formulaText: '0.80 × SDS × I / (3 × αy)',
+      substitutionText: `0.80 × ${Sds.toFixed(3)} × ${importanceFactor.toFixed(2)} / (3 × ${alphaY.toFixed(2)})`,
+      columnUnitLengthCoeff,
+    };
+  }
+
+  const columnUnitLengthCoeff =
+    alphaY > 0 ? (0.4 * Sds * importanceFactor) / (2 * alphaY) : 0;
+
+  if (siteCategory === 'taipei') {
+    return {
+      siteCategory: 'taipei',
+      siteCategoryLabel: '臺北盆地工址',
+      isNearFaultZone: false,
+      ratio: 0.5,
+      ratioLabel: '1/2',
+      regionNote: '臺北盆地工址（規範 2.18 節解說，柱垂直地震力係數 0.40 SDS I / 2αy）',
+      formulaText: '0.40 × SDS × I / (2 × αy)',
+      substitutionText: `0.40 × ${Sds.toFixed(3)} × ${importanceFactor.toFixed(2)} / (2 × ${alphaY.toFixed(2)})`,
+      columnUnitLengthCoeff,
+    };
+  }
+
+  return {
+    siteCategory: 'general',
+    siteCategoryLabel: '一般工址',
+    isNearFaultZone: false,
+    ratio: 0.5,
+    ratioLabel: '1/2',
+    regionNote: '一般區域工址（規範 2.18 節解說，柱垂直地震力係數 0.40 SDS I / 2αy）',
+    formulaText: '0.40 × SDS × I / (2 × αy)',
+    substitutionText: `0.40 × ${Sds.toFixed(3)} × ${importanceFactor.toFixed(2)} / (2 × ${alphaY.toFixed(2)})`,
+    columnUnitLengthCoeff,
+  };
+}
+
 export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
-  const isTaipei = input.city === '台北盆地';
+  const isTaipei = input.city === '台北盆地' || input.city === '臺北盆地';
   const isCustom = input.city === '自訂';
   const locData = lookupLocationData(input.city, input.district, input.village);
 
@@ -845,55 +920,20 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
     separationMultiplier: 0.6 * inelasticAmplification,
   };
 
-  // 規範 2.18 節解說：柱因與地表一起上下運動，垂直地震力為單位長度重量乘以係數
-  // 一般區域與臺北盆地：0.40 * SDS * I / (2 * αy)；近斷層工址：0.80 * SDS * I / (3 * αy)
-  // 判定依據：台北盆地 -> 臺北盆地工址；屬規範表列近斷層行政區或已啟用近斷層分析 -> 近斷層工址；其餘 -> 一般工址
+  // 規範 2.18 節解說：柱垂直地震力單位長度係數（明確區分臺北盆地、近斷層區域與一般工址）
   const availableFaultsForDistrict =
     !isTaipei && !isCustom ? getAvailableFaultsForDistrict(input.city, input.district) : [];
   const isNearFaultZone = !isTaipei && (nearFaultActive || availableFaultsForDistrict.length > 0);
-  const verticalSiteCategory: 'taipei' | 'near_fault' | 'general' = isTaipei
-    ? 'taipei'
-    : isNearFaultZone
-      ? 'near_fault'
-      : 'general';
-  const verticalSiteCategoryLabel =
-    verticalSiteCategory === 'taipei'
-      ? '臺北盆地工址'
-      : verticalSiteCategory === 'near_fault'
-        ? '近斷層工址'
-        : '一般工址';
-  const vRatio = isNearFaultZone ? 2 / 3 : 0.5;
-  const columnUnitLengthCoeff =
-    alphaY > 0
-      ? isNearFaultZone
-        ? (0.8 * Sds * importanceFactor) / (3 * alphaY)
-        : (0.4 * Sds * importanceFactor) / (2 * alphaY)
-      : 0;
-  const verticalFormulaText = isNearFaultZone
-    ? '0.80 × SDS × I / (3 × αy)'
-    : '0.40 × SDS × I / (2 × αy)';
-  const verticalSubstitutionText = isNearFaultZone
-    ? `0.80 × ${Sds.toFixed(3)} × ${importanceFactor.toFixed(2)} / (3 × ${alphaY.toFixed(2)})`
-    : `0.40 × ${Sds.toFixed(3)} × ${importanceFactor.toFixed(2)} / (2 × ${alphaY.toFixed(2)})`;
-
-  const verticalForce = {
-    siteCategory: verticalSiteCategory,
-    siteCategoryLabel: verticalSiteCategoryLabel,
+  const verticalForce = calculateColumnVerticalForce({
+    isTaipei,
     isNearFaultZone,
-    ratio: vRatio,
-    ratioLabel: isNearFaultZone ? '2/3' : '1/2',
-    regionNote:
-      verticalSiteCategory === 'near_fault'
-        ? nearFaultActive
-          ? '近斷層工址（規範 2.18 節解說，已採近斷層包絡 SDS，係數 0.80 SDS I / 3αy）'
-          : `近斷層工址（${input.city}${input.district}屬規範表列鄰近斷層區域，係數 0.80 SDS I / 3αy；可於左側 04 設定斷層距離更新包絡 SDS）`
-        : verticalSiteCategory === 'taipei'
-          ? '臺北盆地工址（規範 2.18 節解說，柱垂直地震力係數 0.40 SDS I / 2αy）'
-          : '一般區域工址（規範 2.18 節解說，柱垂直地震力係數 0.40 SDS I / 2αy）',
-    formulaText: verticalFormulaText,
-    substitutionText: verticalSubstitutionText,
-    columnUnitLengthCoeff,
-  };
+    nearFaultActive,
+    city: input.city,
+    district: input.district,
+    Sds,
+    importanceFactor,
+    alphaY,
+  });
 
   // 中小度地震設計反應譜參數（規範 2.10.1 節：台北盆地 / 3.5，一般與近斷層區域不計近斷層放大 / 4.2）
   const baseSd1Used = nearFaultActive && !isTaipei && baseSd1 !== null ? baseSd1 : Sd1;

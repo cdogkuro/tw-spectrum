@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Layers, Minus, Plus, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Layers, Minus, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import {
   BUILDING_CLASSES,
   DEFAULT_SPECTRUM_INPUT,
@@ -16,6 +16,7 @@ import type {
   PeriodMethod,
   SpectrumInput,
   SpectrumResult,
+  StoryInput,
 } from '../types/spectrum';
 
 interface ParameterPanelProps {
@@ -126,9 +127,53 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
     return Array.from(groups.entries());
   }, []);
 
+  const [showStoryEditor, setShowStoryEditor] = useState(false);
+
   const isTaipei = input.city === '台北盆地';
   const isCustom = input.city === '自訂';
   const isCustomR = input.structuralSystemId === 'custom';
+  const vd = result.verticalDistribution;
+  const storiesDesc = useMemo(() => [...vd.stories].reverse(), [vd.stories]);
+
+  const handleStoryCountChange = (nextCount: number) => {
+    const clamped = Math.max(1, Math.min(80, Math.round(nextCount)));
+    onChange({
+      ...input,
+      storyCount: clamped,
+      customStories: [],
+    });
+  };
+
+  const handleUpdateCustomStory = (
+    levelIdx: number,
+    field: 'storyHeight' | 'weight',
+    value: number
+  ) => {
+    const next: StoryInput[] = vd.stories.map((s) => ({
+      storyHeight: Number(s.storyHeight.toFixed(3)),
+      weight: Number(s.weight.toFixed(2)),
+    }));
+    next[levelIdx] = {
+      ...next[levelIdx],
+      [field]: Math.max(field === 'storyHeight' ? 0.1 : 0.01, value),
+    };
+    const totalH = Number(next.reduce((acc, item) => acc + item.storyHeight, 0).toFixed(2));
+    const totalW = Number(next.reduce((acc, item) => acc + item.weight, 0).toFixed(2));
+    onChange({
+      ...input,
+      storyCount: next.length,
+      buildingHeight: totalH,
+      weight: totalW,
+      customStories: next,
+    });
+  };
+
+  const handleResetUniformStories = () => {
+    onChange({
+      ...input,
+      customStories: [],
+    });
+  };
 
   const syncFaultsForLocation = (city: string, district: string): FaultSelection[] => {
     const faults = getAvailableFaultsForDistrict(city, district);
@@ -377,8 +422,8 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
           </span>
         </div>
 
-        {/* Building Height, Weight & Story Count */}
-        <div className="grid grid-cols-3 gap-2">
+        {/* Building Height & Weight */}
+        <div className="grid grid-cols-2 gap-2.5">
           <label className="block space-y-1">
             <span className="text-xs text-slate-500 dark:text-slate-400">建築高度 hn (m)</span>
             <ClearableNumberInput
@@ -402,23 +447,133 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
               className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-sm tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
           </label>
+        </div>
 
-          <label className="block space-y-1">
-            <span className="text-xs text-slate-500 dark:text-slate-400">地上樓層數 n</span>
-            <ClearableNumberInput
-              min={1}
-              max={80}
-              value={result.verticalDistribution.storyCount}
-              onValueChange={(next) =>
-                onChange({
-                  ...input,
-                  storyCount: Math.max(1, Math.min(80, Math.round(next))),
-                  customStories: [],
-                })
-              }
-              className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-sm tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            />
-          </label>
+        {/* Story Count Stepper & Custom Per-Story Height/Weight Toggle */}
+        <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-xs">
+              <span className="text-slate-600 dark:text-slate-300">樓層數 n</span>
+              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => handleStoryCountChange(vd.storyCount - 1)}
+                  aria-label="減少樓層數"
+                  className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <Minus className="h-3 w-3" />
+                </button>
+                <ClearableNumberInput
+                  min={1}
+                  max={80}
+                  value={vd.storyCount}
+                  ariaLabel="地上樓層數 n"
+                  onValueChange={(next) => handleStoryCountChange(next)}
+                  className="h-7 w-11 bg-transparent text-center font-mono text-xs font-semibold tabular-nums text-slate-900 focus:outline-none dark:text-white"
+                />
+                <span className="pr-0.5 font-mono text-[11px] text-slate-400">F</span>
+                <button
+                  type="button"
+                  onClick={() => handleStoryCountChange(vd.storyCount + 1)}
+                  aria-label="增加樓層數"
+                  className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowStoryEditor((prev) => !prev)}
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                showStoryEditor || vd.isCustomStories
+                  ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>{showStoryEditor ? '收合各層' : '自訂各層'}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+            <span>
+              {vd.isCustomStories
+                ? '目前採用自訂各層高與層重'
+                : `均勻分配（平均層高 ${(vd.totalHeight / vd.storyCount).toFixed(2)} m）`}
+            </span>
+            {vd.isCustomStories && (
+              <button
+                type="button"
+                onClick={handleResetUniformStories}
+                className="inline-flex items-center gap-1 font-medium text-blue-700 hover:underline dark:text-sky-400"
+              >
+                <RotateCcw className="h-3 w-3" />
+                回復均勻
+              </button>
+            )}
+          </div>
+
+          {showStoryEditor && (
+            <div className="mt-2 space-y-2 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+              <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                輸入各樓層層高 Δh (m) 與重量 Wx (tf)，將自動加總並更新建築總高度 hn 與總重量 W。
+              </p>
+              <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] text-slate-600 dark:bg-slate-950 dark:text-slate-400">
+                    <tr className="border-b border-slate-200 dark:border-slate-800">
+                      <th className="px-2 py-1.5 font-medium">樓層</th>
+                      <th className="px-2 py-1.5 font-medium">層高 Δh (m)</th>
+                      <th className="px-2 py-1.5 font-medium">層重 Wx (tf)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 font-mono tabular-nums dark:divide-slate-800">
+                    {storiesDesc.map((s) => {
+                      const ascIdx = s.level - 1;
+                      return (
+                        <tr key={`edit-story-${s.level}`}>
+                          <td className="px-2 py-1.5 font-sans">
+                            <div className="font-semibold text-slate-800 dark:text-slate-200">
+                              {s.floorLabel}
+                            </div>
+                            <div className="font-mono text-[10px] text-slate-400">
+                              h={s.elevation.toFixed(1)}m
+                            </div>
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <ClearableNumberInput
+                              min={0.1}
+                              max={50}
+                              value={Number(s.storyHeight.toFixed(3))}
+                              ariaLabel={`${s.floorLabel} 層高 (m)`}
+                              onValueChange={(val) =>
+                                handleUpdateCustomStory(ascIdx, 'storyHeight', val)
+                              }
+                              className="h-8 w-full min-w-[64px] rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <ClearableNumberInput
+                              min={0.01}
+                              max={500000}
+                              value={Number(s.weight.toFixed(2))}
+                              ariaLabel={`${s.floorLabel} 重量 (tf)`}
+                              onValueChange={(val) =>
+                                handleUpdateCustomStory(ascIdx, 'weight', val)
+                              }
+                              className="h-8 w-full min-w-[74px] rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Empirical Period Formula */}

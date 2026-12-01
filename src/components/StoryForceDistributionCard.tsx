@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -6,13 +6,9 @@ import {
   Download,
   FileSpreadsheet,
   Layers,
-  Minus,
-  Plus,
-  RotateCcw,
-  SlidersHorizontal,
 } from 'lucide-react';
 import { downloadChartPng, exportVerticalDistributionCsv } from '../storage/spectrumStorage';
-import type { SpectrumResult, StoryInput } from '../types/spectrum';
+import type { SpectrumResult } from '../types/spectrum';
 
 interface StoryForceDistributionCardProps {
   result: SpectrumResult;
@@ -20,9 +16,6 @@ interface StoryForceDistributionCardProps {
   recordName: string;
   compactForPrint?: boolean;
   externalSvgRef?: React.MutableRefObject<SVGSVGElement | null>;
-  onStoryCountChange?: (nextCount: number) => void;
-  onCustomStoriesChange?: (stories: StoryInput[], totalHeight: number, totalWeight: number) => void;
-  onResetUniformStories?: () => void;
 }
 
 const formatCompact = (val: number, decimals = 1): string => {
@@ -31,82 +24,17 @@ const formatCompact = (val: number, decimals = 1): string => {
   return val.toFixed(decimals);
 };
 
-interface ClearableStoryInputProps {
-  value: number;
-  min: number;
-  max: number;
-  ariaLabel: string;
-  className: string;
-  onValueChange: (next: number) => void;
-}
-
-const ClearableStoryInput: React.FC<ClearableStoryInputProps> = ({
-  value,
-  min,
-  max,
-  ariaLabel,
-  className,
-  onValueChange,
-}) => {
-  const [text, setText] = useState<string>(() => String(value));
-  const [isFocused, setIsFocused] = useState(false);
-
-  useEffect(() => {
-    if (!isFocused) {
-      setText(String(value));
-    }
-  }, [value, isFocused]);
-
-  return (
-    <input
-      type="text"
-      inputMode="decimal"
-      aria-label={ariaLabel}
-      value={text}
-      onFocus={() => setIsFocused(true)}
-      onChange={(e) => {
-        const raw = e.target.value;
-        if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
-        setText(raw);
-        if (raw === '' || raw === '.') return;
-        const parsed = parseFloat(raw);
-        if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
-          onValueChange(parsed);
-        }
-      }}
-      onBlur={() => {
-        setIsFocused(false);
-        const parsed = parseFloat(text);
-        if (text.trim() === '' || !Number.isFinite(parsed) || parsed <= 0) {
-          setText(String(value));
-        } else {
-          const clamped = Math.max(min, Math.min(max, parsed));
-          setText(String(clamped));
-          if (clamped !== value) {
-            onValueChange(clamped);
-          }
-        }
-      }}
-      className={className}
-    />
-  );
-};
-
 export const StoryForceDistributionCard: React.FC<StoryForceDistributionCardProps> = ({
   result,
   isDark,
   recordName,
   compactForPrint = false,
   externalSvgRef,
-  onStoryCountChange,
-  onCustomStoriesChange,
-  onResetUniformStories,
 }) => {
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
   const [hoveredLevel, setHoveredLevel] = useState<number | null>(null); // 0 = base GL, 1..n = floor
   const [chartViewMode, setChartViewMode] = useState<'panels' | 'overlay'>('panels');
   const [showTable, setShowTable] = useState(true);
-  const [showEditor, setShowEditor] = useState(false);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
 
   const setSvgRef = (el: SVGSVGElement | null) => {
@@ -383,21 +311,6 @@ export const StoryForceDistributionCard: React.FC<StoryForceDistributionCardProp
     setTimeout(() => setExportMessage(null), 2400);
   };
 
-  const handleUpdateCustomRow = (levelIdx: number, field: 'storyHeight' | 'weight', value: number) => {
-    if (!onCustomStoriesChange) return;
-    const next: StoryInput[] = storiesAsc.map((s) => ({
-      storyHeight: Number(s.storyHeight.toFixed(3)),
-      weight: Number(s.weight.toFixed(2)),
-    }));
-    next[levelIdx] = {
-      ...next[levelIdx],
-      [field]: Math.max(field === 'storyHeight' ? 0.1 : 0.01, value),
-    };
-    const totalH = Number(next.reduce((acc, item) => acc + item.storyHeight, 0).toFixed(2));
-    const totalW = Number(next.reduce((acc, item) => acc + item.weight, 0).toFixed(2));
-    onCustomStoriesChange(next, totalH, totalW);
-  };
-
   const baseY = yElev(0);
 
   return (
@@ -451,46 +364,6 @@ export const StoryForceDistributionCard: React.FC<StoryForceDistributionCardProp
                 <span>疊合曲線</span>
               </button>
             </div>
-
-            {onStoryCountChange && (
-              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950">
-                <span className="text-slate-500 dark:text-slate-400">樓層數 n</span>
-                <button
-                  type="button"
-                  onClick={() => onStoryCountChange(Math.max(1, vd.storyCount - 1))}
-                  aria-label="減少樓層數"
-                  className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <Minus className="h-3 w-3" />
-                </button>
-                <span className="min-w-[2.2rem] text-center font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                  {vd.storyCount}F
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onStoryCountChange(Math.min(80, vd.storyCount + 1))}
-                  aria-label="增加樓層數"
-                  className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <Plus className="h-3 w-3" />
-                </button>
-              </div>
-            )}
-
-            {onCustomStoriesChange && (
-              <button
-                type="button"
-                onClick={() => setShowEditor((prev) => !prev)}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                  showEditor || vd.isCustomStories
-                    ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span>自訂各層</span>
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -1570,80 +1443,6 @@ export const StoryForceDistributionCard: React.FC<StoryForceDistributionCardProp
           </svg>
         </div>
       </div>
-
-      {/* Optional Custom Story Height & Weight Editor */}
-      {!compactForPrint && showEditor && onCustomStoriesChange && (
-        <div className="border-t border-slate-200 bg-slate-50/70 px-5 py-4 dark:border-slate-800 dark:bg-slate-950/50">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                自訂各樓層層高 Δh (m) 與樓層重量 Wx (tf)
-              </h4>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                修改任意樓層後將自動加總並同步更新建築總高度 hn 與總重量 W。
-              </p>
-            </div>
-            {vd.isCustomStories && onResetUniformStories && (
-              <button
-                type="button"
-                onClick={onResetUniformStories}
-                className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                <RotateCcw className="h-3 w-3" />
-                回復均勻分配
-              </button>
-            )}
-          </div>
-
-          <div className="max-h-60 overflow-y-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead className="sticky top-0 bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-400">
-                <tr className="border-b border-slate-200 dark:border-slate-800">
-                  <th className="px-3 py-2 font-medium">樓層</th>
-                  <th className="px-3 py-2 font-medium">該層層高 Δh (m)</th>
-                  <th className="px-3 py-2 font-medium">距基面高 hx (m)</th>
-                  <th className="px-3 py-2 font-medium">樓層重量 Wx (tf)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 font-mono tabular-nums dark:divide-slate-800">
-                {storiesDesc.map((s) => {
-                  const ascIdx = s.level - 1;
-                  return (
-                    <tr key={`edit-${s.level}`}>
-                      <td className="px-3 py-1.5 font-sans font-semibold text-slate-800 dark:text-slate-200">
-                        {s.floorLabel} ({s.storyLabel})
-                      </td>
-                      <td className="px-3 py-1.5">
-                        <ClearableStoryInput
-                          min={0.1}
-                          max={50}
-                          value={Number(s.storyHeight.toFixed(3))}
-                          ariaLabel={`${s.floorLabel} 層高 (m)`}
-                          onValueChange={(val) => handleUpdateCustomRow(ascIdx, 'storyHeight', val)}
-                          className="h-8 w-24 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                        />
-                      </td>
-                      <td className="px-3 py-1.5 text-slate-500 dark:text-slate-400">
-                        {s.elevation.toFixed(2)}
-                      </td>
-                      <td className="px-3 py-1.5">
-                        <ClearableStoryInput
-                          min={0.01}
-                          max={500000}
-                          value={Number(s.weight.toFixed(2))}
-                          ariaLabel={`${s.floorLabel} 重量 (tf)`}
-                          onValueChange={(val) => handleUpdateCustomRow(ascIdx, 'weight', val)}
-                          className="h-8 w-28 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
 
       {/* Footer Actions & Expandable Story Calculation Table */}
       {!compactForPrint && (

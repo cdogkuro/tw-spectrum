@@ -44,6 +44,19 @@ service cloud.firestore {
         && email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
+    function isValidVersion(ver) {
+      return ver is string
+        && ver.size() >= 2
+        && ver.size() <= 32
+        && ver.matches('^v[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.\\-]+)?$');
+    }
+
+    function isValidDateString(d) {
+      return d is string
+        && d.size() == 10
+        && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
     function emailToHash(email) {
       return hashing.sha256(email.lower().toUtf8()).toHexString().lower();
     }
@@ -73,6 +86,16 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
         )
         || isAllowlistAdmin();
+    }
+
+    function isAuthorizedUser() {
+      return isAdmin()
+        || (
+          isVerifiedSignedIn()
+          && request.auth.token.email is string
+          && exists(/databases/$(database)/documents/allowed_users/$(myEmailHash()))
+          && get(/databases/$(database)/documents/allowed_users/$(myEmailHash())).data.enabled == true
+        );
     }
 
     // --- Validation Blueprints (Pillar 2: Anti-Update-Gap) ---
@@ -156,6 +179,138 @@ service cloud.firestore {
         && data.note.size() <= 200
         && data.status is string
         && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChangelogItem(item) {
+      return item is map
+        && item.keys().hasAll(['version', 'date', 'summary', 'changes'])
+        && item.keys().hasOnly(['version', 'date', 'summary', 'changes'])
+        && isValidVersion(item.version)
+        && isValidDateString(item.date)
+        && item.summary is string
+        && item.summary.size() >= 1
+        && item.summary.size() <= 300
+        && item.changes is list
+        && item.changes.size() <= 30
+        && (
+          item.changes.size() == 0
+          || (item.changes[0] is string && item.changes[0].size() <= 500)
+        );
+    }
+
+    function isValidVersionInfo(data) {
+      return data.keys().hasAll([
+          'currentVersion',
+          'releaseDate',
+          'author',
+          'semverTitle',
+          'semverDescription',
+          'changelog',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'currentVersion',
+          'releaseDate',
+          'author',
+          'semverTitle',
+          'semverDescription',
+          'changelog',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidVersion(data.currentVersion)
+        && isValidDateString(data.releaseDate)
+        && data.author is string
+        && data.author.size() <= 80
+        && data.semverTitle is string
+        && data.semverTitle.size() >= 1
+        && data.semverTitle.size() <= 120
+        && data.semverDescription is string
+        && data.semverDescription.size() <= 1000
+        && data.changelog is list
+        && data.changelog.size() >= 1
+        && data.changelog.size() <= 30
+        && isValidChangelogItem(data.changelog[0])
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidManualChapter(ch) {
+      return ch is map
+        && ch.keys().hasAll(['id', 'title', 'body'])
+        && ch.keys().hasOnly(['id', 'title', 'body'])
+        && isValidId(ch.id)
+        && ch.title is string
+        && ch.title.size() >= 1
+        && ch.title.size() <= 160
+        && ch.body is string
+        && ch.body.size() <= 15000;
+    }
+
+    function isValidUserManual(data) {
+      return data.keys().hasAll([
+          'docTitle',
+          'docSubtitle',
+          'systemName',
+          'applicableCode',
+          'targetAudience',
+          'supportedPlatforms',
+          'quickGuideTitle',
+          'quickGuideBody',
+          'chapters',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'docTitle',
+          'docSubtitle',
+          'systemName',
+          'applicableCode',
+          'targetAudience',
+          'supportedPlatforms',
+          'quickGuideTitle',
+          'quickGuideBody',
+          'chapters',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.docTitle is string
+        && data.docTitle.size() >= 1
+        && data.docTitle.size() <= 120
+        && data.docSubtitle is string
+        && data.docSubtitle.size() >= 1
+        && data.docSubtitle.size() <= 160
+        && data.systemName is string
+        && data.systemName.size() >= 1
+        && data.systemName.size() <= 200
+        && data.applicableCode is string
+        && data.applicableCode.size() >= 1
+        && data.applicableCode.size() <= 300
+        && data.targetAudience is string
+        && data.targetAudience.size() >= 1
+        && data.targetAudience.size() <= 200
+        && data.supportedPlatforms is string
+        && data.supportedPlatforms.size() >= 1
+        && data.supportedPlatforms.size() <= 250
+        && data.quickGuideTitle is string
+        && data.quickGuideTitle.size() <= 160
+        && data.quickGuideBody is string
+        && data.quickGuideBody.size() <= 1500
+        && data.chapters is list
+        && data.chapters.size() >= 1
+        && data.chapters.size() <= 25
+        && isValidManualChapter(data.chapters[0])
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -285,6 +440,68 @@ service cloud.firestore {
           (requestUid == request.auth.uid && existing().status == 'pending')
           || isAdmin()
         );
+    }
+
+    // --- Collection 4: /app_settings (Singleton CMS Documents, no list allowed) ---
+    match /app_settings/version_info {
+      allow get: if isVerifiedSignedIn() && isAuthorizedUser();
+      allow list: if false;
+
+      allow create: if isVerifiedSignedIn()
+        && isValidVersionInfo(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerifiedSignedIn()
+        && isValidVersionInfo(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'currentVersion',
+          'releaseDate',
+          'author',
+          'semverTitle',
+          'semverDescription',
+          'changelog',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && isAdmin();
+
+      allow delete: if isVerifiedSignedIn() && isAdmin();
+    }
+
+    match /app_settings/user_manual {
+      allow get: if isVerifiedSignedIn() && isAuthorizedUser();
+      allow list: if false;
+
+      allow create: if isVerifiedSignedIn()
+        && isValidUserManual(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerifiedSignedIn()
+        && isValidUserManual(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'docTitle',
+          'docSubtitle',
+          'systemName',
+          'applicableCode',
+          'targetAudience',
+          'supportedPlatforms',
+          'quickGuideTitle',
+          'quickGuideBody',
+          'chapters',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && isAdmin();
+
+      allow delete: if isVerifiedSignedIn() && isAdmin();
     }
   }
 }

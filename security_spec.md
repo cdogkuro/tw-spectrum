@@ -22,8 +22,14 @@
    - Ownership/identity fields (`email`, `addedByUid`, `addedByEmail` on `allowed_users`; `uid`, `email` on `access_requests`) are immutable after creation.
 7. **Terminal State Locking**:
    - On `/access_requests/{requestUid}`, a non-admin requester can only create with `status == 'pending'` and can only update `note`, `displayName`, and `updatedAt` while `existing().status == 'pending'`. Once `status` becomes `'approved'` or `'rejected'`, non-admins cannot mutate the document.
+8. **Admin-Only Content Management (`/app_settings/version_info` & `/app_settings/user_manual`)**:
+   - Only the exact two singleton document IDs (`version_info`, `user_manual`) are accessible under `/app_settings`; `list` queries are denied.
+   - Only authorized verified users (`isAuthorizedUser()`) may `get` these documents; unauthenticated or non-allowlisted users are denied.
+   - Only verified administrators (`isAdmin()`) may `create`, `update`, or `delete` these documents.
+   - Zero PII (no emails) is stored in `/app_settings/*`; only `updatedByUid` (matching `request.auth.uid`) is recorded.
+   - Native Maps and bounded Lists (`changelog` max 30 entries, `chapters` max 25 entries) are validated via standalone `isValidVersionInfo` / `isValidUserManual` helpers on both create and update, with strict string `.size()` limits, `createdAt` immutability, and `request.time` timestamp enforcement.
 
-## 2. The "Dirty Dozen" Adversarial Payloads
+## 2. The "Dirty Dozen" (+ App Docs) Adversarial Payloads
 
 | # | Attack Vector | Target Path | Adversarial Action / Payload | Expected Result |
 |---|---|---|---|---|
@@ -39,3 +45,7 @@
 | 10 | Self-Approval State Shortcutting | `/access_requests/{uid}` | User `create` sets `status: "approved"` directly | `PERMISSION_DENIED` |
 | 11 | Terminal State Mutation | `/access_requests/{uid}` | User `update` attempts to edit `note` after admin set `status: "rejected"` | `PERMISSION_DENIED` |
 | 12 | Resource Exhaustion / Value Poisoning | `/access_requests/{uid}` | User `update` writes 500-char `note` (exceeding 200-char max) or 200-char document ID | `PERMISSION_DENIED` |
+| 13 | Non-Admin CMS Write | `/app_settings/version_info` | Authorized regular user attempts `update` on version_info or user_manual | `PERMISSION_DENIED` |
+| 14 | Unauthorized Non-Allowlisted Doc Read | `/app_settings/user_manual` | Signed-in user NOT on allowlist attempts `get` on user_manual | `PERMISSION_DENIED` |
+| 15 | Shadow Field / Unbounded List Poisoning | `/app_settings/user_manual` | Admin attempts `create`/`update` with ghost key or >25 chapters / oversized chapter body | `PERMISSION_DENIED` |
+| 16 | Arbitrary Singleton ID Injection | `/app_settings/arbitrary_doc` | Admin attempts `create` on unknown path under `/app_settings` | `PERMISSION_DENIED` |
