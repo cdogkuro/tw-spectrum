@@ -509,44 +509,6 @@ class A4PdfComposer {
     this.y += 18;
   }
 
-  public drawSignatureBlock(): void {
-    const blockH = 74;
-    this.ensureSpace(blockH + 12);
-
-    const ctx = this.ctx;
-    const cols = ['結構計算', '設計覆核', '結構技師簽章', '簽核日期'];
-    const colW = CONTENT_W / cols.length;
-
-    ctx.fillStyle = COLORS.headerBg;
-    ctx.fillRect(MARGIN_X, this.y, CONTENT_W, 22);
-    ctx.strokeStyle = COLORS.border;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(MARGIN_X, this.y, CONTENT_W, blockH);
-
-    cols.forEach((label, idx) => {
-      const x = MARGIN_X + idx * colW;
-      if (idx > 0) {
-        ctx.beginPath();
-        ctx.moveTo(x, this.y);
-        ctx.lineTo(x, this.y + blockH);
-        ctx.strokeStyle = COLORS.border;
-        ctx.stroke();
-      }
-      this.setFont(9, '700');
-      ctx.fillStyle = COLORS.ink;
-      const tw = ctx.measureText(label).width;
-      ctx.fillText(label, x + (colW - tw) / 2, this.y + 6);
-    });
-
-    ctx.beginPath();
-    ctx.moveTo(MARGIN_X, this.y + 22);
-    ctx.lineTo(MARGIN_X + CONTENT_W, this.y + 22);
-    ctx.strokeStyle = COLORS.border;
-    ctx.stroke();
-
-    this.y += blockH + 10;
-  }
-
   public save(filename: string): void {
     const totalPages = this.pages.length;
     const doc = new jsPDF({
@@ -1024,10 +986,6 @@ export async function exportPdfCalculationBook(
       compact: true,
     }
   );
-
-  // Engineering Sign-off Block
-  composer.addGap(4);
-  composer.drawSignatureBlock();
 
   const safeName = title.replace(/[\\/:*?"<>|]/g, '_');
   composer.save(`${safeName}_耐震計算書.pdf`);

@@ -13,19 +13,23 @@ export interface StoryInput {
   weight: number; // tf (該層重量 Wi)
 }
 
+export type SoilLayerType = 'cohesive_qu' | 'cohesive' | 'sandy' | 'measured';
+
 export interface SoilLayerInput {
   id: string;
-  type: 'cohesive' | 'sandy';
+  type: SoilLayerType;
   thickness: string;
   value: string;
 }
 
 export interface SoilLayerResult {
   index: number;
-  type: 'cohesive' | 'sandy';
+  type: SoilLayerType;
   usedThickness: number;
   value: number;
   vsi: number;
+  formulaLabel: string;
+  warning?: string;
 }
 
 export interface Vs30Result {
@@ -33,6 +37,8 @@ export interface Vs30Result {
   totalInputThickness: number;
   usedThickness: number;
   truncatedAt30m: boolean;
+  insufficientDepth: boolean;
+  warnings: string[];
   sumDiOverVsi: number;
   vs30: number;
   soilClass: 1 | 2 | 3;

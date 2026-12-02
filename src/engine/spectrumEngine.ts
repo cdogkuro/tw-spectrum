@@ -134,9 +134,9 @@ export const DEFAULT_SPECTRUM_INPUT: SpectrumInput = {
 };
 
 export const DEFAULT_SOIL_LAYERS: SoilLayerInput[] = [
-  { id: 'layer-1', type: 'cohesive', thickness: '8', value: '6' },
-  { id: 'layer-2', type: 'sandy', thickness: '12', value: '18' },
-  { id: 'layer-3', type: 'cohesive', thickness: '10', value: '28' },
+  { id: 'layer-1', type: 'cohesive_qu', thickness: '6', value: '0.8' },
+  { id: 'layer-2', type: 'sandy', thickness: '14', value: '18' },
+  { id: 'layer-3', type: 'cohesive', thickness: '10', value: '15' },
 ];
 
 export function linearInterpolate(x: number, xs: number[], ys: number[]): number {
@@ -1102,9 +1102,9 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
   };
 }
 
-/** 地質 Vs30 剪力波速與地盤分類計算（規範公式 2-5a, 2-5b, 2-5c） */
+/** 地質 Vs30 剪力波速與地盤分類計算（規範 2.4 節公式 2-5a, 2-5b, 2-5c） */
 export function calculateVs30(layers: SoilLayerInput[]): Vs30Result | { error: string } {
-  const valid: Array<{ thickness: number; value: number; type: 'cohesive' | 'sandy' }> = [];
+  const valid: Array<{ thickness: number; value: number; type: SoilLayerInput['type'] }> = [];
 
   for (const layer of layers) {
     const tStr = layer.thickness.trim();
@@ -1116,7 +1116,7 @@ export function calculateVs30(layers: SoilLayerInput[]): Vs30Result | { error: s
       return { error: '各土層厚度必須為大於 0 的有效數值。' };
     }
     if (!Number.isFinite(value) || value <= 0) {
-      return { error: '各土層 N 值或單軸抗壓強度 qu 必須大於 0。' };
+      return { error: '各土層參數（qu、SPT-N 值或實測波速 Vsi）必須大於 0。' };
     }
     valid.push({ thickness, value, type: layer.type });
   }
@@ -1127,10 +1127,12 @@ export function calculateVs30(layers: SoilLayerInput[]): Vs30Result | { error: s
 
   const totalInputThickness = valid.reduce((acc, item) => acc + item.thickness, 0);
   const truncatedAt30m = totalInputThickness > 30;
+  const insufficientDepth = totalInputThickness < 30;
 
   let sumDi = 0;
   let sumDiOverVsi = 0;
   const results: SoilLayerResult[] = [];
+  const warnings: string[] = [];
 
   for (let i = 0; i < valid.length; i++) {
     const item = valid[i];
@@ -1141,10 +1143,37 @@ export function calculateVs30(layers: SoilLayerInput[]): Vs30Result | { error: s
     if (di <= 0) break;
 
     let vsi: number;
-    if (item.type === 'cohesive') {
-      vsi = item.value < 2 ? 120 * Math.pow(item.value, 0.36) : 100 * Math.pow(item.value, 1 / 3);
-    } else {
+    let formulaLabel: string;
+    let warning: string | undefined;
+
+    if (item.type === 'cohesive_qu') {
+      // 公式 (2-5b)：粘性土層 (N < 2)，Vsi = 120 * qu^0.36 (qu: kgf/cm²)
+      vsi = 120 * Math.pow(item.value, 0.36);
+      formulaLabel = '120·qu^0.36 (2-5b)';
+    } else if (item.type === 'cohesive') {
+      // 公式 (2-5b)：粘性土層 (2 <= N <= 25)，Vsi = 100 * N^(1/3)
+      vsi = 100 * Math.pow(item.value, 1 / 3);
+      formulaLabel = '100·N^(1/3) (2-5b)';
+      if (item.value < 2) {
+        warning = `第 ${i + 1} 層黏性土 N = ${item.value} < 2，依公式 (2-5b) 應改選「黏性土層 (N<2，qu)」並輸入單壓無圍壓縮強度 qu (kgf/cm²)。`;
+      } else if (item.value > 25) {
+        warning = `第 ${i + 1} 層黏性土 N = ${item.value} 超出公式 (2-5b) 適用範圍 (2 ≤ N ≤ 25)，建議確認土層性質或改採實測波速 Vsi。`;
+      }
+    } else if (item.type === 'sandy') {
+      // 公式 (2-5c)：砂質土層 (1 <= N <= 50)，Vsi = 80 * N^(1/3)
       vsi = 80 * Math.pow(item.value, 1 / 3);
+      formulaLabel = '80·N^(1/3) (2-5c)';
+      if (item.value < 1 || item.value > 50) {
+        warning = `第 ${i + 1} 層砂質土 N = ${item.value} 超出公式 (2-5c) 適用範圍 (1 ≤ N ≤ 50)，建議確認土層性質或改採實測波速 Vsi。`;
+      }
+    } else {
+      // 2.4 節：直接使用實際量測剪力波速 Vsi (m/s)
+      vsi = item.value;
+      formulaLabel = '實測波速 (2.4節)';
+    }
+
+    if (warning) {
+      warnings.push(warning);
     }
 
     sumDi += di;
@@ -1155,6 +1184,8 @@ export function calculateVs30(layers: SoilLayerInput[]): Vs30Result | { error: s
       usedThickness: di,
       value: item.value,
       vsi,
+      formulaLabel,
+      warning,
     });
 
     if (sumDi >= 30) break;
@@ -1176,6 +1207,8 @@ export function calculateVs30(layers: SoilLayerInput[]): Vs30Result | { error: s
     totalInputThickness,
     usedThickness: sumDi,
     truncatedAt30m,
+    insufficientDepth,
+    warnings,
     sumDiOverVsi,
     vs30,
     soilClass,

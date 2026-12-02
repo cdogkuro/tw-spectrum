@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Check, Plus, Trash2, X } from 'lucide-react';
 import { calculateVs30 } from '../engine/spectrumEngine';
-import type { SoilLayerInput } from '../types/spectrum';
+import type { SoilLayerInput, SoilLayerType } from '../types/spectrum';
 
 interface Vs30ModalProps {
   open: boolean;
@@ -9,6 +9,44 @@ interface Vs30ModalProps {
   onLayersChange: (layers: SoilLayerInput[]) => void;
   onApplySoilClass: (soilClass: 1 | 2 | 3) => void;
   onClose: () => void;
+}
+
+function getParamPlaceholder(type: SoilLayerType): string {
+  switch (type) {
+    case 'cohesive_qu':
+      return 'qu (kgf/cm²)';
+    case 'cohesive':
+      return 'SPT-N (2~25)';
+    case 'sandy':
+      return 'SPT-N (1~50)';
+    case 'measured':
+      return '實測 Vsi (m/s)';
+  }
+}
+
+function getLayerTypeShortLabel(type: SoilLayerType): string {
+  switch (type) {
+    case 'cohesive_qu':
+      return '黏性土 (N<2)';
+    case 'cohesive':
+      return '黏性土 (2≤N≤25)';
+    case 'sandy':
+      return '砂質土';
+    case 'measured':
+      return '實測波速';
+  }
+}
+
+function formatLayerParam(type: SoilLayerType, value: number): string {
+  switch (type) {
+    case 'cohesive_qu':
+      return `qu=${value} kgf/cm²`;
+    case 'cohesive':
+    case 'sandy':
+      return `N=${value}`;
+    case 'measured':
+      return `Vsi=${value} m/s`;
+  }
 }
 
 export const Vs30Modal: React.FC<Vs30ModalProps> = ({
@@ -27,7 +65,7 @@ export const Vs30Modal: React.FC<Vs30ModalProps> = ({
       ...layers,
       {
         id: `layer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        type: 'cohesive',
+        type: 'sandy',
         thickness: '5',
         value: '10',
       },
@@ -51,7 +89,7 @@ export const Vs30Modal: React.FC<Vs30ModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900"
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -61,7 +99,7 @@ export const Vs30Modal: React.FC<Vs30ModalProps> = ({
               地質 Vs30 剪力波速與地盤種類計算器
             </h3>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              依耐震設計規範公式 (2-5a/b/c) 計算地表下 30 公尺平均剪力波速，自動判定第一～三類地盤
+              依耐震設計規範 2.4 節公式 (2-5a/b/c) 計算地表下 30 公尺平均剪力波速，自動判定第一～三類地盤
             </p>
           </div>
           <button
@@ -78,18 +116,18 @@ export const Vs30Modal: React.FC<Vs30ModalProps> = ({
         <div className="flex-1 space-y-5 overflow-y-auto p-6">
           {/* Layer Inputs */}
           <div className="space-y-2.5">
-            <div className="hidden grid-cols-[52px_130px_1fr_1fr_44px] gap-2.5 px-1 text-xs font-medium text-slate-500 sm:grid dark:text-slate-400">
+            <div className="hidden grid-cols-[52px_190px_1fr_1fr_44px] gap-2.5 px-1 text-xs font-medium text-slate-500 sm:grid dark:text-slate-400">
               <span>層次</span>
-              <span>土層性質</span>
+              <span>土層性質與公式依據</span>
               <span>層厚 di (m)</span>
-              <span>N 值（黏性） / qu（砂質）</span>
+              <span>qu (kgf/cm²) / N 值 / Vsi</span>
               <span />
             </div>
 
             {layers.map((layer, idx) => (
               <div
                 key={layer.id}
-                className="grid grid-cols-2 items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 sm:grid-cols-[52px_130px_1fr_1fr_44px] sm:border-0 sm:bg-transparent sm:p-0 dark:border-slate-800 dark:bg-slate-950/50 sm:dark:bg-transparent"
+                className="grid grid-cols-2 items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 sm:grid-cols-[52px_190px_1fr_1fr_44px] sm:border-0 sm:bg-transparent sm:p-0 dark:border-slate-800 dark:bg-slate-950/50 sm:dark:bg-transparent"
               >
                 <span className="font-mono text-xs font-semibold text-slate-600 dark:text-slate-300">
                   第 {idx + 1} 層
@@ -98,12 +136,14 @@ export const Vs30Modal: React.FC<Vs30ModalProps> = ({
                 <select
                   value={layer.type}
                   onChange={(e) =>
-                    updateLayer(layer.id, { type: e.target.value as 'cohesive' | 'sandy' })
+                    updateLayer(layer.id, { type: e.target.value as SoilLayerType })
                   }
                   className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 >
-                  <option value="cohesive">黏性土層 (N)</option>
-                  <option value="sandy">砂質土層 (qu)</option>
+                  <option value="cohesive_qu">黏性土層 (N&lt;2，輸入 qu)</option>
+                  <option value="cohesive">黏性土層 (2≤N≤25，輸入 N)</option>
+                  <option value="sandy">砂質土層 (1≤N≤50，輸入 N)</option>
+                  <option value="measured">實測剪力波速 (輸入 Vsi)</option>
                 </select>
 
                 <input
@@ -118,9 +158,9 @@ export const Vs30Modal: React.FC<Vs30ModalProps> = ({
 
                 <input
                   type="number"
-                  min="0.1"
-                  step="0.5"
-                  placeholder={layer.type === 'cohesive' ? 'SPT-N 值' : 'qu 值'}
+                  min={layer.type === 'cohesive_qu' ? '0.01' : '0.1'}
+                  step={layer.type === 'cohesive_qu' ? '0.1' : layer.type === 'measured' ? '10' : '1'}
+                  placeholder={getParamPlaceholder(layer.type)}
                   value={layer.value}
                   onChange={(e) => updateLayer(layer.id, { value: e.target.value })}
                   className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -146,6 +186,17 @@ export const Vs30Modal: React.FC<Vs30ModalProps> = ({
               <Plus className="h-4 w-4" />
               新增土層
             </button>
+          </div>
+
+          {/* Norm Formula Reference (2.4節) */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
+            <div className="font-medium text-slate-700 dark:text-slate-300">規範 2.4 節經驗公式依據：</div>
+            <div>
+              • 黏性土層（式 2-5b）：N &lt; 2 時 Vsi = 120·qu^0.36（qu 為單壓無圍壓縮強度，kgf/cm²）；2 ≤ N ≤ 25 時 Vsi = 100·N^(1/3)
+            </div>
+            <div>
+              • 砂質土層（式 2-5c）：1 ≤ N ≤ 50 時 Vsi = 80·N^(1/3)；或直接採用實測剪力波速 Vsi (m/s)
+            </div>
           </div>
 
           {/* Calculation Breakdown */}
@@ -180,14 +231,29 @@ export const Vs30Modal: React.FC<Vs30ModalProps> = ({
                   </p>
                 )}
 
+                {result.insufficientDepth && (
+                  <p className="text-xs text-amber-700 dark:text-amber-400">
+                    註：目前輸入總厚度 {result.totalInputThickness.toFixed(2)} m 未達規範 2.4 節之 30.00 m，建議補足地表下 30 m 內完整土層資料。
+                  </p>
+                )}
+
+                {result.warnings.length > 0 && (
+                  <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                    {result.warnings.map((msg, i) => (
+                      <p key={i}>⚠ {msg}</p>
+                    ))}
+                  </div>
+                )}
+
                 <div className="overflow-x-auto border-t border-slate-200 pt-2.5 dark:border-slate-800">
                   <table className="w-full text-left font-mono text-xs tabular-nums">
                     <thead>
                       <tr className="text-slate-500 dark:text-slate-400">
                         <th className="py-1 pr-3 font-sans font-medium">層次</th>
-                        <th className="px-2 py-1 font-sans font-medium">性質</th>
+                        <th className="px-2 py-1 font-sans font-medium">土層性質</th>
                         <th className="px-2 py-1 font-medium">di (m)</th>
-                        <th className="px-2 py-1 font-medium">參數</th>
+                        <th className="px-2 py-1 font-medium">輸入參數</th>
+                        <th className="px-2 py-1 font-sans font-medium">採用公式</th>
                         <th className="px-2 py-1 font-medium">Vsi (m/s)</th>
                         <th className="py-1 pl-2 font-medium">di / Vsi</th>
                       </tr>
@@ -197,11 +263,12 @@ export const Vs30Modal: React.FC<Vs30ModalProps> = ({
                         <tr key={item.index}>
                           <td className="py-1.5 pr-3 font-sans">第 {item.index} 層</td>
                           <td className="px-2 py-1.5 font-sans">
-                            {item.type === 'cohesive' ? '黏性' : '砂質'}
+                            {getLayerTypeShortLabel(item.type)}
                           </td>
                           <td className="px-2 py-1.5">{item.usedThickness.toFixed(2)}</td>
-                          <td className="px-2 py-1.5">
-                            {item.type === 'cohesive' ? `N=${item.value}` : `qu=${item.value}`}
+                          <td className="px-2 py-1.5">{formatLayerParam(item.type, item.value)}</td>
+                          <td className="px-2 py-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                            {item.formulaLabel}
                           </td>
                           <td className="px-2 py-1.5">{item.vsi.toFixed(2)}</td>
                           <td className="py-1.5 pl-2">{(item.usedThickness / item.vsi).toFixed(4)}</td>
