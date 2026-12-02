@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { APP_VERSION } from '../config/version';
+import { APP_VERSION } from '../../../config/version';
 import { PERIOD_METHOD_LABELS } from '../engine/spectrumEngine';
 import type { SpectrumResult } from '../types/spectrum';
 import {

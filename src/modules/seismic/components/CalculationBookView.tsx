@@ -9,7 +9,7 @@ import {
   Plus,
   RotateCcw,
 } from 'lucide-react';
-import { APP_VERSION } from '../config/version';
+import { APP_VERSION } from '../../../config/version';
 import { PERIOD_METHOD_LABELS } from '../engine/spectrumEngine';
 import { exportSpectrumCsv, renderSvgToPngBuffer } from '../storage/spectrumStorage';
 import type { SpectrumDisplayMode, SpectrumResult } from '../types/spectrum';

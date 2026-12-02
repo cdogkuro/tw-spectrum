@@ -6,6 +6,7 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const hmrEnabled = process.env.DISABLE_HMR !== 'true';
   return {
     plugins: [
       react(),
@@ -83,7 +84,10 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          // vite-plugin-pwa dev SW registration relies on import.meta.hot.send(),
+          // which throws when Vite runs with server.hmr = false (DISABLE_HMR=true).
+          // Production builds always generate the full service worker and manifest.
+          enabled: hmrEnabled,
           type: 'classic',
         },
       }),

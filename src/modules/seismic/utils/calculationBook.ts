@@ -16,7 +16,7 @@ import {
 import { PERIOD_METHOD_LABELS } from '../engine/spectrumEngine';
 import { downloadBlob } from '../storage/spectrumStorage';
 import type { SpectrumResult } from '../types/spectrum';
-import { APP_VERSION } from '../config/version';
+import { APP_VERSION } from '../../../config/version';
 
 export interface FormulaDerivation {
   zoneLabel: string;
