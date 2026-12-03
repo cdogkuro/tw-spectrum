@@ -541,13 +541,24 @@ export interface LowRiseParapetResult {
   h_p: number;
   Kzt_hp: number;
   S_pL: number;
+  A_p_orth?: number;
+  S_pL_orth?: number;
 }
 
 export interface LowRiseDirectionResult {
   width: number;
   depth: number;
   base_shear_D: number;
+  overturning_moment_D: number;
   levels: LowRiseLevelResult[];
+}
+
+export interface LowRiseEligibilityResult {
+  eligible: boolean;
+  effectiveHeight: number | null;
+  aspect: number | null;
+  lb: number | null;
+  reasons: string[];
 }
 
 export interface LowRiseWindResult {

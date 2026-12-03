@@ -16,6 +16,7 @@ import {
   USAGE_FACTOR_LIST,
 } from '../data/windCodeData';
 import {
+  evaluateLowRiseEligibility,
   getCountyList,
   getDistrictList,
   lookupBasicWindSpeed,
@@ -29,6 +30,7 @@ import type {
   WindCalculationMode,
   WindFormState,
 } from '../types/wind';
+import { WindSurfaceEditor } from './WindSurfaceEditor';
 
 export interface WindParameterPanelProps {
   form: WindFormState;
@@ -57,6 +59,8 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
       return err instanceof Error ? err.message : '請完成各層樓高輸入';
     }
   }, [form.storyHeightMode, form.storyHeightsText, form.n_levels, form.h]);
+
+  const lowRiseEligibility = useMemo(() => evaluateLowRiseEligibility(form), [form]);
 
   const needsSurfaceInput =
     form.method === 'general' &&
@@ -134,23 +138,47 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
             ] as const
           ).map((opt) => {
             const active = form.method === opt.id;
+            const isDisabled = opt.id === 'low_rise' && !lowRiseEligibility.eligible;
+            const disabledTitle = isDisabled
+              ? `尚未符合 2.13 節必要條件：${lowRiseEligibility.reasons.join('；')}`
+              : undefined;
             return (
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => onChange((prev) => ({ ...prev, method: opt.id }))}
+                disabled={isDisabled}
+                aria-disabled={isDisabled}
+                title={disabledTitle}
+                onClick={() => {
+                  if (isDisabled) return;
+                  onChange((prev) => ({ ...prev, method: opt.id }));
+                }}
                 className={`rounded-lg border px-3 py-2 text-left transition-colors ${
-                  active
-                    ? 'border-blue-600 bg-blue-50 text-blue-900 dark:border-sky-500 dark:bg-sky-950/60 dark:text-sky-100'
-                    : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-300 dark:hover:bg-slate-800'
+                  isDisabled
+                    ? 'cursor-not-allowed border-slate-200 bg-slate-100/80 text-slate-400 opacity-60 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-500'
+                    : active
+                      ? 'border-blue-600 bg-blue-50 text-blue-900 dark:border-sky-500 dark:bg-sky-950/60 dark:text-sky-100'
+                      : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-300 dark:hover:bg-slate-800'
                 }`}
               >
                 <div className="text-xs font-semibold">{opt.title}</div>
-                <div className="mt-0.5 text-[11px] opacity-75">{opt.sub}</div>
+                <div className="mt-0.5 text-[11px] opacity-75">
+                  {isDisabled ? '未符合 2.13 節必要條件' : opt.sub}
+                </div>
               </button>
             );
           })}
         </div>
+        {!lowRiseEligibility.eligible && (
+          <div className="mt-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-2 text-[11px] leading-relaxed text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+            <div className="font-semibold">低矮建築物簡化法（2.13 節）已停用：</div>
+            <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+              {lowRiseEligibility.reasons.map((reason, idx) => (
+                <li key={idx}>{reason}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </section>
 
       {/* 基本設計風速 V10(C) */}
@@ -355,7 +383,7 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
             />
           </div>
           <div className="col-span-2">
-            <label className={labelCls}>屋頂女兒牆高度 hₚ (m)</label>
+            <label className={labelCls}>屋頂女兒牆高度 (hₚ − h) (m)</label>
             <input
               type="number"
               step="0.1"
@@ -787,56 +815,55 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
                 </div>
 
                 {needsSurfaceInput && (
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-                    <label className={labelCls}>逐表面 CSV 資料（式 2.1 / 2.2）</label>
-                    <p className="mb-1.5 text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
-                      格式：方向,名稱,z作用高度,q取值高度,面積,Cp,nD,nL,nV[,cp|net]；以 # 開頭為註解，全留白則自動依矩形建立。
-                    </p>
-                    <textarea
-                      rows={5}
-                      value={form.surfaceCsvText}
-                      onChange={(e) =>
-                        onChange((prev) => ({ ...prev, surfaceCsvText: e.target.value }))
-                      }
-                      className={`${inputCls} font-mono text-[11px] leading-relaxed`}
-                    />
-                  </div>
+                  <WindSurfaceEditor form={form} onChange={onChange} />
                 )}
               </>
             )}
 
             <div className="space-y-1.5 border-t border-slate-100 pt-3 dark:border-slate-800">
               <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                一般法各公式條件（未勾選仍可用一般法）
+                建築物構造條件（未勾選仍可用一般法，但無法啟用 2.13 節簡化法）
               </div>
               <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
                 <input
                   type="checkbox"
                   checked={form.regular_rectangular}
                   onChange={(e) =>
-                    onChange((prev) => ({ ...prev, regular_rectangular: e.target.checked }))
+                    onChange((prev) => ({
+                      ...prev,
+                      regular_rectangular: e.target.checked,
+                      lowrise_regular_rectangular: e.target.checked,
+                    }))
                   }
                   className="accent-blue-600"
                 />
-                <span>近似規則矩形柱體（控制式 2.21～2.24）</span>
+                <span>近似規則矩形柱體（控制式 2.21～2.24 及 2.13 節）</span>
               </label>
               <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
                 <input
                   type="checkbox"
                   checked={form.rigid_diaphragm}
                   onChange={(e) =>
-                    onChange((prev) => ({ ...prev, rigid_diaphragm: e.target.checked }))
+                    onChange((prev) => ({
+                      ...prev,
+                      rigid_diaphragm: e.target.checked,
+                      lowrise_rigid_diaphragm: e.target.checked,
+                    }))
                   }
                   className="accent-blue-600"
                 />
-                <span>剛性樓版（控制 2.2 節解說公式）</span>
+                <span>剛性樓版（控制 2.2 節解說公式及 2.13 節）</span>
               </label>
               <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
                 <input
                   type="checkbox"
                   checked={form.opposing_areas_similar}
                   onChange={(e) =>
-                    onChange((prev) => ({ ...prev, opposing_areas_similar: e.target.checked }))
+                    onChange((prev) => ({
+                      ...prev,
+                      opposing_areas_similar: e.target.checked,
+                      lowrise_opposing_areas_similar: e.target.checked,
+                    }))
                   }
                   className="accent-blue-600"
                 />
@@ -855,10 +882,11 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
             <label className="flex cursor-pointer items-center gap-2">
               <input
                 type="checkbox"
-                checked={form.lowrise_regular_rectangular}
+                checked={form.regular_rectangular && form.lowrise_regular_rectangular}
                 onChange={(e) =>
                   onChange((prev) => ({
                     ...prev,
+                    regular_rectangular: e.target.checked,
                     lowrise_regular_rectangular: e.target.checked,
                   }))
                 }
@@ -869,9 +897,13 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
             <label className="flex cursor-pointer items-center gap-2">
               <input
                 type="checkbox"
-                checked={form.lowrise_rigid_diaphragm}
+                checked={form.rigid_diaphragm && form.lowrise_rigid_diaphragm}
                 onChange={(e) =>
-                  onChange((prev) => ({ ...prev, lowrise_rigid_diaphragm: e.target.checked }))
+                  onChange((prev) => ({
+                    ...prev,
+                    rigid_diaphragm: e.target.checked,
+                    lowrise_rigid_diaphragm: e.target.checked,
+                  }))
                 }
                 className="accent-blue-600"
               />
@@ -880,10 +912,11 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
             <label className="flex cursor-pointer items-center gap-2">
               <input
                 type="checkbox"
-                checked={form.lowrise_opposing_areas_similar}
+                checked={form.opposing_areas_similar && form.lowrise_opposing_areas_similar}
                 onChange={(e) =>
                   onChange((prev) => ({
                     ...prev,
+                    opposing_areas_similar: e.target.checked,
                     lowrise_opposing_areas_similar: e.target.checked,
                   }))
                 }
@@ -892,7 +925,7 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
               <span>相對迎、背風面面積相近</span>
             </label>
             <p className="pt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              系統另自動檢核 h &lt; 18 m、h/√(BL) &lt; 3、0.2 ≤ L/B ≤ 5 及封閉型式。
+              系統即時檢核 h &lt; 18 m、h/√(BL) &lt; 3、0.2 ≤ L/B ≤ 5、封閉型式與斜屋頂 θ ≤ 50°，任一條件不符時將自動切回一般法並停用簡化法按鈕。
             </p>
           </div>
         </section>

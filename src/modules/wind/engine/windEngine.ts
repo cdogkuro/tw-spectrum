@@ -26,6 +26,7 @@ import type {
   GustFlexibleResult,
   GustRigidResult,
   InternalPressureCase,
+  LowRiseEligibilityResult,
   LowRiseInput,
   LowRiseLevelResult,
   LowRiseRoofResult,
@@ -447,6 +448,116 @@ export function parseSurfaceCsv(text: string): WindSurfaceInput[] {
     });
   }
   return surfaces;
+}
+
+function fmtCsvNum(v: number): string {
+  if (!Number.isFinite(v)) return '0';
+  return String(Number(v.toFixed(6)));
+}
+
+export function serializeSurfacesToCsv(surfaces: WindSurfaceInput[]): string {
+  return surfaces
+    .map((s) => {
+      const safeName = (s.name.trim() || '未命名表面').replace(/,/g, '、');
+      const cols = [
+        s.direction,
+        safeName,
+        fmtCsvNum(s.z),
+        fmtCsvNum(s.q_height),
+        fmtCsvNum(s.area),
+        fmtCsvNum(s.Cp),
+        fmtCsvNum(s.normal_D),
+        fmtCsvNum(s.normal_L),
+        fmtCsvNum(s.normal_V),
+      ];
+      if (s.pressure_model === 'net') {
+        cols.push('net');
+      }
+      return cols.join(',');
+    })
+    .join('\n');
+}
+
+export function generateDefaultRectangularSurfaces(form: WindFormState): WindSurfaceInput[] {
+  let h = form.h;
+  let n_levels = Math.max(1, Math.round(form.n_levels));
+  let story_heights: number[] | null = null;
+  if (form.storyHeightMode === 'custom') {
+    story_heights = parseStoryHeightText(form.storyHeightsText);
+    h = story_heights.reduce((s, v) => s + v, 0);
+    n_levels = story_heights.length;
+  }
+  const zones = floorTributaryZones(h, n_levels, story_heights);
+  const buildDir = (
+    direction: WindDirectionKey,
+    width: number,
+    depth: number
+  ): WindSurfaceInput[] => {
+    const cp_leeward = cpLeewardWall(depth, width);
+    const cp_side = cpSideWall();
+    const list: WindSurfaceInput[] = [];
+    for (const zone of zones) {
+      const z_floor = Number(zone.elevation.toFixed(4));
+      const trib = zone.tributary_height;
+      const suffix = `${zone.floor}`;
+      list.push(
+        {
+          name: `迎風牆${suffix}`,
+          direction,
+          z: z_floor,
+          q_height: z_floor,
+          area: Number((width * trib).toFixed(4)),
+          Cp: cpWindwardWall(),
+          normal_D: 1,
+          normal_L: 0,
+          normal_V: 0,
+          pressure_model: 'cp',
+        },
+        {
+          name: `背風牆${suffix}`,
+          direction,
+          z: z_floor,
+          q_height: Number(h.toFixed(4)),
+          area: Number((width * trib).toFixed(4)),
+          Cp: Number(cp_leeward.toFixed(4)),
+          normal_D: -1,
+          normal_L: 0,
+          normal_V: 0,
+          pressure_model: 'cp',
+        },
+        {
+          name: `側牆+${suffix}`,
+          direction,
+          z: z_floor,
+          q_height: Number(h.toFixed(4)),
+          area: Number((depth * trib).toFixed(4)),
+          Cp: cp_side,
+          normal_D: 0,
+          normal_L: 1,
+          normal_V: 0,
+          pressure_model: 'cp',
+        },
+        {
+          name: `側牆-${suffix}`,
+          direction,
+          z: z_floor,
+          q_height: Number(h.toFixed(4)),
+          area: Number((depth * trib).toFixed(4)),
+          Cp: cp_side,
+          normal_D: 0,
+          normal_L: -1,
+          normal_V: 0,
+          pressure_model: 'cp',
+        }
+      );
+    }
+    return list;
+  };
+
+  return [
+    ...buildDir('primary', form.B, form.L),
+    ...buildDir('orthogonal', form.L, form.B),
+  ];
 }
 
 // =============================================================================
@@ -1937,6 +2048,11 @@ export function computeLowRise(inp: LowRiseInput): LowRiseWindResult {
   if (!inp.opposing_areas_similar) {
     warnings.push('低矮建築簡化法要求相對迎、背風面面積相近。');
   }
+  if (inp.roof_type === 'gable' && inp.theta > 50.0) {
+    warnings.push(
+      `斜屋頂坡度 θ = ${inp.theta.toFixed(1)}° > 50°，超出表 2.24 適用範圍（0°～50°），須改採一般法依表 2.5 計算。`
+    );
+  }
   warnings.push(...topographicWarnings(inp));
 
   const levels: LowRiseLevelResult[] = [];
@@ -1973,6 +2089,8 @@ export function computeLowRise(inp: LowRiseInput): LowRiseWindResult {
     S_Dz: (lv.S_Dz / inp.B) * inp.L,
   }));
 
+  const orthogonalMoment = orthogonalLevels.reduce((s, lv) => s + lv.S_Dz * lv.z_mid, 0.0);
+
   let roof: LowRiseRoofResult;
   if (inp.roof_type === 'flat') {
     roof = {
@@ -1999,6 +2117,7 @@ export function computeLowRise(inp: LowRiseInput): LowRiseWindResult {
   let parapet: LowRiseWindResult['parapet'];
   if (inp.parapet_height > 0) {
     const A_p = inp.B * inp.parapet_height;
+    const A_p_orth = inp.L * inp.parapet_height;
     const h_p = inp.h + inp.parapet_height;
     const Kzt_hp = kztAtHeight(inp, h_p);
     parapet = {
@@ -2006,6 +2125,8 @@ export function computeLowRise(inp: LowRiseInput): LowRiseWindResult {
       h_p,
       Kzt_hp,
       S_pL: 1.54 * IV2 * lam * Kzt_hp * A_p,
+      A_p_orth,
+      S_pL_orth: 1.54 * IV2 * lam * Kzt_hp * A_p_orth,
     };
   }
 
@@ -2081,12 +2202,14 @@ export function computeLowRise(inp: LowRiseInput): LowRiseWindResult {
         width: inp.B,
         depth: inp.L,
         base_shear_D: totalShear,
+        overturning_moment_D: totalMoment,
         levels,
       },
       orthogonal: {
         width: inp.L,
         depth: inp.B,
         base_shear_D: orthogonalShear,
+        overturning_moment_D: orthogonalMoment,
         levels: orthogonalLevels,
       },
     },
@@ -2111,8 +2234,81 @@ export function computeLowRise(inp: LowRiseInput): LowRiseWindResult {
         WL_hat: crosswind_orthogonal.base_shear_L,
         WT_hat: torsionValue,
       },
-      note: '請將兩正交來風方向之 SD、SL、ST 分別建立載重案例，並在結構分析中依 2.12 節組合相同量綱的結構效應。',
+      note: '請將兩正交來風方向之 SD、SL、ST 分別建立載重案例，依 2.12 節組合相同量綱的結構效應，並依第 4.2 節檢核層間變位角。',
     },
+  };
+}
+
+/**
+ * 2.2 節與 2.13 節低矮建築物簡化法必要適用條件即時檢核
+ */
+export function evaluateLowRiseEligibility(form: WindFormState): LowRiseEligibilityResult {
+  const reasons: string[] = [];
+
+  let effectiveHeight: number | null = form.h;
+  if (form.storyHeightMode === 'custom') {
+    try {
+      const heights = parseStoryHeightText(form.storyHeightsText);
+      effectiveHeight = heights.reduce((s, v) => s + v, 0);
+    } catch {
+      effectiveHeight = null;
+      reasons.push('自訂各層樓高格式有誤，無法檢核高度條件');
+    }
+  }
+
+  if (effectiveHeight !== null) {
+    if (!Number.isFinite(effectiveHeight) || effectiveHeight <= 0) {
+      reasons.push('建築物高度 h 須大於 0 m');
+    } else if (effectiveHeight >= 18.0) {
+      reasons.push(`高度 h = ${Number(effectiveHeight.toFixed(2))} m ≥ 18 m（須 < 18 m）`);
+    }
+  }
+
+  let aspect: number | null = null;
+  let lb: number | null = null;
+  if (!Number.isFinite(form.B) || form.B <= 0 || !Number.isFinite(form.L) || form.L <= 0) {
+    reasons.push('迎風面寬度 B 與深度 L 須大於 0 m');
+  } else {
+    lb = form.L / form.B;
+    if (lb < 0.2 || lb > 5.0) {
+      reasons.push(`深寬比 L/B = ${lb.toFixed(2)} 超出 0.2～5 範圍`);
+    }
+    if (effectiveHeight !== null && effectiveHeight > 0) {
+      aspect = effectiveHeight / Math.sqrt(form.B * form.L);
+      if (aspect >= 3.0) {
+        reasons.push(`高寬比 h/√(BL) = ${aspect.toFixed(2)} ≥ 3（須 < 3）`);
+      }
+    }
+  }
+
+  if (form.enclosure !== 'enclosed' && form.enclosure !== 'partial') {
+    reasons.push('封閉型式須為封閉式或部分封閉式（開放式不適用）');
+  }
+
+  const regularRectangular = form.regular_rectangular && form.lowrise_regular_rectangular;
+  const rigidDiaphragm = form.rigid_diaphragm && form.lowrise_rigid_diaphragm;
+  const opposingAreasSimilar = form.opposing_areas_similar && form.lowrise_opposing_areas_similar;
+
+  if (!regularRectangular) {
+    reasons.push('須符合「近似矩形斷面」條件');
+  }
+  if (!rigidDiaphragm) {
+    reasons.push('須符合「剛性樓版」條件');
+  }
+  if (!opposingAreasSimilar) {
+    reasons.push('須符合「相對迎、背風面面積相近」條件');
+  }
+
+  if (form.roof_type === 'gable' && form.theta > 50.0) {
+    reasons.push(`斜屋頂坡度 θ = ${form.theta.toFixed(1)}° > 50°（表 2.24 上限 50°）`);
+  }
+
+  return {
+    eligible: reasons.length === 0,
+    effectiveHeight,
+    aspect,
+    lb,
+    reasons,
   };
 }
 
@@ -2256,9 +2452,9 @@ export function runWindFormCalculation(form: WindFormState): {
         n_levels,
         story_heights,
         enclosure: form.enclosure,
-        regular_rectangular: form.lowrise_regular_rectangular,
-        rigid_diaphragm: form.lowrise_rigid_diaphragm,
-        opposing_areas_similar: form.lowrise_opposing_areas_similar,
+        regular_rectangular: form.regular_rectangular && form.lowrise_regular_rectangular,
+        rigid_diaphragm: form.rigid_diaphragm && form.lowrise_rigid_diaphragm,
+        opposing_areas_similar: form.opposing_areas_similar && form.lowrise_opposing_areas_similar,
         location,
       };
       return { result: computeLowRise(inp), error: null };

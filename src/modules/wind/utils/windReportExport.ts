@@ -337,19 +337,42 @@ export async function exportWindWordReport(
       }
     }
   } else {
+    const lowRiseRows: string[][] = [
+      ['高度／地況係數 λ（表 2.23）', result.lambda.toFixed(4)],
+      ['[I · V₁₀(C)]²', `${result.IV2.toFixed(2)} (m/s)²`],
+      ['X 向順風底剪 V_D / 傾倒彎矩 M_D', `${fmt(result.base_shear_D, 1)} kgf / ${fmt(result.overturning_moment_D, 1)} kgf-m`],
+      ['X 向橫風底剪 V_L（式 2.29）', `${fmt(result.crosswind.base_shear_L, 1)} kgf`],
+      [
+        'Y 向順風底剪 V_D / 傾倒彎矩 M_D',
+        `${fmt(result.directions.orthogonal.base_shear_D, 1)} kgf / ${fmt(result.directions.orthogonal.overturning_moment_D, 1)} kgf-m`,
+      ],
+      ['Y 向橫風底剪 V_L（式 2.29）', `${fmt(result.crosswind_orthogonal.base_shear_L, 1)} kgf`],
+      ['控制底部扭矩 T（式 2.30）', `${fmt(result.torsion.base_torsion, 1)} kgf-m（控制向：${result.torsion.controlling_direction ?? '—'}）`],
+    ];
+    if (result.roof.type === '平屋頂') {
+      lowRiseRows.push(['平屋頂水平風力 / 鉛直向上 S_RP（式 2.26）', `0.0 kgf / ${fmt(result.roof.S_RP_uplift, 1)} kgf（向上）`]);
+    } else {
+      lowRiseRows.push([
+        `斜屋頂係數 Cpc1 / Cpc2 / Cpc3（θ=${result.roof.theta.toFixed(1)}°，表 2.24）`,
+        `${result.roof.Cpc1.toFixed(3)} / ${result.roof.Cpc2.toFixed(3)} / ${result.roof.Cpc3.toFixed(3)}`,
+      ]);
+      lowRiseRows.push([
+        '斜屋頂垂直屋脊水平 / 鉛直 S_R（式 2.27）',
+        `${fmt(result.roof.S_R_perp_h, 1)} / ${fmt(result.roof.S_R_perp_v, 1)} kgf`,
+      ]);
+      lowRiseRows.push(['斜屋頂平行屋脊鉛直 S_R（式 2.27）', `${fmt(result.roof.S_R_par_v, 1)} kgf`]);
+    }
+    if (result.parapet) {
+      lowRiseRows.push([
+        '屋頂女兒牆設計風力 S_pL（式 2.28）',
+        `X 向 ${fmt(result.parapet.S_pL, 1)} kgf` +
+          (result.parapet.S_pL_orth !== undefined ? ` / Y 向 ${fmt(result.parapet.S_pL_orth, 1)} kgf` : '') +
+          `（h_p=${result.parapet.h_p.toFixed(2)} m, Kzt=${result.parapet.Kzt_hp.toFixed(3)}）`,
+      ]);
+    }
     children.push(
       makeHeading('三、低矮建築物簡化法設計風力（2.13 節）'),
-      makeTable(
-        ['項目', '數值'],
-        [
-          ['高度／地況係數 λ（表 2.23）', result.lambda.toFixed(4)],
-          ['[I · V₁₀(C)]²', `${result.IV2.toFixed(2)} (m/s)²`],
-          ['X 向順風底剪 V_D / 傾倒彎矩 M_D', `${fmt(result.base_shear_D, 1)} kgf / ${fmt(result.overturning_moment_D, 1)} kgf-m`],
-          ['X 向橫風底剪 V_L（式 2.29）', `${fmt(result.crosswind.base_shear_L, 1)} kgf`],
-          ['Y 向順風底剪 / 橫風底剪', `${fmt(result.directions.orthogonal.base_shear_D, 1)} / ${fmt(result.crosswind_orthogonal.base_shear_L, 1)} kgf`],
-          ['控制底部扭矩 T（式 2.30）', `${fmt(result.torsion.base_torsion, 1)} kgf-m（控制向：${result.torsion.controlling_direction ?? '—'}）`],
-        ]
-      )
+      makeTable(['項目', '數值'], lowRiseRows)
     );
   }
 

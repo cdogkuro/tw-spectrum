@@ -345,7 +345,7 @@ export const TABLE_224_CPC1_H: Array<[number, number]> = [
 ];
 
 export const TABLE_224_CPC2_V: Array<[number, number]> = [
-  [0, -1.41], [5, -1.36], [15, -1.41], [30, -1.41], [40, -1.135], [50, -0.86],
+  [0, -1.41], [5, -1.36], [10, -1.41], [15, -1.41], [30, -1.41], [40, -1.135], [50, -0.86],
 ];
 
 export const CPC3_PARALLEL = -1.41;

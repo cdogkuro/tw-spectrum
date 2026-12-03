@@ -29,7 +29,11 @@ import { WindParameterPanel } from './components/WindParameterPanel';
 import { WindResultTablesView } from './components/WindResultTablesView';
 import { WindSavedRecordsView } from './components/WindSavedRecordsView';
 import { DEFAULT_WIND_FORM_STATE, TERRAIN_NAMES } from './data/windCodeData';
-import { getLocationLabel, runWindFormCalculation } from './engine/windEngine';
+import {
+  evaluateLowRiseEligibility,
+  getLocationLabel,
+  runWindFormCalculation,
+} from './engine/windEngine';
 import {
   type WindDraft,
   createWindRecordId,
@@ -79,9 +83,29 @@ export const WindModule: React.FC<WindModuleProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<WindActiveTab>('analysis');
 
+  const normalizeLoadedForm = (raw?: Partial<WindFormState>): WindFormState => {
+    const merged: WindFormState = { ...DEFAULT_WIND_FORM_STATE, ...raw };
+    const regular = merged.regular_rectangular && merged.lowrise_regular_rectangular;
+    const rigid = merged.rigid_diaphragm && merged.lowrise_rigid_diaphragm;
+    const opposing = merged.opposing_areas_similar && merged.lowrise_opposing_areas_similar;
+    const synced: WindFormState = {
+      ...merged,
+      regular_rectangular: regular,
+      lowrise_regular_rectangular: regular,
+      rigid_diaphragm: rigid,
+      lowrise_rigid_diaphragm: rigid,
+      opposing_areas_similar: opposing,
+      lowrise_opposing_areas_similar: opposing,
+    };
+    if (synced.method === 'low_rise' && !evaluateLowRiseEligibility(synced).eligible) {
+      return { ...synced, method: 'general' };
+    }
+    return synced;
+  };
+
   const [form, setForm] = useState<WindFormState>(() => {
     const draft = loadWindDraft();
-    return draft?.form ? { ...DEFAULT_WIND_FORM_STATE, ...draft.form } : DEFAULT_WIND_FORM_STATE;
+    return normalizeLoadedForm(draft?.form);
   });
 
   const [activeRecordId, setActiveRecordId] = useState<string | null>(() => {
@@ -128,7 +152,7 @@ export const WindModule: React.FC<WindModuleProps> = ({
           (!initialSyncDraft.current || idbTs > syncTs)
         ) {
           if (idbDraft.form) {
-            setForm({ ...DEFAULT_WIND_FORM_STATE, ...idbDraft.form });
+            setForm(normalizeLoadedForm(idbDraft.form));
           }
           setActiveRecordId(idbDraft.activeRecordId ?? null);
           setActiveRecordName(idbDraft.activeRecordName ?? '');
@@ -172,7 +196,7 @@ export const WindModule: React.FC<WindModuleProps> = ({
         if (initialRecordId) {
           const target = list.find((r) => r.id === initialRecordId);
           if (target) {
-            setForm({ ...DEFAULT_WIND_FORM_STATE, ...target.form });
+            setForm(normalizeLoadedForm(target.form));
             setActiveRecordId(target.id);
             setActiveRecordName(target.name);
             setActiveTab('analysis');
@@ -191,7 +215,21 @@ export const WindModule: React.FC<WindModuleProps> = ({
 
   const handleFormChange = (updater: (prev: WindFormState) => WindFormState) => {
     hasUserMutatedRef.current = true;
-    setForm(updater);
+    const prev = latestDraftRef.current.form;
+    let next = updater(prev);
+    let fallbackReason: string | null = null;
+    if (next.method === 'low_rise') {
+      const check = evaluateLowRiseEligibility(next);
+      if (!check.eligible) {
+        fallbackReason = check.reasons[0] ?? '未滿足 2.13 節必要條件';
+        next = { ...next, method: 'general' };
+      }
+    }
+    latestDraftRef.current = { ...latestDraftRef.current, form: next };
+    setForm(next);
+    if (fallbackReason) {
+      showToast(`已自動切回一般法：${fallbackReason}`);
+    }
   };
 
   const handleResetDefaults = () => {
@@ -242,11 +280,16 @@ export const WindModule: React.FC<WindModuleProps> = ({
 
   const handleLoadRecord = (record: SavedWindRecord) => {
     hasUserMutatedRef.current = true;
-    setForm({ ...DEFAULT_WIND_FORM_STATE, ...record.form });
+    const normalized = normalizeLoadedForm(record.form);
+    setForm(normalized);
     setActiveRecordId(record.id);
     setActiveRecordName(record.name);
     setActiveTab('analysis');
-    showToast(`已載入風力專案「${record.name}」`);
+    showToast(
+      record.form.method === 'low_rise' && normalized.method === 'general'
+        ? `已載入專案「${record.name}」（未符 2.13 節條件，已切換為一般法）`
+        : `已載入風力專案「${record.name}」`
+    );
   };
 
   const handleDeleteRecord = async (id: string) => {

@@ -57,26 +57,60 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
   const [exportingWord, setExportingWord] = useState(false);
 
   // 2.12 節互動試算器（針對使用者輸入之同量綱構件效應）
+  const [comboDirection, setComboDirection] = useState<'primary' | 'orthogonal'>('primary');
   const [effWdHat, setEffWdHat] = useState('100');
-  const [effWdBar, setEffWdBar] = useState('60');
+  const [effWdBar, setEffWdBar] = useState('47.2');
   const [effWlHat, setEffWlHat] = useState('45');
   const [effWtHat, setEffWtHat] = useState('15');
 
-  const gForLinear = result.method === 'general' ? result.G : 1.85;
-  const comboExact = (() => {
-    const a = Number(effWdHat);
-    const b = Number(effWdBar);
-    const c = Number(effWlHat);
-    const d = Number(effWtHat);
-    if (![a, b, c, d].every(Number.isFinite)) return null;
-    return combineLoads(a, b, c, d);
-  })();
-  const comboLinear = (() => {
-    const a = Number(effWdHat);
-    const c = Number(effWlHat);
-    const d = Number(effWtHat);
-    if (![a, c, d].every(Number.isFinite) || gForLinear <= 0) return null;
-    return combineLoadsLinearized(a, c, d, gForLinear);
+  const gPrimary = result.method === 'general' ? result.G : 1.88;
+  const gOrthogonal = result.method === 'general' ? result.G_orth : 1.88;
+  const gForLinear = comboDirection === 'primary' ? gPrimary : gOrthogonal;
+  const gLabelPrimary =
+    result.method === 'general'
+      ? `${result.is_flexible ? 'Gf,X' : 'G_X'} = ${gPrimary.toFixed(3)}`
+      : 'G = 1.880（2.7 節保守值）';
+  const gLabelOrthogonal =
+    result.method === 'general'
+      ? `${result.fn_orth < 1.0 ? 'Gf,Y' : 'G_Y'} = ${gOrthogonal.toFixed(3)}`
+      : 'G = 1.880（2.7 節保守值）';
+
+  const calcAlongwindLinearFactor = (g: number) => {
+    const gustTerm = 1.128 * g;
+    return 1.0 / gustTerm + (0.7 * (gustTerm - 1.0)) / gustTerm;
+  };
+  const alphaDx = calcAlongwindLinearFactor(gPrimary);
+  const alphaDy = calcAlongwindLinearFactor(gOrthogonal);
+
+  const comboAnalysis = (() => {
+    const wdHat = Number(effWdHat);
+    const wdBar = Number(effWdBar);
+    const wlHat = Number(effWlHat);
+    const wtHat = Number(effWtHat);
+    if (![wdHat, wdBar, wlHat, wtHat].every(Number.isFinite) || gForLinear <= 0) {
+      return null;
+    }
+    const exact = combineLoads(wdHat, wdBar, wlHat, wtHat);
+    const linear = combineLoadsLinearized(wdHat, wlHat, wtHat, gForLinear);
+    const dynAlong = Math.abs(wdHat - wdBar);
+    const dynLat = Math.abs(wlHat + wtHat);
+    const minDyn = Math.min(dynAlong, dynLat);
+    const maxDyn = Math.max(dynAlong, dynLat);
+    const dynRatio = maxDyn === 0 ? 1 : minDyn === 0 ? Infinity : maxDyn / minDyn;
+
+    const warnings: string[] = [];
+    if (Math.abs(wdBar) > Math.abs(wdHat) && wdHat !== 0) {
+      warnings.push('平均順風效應 |W̄_D| 大於順風設計效應 |Ŵ_D|，請確認兩者是否來自同一載重與相同單位。');
+    }
+    if (wlHat * wtHat < 0) {
+      warnings.push('橫風效應 Ŵ_L 與扭轉效應 Ŵ_T 異號將互相抵銷；求取構件最不利效應時，應考慮 ±Ŵ_L、±Ŵ_T 同號疊加。');
+    }
+    if (linear < exact * 0.98 || linear < Math.abs(wdHat) * 0.999 || dynRatio > 2.5) {
+      warnings.push(
+        `順風動態效應 |Ŵ_D − W̄_D| = ${dynAlong.toFixed(2)} 與橫風＋扭轉效應 |Ŵ_L + Ŵ_T| = ${dynLat.toFixed(2)} 大小相差較大（或線性化值低於精確 SRSS／單向 Ŵ_D）；依 2.12 節解說，線性化式可能偏不保守，應改採精確 SRSS、適當調整線性化係數或併同檢核單向載重。`
+      );
+    }
+    return { exact, linear, dynAlong, dynLat, warnings };
   })();
 
   const handleExportWord = async () => {
@@ -140,7 +174,7 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
             <p className="mt-0.5 opacity-90">
               {result.method === 'general'
                 ? '可依本次計算結果進行設計；請將兩正交方向之 WD、WL、WT 分別建立載重案例並依 2.12 節組合。'
-                : '符合 2.13 節低矮建築物簡化法適用條件。'}
+                : '符合 2.13 節低矮建築物簡化法適用條件；請依 2.12 節進行設計風力組合，並依第 4.2 節檢核層間變位角。'}
             </p>
           </div>
         </div>
@@ -474,12 +508,18 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
 
               {result.method === 'low_rise' && (
                 result.roof.type === '平屋頂' ? (
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-slate-500 dark:text-slate-400">平屋頂向上風力 S_RP（式 2.26）</dt>
-                    <dd className="font-mono font-semibold text-blue-700 dark:text-sky-400">
-                      {fmtForce(result.roof.S_RP_uplift)}（向上）
-                    </dd>
-                  </div>
+                  <>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500 dark:text-slate-400">平屋頂水平風力（2.13.1(2)）</dt>
+                      <dd className="font-mono">0.00 tf（水平向為零）</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500 dark:text-slate-400">平屋頂鉛直向上風力 S_RP（式 2.26）</dt>
+                      <dd className="font-mono font-semibold text-blue-700 dark:text-sky-400">
+                        {fmtForce(result.roof.S_RP_uplift)}（向上）
+                      </dd>
+                    </div>
+                  </>
                 ) : (
                   <>
                     <div className="flex justify-between gap-2">
@@ -520,12 +560,16 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
                   ) : (
                     <div className="mt-1 space-y-0.5 font-mono text-[11px]">
                       <div>
-                        A_p = {result.parapet.A_p.toFixed(2)} m² · h_p = {result.parapet.h_p.toFixed(2)} m · Kzt(hp) ={' '}
-                        {result.parapet.Kzt_hp.toFixed(3)}
+                        h_p = {result.parapet.h_p.toFixed(2)} m · Kzt(hp) = {result.parapet.Kzt_hp.toFixed(3)}
                       </div>
                       <div className="font-bold text-blue-700 dark:text-sky-400">
-                        設計風力 S_pL = {fmtForce(result.parapet.S_pL)}
+                        X 向 S_pL（A_p={result.parapet.A_p.toFixed(2)} m²）= {fmtForce(result.parapet.S_pL)}
                       </div>
+                      {result.parapet.S_pL_orth !== undefined && result.parapet.A_p_orth !== undefined && (
+                        <div className="font-semibold text-slate-700 dark:text-slate-300">
+                          Y 向 S_pL（A_p={result.parapet.A_p_orth.toFixed(2)} m²）= {fmtForce(result.parapet.S_pL_orth)}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -614,68 +658,166 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
 
       {/* Section 2.12 Load Combination Interactive Helper */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 text-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-2 flex items-center gap-2 font-bold text-slate-900 dark:text-white">
-          <Scale className="h-4 w-4 text-blue-600 dark:text-sky-400" />
-          <span>第 2.12 節結構效應組合公式與試算器</span>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
+            <Scale className="h-4 w-4 text-blue-600 dark:text-sky-400" />
+            <span>第 2.12 節結構效應組合公式與試算器</span>
+          </div>
+          <span className="font-mono text-[11px] font-semibold text-blue-700 dark:text-sky-300">
+            W = max&#123;W₁, W₂&#125;
+          </span>
         </div>
+
         <div className="space-y-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-          <div>• 精確式：W = W̄_D + √[(Ŵ_D − W̄_D)² + (Ŵ_L + Ŵ_T)²]</div>
-          <div>• 線性化式：W = Ŵ_D·[1/(1.128G) + 0.7(1.128G − 1)/(1.128G)] + 0.7(Ŵ_L + Ŵ_T)</div>
+          <div>• 載重組合 1（X 向）：&#123;W_Dx, W_Lx, W_Tx&#125; → W₁；載重組合 2（Y 向）：&#123;W_Dy, W_Ly, W_Ty&#125; → W₂</div>
+          <div>• 精確式（SRSS）：W₁,₂ = W̄_D + √[(Ŵ_D − W̄_D)² + (Ŵ_L + Ŵ_T)²]</div>
+          <div>• 線性化式（動態效應相近時）：W₁,₂ = Ŵ_D·[1/(1.128G) + 0.7(1.128G − 1)/(1.128G)] + 0.7(Ŵ_L + Ŵ_T)</div>
         </div>
-        <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+
+        {/* X / Y 線性化組合係數速查（供結構分析軟體輸入） */}
+        {!(result.method === 'general' && result.open_structure) && (
+          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-slate-700 dark:text-slate-200">載重組合 1（X 向來風）</span>
+                <span className="font-mono">{gLabelPrimary}</span>
+              </div>
+              <div className="mt-1 font-mono text-[11px] font-semibold text-blue-700 dark:text-sky-300">
+                W₁ = {alphaDx.toFixed(3)}·W_Dx ± 0.700·W_Lx ± 0.700·W_Tx
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-slate-700 dark:text-slate-200">載重組合 2（Y 向來風）</span>
+                <span className="font-mono">{gLabelOrthogonal}</span>
+              </div>
+              <div className="mt-1 font-mono text-[11px] font-semibold text-blue-700 dark:text-sky-300">
+                W₂ = {alphaDy.toFixed(3)}·W_Dy ± 0.700·W_Ly ± 0.700·W_Ty
+              </div>
+            </div>
+          </div>
+        )}
+
+        <p className="mt-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
           {result.load_combinations.note}
+          {' '}本規範設計風載重不包含質心與勁度中心偏心效應，施加時順風向與橫風向合力應通過建築物斷面幾何中心。
         </p>
 
-        <div className="no-print mt-3 grid grid-cols-2 gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-6 dark:border-slate-800 dark:bg-slate-950/60">
-          <div>
-            <label className="mb-1 block text-[10px] text-slate-500">順風效應 Ŵ_D</label>
-            <input
-              type="number"
-              value={effWdHat}
-              onChange={(e) => setEffWdHat(e.target.value)}
-              className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
-            />
+        {result.method === 'general' && result.open_structure ? (
+          <div className="no-print mt-3 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+            開放式建築物依式 (2.4) 計算設計風力；若有合理分析求得之橫風向與扭轉向效應，請另行依上述 2.12 節公式組合。
           </div>
-          <div>
-            <label className="mb-1 block text-[10px] text-slate-500">平均順風 W̄_D</label>
-            <input
-              type="number"
-              value={effWdBar}
-              onChange={(e) => setEffWdBar(e.target.value)}
-              className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
-            />
+        ) : (
+          <div className="no-print mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                同量綱構件效應互動試算（輸入結構分析求得之單一構件軸力／彎矩／剪力）
+              </span>
+              <div className="flex items-center gap-1 rounded-md bg-slate-200/70 p-0.5 text-[11px] dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => setComboDirection('primary')}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                    comboDirection === 'primary'
+                      ? 'bg-white text-slate-950 shadow-2xs dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                  }`}
+                >
+                  X 向（G={gPrimary.toFixed(3)}）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComboDirection('orthogonal')}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                    comboDirection === 'orthogonal'
+                      ? 'bg-white text-slate-950 shadow-2xs dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                  }`}
+                >
+                  Y 向（G={gOrthogonal.toFixed(3)}）
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-6">
+              <div>
+                <label className="mb-1 block text-[10px] text-slate-500">順風效應 Ŵ_D</label>
+                <input
+                  type="number"
+                  value={effWdHat}
+                  onChange={(e) => setEffWdHat(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-1">
+                  <label className="text-[10px] text-slate-500">平均順風 W̄_D</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const wd = Number(effWdHat);
+                      if (Number.isFinite(wd) && gForLinear > 0) {
+                        setEffWdBar((wd / (1.128 * gForLinear)).toFixed(2));
+                      }
+                    }}
+                    title="依規範 2.12 關係 W̄_D ≈ Ŵ_D / (1.128G) 估算"
+                    className="rounded border border-slate-300 bg-white px-1 text-[9px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                  >
+                    估算
+                  </button>
+                </div>
+                <input
+                  type="number"
+                  value={effWdBar}
+                  onChange={(e) => setEffWdBar(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] text-slate-500">橫風效應 Ŵ_L</label>
+                <input
+                  type="number"
+                  value={effWlHat}
+                  onChange={(e) => setEffWlHat(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] text-slate-500">扭轉效應 Ŵ_T</label>
+                <input
+                  type="number"
+                  value={effWtHat}
+                  onChange={(e) => setEffWtHat(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                />
+              </div>
+              <div className="flex flex-col justify-center rounded border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 dark:border-sky-800 dark:bg-sky-950/50">
+                <span className="text-[10px] text-blue-700 dark:text-sky-300">精確 SRSS 組合</span>
+                <span className="font-mono text-sm font-bold text-blue-900 dark:text-sky-200">
+                  {comboAnalysis ? comboAnalysis.exact.toFixed(2) : '—'}
+                </span>
+              </div>
+              <div className="flex flex-col justify-center rounded border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900">
+                <span className="text-[10px] text-slate-500">
+                  線性化 (G={gForLinear.toFixed(3)})
+                </span>
+                <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
+                  {comboAnalysis ? comboAnalysis.linear.toFixed(2) : '—'}
+                </span>
+              </div>
+            </div>
+
+            {comboAnalysis && comboAnalysis.warnings.length > 0 && (
+              <div className="mt-2.5 rounded-md border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+                <ul className="list-disc space-y-0.5 pl-4">
+                  {comboAnalysis.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
-          <div>
-            <label className="mb-1 block text-[10px] text-slate-500">橫風效應 Ŵ_L</label>
-            <input
-              type="number"
-              value={effWlHat}
-              onChange={(e) => setEffWlHat(e.target.value)}
-              className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[10px] text-slate-500">扭轉效應 Ŵ_T</label>
-            <input
-              type="number"
-              value={effWtHat}
-              onChange={(e) => setEffWtHat(e.target.value)}
-              className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
-            />
-          </div>
-          <div className="flex flex-col justify-center rounded border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 dark:border-sky-800 dark:bg-sky-950/50">
-            <span className="text-[10px] text-blue-700 dark:text-sky-300">精確 SRSS 組合</span>
-            <span className="font-mono text-sm font-bold text-blue-900 dark:text-sky-200">
-              {comboExact !== null ? comboExact.toFixed(2) : '—'}
-            </span>
-          </div>
-          <div className="flex flex-col justify-center rounded border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900">
-            <span className="text-[10px] text-slate-500">線性化 (G={gForLinear.toFixed(2)})</span>
-            <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
-              {comboLinear !== null ? comboLinear.toFixed(2) : '—'}
-            </span>
-          </div>
-        </div>
+        )}
       </section>
     </div>
   );
