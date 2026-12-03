@@ -9,6 +9,7 @@ import {
   Moon,
   Shield,
   Sun,
+  Wind,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import type { ContentAdminTab } from './ContentAdminModal';
@@ -16,12 +17,14 @@ import { PWAInstallButton } from './PWAInstallButton';
 import type { VersionInfoContent } from '../config/version';
 import { PLATFORM_MODULES, type ModuleId } from '../modules/registry';
 import type { SavedSpectrumRecord } from '../modules/seismic/types/spectrum';
+import type { SavedWindRecord } from '../modules/wind/types/wind';
 
 export interface PortalHomeProps {
   isDark: boolean;
   onToggleDark: () => void;
   onSelectModule: (moduleId: ModuleId, recordId?: string) => void;
   savedSeismicRecords: SavedSpectrumRecord[];
+  savedWindRecords: SavedWindRecord[];
   versionInfo: VersionInfoContent;
   onOpenVersionModal: () => void;
   onOpenAllowlistModal: () => void;
@@ -52,6 +55,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   onToggleDark,
   onSelectModule,
   savedSeismicRecords,
+  savedWindRecords,
   versionInfo,
   onOpenVersionModal,
   onOpenAllowlistModal,
@@ -61,7 +65,32 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
 }) => {
   const { user, allowlistEntry, isAdmin, pendingRequestCount, signOut } = useAuth();
   const [avatarFailed, setAvatarFailed] = useState(false);
-  const recentRecords = savedSeismicRecords.slice(0, 5);
+
+  const totalSavedCount = savedSeismicRecords.length + savedWindRecords.length;
+
+  const recentRecords = useMemo(() => {
+    const seismicItems = savedSeismicRecords.map((rec) => ({
+      id: rec.id,
+      moduleId: 'seismic' as ModuleId,
+      moduleLabel: '01 · 耐震反應譜',
+      name: rec.name,
+      siteLabel: `${rec.summary.locationLabel} · ${rec.summary.soilLabel}`,
+      metricLabel: `Vd ${rec.summary.Vd.toFixed(2)} tf`,
+      updatedAt: rec.updatedAt,
+    }));
+    const windItems = savedWindRecords.map((rec) => ({
+      id: rec.id,
+      moduleId: 'wind' as ModuleId,
+      moduleLabel: '02 · 耐風設計風力',
+      name: rec.name,
+      siteLabel: `${rec.summary.locationLabel} · ${rec.summary.terrainLabel}`,
+      metricLabel: `V_D ${rec.summary.baseShearDTf.toFixed(2)} tf`,
+      updatedAt: rec.updatedAt,
+    }));
+    return [...seismicItems, ...windItems]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 8);
+  }, [savedSeismicRecords, savedWindRecords]);
 
   const { greeting, todayLabel } = useMemo(() => {
     const now = new Date();
@@ -153,14 +182,21 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
             )}
           </nav>
 
-          {/* Zone 3: Primary Action */}
+          {/* Zone 3: Quick Launch */}
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={() => onSelectModule('seismic')}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:border-sky-700 dark:hover:bg-sky-950/60 dark:hover:text-sky-300 whitespace-nowrap shrink-0"
             >
-              <span>開啟耐震模組</span>
+              <span>耐震模組</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectModule('wind')}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap shrink-0"
+            >
+              <span>耐風模組</span>
               <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </button>
           </div>
@@ -312,7 +348,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
               <div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">本機專案</div>
                 <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-white">
-                  {savedSeismicRecords.length}
+                  {totalSavedCount}
                 </div>
               </div>
             </div>
@@ -334,73 +370,81 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           </div>
 
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            {PLATFORM_MODULES.map((mod) => (
-              <article
-                key={mod.id}
-                className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 transition-colors hover:border-blue-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-sky-700"
-              >
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-semibold text-blue-700 dark:text-sky-400">
-                        模組 {mod.code}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{mod.codeStandard}</span>
-                    </div>
-                    <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                      {mod.folderPath}
-                    </span>
-                  </div>
-
-                  <div className="mt-3 flex items-start gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-400">
-                      <Activity className="h-5 w-5" />
-                    </div>
-                    <h3 className="text-lg font-bold tracking-tight text-slate-950 dark:text-white">
-                      {mod.name}
-                    </h3>
-                  </div>
-
-                  <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                    {mod.description}
-                  </p>
-
-                  <ul className="mt-4 space-y-1.5 border-t border-slate-100 pt-4 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
-                    {mod.capabilities.map((cap, idx) => (
-                      <li key={idx} className="flex items-start gap-2">
-                        <span className="mt-0.5 font-mono text-slate-400 dark:text-slate-500">
-                          —
+            {PLATFORM_MODULES.map((mod) => {
+              const modRecordCount =
+                mod.id === 'seismic' ? savedSeismicRecords.length : savedWindRecords.length;
+              return (
+                <article
+                  key={mod.id}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 transition-colors hover:border-blue-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-sky-700"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-semibold text-blue-700 dark:text-sky-400">
+                          模組 {mod.code}
                         </span>
-                        <span>{cap}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+                        <span aria-hidden="true">·</span>
+                        <span>{mod.codeStandard}</span>
+                      </div>
+                      <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                        {mod.folderPath}
+                      </span>
+                    </div>
 
-                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
-                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span>狀態：已啟用</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">
-                      本機已存 {savedSeismicRecords.length} 筆專案
-                    </span>
+                    <div className="mt-3 flex items-start gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-400">
+                        {mod.id === 'wind' ? (
+                          <Wind className="h-5 w-5" />
+                        ) : (
+                          <Activity className="h-5 w-5" />
+                        )}
+                      </div>
+                      <h3 className="text-lg font-bold tracking-tight text-slate-950 dark:text-white">
+                        {mod.name}
+                      </h3>
+                    </div>
+
+                    <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                      {mod.description}
+                    </p>
+
+                    <ul className="mt-4 space-y-1.5 border-t border-slate-100 pt-4 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
+                      {mod.capabilities.map((cap, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <span className="mt-0.5 font-mono text-slate-400 dark:text-slate-500">
+                            —
+                          </span>
+                          <span>{cap}</span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onSelectModule(mod.id)}
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap"
-                  >
-                    <span>進入模組</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                </div>
-              </article>
-            ))}
+                  <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <span>狀態：已啟用</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        本機已存 {modRecordCount} 筆專案
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onSelectModule(mod.id)}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap"
+                    >
+                      <span>進入模組</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
 
             {/* Clean Architectural Guide Panel (Non-clickable info panel — zero dead stubs) */}
-            <aside className="flex flex-col justify-between rounded-xl border border-dashed border-slate-300 bg-slate-100/50 p-6 dark:border-slate-800 dark:bg-slate-900/40">
+            <aside className="flex flex-col justify-between rounded-xl border border-dashed border-slate-300 bg-slate-100/50 p-6 lg:col-span-2 dark:border-slate-800 dark:bg-slate-900/40">
               <div>
                 <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span className="font-mono font-semibold text-slate-600 dark:text-slate-300">
@@ -420,10 +464,10 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 </div>
 
                 <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                  平台已完成模組化拆分，未來新增其他工程計算模組（例如風力計算、基礎承載力、RC／鋼構斷面檢核等）時，只需建立獨立模組資料夾並於模組註冊表登錄即可上線。
+                  平台已完成模組化拆分，未來新增其他工程計算模組（例如基礎承載力、RC／鋼構斷面檢核等）時，只需建立獨立模組資料夾並於模組註冊表登錄即可上線。
                 </p>
 
-                <dl className="mt-4 space-y-2 border-t border-slate-200/80 pt-4 text-xs dark:border-slate-800">
+                <dl className="mt-4 grid grid-cols-1 gap-x-8 gap-y-2 border-t border-slate-200/80 pt-4 text-xs sm:grid-cols-2 dark:border-slate-800">
                   <div className="flex items-baseline justify-between gap-4">
                     <dt className="text-slate-500 dark:text-slate-400">共用認證與權限</dt>
                     <dd className="font-mono text-slate-700 dark:text-slate-300">
@@ -437,21 +481,21 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                     </dd>
                   </div>
                   <div className="flex items-baseline justify-between gap-4">
-                    <dt className="text-slate-500 dark:text-slate-400">第 01 模組歸檔路徑</dt>
+                    <dt className="text-slate-500 dark:text-slate-400">第 01 模組（耐震）</dt>
                     <dd className="font-mono text-slate-700 dark:text-slate-300">
                       src/modules/seismic/
                     </dd>
                   </div>
                   <div className="flex items-baseline justify-between gap-4">
-                    <dt className="text-slate-500 dark:text-slate-400">未來新模組路徑規範</dt>
+                    <dt className="text-slate-500 dark:text-slate-400">第 02 模組（耐風）</dt>
                     <dd className="font-mono text-slate-700 dark:text-slate-300">
-                      src/modules/&lt;module_id&gt;/
+                      src/modules/wind/
                     </dd>
                   </div>
                 </dl>
               </div>
 
-              <div className="mt-6 border-t border-slate-200/80 pt-4 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              <div className="mt-4 border-t border-slate-200/80 pt-4 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 新模組將自動繼承現有 Firebase 帳號登入、白名單審核、深淺色模式與 PWA 離線安裝能力。
               </div>
             </aside>
@@ -472,9 +516,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 點擊任一紀錄可直接進入對應模組並載入該專案參數
               </p>
             </div>
-            {savedSeismicRecords.length > 0 && (
+            {totalSavedCount > 0 && (
               <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                顯示最近 {recentRecords.length} / {savedSeismicRecords.length} 筆
+                顯示最近 {recentRecords.length} / {totalSavedCount} 筆
               </span>
             )}
           </div>
@@ -486,17 +530,27 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                   目前尚未儲存任何專案紀錄
                 </p>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  進入耐震反應譜計算模組並點擊右上角「儲存專案」後，紀錄將顯示於此處供快速開啟。
+                  進入任一工程計算模組並點擊右上角「儲存專案」後，紀錄將顯示於此處供快速開啟。
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onSelectModule('seismic')}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
-              >
-                <span>開始第一個耐震分析</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onSelectModule('seismic')}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
+                >
+                  <span>開啟耐震模組</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectModule('wind')}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
+                >
+                  <span>開啟耐風模組</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -505,8 +559,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                   <tr>
                     <th className="px-4 py-3 font-medium">專案名稱</th>
                     <th className="px-4 py-3 font-medium">所屬模組</th>
-                    <th className="hidden px-4 py-3 font-medium sm:table-cell">工址 / 地盤</th>
-                    <th className="px-4 py-3 text-right font-medium">Vd (tf)</th>
+                    <th className="hidden px-4 py-3 font-medium sm:table-cell">工址 / 條件</th>
+                    <th className="px-4 py-3 text-right font-medium">主要基底剪力</th>
                     <th className="hidden px-4 py-3 text-right font-medium md:table-cell">
                       更新日期
                     </th>
@@ -516,20 +570,20 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                   {recentRecords.map((rec) => (
                     <tr
-                      key={rec.id}
+                      key={`${rec.moduleId}-${rec.id}`}
                       className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40"
                     >
                       <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
                         {rec.name}
                       </td>
                       <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
-                        01 · 耐震反應譜
+                        {rec.moduleLabel}
                       </td>
                       <td className="hidden px-4 py-3 text-slate-500 sm:table-cell dark:text-slate-400">
-                        {rec.summary.locationLabel} · {rec.summary.soilLabel}
+                        {rec.siteLabel}
                       </td>
                       <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                        {rec.summary.Vd.toFixed(2)}
+                        {rec.metricLabel}
                       </td>
                       <td className="hidden px-4 py-3 text-right font-mono tabular-nums text-slate-500 md:table-cell dark:text-slate-400">
                         {formatDate(rec.updatedAt)}
@@ -537,7 +591,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                       <td className="px-4 py-3 text-right">
                         <button
                           type="button"
-                          onClick={() => onSelectModule('seismic', rec.id)}
+                          onClick={() => onSelectModule(rec.moduleId, rec.id)}
                           className="inline-flex min-h-[34px] items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50 dark:text-sky-400 dark:hover:bg-sky-950/60 whitespace-nowrap"
                         >
                           <span>開啟</span>
