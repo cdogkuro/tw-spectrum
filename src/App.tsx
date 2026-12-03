@@ -13,6 +13,9 @@ import { getModuleById, type ModuleId } from './modules/registry';
 import { SeismicModule } from './modules/seismic/SeismicModule';
 import { listSpectrumRecords } from './modules/seismic/storage/spectrumStorage';
 import type { SavedSpectrumRecord } from './modules/seismic/types/spectrum';
+import { WindModule } from './modules/wind/WindModule';
+import { listWindRecords } from './modules/wind/storage/windStorage';
+import type { SavedWindRecord } from './modules/wind/types/wind';
 import { exportUserManualDocx } from './utils/userManualDocx';
 
 type PlatformRoute = 'home' | ModuleId;
@@ -28,7 +31,9 @@ function parseRouteFromHash(): PlatformRoute {
 export default function App() {
   const [route, setRoute] = useState<PlatformRoute>(() => parseRouteFromHash());
   const [pendingSeismicRecordId, setPendingSeismicRecordId] = useState<string | null>(null);
+  const [pendingWindRecordId, setPendingWindRecordId] = useState<string | null>(null);
   const [savedSeismicRecords, setSavedSeismicRecords] = useState<SavedSpectrumRecord[]>([]);
+  const [savedWindRecords, setSavedWindRecords] = useState<SavedWindRecord[]>([]);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -67,9 +72,10 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  // Load saved seismic records for Portal Home quick access
+  // Load saved records for Portal Home quick access
   useEffect(() => {
     listSpectrumRecords().then(setSavedSeismicRecords).catch(() => {});
+    listWindRecords().then(setSavedWindRecords).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -114,6 +120,8 @@ export default function App() {
     (moduleId: ModuleId, recordId?: string) => {
       if (moduleId === 'seismic' && recordId) {
         setPendingSeismicRecordId(recordId);
+      } else if (moduleId === 'wind' && recordId) {
+        setPendingWindRecordId(recordId);
       }
       navigateTo(moduleId);
     },
@@ -126,6 +134,10 @@ export default function App() {
 
   const handleConsumeInitialRecord = useCallback(() => {
     setPendingSeismicRecordId(null);
+  }, []);
+
+  const handleConsumeInitialWindRecord = useCallback(() => {
+    setPendingWindRecordId(null);
   }, []);
 
   const showToast = useCallback((msg: string) => {
@@ -163,12 +175,29 @@ export default function App() {
           onToggleDark={handleToggleDark}
           onSelectModule={handleSelectModule}
           savedSeismicRecords={savedSeismicRecords}
+          savedWindRecords={savedWindRecords}
           versionInfo={versionInfo}
           onOpenVersionModal={() => setVersionModalOpen(true)}
           onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
           onOpenContentAdmin={openContentAdmin}
           onExportManual={() => void handleExportUserManual()}
           exportingManual={exportingManual}
+        />
+      ) : route === 'wind' ? (
+        <WindModule
+          isDark={isDark}
+          onToggleDark={handleToggleDark}
+          onBackHome={handleBackHome}
+          initialRecordId={pendingWindRecordId}
+          onConsumeInitialRecord={handleConsumeInitialWindRecord}
+          versionInfo={versionInfo}
+          onOpenVersionModal={() => setVersionModalOpen(true)}
+          onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
+          onOpenContentAdmin={openContentAdmin}
+          onExportManual={() => void handleExportUserManual()}
+          exportingManual={exportingManual}
+          showToast={showToast}
+          onRecordsChanged={setSavedWindRecords}
         />
       ) : (
         <SeismicModule

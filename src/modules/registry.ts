@@ -1,4 +1,4 @@
-export type ModuleId = 'seismic';
+export type ModuleId = 'seismic' | 'wind';
 
 export interface PlatformModuleMeta {
   id: ModuleId;
@@ -35,6 +35,24 @@ export const PLATFORM_MODULES: PlatformModuleMeta[] = [
       'V / V* / Vm 地震力檢核、地下室與垂直地震力計算',
       '樓層豎向分配、層剪力與傾倒力矩分析',
       '十二章節完整計算書（PDF / Word / CSV / PNG）匯出',
+    ],
+    status: 'active',
+  },
+  {
+    id: 'wind',
+    code: '02',
+    name: '台灣建築物耐風設計風力計算系統',
+    shortName: '耐風設計風力',
+    codeStandard: '建築物耐風設計規範及解說（第 1～2 章）',
+    folderPath: 'src/modules/wind/',
+    description:
+      '依據建築物耐風設計規範第 1～2 章，整合全臺本島縣市行政區與外島基本設計風速 V10(C)、地況與特殊地形係數 Kzt（表 2.3）、普通／柔性陣風反應因子 G/Gf、2.2 節解說公式與式 (2.1)/(2.2) 逐表面法、橫風與扭轉風力（2.10～2.11 節）、低矮建築物簡化法（2.13 節）以及 Word／CSV 報告匯出。',
+    capabilities: [
+      '本島各縣市行政區與外島 V10(C) 查詢、用途係數與地況參數',
+      '一般法（2.2 解說公式／式 2.1-2.2 逐表面法／開放式結構）雙路徑檢核',
+      '特殊地形加速 Kzt(z)、自訂各層樓高半半分配與女兒牆風力計算',
+      'X／Y 正交來風順風、橫風、扭轉風力與第 2.12 節組合試算',
+      '低矮建築物簡化法（h < 18 m）、互動風壓／風力圖表與 Word／CSV 匯出',
     ],
     status: 'active',
   },
