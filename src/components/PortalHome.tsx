@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRight,
   BookOpen,
+  Compass,
   FileEdit,
   FolderKanban,
   LogOut,
@@ -18,6 +19,7 @@ import type { VersionInfoContent } from '../config/version';
 import { PLATFORM_MODULES, type ModuleId } from '../modules/registry';
 import type { SavedSpectrumRecord } from '../modules/seismic/types/spectrum';
 import type { SavedWindRecord } from '../modules/wind/types/wind';
+import type { SavedFrameRecord } from '../modules/frame/types/frame';
 
 export interface PortalHomeProps {
   isDark: boolean;
@@ -25,6 +27,7 @@ export interface PortalHomeProps {
   onSelectModule: (moduleId: ModuleId, recordId?: string) => void;
   savedSeismicRecords: SavedSpectrumRecord[];
   savedWindRecords: SavedWindRecord[];
+  savedFrameRecords: SavedFrameRecord[];
   versionInfo: VersionInfoContent;
   onOpenVersionModal: () => void;
   onOpenAllowlistModal: () => void;
@@ -56,6 +59,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   onSelectModule,
   savedSeismicRecords,
   savedWindRecords,
+  savedFrameRecords,
   versionInfo,
   onOpenVersionModal,
   onOpenAllowlistModal,
@@ -66,7 +70,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   const { user, allowlistEntry, isAdmin, pendingRequestCount, signOut } = useAuth();
   const [avatarFailed, setAvatarFailed] = useState(false);
 
-  const totalSavedCount = savedSeismicRecords.length + savedWindRecords.length;
+  const totalSavedCount =
+    savedSeismicRecords.length + savedWindRecords.length + savedFrameRecords.length;
 
   const recentRecords = useMemo(() => {
     const seismicItems = savedSeismicRecords.map((rec) => ({
@@ -87,10 +92,19 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
       metricLabel: `V_D ${rec.summary.baseShearDTf.toFixed(2)} tf`,
       updatedAt: rec.updatedAt,
     }));
-    return [...seismicItems, ...windItems]
+    const frameItems = savedFrameRecords.map((rec) => ({
+      id: rec.id,
+      moduleId: 'frame' as ModuleId,
+      moduleLabel: '03 · 平面剛架結構學',
+      name: rec.name,
+      siteLabel: `${rec.summary.nodeCount} 節點 · ${rec.summary.memberCount} 桿件 · r=${rec.summary.indeterminacy}`,
+      metricLabel: `Mmax ${rec.summary.maxMoment.toFixed(2)} ${rec.summary.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m'}`,
+      updatedAt: rec.updatedAt,
+    }));
+    return [...seismicItems, ...windItems, ...frameItems]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 8);
-  }, [savedSeismicRecords, savedWindRecords]);
+  }, [savedSeismicRecords, savedWindRecords, savedFrameRecords]);
 
   const { greeting, todayLabel } = useMemo(() => {
     const now = new Date();
@@ -182,21 +196,14 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
             )}
           </nav>
 
-          {/* Zone 3: Quick Launch */}
-          <div className="flex shrink-0 items-center gap-2">
+          {/* Zone 3: Primary Action */}
+          <div className="flex shrink-0 items-center">
             <button
               type="button"
-              onClick={() => onSelectModule('seismic')}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:border-sky-700 dark:hover:bg-sky-950/60 dark:hover:text-sky-300 whitespace-nowrap shrink-0"
-            >
-              <span>耐震模組</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectModule('wind')}
+              onClick={() => onSelectModule('frame')}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap shrink-0"
             >
-              <span>耐風模組</span>
+              <span>平面剛架模組</span>
               <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </button>
           </div>
@@ -372,7 +379,11 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             {PLATFORM_MODULES.map((mod) => {
               const modRecordCount =
-                mod.id === 'seismic' ? savedSeismicRecords.length : savedWindRecords.length;
+                mod.id === 'seismic'
+                  ? savedSeismicRecords.length
+                  : mod.id === 'wind'
+                    ? savedWindRecords.length
+                    : savedFrameRecords.length;
               return (
                 <article
                   key={mod.id}
@@ -396,6 +407,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-400">
                         {mod.id === 'wind' ? (
                           <Wind className="h-5 w-5" />
+                        ) : mod.id === 'frame' ? (
+                          <Compass className="h-5 w-5" />
                         ) : (
                           <Activity className="h-5 w-5" />
                         )}
@@ -492,6 +505,12 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                       src/modules/wind/
                     </dd>
                   </div>
+                  <div className="flex items-baseline justify-between gap-4">
+                    <dt className="text-slate-500 dark:text-slate-400">第 03 模組（平面剛架）</dt>
+                    <dd className="font-mono text-slate-700 dark:text-slate-300">
+                      src/modules/frame/
+                    </dd>
+                  </div>
                 </dl>
               </div>
 
@@ -550,6 +569,14 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                   <span>開啟耐風模組</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectModule('frame')}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
+                >
+                  <span>開啟平面剛架模組</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
           ) : (
@@ -560,7 +587,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                     <th className="px-4 py-3 font-medium">專案名稱</th>
                     <th className="px-4 py-3 font-medium">所屬模組</th>
                     <th className="hidden px-4 py-3 font-medium sm:table-cell">工址 / 條件</th>
-                    <th className="px-4 py-3 text-right font-medium">主要基底剪力</th>
+                    <th className="px-4 py-3 text-right font-medium">關鍵指標</th>
                     <th className="hidden px-4 py-3 text-right font-medium md:table-cell">
                       更新日期
                     </th>

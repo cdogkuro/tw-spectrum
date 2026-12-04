@@ -1,0 +1,623 @@
+import React, { useMemo, useState } from 'react';
+import type { FrameAnalysisResult, SupportType } from '../types/frame';
+import { cleanZero, evalPiecewise, fmtNum } from '../engine/matrixMath';
+
+interface FrameSummaryTablesViewProps {
+  result: FrameAnalysisResult;
+}
+
+const SUPPORT_LABEL: Record<SupportType, string> = {
+  free: '自由節點',
+  fixed: '水平固定端',
+  fixed_y: '垂直固定端',
+  pin: '鉸支承',
+  roller_x: '水平滾支承',
+  roller_y: '垂直滾支承',
+  guided_x: '水平滑動固定',
+  guided_y: '垂直滑動固定',
+};
+
+function formatDirArrow(val: number, posSym: string, negSym: string, tol = 1e-9): string {
+  if (Math.abs(val) <= tol) return '';
+  return val > 0 ? ` ${posSym}` : ` ${negSym}`;
+}
+
+export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ result }) => {
+  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+  const baseEI = result.model.baseEI;
+  const sc = result.staticCheck;
+
+  const [queryMemberId, setQueryMemberId] = useState<string>(
+    () => result.members[0]?.memberId ?? ''
+  );
+  const [queryRatio, setQueryRatio] = useState<number>(0.5);
+
+  const activeMember = useMemo(
+    () => result.members.find((m) => m.memberId === queryMemberId) ?? result.members[0] ?? null,
+    [result.members, queryMemberId]
+  );
+
+  const queryX = activeMember ? Math.max(0, Math.min(activeMember.length, queryRatio * activeMember.length)) : 0;
+
+  const queryEval = useMemo(() => {
+    if (!activeMember) return null;
+    const u = cleanZero(evalPiecewise(activeMember.axialDispPoly, queryX), 1e-12);
+    const v = cleanZero(evalPiecewise(activeMember.deflectionPoly, queryX), 1e-12);
+    const theta = cleanZero(evalPiecewise(activeMember.slopePoly, queryX), 1e-12);
+    const ux = cleanZero(u * activeMember.cos - v * activeMember.sin, 1e-12);
+    const uy = cleanZero(u * activeMember.sin + v * activeMember.cos, 1e-12);
+    const total = cleanZero(Math.hypot(ux, uy), 1e-12);
+    const M = cleanZero(evalPiecewise(activeMember.momentPoly, queryX), 1e-6);
+    const V = cleanZero(evalPiecewise(activeMember.shearPoly, queryX), 1e-6);
+    const N = cleanZero(evalPiecewise(activeMember.axialPoly, queryX), 1e-6);
+    return { u, v, theta, ux, uy, total, M, V, N };
+  }, [activeMember, queryX]);
+
+  const supportNodes = result.nodes.filter(
+    (n) => n.support !== 'free' || n.springKx > 0 || n.springKy > 0 || n.springKtheta > 0
+  );
+
+  // Global peak displacement & peak rotation across all members and nodes
+  const globalDeformPeaks = useMemo(() => {
+    let maxDispVal = 0;
+    let maxDispLoc = '—';
+    let maxThetaVal = 0;
+    let maxThetaLoc = '—';
+
+    for (const n of result.nodes) {
+      const d = Math.hypot(n.ux, n.uy);
+      if (d > maxDispVal) {
+        maxDispVal = d;
+        maxDispLoc = `節點 ${n.nodeId}`;
+      }
+      if (Math.abs(n.theta) > Math.abs(maxThetaVal)) {
+        maxThetaVal = n.theta;
+        maxThetaLoc = `節點 ${n.nodeId}`;
+      }
+    }
+
+    for (const m of result.members) {
+      if (m.maxGlobalDisp.total > maxDispVal + 1e-9) {
+        maxDispVal = m.maxGlobalDisp.total;
+        maxDispLoc = `桿 ${m.memberId} (x=${fmtNum(m.maxGlobalDisp.x, 2)}m)`;
+      }
+      if (Math.abs(m.maxAbsTheta.value) > Math.abs(maxThetaVal) + 1e-9) {
+        maxThetaVal = m.maxAbsTheta.value;
+        maxThetaLoc = `桿 ${m.memberId} (x=${fmtNum(m.maxAbsTheta.x, 2)}m)`;
+      }
+    }
+
+    return { maxDispVal, maxDispLoc, maxThetaVal, maxThetaLoc };
+  }, [result.nodes, result.members]);
+
+  const hasAnyHingeRelease = result.members.some(
+    (m) => m.releaseStart !== 'rigid' || m.releaseEnd !== 'rigid'
+  );
+
+  return (
+    <div className="space-y-5">
+      {/* KPI Metrics Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="text-xs text-slate-500 dark:text-slate-400">靜不定度 r</div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-white">
+            {sc.staticIndeterminacy} 次
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+            {result.model.ignoreAxialDeformation && sc.axialIndeterminacy > 0
+              ? `不計軸向（總 r=${sc.totalStaticIndeterminacy}）`
+              : `${sc.staticIndeterminacy === 0 ? '靜定結構' : '靜不定結構'}（${result.model.ignoreAxialDeformation ? '不計軸向' : '計軸向'}）`}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="text-xs text-slate-500 dark:text-slate-400">動不定度（不計軸向）</div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-white">
+            {sc.kinematicIndeterminacyInext} 度
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+            轉角 {sc.freeRotationCount} · 獨立側移 {sc.swayModeCount}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="text-xs text-slate-500 dark:text-slate-400">最大絕對彎矩</div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-blue-700 dark:text-sky-400">
+            {fmtNum(
+              Math.max(
+                ...result.members.map((m) =>
+                  Math.max(Math.abs(m.maxPosM.value), Math.abs(m.maxNegM.value))
+                )
+              ),
+              2
+            )}{' '}
+            <span className="text-xs font-medium">{mUnit}</span>
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+            矩陣 {sc.freeDofCount} DOF · 反力 {sc.reactionCount}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="text-xs text-slate-500 dark:text-slate-400">最大合成位移 Δ_max</div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+            {fmtNum(globalDeformPeaks.maxDispVal * 1000, 3)}{' '}
+            <span className="text-xs font-medium">mm</span>
+          </div>
+          <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+            {globalDeformPeaks.maxDispLoc}（{fmtNum(globalDeformPeaks.maxDispVal * baseEI, 2)}/EI₀）
+          </div>
+        </div>
+
+        <div className="col-span-2 rounded-xl border border-slate-200 bg-white p-4 sm:col-span-1 dark:border-slate-800 dark:bg-slate-900">
+          <div className="text-xs text-slate-500 dark:text-slate-400">最大轉角 |θ|_max</div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-indigo-700 dark:text-indigo-400">
+            {fmtNum(Math.abs(globalDeformPeaks.maxThetaVal), 5)}{' '}
+            <span className="text-xs font-medium">rad</span>
+          </div>
+          <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+            {globalDeformPeaks.maxThetaLoc}（{fmtNum((Math.abs(globalDeformPeaks.maxThetaVal) * 180) / Math.PI, 3)}°）
+          </div>
+        </div>
+      </div>
+
+      {/* Nodal Displacements & Rotations Table (Full Width for Clear Reading) */}
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+          <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+            節點變位彙總（位移 uₓ、uᵧ 與轉角 θ；EI₀ = {fmtNum(baseEI, 0)} {fUnit}·m²）
+          </h3>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            符號約定：uₓ→為正 · uᵧ↑為正 · θ 逆時針(↺)為正
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+              <tr>
+                <th className="px-3 py-2 font-medium">節點</th>
+                <th className="px-3 py-2 font-medium">支承</th>
+                <th className="px-3 py-2 text-right font-medium">uₓ (mm)</th>
+                <th className="px-3 py-2 text-right font-medium">uᵧ (mm)</th>
+                <th className="px-3 py-2 text-right font-medium">合位移 Δ (mm)</th>
+                <th className="px-3 py-2 text-right font-medium">轉角 θ (rad)</th>
+                <th className="px-3 py-2 text-right font-medium">EI₀·uₓ</th>
+                <th className="px-3 py-2 text-right font-medium">EI₀·uᵧ</th>
+                <th className="px-3 py-2 text-right font-medium">EI₀·θ</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {result.nodes.map((n) => {
+                const dispTotal = Math.hypot(n.ux, n.uy);
+                return (
+                  <tr key={n.nodeId}>
+                    <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white">
+                      {n.nodeId}
+                    </td>
+                    <td className="px-3 py-2 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      {SUPPORT_LABEL[n.support]}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                      {fmtNum(n.ux * 1000, 3)}
+                      <span className="text-[10px] text-slate-400">
+                        {formatDirArrow(n.ux, '→', '←')}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                      {fmtNum(n.uy * 1000, 3)}
+                      <span className="text-[10px] text-slate-400">
+                        {formatDirArrow(n.uy, '↑', '↓')}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {fmtNum(dispTotal * 1000, 3)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400 whitespace-nowrap">
+                      {fmtNum(n.theta, 6)}
+                      <span className="text-[10px] text-slate-400">
+                        {formatDirArrow(n.theta, '↺', '↻')}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      {fmtNum(n.ux * baseEI, 3)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      {fmtNum(n.uy * baseEI, 3)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      {fmtNum(n.theta * baseEI, 3)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {hasAnyHingeRelease && (
+          <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-2 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
+            註：模型含內鉸接或內釋放節點，該處兩側桿端轉角各自獨立（可能不相等），請參閱下方「各桿件桿端轉角與跨內最大撓度」表取得精確桿端轉角。
+          </div>
+        )}
+      </section>
+
+      {/* Member End Rotations & Interior Max Deflections Table */}
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+          <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+            各桿件桿端轉角與跨內最大撓度（精確分段積分彈性曲線）
+          </h3>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            θᵢ、θⱼ 逆時針(↺)為正 · 局部撓度 v 沿桿件局部 +y 為正
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+              <tr>
+                <th className="px-3 py-2 font-medium">桿件</th>
+                <th className="px-3 py-2 text-right font-medium">θᵢ (rad)</th>
+                <th className="px-3 py-2 text-right font-medium">EI₀·θᵢ</th>
+                <th className="px-3 py-2 text-right font-medium">θⱼ (rad)</th>
+                <th className="px-3 py-2 text-right font-medium">EI₀·θⱼ</th>
+                <th className="px-3 py-2 text-right font-medium">最大局部撓度 v_max (mm)</th>
+                <th className="px-3 py-2 text-right font-medium">EI₀·v_max</th>
+                <th className="px-3 py-2 text-right font-medium">發生位置 x (m)</th>
+                <th className="px-3 py-2 text-right font-medium">最大合位移 Δ_max (mm)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {result.members.map((m) => (
+                <tr key={`def-row-${m.memberId}`}>
+                  <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                    {m.memberId}
+                    <span className="ml-1 font-normal text-[10px] text-slate-400">
+                      ({m.startNodeId}→{m.endNodeId})
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                    {fmtNum(m.thetaStart, 6)}
+                    <span className="text-[10px] text-slate-400">
+                      {formatDirArrow(m.thetaStart, '↺', '↻')}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    {fmtNum(m.thetaStart * baseEI, 3)}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                    {fmtNum(m.thetaEnd, 6)}
+                    <span className="text-[10px] text-slate-400">
+                      {formatDirArrow(m.thetaEnd, '↺', '↻')}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    {fmtNum(m.thetaEnd * baseEI, 3)}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {fmtNum(m.maxAbsDeflection.v * 1000, 3)}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    {fmtNum(m.maxAbsDeflection.v * baseEI, 3)}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">
+                    {fmtNum(m.maxAbsDeflection.x, 3)}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400">
+                    {fmtNum(m.maxGlobalDisp.total * 1000, 3)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Arbitrary Section Displacement & Rotation Inspector */}
+      {activeMember && queryEval && (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
+            <div>
+              <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                任意桿件截面變位（位移與轉角）即時查詢
+              </h3>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                選取桿件並輸入或拖曳距離 x（自起點 {activeMember.startNodeId} 量至終點 {activeMember.endNodeId}），即時求得精確位移、轉角與截面內力。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <span>桿件</span>
+                <select
+                  value={activeMember.memberId}
+                  onChange={(e) => {
+                    setQueryMemberId(e.target.value);
+                    setQueryRatio(0.5);
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-950"
+                >
+                  {result.members.map((m) => (
+                    <option key={m.memberId} value={m.memberId}>
+                      桿件 {m.memberId}（L = {fmtNum(m.length, 2)} m）
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <span>位置 x</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={activeMember.length}
+                  step={0.05}
+                  value={Number(queryX.toFixed(3))}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val) && activeMember.length > 0) {
+                      setQueryRatio(Math.max(0, Math.min(1, val / activeMember.length)));
+                    }
+                  }}
+                  className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+                <span>/ {fmtNum(activeMember.length, 2)} m</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.005}
+              value={queryRatio}
+              onChange={(e) => setQueryRatio(Number(e.target.value))}
+              className="min-w-[180px] flex-1 accent-blue-600"
+            />
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {[
+                { label: '0', r: 0 },
+                { label: 'L/4', r: 0.25 },
+                { label: 'L/2', r: 0.5 },
+                { label: '3L/4', r: 0.75 },
+                { label: 'L', r: 1 },
+                {
+                  label: '最大撓度處',
+                  r:
+                    activeMember.length > 0
+                      ? activeMember.maxAbsDeflection.x / activeMember.length
+                      : 0.5,
+                },
+              ].map((btn) => (
+                <button
+                  key={btn.label}
+                  type="button"
+                  onClick={() => setQueryRatio(Math.max(0, Math.min(1, btn.r)))}
+                  className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-mono font-medium text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:text-sky-300"
+                >
+                  {btn.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">水平位移 uₓ(x)</div>
+              <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-950 dark:text-white">
+                {fmtNum(queryEval.ux * 1000, 3)} mm
+                <span className="text-[11px] text-slate-400">
+                  {formatDirArrow(queryEval.ux, '→', '←')}
+                </span>
+              </div>
+              <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                {fmtNum(queryEval.ux * baseEI, 3)} / EI₀
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">垂直位移 uᵧ(x)</div>
+              <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-950 dark:text-white">
+                {fmtNum(queryEval.uy * 1000, 3)} mm
+                <span className="text-[11px] text-slate-400">
+                  {formatDirArrow(queryEval.uy, '↑', '↓')}
+                </span>
+              </div>
+              <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                {fmtNum(queryEval.uy * baseEI, 3)} / EI₀
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">局部撓度 v(x)</div>
+              <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                {fmtNum(queryEval.v * 1000, 3)} mm
+              </div>
+              <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                {fmtNum(queryEval.v * baseEI, 3)} / EI₀
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">截面轉角 θ(x)</div>
+              <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-blue-700 dark:text-sky-400">
+                {fmtNum(queryEval.theta, 6)} rad
+                <span className="text-[11px] text-slate-400">
+                  {formatDirArrow(queryEval.theta, '↺', '↻')}
+                </span>
+              </div>
+              <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                {fmtNum((queryEval.theta * 180) / Math.PI, 4)}° · {fmtNum(queryEval.theta * baseEI, 3)}/EI₀
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">合成位移 Δ(x)</div>
+              <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-950 dark:text-white">
+                {fmtNum(queryEval.total * 1000, 3)} mm
+              </div>
+              <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                軸向 u(x) = {fmtNum(queryEval.u * 1000, 3)} mm
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">同位置內力</div>
+              <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                M = {fmtNum(queryEval.M, 2)} {mUnit}
+              </div>
+              <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                V = {fmtNum(queryEval.V, 2)} · N = {fmtNum(queryEval.N, 2)} {fUnit}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Support Reactions Table */}
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+          <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+            支承反力彙總（全域座標：Rx→、Ry↑、Mz↺）
+          </h3>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+              <tr>
+                <th className="px-3 py-2 font-medium">節點</th>
+                <th className="px-3 py-2 font-medium">支承</th>
+                <th className="px-3 py-2 text-right font-medium">Rx ({fUnit})</th>
+                <th className="px-3 py-2 text-right font-medium">Ry ({fUnit})</th>
+                <th className="px-3 py-2 text-right font-medium">Mz ({mUnit})</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {supportNodes.map((n) => {
+                const spTags: string[] = [];
+                if (n.springKx > 0) spTags.push(`kx=${fmtNum(n.springKx, 0)}`);
+                if (n.springKy > 0) spTags.push(`ky=${fmtNum(n.springKy, 0)}`);
+                if (n.springKtheta > 0) spTags.push(`kθ=${fmtNum(n.springKtheta, 0)}`);
+                const supportText =
+                  n.support === 'free'
+                    ? `彈性支承（${spTags.join('、')}）`
+                    : spTags.length > 0
+                      ? `${SUPPORT_LABEL[n.support]}＋${spTags.join('、')}`
+                      : SUPPORT_LABEL[n.support];
+                return (
+                  <tr key={n.nodeId}>
+                    <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white">
+                      {n.nodeId}
+                    </td>
+                    <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                      {supportText}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {fmtNum(n.rx, 3)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {fmtNum(n.ry, 3)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400">
+                      {fmtNum(n.mz, 3)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Member End Forces Table */}
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+          <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+            各桿件桿端力（局部座標，桿端彎矩順時針為正）與內力極值
+          </h3>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            力單位：{fUnit} · 彎矩單位：{mUnit}
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+              <tr>
+                <th className="px-3 py-2 font-medium">桿件</th>
+                <th className="px-3 py-2 text-right font-medium">L (m)</th>
+                <th className="px-3 py-2 text-right font-medium">I/I₀</th>
+                <th className="px-3 py-2 text-right font-medium">Nᵢ</th>
+                <th className="px-3 py-2 text-right font-medium">Vᵢ</th>
+                <th className="px-3 py-2 text-right font-medium">Mᵢⱼ</th>
+                <th className="px-3 py-2 text-right font-medium">Vⱼ</th>
+                <th className="px-3 py-2 text-right font-medium">Mⱼᵢ</th>
+                <th className="px-3 py-2 text-right font-medium">正彎矩極值</th>
+                <th className="px-3 py-2 text-right font-medium">負彎矩極值</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {result.members.map((m) => {
+                const relTag = (r: typeof m.releaseStart) =>
+                  r === 'hinge'
+                    ? '內鉸'
+                    : r === 'roller'
+                      ? '內滾'
+                      : r === 'slide_shear'
+                        ? '剪滑'
+                        : r === 'slide_axial'
+                          ? '軸滑'
+                          : '';
+                const sTag = relTag(m.releaseStart);
+                const eTag = relTag(m.releaseEnd);
+                const releaseHint =
+                  sTag || eTag
+                    ? `（${[sTag && `${m.startNodeId}:${sTag}`, eTag && `${m.endNodeId}:${eTag}`]
+                        .filter(Boolean)
+                        .join(' ')}）`
+                    : '';
+                return (
+                  <tr key={m.memberId}>
+                    <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                      {m.memberId}
+                      {releaseHint && (
+                        <span className="ml-1 font-sans text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                          {releaseHint}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {fmtNum(m.length, 2)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {fmtNum(m.iRel, 2)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {fmtNum(m.endForcesLocal[0], 2)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {fmtNum(m.endForcesLocal[1], 2)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400">
+                      {fmtNum(cleanZero(-m.endForcesLocal[2], 1e-6), 3)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {fmtNum(m.endForcesLocal[4], 2)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400">
+                      {fmtNum(cleanZero(-m.endForcesLocal[5], 1e-6), 3)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {fmtNum(m.maxPosM.value, 2)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {fmtNum(m.maxNegM.value, 2)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+};

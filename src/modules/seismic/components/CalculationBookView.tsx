@@ -856,9 +856,9 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
                     檢核地震力計算式（2.16.1 節）
                   </th>
                   <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
-                    V_drift = [(I × Fu) / {result.driftForce.divisor}] × (SaD/Fu)m_base × W = αy × V* ={' '}
-                    {result.alphaY.toFixed(2)} × {result.VStar.toFixed(3)} ={' '}
-                    {result.driftForce.vDrift.toFixed(3)} tf
+                    V = [(I × Fu) / 4.2] × (SaD/Fu)m × W = [({result.importanceFactor.toFixed(2)} ×{' '}
+                    {result.fuDbe.toFixed(3)}) / 4.2] × {result.sadFuM.toFixed(4)} ×{' '}
+                    {result.weight.toFixed(1)} = {result.driftForce.vDrift.toFixed(3)} tf
                   </td>
                 </tr>
                 <tr>

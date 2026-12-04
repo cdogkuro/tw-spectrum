@@ -121,9 +121,9 @@ export interface BasementForceResult {
 }
 
 export interface DriftForceResult {
-  divisor: number; // 4.2 or 3.5
+  divisor: number; // 4.2 (規範 2.16.1 節)
   formulaRef: string;
-  vDrift: number; // tf (= alpha_y * V*)
+  vDrift: number; // tf = [(I * Fu) / 4.2] * (SaD / Fu)_m * W
   cDrift: number; // V_drift / W
   scaleRatioToVd: number; // V_drift / Vd
   allowableDriftAngle: number; // 0.005

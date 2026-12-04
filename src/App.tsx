@@ -16,6 +16,9 @@ import type { SavedSpectrumRecord } from './modules/seismic/types/spectrum';
 import { WindModule } from './modules/wind/WindModule';
 import { listWindRecords } from './modules/wind/storage/windStorage';
 import type { SavedWindRecord } from './modules/wind/types/wind';
+import { FrameModule } from './modules/frame/FrameModule';
+import { listFrameRecords } from './modules/frame/storage/frameStorage';
+import type { SavedFrameRecord } from './modules/frame/types/frame';
 import { exportUserManualDocx } from './utils/userManualDocx';
 
 type PlatformRoute = 'home' | ModuleId;
@@ -32,8 +35,10 @@ export default function App() {
   const [route, setRoute] = useState<PlatformRoute>(() => parseRouteFromHash());
   const [pendingSeismicRecordId, setPendingSeismicRecordId] = useState<string | null>(null);
   const [pendingWindRecordId, setPendingWindRecordId] = useState<string | null>(null);
+  const [pendingFrameRecordId, setPendingFrameRecordId] = useState<string | null>(null);
   const [savedSeismicRecords, setSavedSeismicRecords] = useState<SavedSpectrumRecord[]>([]);
   const [savedWindRecords, setSavedWindRecords] = useState<SavedWindRecord[]>([]);
+  const [savedFrameRecords, setSavedFrameRecords] = useState<SavedFrameRecord[]>([]);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -76,6 +81,7 @@ export default function App() {
   useEffect(() => {
     listSpectrumRecords().then(setSavedSeismicRecords).catch(() => {});
     listWindRecords().then(setSavedWindRecords).catch(() => {});
+    listFrameRecords().then(setSavedFrameRecords).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -122,6 +128,8 @@ export default function App() {
         setPendingSeismicRecordId(recordId);
       } else if (moduleId === 'wind' && recordId) {
         setPendingWindRecordId(recordId);
+      } else if (moduleId === 'frame' && recordId) {
+        setPendingFrameRecordId(recordId);
       }
       navigateTo(moduleId);
     },
@@ -138,6 +146,10 @@ export default function App() {
 
   const handleConsumeInitialWindRecord = useCallback(() => {
     setPendingWindRecordId(null);
+  }, []);
+
+  const handleConsumeInitialFrameRecord = useCallback(() => {
+    setPendingFrameRecordId(null);
   }, []);
 
   const showToast = useCallback((msg: string) => {
@@ -176,6 +188,7 @@ export default function App() {
           onSelectModule={handleSelectModule}
           savedSeismicRecords={savedSeismicRecords}
           savedWindRecords={savedWindRecords}
+          savedFrameRecords={savedFrameRecords}
           versionInfo={versionInfo}
           onOpenVersionModal={() => setVersionModalOpen(true)}
           onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
@@ -198,6 +211,22 @@ export default function App() {
           exportingManual={exportingManual}
           showToast={showToast}
           onRecordsChanged={setSavedWindRecords}
+        />
+      ) : route === 'frame' ? (
+        <FrameModule
+          isDark={isDark}
+          onToggleDark={handleToggleDark}
+          onBackHome={handleBackHome}
+          initialRecordId={pendingFrameRecordId}
+          onConsumeInitialRecord={handleConsumeInitialFrameRecord}
+          versionInfo={versionInfo}
+          onOpenVersionModal={() => setVersionModalOpen(true)}
+          onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
+          onOpenContentAdmin={openContentAdmin}
+          onExportManual={() => void handleExportUserManual()}
+          exportingManual={exportingManual}
+          showToast={showToast}
+          onRecordsChanged={setSavedFrameRecords}
         />
       ) : (
         <SeismicModule

@@ -903,15 +903,16 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
     depthTable,
   };
 
-  // 規範 2.16.1 節：檢核容許層間相對側向位移角之地震力（不計 αy 折減之中小度地震力 = αy * V*）
-  const vDrift = ((importanceFactor * fuDbe) / moderateDivisor) * baseSadFuM * weight;
+  // 規範 2.16.1 節：檢核容許層間相對側向位移角之地震力 V = [(I * Fu) / 4.2] * (SaD / Fu)_m * W
+  const driftDivisor = 4.2;
+  const vDrift = ((importanceFactor * fuDbe) / driftDivisor) * sadFuM * weight;
   const cDrift = weight > 0 ? vDrift / weight : 0;
   const scaleRatioToVd = Vd > 0 ? vDrift / Vd : 0;
   // 規範 2.16.2 節：設計地震非彈性位移放大倍數 1.4 * αy * Ra；建築物自留設最小間隔係數 0.6 * 1.4 * αy * Ra
   const inelasticAmplification = 1.4 * alphaY * Ra;
   const driftForce = {
-    divisor: moderateDivisor,
-    formulaRef: isTaipei ? '規範 2.16.1 節（臺北盆地，分母 3.5）' : '規範 2.16.1 節（一般/近斷層，分母 4.2）',
+    divisor: driftDivisor,
+    formulaRef: '規範 2.16.1 節（V = (I·Fu/4.2)·(SaD/Fu)m·W）',
     vDrift,
     cDrift,
     scaleRatioToVd,

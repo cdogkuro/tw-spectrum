@@ -1,4 +1,4 @@
-export type ModuleId = 'seismic' | 'wind';
+export type ModuleId = 'seismic' | 'wind' | 'frame';
 
 export interface PlatformModuleMeta {
   id: ModuleId;
@@ -53,6 +53,24 @@ export const PLATFORM_MODULES: PlatformModuleMeta[] = [
       '特殊地形加速 Kzt(z)、自訂各層樓高半半分配與女兒牆風力計算',
       'X／Y 正交來風順風、橫風、扭轉風力與第 2.12 節組合試算',
       '低矮建築物簡化法（h < 18 m）、互動風壓／風力圖表與 Word／CSV 匯出',
+    ],
+    status: 'active',
+  },
+  {
+    id: 'frame',
+    code: '03',
+    name: '平面剛架結構學解題系統',
+    shortName: '平面剛架結構學',
+    codeStandard: '結構學（位移法・力法・能量法考題詳解）',
+    folderPath: 'src/modules/frame/',
+    description:
+      '專為結構學教學與考試詳解設計之平面剛架分析引擎，支援任意節點、多跨多層剛架與連續梁、固定／鉸／滾支承、內鉸接與各式載重，即時輸出彎矩圖（BMD）、剪力圖（SFD）、軸力圖（AFD）、變形曲線與七大經典解法逐步推導。',
+    capabilities: [
+      '傾角變位法：固端彎矩、獨立側移模態、平衡方程式與聯立求解',
+      '綜合彎矩分配法：遠端鉸修正、Hardy Cross 分配表與側移疊加',
+      '結構矩陣法（直接勁度法）：局部／整體勁度矩陣、等值力與桿端力',
+      '諧合變位法與最小功法：自動選取靜定基本結構、解析積分與贅力求解',
+      '單位力法與卡氏第二定理：即時指定任意節點位移／轉角推導與交叉檢核',
     ],
     status: 'active',
   },

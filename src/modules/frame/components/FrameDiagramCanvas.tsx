@@ -1,0 +1,1937 @@
+import React, { useMemo, useState } from 'react';
+import type {
+  FrameAnalysisResult,
+  MemberEndRelease,
+  MemberLoad,
+  MemberResult,
+  NodeResult,
+} from '../types/frame';
+import { cleanZero, fmtNum } from '../engine/matrixMath';
+
+export type DiagramMode = 'geometry' | 'bmd' | 'sfd' | 'afd' | 'deformed' | 'overview';
+
+interface FrameDiagramCanvasProps {
+  result: FrameAnalysisResult;
+  isDark: boolean;
+}
+
+interface ViewportTransform {
+  width: number;
+  height: number;
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  toSvg: (x: number, y: number) => { x: number; y: number };
+}
+
+function computeViewport(
+  nodes: NodeResult[],
+  width: number,
+  height: number,
+  padding = 88
+): ViewportTransform {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const n of nodes) {
+    if (n.x < minX) minX = n.x;
+    if (n.x > maxX) maxX = n.x;
+    if (n.y < minY) minY = n.y;
+    if (n.y > maxY) maxY = n.y;
+  }
+  const spanX = Math.max(maxX - minX, 1);
+  const spanY = Math.max(maxY - minY, spanX * 0.25);
+  const availW = Math.max(width - padding * 2, 100);
+  const availH = Math.max(height - padding * 2, 80);
+  const scale = Math.min(availW / spanX, availH / spanY);
+
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const offsetX = width / 2 - cx * scale;
+  const offsetY = height / 2 + cy * scale;
+
+  return {
+    width,
+    height,
+    scale,
+    offsetX,
+    offsetY,
+    toSvg: (x: number, y: number) => ({
+      x: offsetX + x * scale,
+      y: offsetY - y * scale,
+    }),
+  };
+}
+
+/**
+ * Compute a curved moment arc strictly placed in the largest open angular sector
+ * away from all incident members (in SVG coordinates: +X right, +Y down).
+ * Guarantees zero overlap with connected members while preserving exact CCW/CW direction.
+ */
+function computeAwayMomentArc(
+  memberRayAnglesSvg: number[],
+  radius: number,
+  ccw: boolean,
+  preferBottomOnTie: boolean
+): {
+  d: string;
+  midAngle: number;
+  labelX: number;
+  labelY: number;
+  textAnchor: 'start' | 'middle' | 'end';
+} {
+  let midAngle = preferBottomOnTie ? Math.PI / 2 : -Math.PI / 2;
+  let gapRad = Math.PI * 2;
+
+  if (memberRayAnglesSvg.length === 1) {
+    midAngle = memberRayAnglesSvg[0] + Math.PI;
+    gapRad = Math.PI * 2;
+  } else if (memberRayAnglesSvg.length >= 2) {
+    const sorted = memberRayAnglesSvg
+      .map((a) => {
+        let ang = a % (Math.PI * 2);
+        if (ang < -Math.PI) ang += Math.PI * 2;
+        if (ang > Math.PI) ang -= Math.PI * 2;
+        return ang;
+      })
+      .sort((a, b) => a - b);
+
+    let bestGap = -1;
+    let bestMid = midAngle;
+    for (let i = 0; i < sorted.length; i++) {
+      const a1 = sorted[i];
+      const a2 = i + 1 < sorted.length ? sorted[i + 1] : sorted[0] + Math.PI * 2;
+      const g = a2 - a1;
+      const m = a1 + g / 2;
+      const isTie = Math.abs(g - bestGap) < 1e-3;
+      const tieBetter =
+        isTie &&
+        (preferBottomOnTie ? Math.sin(m) > Math.sin(bestMid) : Math.sin(m) < Math.sin(bestMid));
+      if (g > bestGap + 1e-3 || tieBetter) {
+        bestGap = g;
+        bestMid = m;
+      }
+    }
+    gapRad = bestGap;
+    midAngle = bestMid;
+  }
+
+  // Clamp arc span inside the open gap so endpoints never touch any member
+  const maxAllowedRad = Math.max((72 * Math.PI) / 180, gapRad - (32 * Math.PI) / 180);
+  const spanRad = Math.min((132 * Math.PI) / 180, maxAllowedRad);
+  const half = spanRad / 2;
+
+  const aLow = midAngle - half;
+  const aHigh = midAngle + half;
+  // In SVG (+X right, +Y down): sweep=0 is CCW (decreasing angle), sweep=1 is CW (increasing angle)
+  const startA = ccw ? aHigh : aLow;
+  const endA = ccw ? aLow : aHigh;
+  const sweepFlag = ccw ? 0 : 1;
+
+  const x1 = radius * Math.cos(startA);
+  const y1 = radius * Math.sin(startA);
+  const x2 = radius * Math.cos(endA);
+  const y2 = radius * Math.sin(endA);
+
+  const labelR = radius + 11;
+  const cosM = Math.cos(midAngle);
+  const sinM = Math.sin(midAngle);
+  const labelX = labelR * cosM;
+  const labelY = labelR * sinM + (sinM > 0.35 ? 6 : sinM < -0.35 ? -2 : 3);
+  const textAnchor: 'start' | 'middle' | 'end' =
+    cosM > 0.4 ? 'start' : cosM < -0.4 ? 'end' : 'middle';
+
+  return {
+    d: `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${radius} ${radius} 0 0 ${sweepFlag} ${x2.toFixed(2)} ${y2.toFixed(2)}`,
+    midAngle,
+    labelX,
+    labelY,
+    textAnchor,
+  };
+}
+
+const SupportSymbol: React.FC<{
+  node: NodeResult;
+  sx: number;
+  sy: number;
+  stroke: string;
+  fill: string;
+  /** Average unit direction of incident members in world coordinates (+X right, +Y up) */
+  memberDirX?: number;
+  memberDirY?: number;
+}> = ({ node, sx, sy, stroke, fill, memberDirX = 1, memberDirY = 1 }) => {
+  if (node.support === 'free') return null;
+
+  if (node.support === 'fixed') {
+    // Horizontal wall: hatch downward by default; if members extend strictly downward, hatch upward (ceiling)
+    const dir = memberDirY < -0.15 ? -1 : 1;
+    return (
+      <g transform={`translate(${sx}, ${sy})`}>
+        <line x1={-16} y1={0} x2={16} y2={0} stroke={stroke} strokeWidth={2.5} />
+        <rect x={-16} y={dir > 0 ? 0 : -8} width={32} height={8} fill={fill} opacity={0.35} />
+        {[-14, -8, -2, 4, 10].map((hx) => (
+          <line
+            key={hx}
+            x1={hx}
+            y1={0}
+            x2={hx - 4 * dir}
+            y2={8 * dir}
+            stroke={stroke}
+            strokeWidth={1.3}
+          />
+        ))}
+      </g>
+    );
+  }
+
+  if (node.support === 'fixed_y') {
+    // Vertical wall: hatch to the left when members extend rightward (memberDirX >= 0), else hatch to the right
+    const wallSide = memberDirX < -0.15 ? 1 : -1;
+    return (
+      <g transform={`translate(${sx}, ${sy})`}>
+        <line x1={0} y1={-16} x2={0} y2={16} stroke={stroke} strokeWidth={2.5} />
+        <rect x={wallSide < 0 ? -8 : 0} y={-16} width={8} height={32} fill={fill} opacity={0.35} />
+        {[-14, -8, -2, 4, 10].map((hy) => (
+          <line
+            key={hy}
+            x1={0}
+            y1={hy}
+            x2={8 * wallSide}
+            y2={hy + 4}
+            stroke={stroke}
+            strokeWidth={1.3}
+          />
+        ))}
+      </g>
+    );
+  }
+
+  if (node.support === 'guided_x') {
+    // Horizontal sliding fixed (restrains Ry, Mz; allows horizontal translation ux)
+    return (
+      <g transform={`translate(${sx}, ${sy})`}>
+        <rect
+          x={-11}
+          y={-5}
+          width={22}
+          height={10}
+          rx={1.5}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={1.8}
+        />
+        <circle cx={-5.5} cy={9.5} r={3} fill="none" stroke={stroke} strokeWidth={1.5} />
+        <circle cx={5.5} cy={9.5} r={3} fill="none" stroke={stroke} strokeWidth={1.5} />
+        <line x1={-16} y1={13.5} x2={16} y2={13.5} stroke={stroke} strokeWidth={1.8} />
+        {[-12, -6, 0, 6, 12].map((hx) => (
+          <line key={hx} x1={hx} y1={13.5} x2={hx - 3.5} y2={19} stroke={stroke} strokeWidth={1.2} />
+        ))}
+      </g>
+    );
+  }
+
+  if (node.support === 'guided_y') {
+    // Vertical sliding fixed (restrains Rx, Mz; allows vertical translation uy)
+    const side = memberDirX < -0.15 ? 1 : -1;
+    return (
+      <g transform={`translate(${sx}, ${sy})`}>
+        <rect
+          x={-5}
+          y={-11}
+          width={10}
+          height={22}
+          rx={1.5}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={1.8}
+        />
+        <circle cx={9.5 * side} cy={-5.5} r={3} fill="none" stroke={stroke} strokeWidth={1.5} />
+        <circle cx={9.5 * side} cy={5.5} r={3} fill="none" stroke={stroke} strokeWidth={1.5} />
+        <line
+          x1={13.5 * side}
+          y1={-16}
+          x2={13.5 * side}
+          y2={16}
+          stroke={stroke}
+          strokeWidth={1.8}
+        />
+        {[-12, -6, 0, 6, 12].map((hy) => (
+          <line
+            key={hy}
+            x1={13.5 * side}
+            y1={hy}
+            x2={19 * side}
+            y2={hy + 3.5}
+            stroke={stroke}
+            strokeWidth={1.2}
+          />
+        ))}
+      </g>
+    );
+  }
+
+  if (node.support === 'pin') {
+    return (
+      <g transform={`translate(${sx}, ${sy})`}>
+        <polygon
+          points="0,0 -11,16 11,16"
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={1.8}
+          strokeLinejoin="round"
+        />
+        <line x1={-15} y1={16} x2={15} y2={16} stroke={stroke} strokeWidth={1.8} />
+        {[-12, -6, 0, 6, 12].map((hx) => (
+          <line key={hx} x1={hx} y1={16} x2={hx - 3} y2={21} stroke={stroke} strokeWidth={1.2} />
+        ))}
+      </g>
+    );
+  }
+
+  if (node.support === 'roller_x') {
+    return (
+      <g transform={`translate(${sx}, ${sy})`}>
+        <polygon
+          points="0,0 -10,13 10,13"
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={1.6}
+          strokeLinejoin="round"
+        />
+        <circle cx={-5.5} cy={16.5} r={3} fill="none" stroke={stroke} strokeWidth={1.4} />
+        <circle cx={5.5} cy={16.5} r={3} fill="none" stroke={stroke} strokeWidth={1.4} />
+        <line x1={-15} y1={20} x2={15} y2={20} stroke={stroke} strokeWidth={1.6} />
+      </g>
+    );
+  }
+
+  // roller_y (horizontal restraint, free vertical)
+  const side = memberDirX < -0.15 ? 1 : -1;
+  return (
+    <g transform={`translate(${sx}, ${sy})`}>
+      <polygon
+        points={`0,0 ${13 * side},-9 ${13 * side},9`}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={1.6}
+        strokeLinejoin="round"
+      />
+      <circle cx={16.5 * side} cy={-5} r={2.8} fill="none" stroke={stroke} strokeWidth={1.4} />
+      <circle cx={16.5 * side} cy={5} r={2.8} fill="none" stroke={stroke} strokeWidth={1.4} />
+      <line x1={20 * side} y1={-13} x2={20 * side} y2={13} stroke={stroke} strokeWidth={1.6} />
+    </g>
+  );
+};
+
+/**
+ * Standard structural mechanics SVG symbols for elastic nodal springs:
+ * - Horizontal & vertical axial (translational) coil springs (kx, ky)
+ * - Rotational (flexural/bending) spiral spring (kθ)
+ */
+const SpringSymbols: React.FC<{
+  node: NodeResult;
+  sx: number;
+  sy: number;
+  memberDirX: number;
+  memberRayAnglesSvg: number[];
+  springColor: string;
+  groundColor: string;
+  groundFill: string;
+  compact: boolean;
+}> = ({
+  node,
+  sx,
+  sy,
+  memberDirX,
+  memberRayAnglesSvg,
+  springColor,
+  groundColor,
+  groundFill,
+  compact,
+}) => {
+  if (node.springKx <= 0 && node.springKy <= 0 && node.springKtheta <= 0) return null;
+
+  // Place horizontal spring away from incident members (left if members go right, right if members go left)
+  const hxDir = memberDirX < -0.15 ? 1 : -1;
+
+  // Build rotational spring k_theta geometry:
+  // - Member-to-member (>= 2 incident members): spiral starts on member 1 and terminates on member 2.
+  // - Member-to-ground (1 incident member): spiral starts on the member and terminates into a ground anchor.
+  const rotSpringGeom = (() => {
+    if (node.springKtheta <= 0) return null;
+
+    const twoPi = Math.PI * 2;
+    const normAng = (a: number) => ((a % twoPi) + twoPi) % twoPi;
+    const angDist = (a: number, b: number) => {
+      const d = Math.abs(normAng(a) - normAng(b));
+      return Math.min(d, twoPi - d);
+    };
+    const wrapPos = (a: number) => {
+      const m = normAng(a);
+      return m < 0.15 ? m + twoPi : m;
+    };
+
+    const rays = memberRayAnglesSvg.map(normAng);
+    const isMemberToMember = rays.length >= 2;
+
+    const rInner = compact ? 5.5 : 7;
+    const rOuter = compact ? 12.5 : 15.5;
+    const rGround = rOuter + (compact ? 5.5 : 7);
+
+    let startAngle = -Math.PI / 2;
+    let endAngle = Math.PI / 2;
+
+    if (isMemberToMember) {
+      // Pick 2 distinct member rays (if >2 members, choose the pair with widest separation)
+      let bestA = rays[0];
+      let bestB = rays[1];
+      let bestSep = angDist(bestA, bestB);
+      for (let i = 0; i < rays.length; i++) {
+        for (let j = i + 1; j < rays.length; j++) {
+          const sep = angDist(rays[i], rays[j]);
+          if (sep > bestSep + 1e-4) {
+            bestSep = sep;
+            bestA = rays[i];
+            bestB = rays[j];
+          }
+        }
+      }
+      startAngle = bestA;
+      endAngle = bestB;
+    } else {
+      startAngle = rays.length === 1 ? rays[0] : Math.PI;
+      // Collect occupied ray directions (member, axial springs, ground support) to pick cleanest ground anchor direction
+      const occupied: number[] = [...rays];
+      if (node.springKy > 0 || node.support === 'pin' || node.support === 'roller_x') {
+        occupied.push(Math.PI / 2);
+      }
+      if (node.springKx > 0 || node.support === 'roller_y') {
+        occupied.push(hxDir > 0 ? 0 : Math.PI);
+      }
+      const candidates = [
+        normAng(startAngle + Math.PI),
+        normAng(startAngle + Math.PI / 2),
+        normAng(startAngle - Math.PI / 2),
+        Math.PI / 2,
+        0,
+        Math.PI,
+        (3 * Math.PI) / 2,
+      ];
+      let chosen = candidates[0];
+      let bestMinClearance = -1;
+      for (const cand of candidates) {
+        const minClear = occupied.reduce((minD, o) => Math.min(minD, angDist(cand, o)), Math.PI);
+        if (minClear >= (55 * Math.PI) / 180) {
+          chosen = cand;
+          break;
+        }
+        if (minClear > bestMinClearance) {
+          bestMinClearance = minClear;
+          chosen = cand;
+        }
+      }
+      endAngle = chosen;
+    }
+
+    const baseGap = wrapPos(endAngle - startAngle);
+    const extraTurns = baseGap < Math.PI * 0.75 ? 2 : 1;
+    const totalSweep = baseGap + extraTurns * twoPi;
+    const steps = 64;
+    const pts: string[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const ang = startAngle + t * totalSweep;
+      const rad = rInner + (rOuter - rInner) * t;
+      const px = rad * Math.cos(ang);
+      const py = rad * Math.sin(ang);
+      pts.push(`${i === 0 ? 'M' : 'L'} ${px.toFixed(2)} ${py.toFixed(2)}`);
+    }
+
+    const p1 = { x: rInner * Math.cos(startAngle), y: rInner * Math.sin(startAngle) };
+    const p2 = { x: rOuter * Math.cos(endAngle), y: rOuter * Math.sin(endAngle) };
+
+    // Ground anchor geometry (only used for member-to-ground)
+    const ux = Math.cos(endAngle);
+    const uy = Math.sin(endAngle);
+    const nx = -uy;
+    const ny = ux;
+    const pg = { x: rGround * ux, y: rGround * uy };
+    const hw = compact ? 8.5 : 10.5;
+    const depth = compact ? 5.5 : 6.5;
+    const w1 = { x: pg.x - hw * nx, y: pg.y - hw * ny };
+    const w2 = { x: pg.x + hw * nx, y: pg.y + hw * ny };
+    const b1 = { x: w1.x + depth * ux, y: w1.y + depth * uy };
+    const b2 = { x: w2.x + depth * ux, y: w2.y + depth * uy };
+    const hatchOffsets = [-0.75, -0.25, 0.25, 0.75].map((f) => f * hw);
+    const hatches = hatchOffsets.map((s) => ({
+      x1: pg.x + s * nx,
+      y1: pg.y + s * ny,
+      x2: pg.x + (s - 3.2) * nx + depth * ux,
+      y2: pg.y + (s - 3.2) * ny + depth * uy,
+    }));
+
+    // Choose an unobstructed label angle in the widest open sector
+    const labelBlocked: number[] = [...rays];
+    if (!isMemberToMember) labelBlocked.push(endAngle);
+    if (node.springKy > 0 || node.support === 'pin' || node.support === 'roller_x') {
+      labelBlocked.push(Math.PI / 2);
+    }
+    if (node.springKx > 0 || node.support === 'roller_y') {
+      labelBlocked.push(hxDir > 0 ? 0 : Math.PI);
+    }
+    const sorted = [...labelBlocked].map(normAng).sort((a, b) => a - b);
+    let labelAng = -Math.PI / 4;
+    if (sorted.length > 0) {
+      let bestGap = -1;
+      for (let i = 0; i < sorted.length; i++) {
+        const a = sorted[i];
+        const b = i + 1 < sorted.length ? sorted[i + 1] : sorted[0] + twoPi;
+        const gap = b - a;
+        if (gap > bestGap) {
+          bestGap = gap;
+          labelAng = normAng(a + gap / 2);
+        }
+      }
+    }
+    // Slight nudge away from upper-left (-135deg) where node ID text lives
+    if (angDist(labelAng, (5 * Math.PI) / 4) < 0.35) {
+      labelAng = normAng(labelAng + 0.45);
+    }
+    const rLabel = rOuter + 10;
+    const lx = rLabel * Math.cos(labelAng);
+    const ly = rLabel * Math.sin(labelAng);
+    const cosL = Math.cos(labelAng);
+    const labelAnchor: 'start' | 'middle' | 'end' =
+      cosL > 0.28 ? 'start' : cosL < -0.28 ? 'end' : 'middle';
+
+    return {
+      isMemberToMember,
+      spiralPath: pts.join(' '),
+      p1,
+      p2,
+      pg,
+      w1,
+      w2,
+      backingPoints: `${w1.x.toFixed(2)},${w1.y.toFixed(2)} ${w2.x.toFixed(2)},${w2.y.toFixed(2)} ${b2.x.toFixed(2)},${b2.y.toFixed(2)} ${b1.x.toFixed(2)},${b1.y.toFixed(2)}`,
+      hatches,
+      lx,
+      ly,
+      labelAnchor,
+    };
+  })();
+
+  return (
+    <g transform={`translate(${sx}, ${sy})`}>
+      {/* Horizontal axial spring kx: connects frame node (0,0) <-> vertical fixed wall (x = 36*hxDir) */}
+      {node.springKx > 0 && (
+        <g>
+          <path
+            d={`M 0 0 L ${6 * hxDir} 0 L ${9.5 * hxDir} -5.5 L ${14 * hxDir} 5.5 L ${18.5 * hxDir} -5.5 L ${23 * hxDir} 5.5 L ${27.5 * hxDir} -5.5 L ${30.5 * hxDir} 0 L ${36 * hxDir} 0`}
+            fill="none"
+            stroke={springColor}
+            strokeWidth={1.8}
+            strokeLinejoin="round"
+          />
+          {/* Full vertical fixed end (垂直固定端) */}
+          <line
+            x1={36 * hxDir}
+            y1={-16}
+            x2={36 * hxDir}
+            y2={16}
+            stroke={groundColor}
+            strokeWidth={2.5}
+          />
+          <rect
+            x={hxDir > 0 ? 36 : -44}
+            y={-16}
+            width={8}
+            height={32}
+            fill={groundFill}
+            opacity={0.35}
+          />
+          {[-14, -8, -2, 4, 10].map((hy) => (
+            <line
+              key={hy}
+              x1={36 * hxDir}
+              y1={hy}
+              x2={44 * hxDir}
+              y2={hy + 4}
+              stroke={groundColor}
+              strokeWidth={1.3}
+            />
+          ))}
+          {!compact && (
+            <text
+              x={18 * hxDir}
+              y={-11}
+              textAnchor="middle"
+              fill={springColor}
+              fontSize={9.5}
+              fontWeight={700}
+              className="font-mono"
+            >
+              kx={fmtNum(node.springKx, 0)}
+            </text>
+          )}
+        </g>
+      )}
+
+      {/* Vertical axial spring ky: connects frame node (0,0) <-> horizontal fixed base (y = 36) */}
+      {node.springKy > 0 && (
+        <g>
+          <path
+            d="M 0 0 L 0 6 L -5.5 9.5 L 5.5 14 L -5.5 18.5 L 5.5 23 L -5.5 27.5 L 0 30.5 L 0 36"
+            fill="none"
+            stroke={springColor}
+            strokeWidth={1.8}
+            strokeLinejoin="round"
+          />
+          {/* Full horizontal fixed end (水平固定端) */}
+          <line x1={-16} y1={36} x2={16} y2={36} stroke={groundColor} strokeWidth={2.5} />
+          <rect x={-16} y={36} width={32} height={8} fill={groundFill} opacity={0.35} />
+          {[-14, -8, -2, 4, 10].map((hx) => (
+            <line
+              key={hx}
+              x1={hx}
+              y1={36}
+              x2={hx - 4}
+              y2={44}
+              stroke={groundColor}
+              strokeWidth={1.3}
+            />
+          ))}
+          {!compact && (
+            <text
+              x={12}
+              y={22}
+              textAnchor="start"
+              fill={springColor}
+              fontSize={9.5}
+              fontWeight={700}
+              className="font-mono"
+            >
+              ky={fmtNum(node.springKy, 0)}
+            </text>
+          )}
+        </g>
+      )}
+
+      {/* Rotational (flexural/bending) spiral spring kθ */}
+      {rotSpringGeom && (
+        <g>
+          <path
+            d={rotSpringGeom.spiralPath}
+            fill="none"
+            stroke={springColor}
+            strokeWidth={1.75}
+            strokeLinecap="round"
+          />
+          {/* Attachment point on member 1 */}
+          <circle
+            cx={rotSpringGeom.p1.x}
+            cy={rotSpringGeom.p1.y}
+            r={compact ? 2 : 2.5}
+            fill={springColor}
+          />
+          {rotSpringGeom.isMemberToMember ? (
+            /* Member-to-member: outer end attaches directly to member 2 */
+            <circle
+              cx={rotSpringGeom.p2.x}
+              cy={rotSpringGeom.p2.y}
+              r={compact ? 2 : 2.5}
+              fill={springColor}
+            />
+          ) : (
+            /* Member-to-ground: outer end extends into a ground fixed anchor */
+            <g>
+              <line
+                x1={rotSpringGeom.p2.x}
+                y1={rotSpringGeom.p2.y}
+                x2={rotSpringGeom.pg.x}
+                y2={rotSpringGeom.pg.y}
+                stroke={springColor}
+                strokeWidth={1.75}
+                strokeLinecap="round"
+              />
+              <polygon
+                points={rotSpringGeom.backingPoints}
+                fill={groundFill}
+                opacity={0.35}
+              />
+              <line
+                x1={rotSpringGeom.w1.x}
+                y1={rotSpringGeom.w1.y}
+                x2={rotSpringGeom.w2.x}
+                y2={rotSpringGeom.w2.y}
+                stroke={groundColor}
+                strokeWidth={2.3}
+              />
+              {rotSpringGeom.hatches.map((h, i) => (
+                <line
+                  key={i}
+                  x1={h.x1}
+                  y1={h.y1}
+                  x2={h.x2}
+                  y2={h.y2}
+                  stroke={groundColor}
+                  strokeWidth={1.25}
+                />
+              ))}
+            </g>
+          )}
+          {!compact && (
+            <text
+              x={rotSpringGeom.lx}
+              y={rotSpringGeom.ly + 3}
+              textAnchor={rotSpringGeom.labelAnchor}
+              fill={springColor}
+              fontSize={9.5}
+              fontWeight={700}
+              className="font-mono"
+            >
+              kθ={fmtNum(node.springKtheta, 0)}
+            </text>
+          )}
+        </g>
+      )}
+    </g>
+  );
+};
+
+/**
+ * Standard structural mechanics symbols for internal joints / member-end releases.
+ * Oriented along member axis (angleDeg in standard math CCW+ degrees; rotated by -angleDeg in SVG).
+ */
+const InternalJointSymbol: React.FC<{
+  kind: MemberEndRelease;
+  x: number;
+  y: number;
+  angleDeg: number;
+  stroke: string;
+  bg: string;
+  compact?: boolean;
+}> = ({ kind, x, y, angleDeg, stroke, bg, compact = false }) => {
+  if (kind === 'rigid') return null;
+
+  const s = compact ? 0.8 : 1;
+
+  if (kind === 'hinge') {
+    return (
+      <circle
+        cx={x}
+        cy={y}
+        r={4.6 * s}
+        fill={bg}
+        stroke={stroke}
+        strokeWidth={1.9}
+      />
+    );
+  }
+
+  // Rotate to local member axis (in SVG, +X is right, +Y is down => rotate(-angleDeg))
+  const tf = `translate(${x}, ${y}) rotate(${-angleDeg}) scale(${s})`;
+
+  if (kind === 'roller') {
+    // Internal roller (releases N & M, transfers transverse shear V):
+    // Two parallel plates perpendicular to member with two small roller balls between them
+    return (
+      <g transform={tf}>
+        <rect x={-6.5} y={-8} width={13} height={16} fill={bg} />
+        <line x1={-5.8} y1={-8.5} x2={-5.8} y2={8.5} stroke={stroke} strokeWidth={1.8} />
+        <line x1={5.8} y1={-8.5} x2={5.8} y2={8.5} stroke={stroke} strokeWidth={1.8} />
+        <circle cx={0} cy={-3.8} r={2.8} fill={bg} stroke={stroke} strokeWidth={1.5} />
+        <circle cx={0} cy={3.8} r={2.8} fill={bg} stroke={stroke} strokeWidth={1.5} />
+      </g>
+    );
+  }
+
+  if (kind === 'slide_shear') {
+    // Internal shear slide / parallel-link guided joint (releases V=0, transfers N & M):
+    // Two parallel vertical plates connected by two horizontal parallel links with end pins
+    return (
+      <g transform={tf}>
+        <rect x={-7} y={-8} width={14} height={16} fill={bg} />
+        <line x1={-6} y1={-8} x2={-6} y2={8} stroke={stroke} strokeWidth={1.8} />
+        <line x1={6} y1={-8} x2={6} y2={8} stroke={stroke} strokeWidth={1.8} />
+        <line x1={-6} y1={-4.2} x2={6} y2={-4.2} stroke={stroke} strokeWidth={1.6} />
+        <line x1={-6} y1={4.2} x2={6} y2={4.2} stroke={stroke} strokeWidth={1.6} />
+        <circle cx={-6} cy={-4.2} r={1.8} fill={bg} stroke={stroke} strokeWidth={1.2} />
+        <circle cx={6} cy={-4.2} r={1.8} fill={bg} stroke={stroke} strokeWidth={1.2} />
+        <circle cx={-6} cy={4.2} r={1.8} fill={bg} stroke={stroke} strokeWidth={1.2} />
+        <circle cx={6} cy={4.2} r={1.8} fill={bg} stroke={stroke} strokeWidth={1.2} />
+      </g>
+    );
+  }
+
+  // slide_axial: releases N=0, transfers V & M (parallel rails along member axis with rollers)
+  return (
+    <g transform={tf}>
+      <rect x={-7.5} y={-7} width={15} height={14} fill={bg} />
+      <line x1={-7.5} y1={-5.5} x2={7.5} y2={-5.5} stroke={stroke} strokeWidth={1.8} />
+      <line x1={-7.5} y1={5.5} x2={7.5} y2={5.5} stroke={stroke} strokeWidth={1.8} />
+      <circle cx={-3.2} cy={0} r={2.5} fill={bg} stroke={stroke} strokeWidth={1.5} />
+      <circle cx={3.2} cy={0} r={2.5} fill={bg} stroke={stroke} strokeWidth={1.5} />
+    </g>
+  );
+};
+
+interface SingleDiagramProps {
+  result: FrameAnalysisResult;
+  mode: Exclude<DiagramMode, 'overview'>;
+  isDark: boolean;
+  tensionSideBmd: boolean;
+  showReactions: boolean;
+  showDeformLabels: boolean;
+  deformSymbolic: boolean;
+  deformAmp: number;
+  width: number;
+  height: number;
+  compact?: boolean;
+  hoveredMemberId: string | null;
+  onHoverMember?: (id: string | null) => void;
+}
+
+const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
+  result,
+  mode,
+  isDark,
+  tensionSideBmd,
+  showReactions,
+  showDeformLabels,
+  deformSymbolic,
+  deformAmp,
+  width,
+  height,
+  compact = false,
+  hoveredMemberId,
+  onHoverMember,
+}) => {
+  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+  const padding = compact ? 52 : 90;
+  const vp = useMemo(
+    () => computeViewport(result.nodes, width, height, padding),
+    [result.nodes, width, height, padding]
+  );
+
+  const colors = {
+    bg: isDark ? '#0F172A' : '#FFFFFF',
+    grid: isDark ? '#1E293B' : '#F1F5F9',
+    member: isDark ? '#CBD5E1' : '#1E293B',
+    memberDim: isDark ? '#475569' : '#94A3B8',
+    supportStroke: isDark ? '#94A3B8' : '#334155',
+    supportFill: isDark ? '#1E293B' : '#E2E8F0',
+    nodeFill: isDark ? '#0F172A' : '#FFFFFF',
+    nodeStroke: isDark ? '#38BDF8' : '#0284C7',
+    text: isDark ? '#E2E8F0' : '#0F172A',
+    mutedText: isDark ? '#94A3B8' : '#64748B',
+    load: isDark ? '#FB7185' : '#DC2626',
+    reaction: isDark ? '#34D399' : '#059669',
+    bmdPos: isDark ? '#38BDF8' : '#0284C7',
+    bmdNeg: isDark ? '#F59E0B' : '#D97706',
+    sfd: isDark ? '#A78BFA' : '#7C3AED',
+    afdTension: isDark ? '#38BDF8' : '#0284C7',
+    afdComp: isDark ? '#FB7185' : '#E11D48',
+    deformed: isDark ? '#38BDF8' : '#2563EB',
+  };
+
+  // Compute global peak magnitudes for consistent diagram scaling
+  const peaks = useMemo(() => {
+    let maxM = 0;
+    let maxV = 0;
+    let maxN = 0;
+    let maxDisp = 0;
+    for (const m of result.members) {
+      for (const sp of m.samples) {
+        if (Math.abs(sp.M) > maxM) maxM = Math.abs(sp.M);
+        if (Math.abs(sp.V) > maxV) maxV = Math.abs(sp.V);
+        if (Math.abs(sp.N) > maxN) maxN = Math.abs(sp.N);
+        const d = Math.hypot(sp.u, sp.v);
+        if (d > maxDisp) maxDisp = d;
+      }
+    }
+    return {
+      maxM: maxM || 1,
+      maxV: maxV || 1,
+      maxN: maxN || 1,
+      maxDisp: maxDisp || 1,
+    };
+  }, [result.members]);
+
+  const diagMaxPx = compact ? 34 : 56;
+  const uid = `arrow-${mode}-${compact ? 'c' : 'f'}`;
+
+  const renderMemberLoads = (m: MemberResult, loads: MemberLoad[]) => {
+    const startPt = vp.toSvg(m.samples[0].gx, m.samples[0].gy);
+    const endPt = vp.toSvg(
+      m.samples[m.samples.length - 1].gx,
+      m.samples[m.samples.length - 1].gy
+    );
+
+    return loads.map((ld) => {
+      if (ld.type === 'udl' || ld.type === 'linear') {
+        const w1 = ld.w;
+        const w2 = ld.type === 'linear' ? (ld.w2 ?? 0) : ld.w;
+        const maxW = Math.max(Math.abs(w1), Math.abs(w2), 1e-6);
+        const nArrows = compact ? 5 : 7;
+        const maxArrowLen = compact ? 22 : 32;
+
+        // Determine arrow direction in SVG coordinates (tip touches member)
+        let dirSvgX = 0;
+        let dirSvgY = 1; // default downward
+        if (ld.direction === 'global_y') {
+          dirSvgX = 0;
+          dirSvgY = 1;
+        } else if (ld.direction === 'global_x') {
+          dirSvgX = 1;
+          dirSvgY = 0;
+        } else {
+          // local -y = (sin, -cos) in global => SVG (sin, cos)
+          dirSvgX = m.sin;
+          dirSvgY = m.cos;
+        }
+
+        const tailPts: Array<{ x: number; y: number }> = [];
+        const arrows: React.ReactNode[] = [];
+
+        for (let i = 0; i <= nArrows; i++) {
+          const t = i / nArrows;
+          const wVal = w1 + (w2 - w1) * t;
+          const px = startPt.x + (endPt.x - startPt.x) * t;
+          const py = startPt.y + (endPt.y - startPt.y) * t;
+          const len = (Math.abs(wVal) / maxW) * maxArrowLen;
+          const sign = wVal >= 0 ? 1 : -1;
+          const tx = px - dirSvgX * sign * Math.max(len, 6);
+          const ty = py - dirSvgY * sign * Math.max(len, 6);
+          tailPts.push({ x: tx, y: ty });
+          if (Math.abs(wVal) > 1e-6) {
+            arrows.push(
+              <line
+                key={i}
+                x1={tx}
+                y1={ty}
+                x2={px - dirSvgX * sign * 3}
+                y2={py - dirSvgY * sign * 3}
+                stroke={colors.load}
+                strokeWidth={1.4}
+                markerEnd={`url(#${uid}-load)`}
+              />
+            );
+          }
+        }
+
+        const midIdx = Math.floor(nArrows / 2);
+        const labelPt = tailPts[midIdx];
+        const labelTxt =
+          ld.type === 'udl'
+            ? `${fmtNum(w1, 1)} ${fUnit}/m`
+            : `${fmtNum(w1, 1)}→${fmtNum(w2, 1)} ${fUnit}/m`;
+
+        return (
+          <g key={ld.id}>
+            <polyline
+              points={tailPts.map((p) => `${p.x},${p.y}`).join(' ')}
+              fill="none"
+              stroke={colors.load}
+              strokeWidth={1.4}
+            />
+            {arrows}
+            {!compact && (
+              <text
+                x={labelPt.x - dirSvgX * 10}
+                y={labelPt.y - dirSvgY * 8}
+                textAnchor="middle"
+                fill={colors.load}
+                fontSize={11}
+                fontWeight={600}
+                className="font-mono"
+              >
+                {labelTxt}
+              </text>
+            )}
+          </g>
+        );
+      }
+
+      if (ld.type === 'point') {
+        const a = Math.max(0, Math.min(m.length, ld.a ?? m.length / 2));
+        const t = a / m.length;
+        const px = startPt.x + (endPt.x - startPt.x) * t;
+        const py = startPt.y + (endPt.y - startPt.y) * t;
+        const sign = ld.w >= 0 ? 1 : -1;
+        let dirSvgX = 0;
+        let dirSvgY = 1;
+        if (ld.direction === 'global_x') {
+          dirSvgX = 1;
+          dirSvgY = 0;
+        } else if (ld.direction === 'local_perp') {
+          dirSvgX = m.sin;
+          dirSvgY = m.cos;
+        }
+        const len = compact ? 28 : 42;
+        const tx = px - dirSvgX * sign * len;
+        const ty = py - dirSvgY * sign * len;
+        return (
+          <g key={ld.id}>
+            <line
+              x1={tx}
+              y1={ty}
+              x2={px - dirSvgX * sign * 3}
+              y2={py - dirSvgY * sign * 3}
+              stroke={colors.load}
+              strokeWidth={2.2}
+              markerEnd={`url(#${uid}-load)`}
+            />
+            {!compact && (
+              <text
+                x={tx - dirSvgX * sign * 8}
+                y={ty - dirSvgY * sign * 8}
+                textAnchor="middle"
+                fill={colors.load}
+                fontSize={11}
+                fontWeight={700}
+                className="font-mono"
+              >
+                {fmtNum(Math.abs(ld.w), 1)} {fUnit}
+              </text>
+            )}
+          </g>
+        );
+      }
+
+      // Concentrated moment (drawn cleanly on the open side away from the member axis)
+      const a = Math.max(0, Math.min(m.length, ld.a ?? m.length / 2));
+      const t = a / m.length;
+      const px = startPt.x + (endPt.x - startPt.x) * t;
+      const py = startPt.y + (endPt.y - startPt.y) * t;
+      const ccw = ld.w >= 0;
+      const memAngleSvg = Math.atan2(-m.sin, m.cos);
+      const arc = computeAwayMomentArc([memAngleSvg, memAngleSvg + Math.PI], 15, ccw, false);
+      return (
+        <g key={ld.id} transform={`translate(${px}, ${py})`}>
+          <path
+            d={arc.d}
+            fill="none"
+            stroke={colors.load}
+            strokeWidth={2}
+            strokeLinecap="round"
+            markerEnd={`url(#${uid}-load)`}
+          />
+          {!compact && (
+            <text
+              x={arc.labelX}
+              y={arc.labelY}
+              textAnchor={arc.textAnchor}
+              fill={colors.load}
+              fontSize={11}
+              fontWeight={700}
+              className="font-mono"
+            >
+              {fmtNum(ld.w, 1)} {mUnit}
+            </text>
+          )}
+        </g>
+      );
+    });
+  };
+
+  const renderDiagramForMember = (m: MemberResult) => {
+    // Local +y in global coords = (-sin, cos), so in SVG coords = (-sin, -cos)
+    // Local -y in SVG coords = (sin, cos)
+    const nySvgX = -m.sin;
+    const nySvgY = -m.cos;
+
+    if (mode === 'deformed') {
+      const targetMaxPx = (compact ? 26 : 44) * deformAmp;
+      const factor = targetMaxPx / peaks.maxDisp;
+      const pts = m.samples.map((sp) => {
+        const base = vp.toSvg(sp.gx, sp.gy);
+        return `${base.x + sp.ux * factor},${base.y - sp.uy * factor}`;
+      });
+
+      // Annotate interior peak deflection when significant inside the span (e.g., midspan beam sag)
+      const peakDef = m.maxAbsDeflection;
+      const isInteriorPeak =
+        peakDef.x > m.length * 0.08 &&
+        peakDef.x < m.length * 0.92 &&
+        Math.abs(peakDef.v) > 1e-9;
+      let peakAnnot: React.ReactNode = null;
+      if (!compact && showDeformLabels && isInteriorPeak) {
+        const pkBase = vp.toSvg(
+          m.samples[0].gx + peakDef.x * m.cos,
+          m.samples[0].gy + peakDef.x * m.sin
+        );
+        const pkX = pkBase.x + peakDef.ux * factor;
+        const pkY = pkBase.y - peakDef.uy * factor;
+        const offSign = peakDef.v >= 0 ? 1 : -1;
+        const lx = pkX + nySvgX * offSign * 14;
+        const ly = pkY + nySvgY * offSign * 14;
+        const vText = deformSymbolic
+          ? `v=${fmtNum(peakDef.v * result.model.baseEI, 2)}/EI₀`
+          : `v=${fmtNum(peakDef.v * 1000, 2)} mm`;
+        peakAnnot = (
+          <g>
+            <circle cx={pkX} cy={pkY} r={3.2} fill={colors.deformed} />
+            <text
+              x={lx}
+              y={ly + 3}
+              textAnchor="middle"
+              fill={colors.deformed}
+              fontSize={10}
+              fontWeight={700}
+              className="font-mono"
+            >
+              {vText}
+            </text>
+          </g>
+        );
+      }
+
+      return (
+        <g key={`def-${m.memberId}`}>
+          <polyline
+            points={pts.join(' ')}
+            fill="none"
+            stroke={colors.deformed}
+            strokeWidth={compact ? 2.2 : 2.8}
+            strokeLinecap="round"
+          />
+          {peakAnnot}
+        </g>
+      );
+    }
+
+    const isBmd = mode === 'bmd';
+    const isSfd = mode === 'sfd';
+    const maxVal = isBmd ? peaks.maxM : isSfd ? peaks.maxV : peaks.maxN;
+    const scalePx = diagMaxPx / maxVal;
+
+    // For BMD:
+    // Tension side: positive M (sagging, tension at local -y) -> offset along local -y = (-nySvgX, -nySvgY)
+    // Compression side: positive M -> offset along local +y = (nySvgX, nySvgY)
+    const dirMult = isBmd ? (tensionSideBmd ? -1 : 1) : 1;
+
+    const getVal = (sp: (typeof m.samples)[number]) =>
+      isBmd ? sp.M : isSfd ? sp.V : sp.N;
+
+    const startBase = vp.toSvg(m.samples[0].gx, m.samples[0].gy);
+    const endBase = vp.toSvg(
+      m.samples[m.samples.length - 1].gx,
+      m.samples[m.samples.length - 1].gy
+    );
+
+    const curvePts = m.samples.map((sp) => {
+      const base = vp.toSvg(sp.gx, sp.gy);
+      const val = getVal(sp);
+      const off = val * scalePx * dirMult;
+      return {
+        x: base.x + nySvgX * off,
+        y: base.y + nySvgY * off,
+        val,
+        sp,
+      };
+    });
+
+    const polyStr = [
+      `${startBase.x},${startBase.y}`,
+      ...curvePts.map((p) => `${p.x},${p.y}`),
+      `${endBase.x},${endBase.y}`,
+    ].join(' ');
+
+    const avgVal =
+      m.samples.reduce((acc, sp) => acc + getVal(sp), 0) / Math.max(m.samples.length, 1);
+    const strokeColor = isBmd
+      ? avgVal >= 0
+        ? colors.bmdPos
+        : colors.bmdNeg
+      : isSfd
+        ? colors.sfd
+        : avgVal >= 0
+          ? colors.afdTension
+          : colors.afdComp;
+
+    // Key annotation points: start, end, and interior extremum
+    const keyIndices = new Set<number>([0, curvePts.length - 1]);
+    let peakIdx = 0;
+    let peakAbs = 0;
+    curvePts.forEach((pt, idx) => {
+      if (Math.abs(pt.val) > peakAbs) {
+        peakAbs = Math.abs(pt.val);
+        peakIdx = idx;
+      }
+    });
+    if (peakIdx > 2 && peakIdx < curvePts.length - 3) {
+      keyIndices.add(peakIdx);
+    }
+
+    return (
+      <g key={`diag-${m.memberId}`}>
+        <polygon
+          points={polyStr}
+          fill={strokeColor}
+          fillOpacity={isDark ? 0.22 : 0.16}
+          stroke={strokeColor}
+          strokeWidth={1.7}
+          strokeLinejoin="round"
+        />
+        {!compact &&
+          Array.from(keyIndices).map((idx) => {
+            const pt = curvePts[idx];
+            if (Math.abs(pt.val) < 1e-4) return null;
+            const sign = pt.val * dirMult >= 0 ? 1 : -1;
+            const lx = pt.x + nySvgX * sign * 11;
+            const ly = pt.y + nySvgY * sign * 11;
+            return (
+              <g key={idx}>
+                <circle cx={pt.x} cy={pt.y} r={2.5} fill={strokeColor} />
+                <text
+                  x={lx}
+                  y={ly + 3}
+                  textAnchor="middle"
+                  fill={colors.text}
+                  fontSize={10.5}
+                  fontWeight={600}
+                  className="font-mono"
+                >
+                  {fmtNum(pt.val, 2)}
+                </text>
+              </g>
+            );
+          })}
+      </g>
+    );
+  };
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="h-auto w-full select-none rounded-lg"
+      style={{ backgroundColor: colors.bg }}
+      role="img"
+      aria-label={`平面剛架 ${mode} 圖`}
+    >
+      <defs>
+        <marker
+          id={`${uid}-load`}
+          viewBox="0 0 10 10"
+          refX="8"
+          refY="5"
+          markerWidth="6"
+          markerHeight="6"
+          orient="auto-start-reverse"
+        >
+          <path d="M 0 1 L 10 5 L 0 9 z" fill={colors.load} />
+        </marker>
+        <marker
+          id={`${uid}-react`}
+          viewBox="0 0 10 10"
+          refX="8"
+          refY="5"
+          markerWidth="6"
+          markerHeight="6"
+          orient="auto-start-reverse"
+        >
+          <path d="M 0 1 L 10 5 L 0 9 z" fill={colors.reaction} />
+        </marker>
+        <pattern
+          id={`${uid}-grid`}
+          width="28"
+          height="28"
+          patternUnits="userSpaceOnUse"
+        >
+          <path
+            d="M 28 0 L 0 0 0 28"
+            fill="none"
+            stroke={colors.grid}
+            strokeWidth="1"
+          />
+        </pattern>
+      </defs>
+
+      {/* Subtle blueprint grid */}
+      <rect width={width} height={height} fill={`url(#${uid}-grid)`} />
+
+      {/* Internal force / Deformed overlays */}
+      {mode !== 'geometry' && result.members.map((m) => renderDiagramForMember(m))}
+
+      {/* Base Frame Members */}
+      {result.members.map((m) => {
+        const s = vp.toSvg(m.samples[0].gx, m.samples[0].gy);
+        const e = vp.toSvg(
+          m.samples[m.samples.length - 1].gx,
+          m.samples[m.samples.length - 1].gy
+        );
+        const isHover = hoveredMemberId === m.memberId;
+        const mx = (s.x + e.x) / 2;
+        const my = (s.y + e.y) / 2;
+        // Offset member label slightly away from member
+        const labelOffX = -m.sin * 14;
+        const labelOffY = -m.cos * 14;
+
+        return (
+          <g
+            key={m.memberId}
+            onMouseEnter={() => onHoverMember?.(m.memberId)}
+            onMouseLeave={() => onHoverMember?.(null)}
+            className="cursor-pointer"
+          >
+            {/* Invisible hit target */}
+            <line
+              x1={s.x}
+              y1={s.y}
+              x2={e.x}
+              y2={e.y}
+              stroke="transparent"
+              strokeWidth={16}
+            />
+            <line
+              x1={s.x}
+              y1={s.y}
+              x2={e.x}
+              y2={e.y}
+              stroke={
+                isHover
+                  ? colors.nodeStroke
+                  : mode === 'deformed'
+                    ? colors.memberDim
+                    : colors.member
+              }
+              strokeWidth={isHover ? 4.2 : mode === 'deformed' ? 1.8 : compact ? 2.5 : 3.2}
+              strokeDasharray={mode === 'deformed' ? '5 4' : undefined}
+              strokeLinecap="round"
+            />
+            {/* Member-end internal releases (only drawn offset when the connected node itself isn't already a node-level internal joint) */}
+            {(() => {
+              const startNode = result.nodes.find((n) => n.nodeId === m.startNodeId);
+              const endNode = result.nodes.find((n) => n.nodeId === m.endNodeId);
+              const segLenPx = Math.hypot(e.x - s.x, e.y - s.y);
+              const offFrac = segLenPx > 1e-3 ? Math.min(0.18, (compact ? 10 : 14) / segLenPx) : 0.08;
+              const angleDeg = (m.angleRad * 180) / Math.PI;
+              const showStartRel =
+                m.releaseStart !== 'rigid' && (startNode?.internalJoint ?? 'rigid') === 'rigid';
+              const showEndRel =
+                m.releaseEnd !== 'rigid' && (endNode?.internalJoint ?? 'rigid') === 'rigid';
+              return (
+                <>
+                  {showStartRel && (
+                    <InternalJointSymbol
+                      kind={m.releaseStart}
+                      x={s.x + (e.x - s.x) * offFrac}
+                      y={s.y + (e.y - s.y) * offFrac}
+                      angleDeg={angleDeg}
+                      stroke={colors.member}
+                      bg={colors.bg}
+                      compact={compact}
+                    />
+                  )}
+                  {showEndRel && (
+                    <InternalJointSymbol
+                      kind={m.releaseEnd}
+                      x={e.x - (e.x - s.x) * offFrac}
+                      y={e.y - (e.y - s.y) * offFrac}
+                      angleDeg={angleDeg}
+                      stroke={colors.member}
+                      bg={colors.bg}
+                      compact={compact}
+                    />
+                  )}
+                </>
+              );
+            })()}
+            {mode === 'geometry' && !compact && (
+              <text
+                x={mx + labelOffX}
+                y={my + labelOffY}
+                textAnchor="middle"
+                fill={colors.mutedText}
+                fontSize={11}
+                fontWeight={600}
+                className="font-mono"
+              >
+                {m.memberId} ({fmtNum(m.iRel, 2)}I, {fmtNum(m.length, 2)}m)
+              </text>
+            )}
+          </g>
+        );
+      })}
+
+      {/* Member Loads (geometry mode) */}
+      {mode === 'geometry' &&
+        result.members.map((m) =>
+          renderMemberLoads(
+            m,
+            result.model.memberLoads.filter((ld) => ld.memberId === m.memberId)
+          )
+        )}
+
+      {/* Nodal Loads (geometry mode) */}
+      {mode === 'geometry' &&
+        result.model.nodalLoads.map((nl) => {
+          const node = result.nodes.find((n) => n.nodeId === nl.nodeId);
+          if (!node) return null;
+          const pt = vp.toSvg(node.x, node.y);
+          const len = compact ? 30 : 44;
+          return (
+            <g key={nl.id}>
+              {Math.abs(nl.fx) > 1e-6 && (
+                <>
+                  <line
+                    x1={pt.x - Math.sign(nl.fx) * len}
+                    y1={pt.y}
+                    x2={pt.x - Math.sign(nl.fx) * 8}
+                    y2={pt.y}
+                    stroke={colors.load}
+                    strokeWidth={2.4}
+                    markerEnd={`url(#${uid}-load)`}
+                  />
+                  {!compact && (
+                    <text
+                      x={pt.x - Math.sign(nl.fx) * (len + 6)}
+                      y={pt.y - 6}
+                      textAnchor={nl.fx > 0 ? 'end' : 'start'}
+                      fill={colors.load}
+                      fontSize={11.5}
+                      fontWeight={700}
+                      className="font-mono"
+                    >
+                      {fmtNum(Math.abs(nl.fx), 1)} {fUnit}
+                    </text>
+                  )}
+                </>
+              )}
+              {Math.abs(nl.fy) > 1e-6 && (
+                <>
+                  <line
+                    x1={pt.x}
+                    y1={pt.y + Math.sign(nl.fy) * len}
+                    x2={pt.x}
+                    y2={pt.y + Math.sign(nl.fy) * 8}
+                    stroke={colors.load}
+                    strokeWidth={2.4}
+                    markerEnd={`url(#${uid}-load)`}
+                  />
+                  {!compact && (
+                    <text
+                      x={pt.x + 8}
+                      y={pt.y + Math.sign(nl.fy) * (len - 6)}
+                      textAnchor="start"
+                      fill={colors.load}
+                      fontSize={11.5}
+                      fontWeight={700}
+                      className="font-mono"
+                    >
+                      {fmtNum(Math.abs(nl.fy), 1)} {fUnit}
+                    </text>
+                  )}
+                </>
+              )}
+              {Math.abs(nl.mz) > 1e-6 &&
+                (() => {
+                  const rayAngles = result.members
+                    .filter((m) => m.startNodeId === node.nodeId || m.endNodeId === node.nodeId)
+                    .map((m) => {
+                      const sign = m.startNodeId === node.nodeId ? 1 : -1;
+                      return Math.atan2(-sign * m.sin, sign * m.cos);
+                    });
+                  const arc = computeAwayMomentArc(rayAngles, 18, nl.mz > 0, false);
+                  return (
+                    <g transform={`translate(${pt.x}, ${pt.y})`}>
+                      <path
+                        d={arc.d}
+                        fill="none"
+                        stroke={colors.load}
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        markerEnd={`url(#${uid}-load)`}
+                      />
+                      {!compact && (
+                        <text
+                          x={arc.labelX}
+                          y={arc.labelY}
+                          textAnchor={arc.textAnchor}
+                          fill={colors.load}
+                          fontSize={11}
+                          fontWeight={700}
+                          className="font-mono"
+                        >
+                          {fmtNum(nl.mz, 1)} {mUnit}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })()}
+            </g>
+          );
+        })}
+
+      {/* Support & Elastic Spring Reactions Overlay */}
+      {showReactions &&
+        !compact &&
+        result.nodes.map((n) => {
+          const hasAnySupport =
+            n.support !== 'free' || n.springKx > 0 || n.springKy > 0 || n.springKtheta > 0;
+          if (!hasAnySupport) return null;
+          const pt = vp.toSvg(n.x, n.y);
+          const ryTop = n.springKy > 0 ? 48 : 22;
+          const ryBot = n.springKy > 0 ? 74 : 48;
+          const rxNear = n.springKx > 0 ? 48 : 16;
+          const rxFar = n.springKx > 0 ? 74 : 42;
+          const mzLabelY = n.springKy > 0 ? 86 : 58;
+          return (
+            <g key={`react-${n.nodeId}`}>
+              {Math.abs(n.ry) > 1e-3 && (
+                <>
+                  <line
+                    x1={pt.x}
+                    y1={pt.y + (n.ry > 0 ? ryBot : ryTop)}
+                    x2={pt.x}
+                    y2={pt.y + (n.ry > 0 ? ryTop : ryBot)}
+                    stroke={colors.reaction}
+                    strokeWidth={1.8}
+                    markerEnd={`url(#${uid}-react)`}
+                  />
+                  <text
+                    x={pt.x + 6}
+                    y={pt.y + ryBot - 4}
+                    fill={colors.reaction}
+                    fontSize={10.5}
+                    fontWeight={600}
+                    className="font-mono"
+                  >
+                    Ry={fmtNum(n.ry, 2)}
+                  </text>
+                </>
+              )}
+              {Math.abs(n.rx) > 1e-3 && (
+                <>
+                  <line
+                    x1={pt.x - Math.sign(n.rx) * rxFar}
+                    y1={pt.y + (n.springKx > 0 ? 0 : 8)}
+                    x2={pt.x - Math.sign(n.rx) * rxNear}
+                    y2={pt.y + (n.springKx > 0 ? 0 : 8)}
+                    stroke={colors.reaction}
+                    strokeWidth={1.8}
+                    markerEnd={`url(#${uid}-react)`}
+                  />
+                  <text
+                    x={pt.x - Math.sign(n.rx) * (rxFar + 3)}
+                    y={pt.y + (n.springKx > 0 ? 3 : 11)}
+                    textAnchor={n.rx > 0 ? 'end' : 'start'}
+                    fill={colors.reaction}
+                    fontSize={10.5}
+                    fontWeight={600}
+                    className="font-mono"
+                  >
+                    Rx={fmtNum(n.rx, 2)}
+                  </text>
+                </>
+              )}
+              {Math.abs(n.mz) > 1e-3 &&
+                (() => {
+                  const rayAngles = result.members
+                    .filter((m) => m.startNodeId === n.nodeId || m.endNodeId === n.nodeId)
+                    .map((m) => {
+                      const sign = m.startNodeId === n.nodeId ? 1 : -1;
+                      return Math.atan2(-sign * m.sin, sign * m.cos);
+                    });
+                  const arcRadius = n.springKtheta > 0 ? 27 : 21;
+                  const arc = computeAwayMomentArc(rayAngles, arcRadius, n.mz > 0, true);
+                  return (
+                    <g>
+                      <g transform={`translate(${pt.x}, ${pt.y})`}>
+                        <path
+                          d={arc.d}
+                          fill="none"
+                          stroke={colors.reaction}
+                          strokeWidth={1.9}
+                          strokeLinecap="round"
+                          markerEnd={`url(#${uid}-react)`}
+                        />
+                      </g>
+                      <text
+                        x={pt.x}
+                        y={pt.y + mzLabelY}
+                        textAnchor="middle"
+                        fill={colors.reaction}
+                        fontSize={10.5}
+                        fontWeight={600}
+                        className="font-mono"
+                      >
+                        Mz={fmtNum(n.mz, 2)} {n.mz > 0 ? '↺' : '↻'}
+                      </text>
+                    </g>
+                  );
+                })()}
+            </g>
+          );
+        })}
+
+      {/* Supports, Elastic Springs, Internal Joint Symbols & Node Labels (Rigid free nodes have NO circle!) */}
+      {result.nodes.map((n) => {
+        const pt = vp.toSvg(n.x, n.y);
+        // Compute average unit direction of incident members for orienting walls & springs away from members
+        const incidents = result.members.filter(
+          (m) => m.startNodeId === n.nodeId || m.endNodeId === n.nodeId
+        );
+        const primaryIncident = incidents[0];
+        const angleDeg = primaryIncident ? (primaryIncident.angleRad * 180) / Math.PI : 0;
+        let dirX = 0;
+        let dirY = 0;
+        for (const m of incidents) {
+          const sign = m.startNodeId === n.nodeId ? 1 : -1;
+          dirX += sign * m.cos;
+          dirY += sign * m.sin;
+        }
+        const memberDirX = incidents.length > 0 ? dirX / incidents.length : 1;
+        const memberDirY = incidents.length > 0 ? dirY / incidents.length : 1;
+
+        const memberRayAnglesSvg = incidents.map((m) => {
+          const sign = m.startNodeId === n.nodeId ? 1 : -1;
+          return Math.atan2(-sign * m.sin, sign * m.cos);
+        });
+
+        return (
+          <g key={`node-${n.nodeId}`}>
+            <SupportSymbol
+              node={n}
+              sx={pt.x}
+              sy={pt.y}
+              stroke={colors.supportStroke}
+              fill={colors.supportFill}
+              memberDirX={memberDirX}
+              memberDirY={memberDirY}
+            />
+            <SpringSymbols
+              node={n}
+              sx={pt.x}
+              sy={pt.y}
+              memberDirX={memberDirX}
+              memberRayAnglesSvg={memberRayAnglesSvg}
+              springColor={isDark ? '#2DD4BF' : '#0F766E'}
+              groundColor={colors.supportStroke}
+              groundFill={colors.supportFill}
+              compact={compact}
+            />
+            {n.internalJoint !== 'rigid' && (
+              <InternalJointSymbol
+                kind={n.internalJoint}
+                x={pt.x}
+                y={pt.y}
+                angleDeg={angleDeg}
+                stroke={colors.member}
+                bg={colors.bg}
+                compact={compact}
+              />
+            )}
+            <text
+              x={pt.x - 10}
+              y={pt.y - 10}
+              textAnchor="end"
+              fill={colors.text}
+              fontSize={compact ? 11 : 13}
+              fontWeight={700}
+            >
+              {n.nodeId}
+            </text>
+          </g>
+        );
+      })}
+      {/* Deformed Nodal Displacement & Rotation Callouts */}
+      {mode === 'deformed' &&
+        !compact &&
+        showDeformLabels &&
+        (() => {
+          const targetMaxPx = 44 * deformAmp;
+          const factor = targetMaxPx / peaks.maxDisp;
+          const baseEI = result.model.baseEI;
+          return result.nodes.map((n) => {
+            const hasDisp = Math.abs(n.ux) > 1e-8 || Math.abs(n.uy) > 1e-8;
+            const hasTheta = Math.abs(n.theta) > 1e-8;
+            if (!hasDisp && !hasTheta) return null;
+
+            const basePt = vp.toSvg(n.x, n.y);
+            const defX = basePt.x + n.ux * factor;
+            const defY = basePt.y - n.uy * factor;
+
+            const lines: string[] = [];
+            if (Math.abs(n.ux) > 1e-8) {
+              lines.push(
+                deformSymbolic
+                  ? `ux=${fmtNum(n.ux * baseEI, 2)}/EI₀`
+                  : `ux=${fmtNum(n.ux * 1000, 2)} mm`
+              );
+            }
+            if (Math.abs(n.uy) > 1e-8) {
+              lines.push(
+                deformSymbolic
+                  ? `uy=${fmtNum(n.uy * baseEI, 2)}/EI₀`
+                  : `uy=${fmtNum(n.uy * 1000, 2)} mm`
+              );
+            }
+            if (hasTheta) {
+              const dir = n.theta > 0 ? '↺' : '↻';
+              lines.push(
+                deformSymbolic
+                  ? `θ=${fmtNum(n.theta * baseEI, 2)}/EI₀ ${dir}`
+                  : `θ=${fmtNum(n.theta, 5)} rad ${dir}`
+              );
+            }
+
+            // Place label slightly outward along displacement or upper-right away from node ID (upper-left)
+            const dxDisp = defX - basePt.x;
+            const dyDisp = defY - basePt.y;
+            const labelX = defX + (dxDisp < -3 ? -10 : 10);
+            const labelY = defY + (dyDisp > 3 ? 14 : -10 - (lines.length - 1) * 12);
+            const anchor: 'start' | 'end' = dxDisp < -3 ? 'end' : 'start';
+
+            return (
+              <g key={`def-node-${n.nodeId}`}>
+                {hasDisp && (
+                  <line
+                    x1={basePt.x}
+                    y1={basePt.y}
+                    x2={defX}
+                    y2={defY}
+                    stroke={colors.deformed}
+                    strokeWidth={1.2}
+                    strokeDasharray="2 2"
+                    opacity={0.7}
+                  />
+                )}
+                {n.internalJoint === 'hinge' && (
+                  <circle
+                    cx={defX}
+                    cy={defY}
+                    r={4}
+                    fill={colors.bg}
+                    stroke={colors.deformed}
+                    strokeWidth={1.9}
+                  />
+                )}
+                {lines.map((txt, idx) => (
+                  <text
+                    key={idx}
+                    x={labelX}
+                    y={labelY + idx * 12}
+                    textAnchor={anchor}
+                    fill={colors.deformed}
+                    fontSize={9.8}
+                    fontWeight={700}
+                    className="font-mono"
+                  >
+                    {txt}
+                  </text>
+                ))}
+              </g>
+            );
+          });
+        })()}
+    </svg>
+  );
+};
+
+export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, isDark }) => {
+  const [mode, setMode] = useState<DiagramMode>('bmd');
+  const [tensionSideBmd, setTensionSideBmd] = useState(false);
+  const [showReactions, setShowReactions] = useState(true);
+  const [showDeformLabels, setShowDeformLabels] = useState(true);
+  const [deformSymbolic, setDeformSymbolic] = useState(false);
+  const [deformAmp, setDeformAmp] = useState(1.0);
+  const [hoveredMemberId, setHoveredMemberId] = useState<string | null>(null);
+
+  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+  const hoveredMember = result.members.find((m) => m.memberId === hoveredMemberId) ?? null;
+
+  const tabs: Array<{ id: DiagramMode; label: string }> = [
+    { id: 'geometry', label: '結構簡圖與載重' },
+    { id: 'bmd', label: '彎矩圖 BMD' },
+    { id: 'sfd', label: '剪力圖 SFD' },
+    { id: 'afd', label: '軸力圖 AFD' },
+    { id: 'deformed', label: '變形曲線圖' },
+    { id: 'overview', label: '四圖總覽' },
+  ];
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setMode(tab.id)}
+              className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                mode === tab.id
+                  ? 'bg-white text-slate-950 shadow-xs dark:bg-slate-900 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          {(mode === 'bmd' || mode === 'overview') && (
+            <button
+              type="button"
+              onClick={() => setTensionSideBmd((v) => !v)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              彎矩繪側：{tensionSideBmd ? '受拉側' : '受壓側（預設）'}
+            </button>
+          )}
+          {mode !== 'overview' && (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={showReactions}
+                onChange={(e) => setShowReactions(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600"
+              />
+              <span>顯示支承反力</span>
+            </label>
+          )}
+          {mode === 'deformed' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setDeformSymbolic((v) => !v)}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                變位單位：{deformSymbolic ? 'EI₀ 倍數（÷EI₀）' : '實數（mm / rad）'}
+              </button>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={showDeformLabels}
+                  onChange={(e) => setShowDeformLabels(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-600"
+                />
+                <span>顯示變位數值</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <span>變形放大：{deformAmp.toFixed(1)}×</span>
+                <input
+                  type="range"
+                  min={0.4}
+                  max={2.2}
+                  step={0.1}
+                  value={deformAmp}
+                  onChange={(e) => setDeformAmp(Number(e.target.value))}
+                  className="w-24 accent-blue-600"
+                />
+              </label>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Canvas Body */}
+      <div className="p-4">
+        {mode === 'overview' ? (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {(
+              [
+                { id: 'geometry', title: '結構簡圖與外載重' },
+                { id: 'bmd', title: `彎矩圖 BMD（${mUnit}）` },
+                { id: 'sfd', title: `剪力圖 SFD（${fUnit}）` },
+                { id: 'deformed', title: '彈性變形曲線圖（位移與轉角）' },
+              ] as const
+            ).map((pane) => (
+              <div
+                key={pane.id}
+                className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800"
+              >
+                <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+                  <span>{pane.title}</span>
+                  <button
+                    type="button"
+                    onClick={() => setMode(pane.id)}
+                    className="text-[11px] font-medium text-blue-600 hover:underline dark:text-sky-400"
+                  >
+                    放大檢視
+                  </button>
+                </div>
+                <SingleFrameSvg
+                  result={result}
+                  mode={pane.id}
+                  isDark={isDark}
+                  tensionSideBmd={tensionSideBmd}
+                  showReactions={false}
+                  showDeformLabels={false}
+                  deformSymbolic={deformSymbolic}
+                  deformAmp={deformAmp}
+                  width={520}
+                  height={300}
+                  compact
+                  hoveredMemberId={hoveredMemberId}
+                  onHoverMember={setHoveredMemberId}
+                />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
+            <SingleFrameSvg
+              result={result}
+              mode={mode}
+              isDark={isDark}
+              tensionSideBmd={tensionSideBmd}
+              showReactions={showReactions}
+              showDeformLabels={showDeformLabels}
+              deformSymbolic={deformSymbolic}
+              deformAmp={deformAmp}
+              width={900}
+              height={440}
+              hoveredMemberId={hoveredMemberId}
+              onHoverMember={setHoveredMemberId}
+            />
+          </div>
+        )}
+
+        {/* Member Hover Readout Bar */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+          {hoveredMember ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-slate-800 dark:text-slate-200">
+              <span className="font-sans font-semibold text-blue-700 dark:text-sky-400">
+                桿件 {hoveredMember.memberId}（L = {fmtNum(hoveredMember.length, 2)} m，
+                {fmtNum(hoveredMember.iRel, 2)}I）
+              </span>
+              <span>
+                M_{hoveredMember.startNodeId}
+                {hoveredMember.endNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[2], 1e-6), 2)} {mUnit}
+              </span>
+              <span>
+                M_{hoveredMember.endNodeId}
+                {hoveredMember.startNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[5], 1e-6), 2)} {mUnit}
+              </span>
+              <span>
+                θ_{hoveredMember.startNodeId} = {fmtNum(hoveredMember.thetaStart, 5)} rad
+              </span>
+              <span>
+                θ_{hoveredMember.endNodeId} = {fmtNum(hoveredMember.thetaEnd, 5)} rad
+              </span>
+              <span>
+                最大撓度 v = {fmtNum(hoveredMember.maxAbsDeflection.v * 1000, 3)} mm（x={fmtNum(hoveredMember.maxAbsDeflection.x, 2)}m）
+              </span>
+            </div>
+          ) : (
+            <span>
+              將游標移至任一桿件上可即時檢視內力、桿端轉角與最大撓度；靜力平衡檢核：ΣFx ={' '}
+              <span className="font-mono">{fmtNum(result.staticCheck.sumFx, 4)}</span> · ΣFy ={' '}
+              <span className="font-mono">{fmtNum(result.staticCheck.sumFy, 4)}</span> · ΣMz ={' '}
+              <span className="font-mono">{fmtNum(result.staticCheck.sumMz, 4)}</span>
+            </span>
+          )}
+          <span className="font-mono text-[11px]">
+            桿端彎矩：CW+ · 節點轉角：CCW(↺)+
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};

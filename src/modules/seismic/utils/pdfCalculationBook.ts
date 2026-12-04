@@ -861,7 +861,7 @@ export async function exportPdfCalculationBook(
   composer.drawTable(
     ['規範檢核項目', '計算採用值', '公式與規範依據'],
     [
-      ['位移角檢核地震力 V_drift', `${df.vDrift.toFixed(2)} tf（C=${df.cDrift.toFixed(4)}）`, `αy × V*（為 Vd 之 ${(df.scaleRatioToVd * 100).toFixed(1)}%，規範 2.16.1 節）`],
+      ['位移角檢核地震力 V_drift', `${df.vDrift.toFixed(2)} tf（C=${df.cDrift.toFixed(4)}）`, `[(I × Fu) / 4.2] × (SaD/Fu)m × W（為 Vd 之 ${(df.scaleRatioToVd * 100).toFixed(1)}%，規範 2.16.1 節）`],
       ['容許層間相對側向位移角上限', 'Δ / h ≤ 0.005（0.5%）', '須計及平移與扭轉位移（規範 2.16.1 節）'],
       ['建築物之間隔檢核係數（2.16.2 節）', `${df.separationMultiplier.toFixed(3)}（1.4αyRa = ${df.inelasticAmplification.toFixed(3)}）`, '0.6 × 1.4 × αy × Ra（依公式 2-3 位移放大，必要時計入 P-Δ 效應）'],
       ['柱垂直地震力計算公式（2.18 節解說）', vf.formulaText, vf.regionNote],

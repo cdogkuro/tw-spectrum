@@ -350,8 +350,8 @@ export function buildPlainTextCalculationBook(
   lines.push('');
   lines.push(`九、容許層間相對側向位移角之地震力（${df.formulaRef}）`);
   lines.push(subHr);
-  lines.push(`  9.1 檢核位移用水平地震力 V_drift = [(I × Fu) / ${df.divisor}] × (SaD/Fu)m_base × W = αy × V*`);
-  lines.push(`      = [(${res.importanceFactor.toFixed(2)} × ${res.fuDbe.toFixed(3)}) / ${df.divisor}] × ${res.baseSadFuM.toFixed(4)} × ${res.weight.toFixed(1)}`);
+  lines.push(`  9.1 檢核位移用水平地震力 V = [(I × Fu) / 4.2] × (SaD/Fu)m × W`);
+  lines.push(`      = [(${res.importanceFactor.toFixed(2)} × ${res.fuDbe.toFixed(3)}) / 4.2] × ${res.sadFuM.toFixed(4)} × ${res.weight.toFixed(1)}`);
   lines.push(`      = ${df.vDrift.toFixed(3)} tf（地震力係數 C_drift = ${df.cDrift.toFixed(4)}，為 Vd 之 ${(df.scaleRatioToVd * 100).toFixed(1)}%）`);
   lines.push(`  9.2 容許層間相對側向位移角上限：Δ / h ≤ ${df.allowableDriftAngle.toFixed(3)}（0.5%）`);
   lines.push(`      ※ 計算位移時應計及平移與扭轉位移；若非結構構材經試驗證明可承受較大變位而不影響生命安全時，得酌予放寬。`);
@@ -760,11 +760,11 @@ export async function exportDocxCalculationBook(
   const df = res.driftForce;
   children.push(
     makeHeading('九、容許層間相對側向位移角之地震力（規範 2.16 節）'),
-    makeBody(`依${df.formulaRef}，檢核各樓層相對側向位移角不得超過 0.005，採不計 αy 折減之中小度地震力進行彈性變位分析：`),
+    makeBody(`依${df.formulaRef}，在地震力 V = [(I × Fu) / 4.2] × (SaD/Fu)m × W 作用下，各樓層相對側向位移角不得超過 0.005：`),
     makeTable(
       ['檢核項目', '計算值', '公式與說明'],
       [
-        ['位移角檢核用地震力 V_drift', `${df.vDrift.toFixed(3)} tf`, `[(I × Fu) / ${df.divisor}] × (SaD/Fu)m_base × W = αy × V*`],
+        ['位移角檢核用地震力 V_drift', `${df.vDrift.toFixed(3)} tf`, `V = [(I × Fu) / 4.2] × (SaD/Fu)m × W`],
         ['位移檢核地震力係數 C_drift', df.cDrift.toFixed(4), `V_drift / W = ${(df.cDrift * 100).toFixed(2)}% W`],
         ['與最小設計地震力之縮放比 V_drift / Vd', `${df.scaleRatioToVd.toFixed(4)}（${(df.scaleRatioToVd * 100).toFixed(1)}%）`, '可供結構分析軟體縮放檢核位移角'],
         ['容許層間相對側向位移角上限', '≤ 0.005（0.5%）', '須計及平移與扭轉位移（規範 2.16.1 節）'],
