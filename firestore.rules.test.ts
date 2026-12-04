@@ -213,4 +213,35 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 17,
+    name: 'Non-admin authorized user write attempt on app_settings/module_visibility',
+    actor: 'regularUser',
+    operation: 'update',
+    path: 'app_settings/module_visibility',
+    payload: {
+      publishedModules: {
+        seismic: true,
+        wind: true,
+        frame: true,
+      },
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 18,
+    name: 'Shadow key / non-boolean value poisoning on app_settings/module_visibility',
+    actor: 'admin',
+    operation: 'update',
+    path: 'app_settings/module_visibility',
+    payload: {
+      publishedModules: {
+        seismic: true,
+        wind: 'yes',
+        frame: true,
+        unknownModule: true,
+      },
+    },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

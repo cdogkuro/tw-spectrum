@@ -1,0 +1,9 @@
+import type { ModuleId } from '../modules/registry';
+
+export type PublishedModulesMap = Record<ModuleId, boolean>;
+
+export const DEFAULT_PUBLISHED_MODULES: PublishedModulesMap = {
+  seismic: true,
+  wind: true,
+  frame: true,
+};

@@ -4,8 +4,11 @@ import {
   ArrowRight,
   BookOpen,
   Compass,
+  Eye,
+  EyeOff,
   FileEdit,
   FolderKanban,
+  Layers,
   LogOut,
   Moon,
   Shield,
@@ -15,6 +18,7 @@ import {
 import { useAuth } from '../auth/AuthContext';
 import type { ContentAdminTab } from './ContentAdminModal';
 import { PWAInstallButton } from './PWAInstallButton';
+import type { PublishedModulesMap } from '../config/moduleVisibility';
 import type { VersionInfoContent } from '../config/version';
 import { PLATFORM_MODULES, type ModuleId } from '../modules/registry';
 import type { SavedSpectrumRecord } from '../modules/seismic/types/spectrum';
@@ -25,6 +29,9 @@ export interface PortalHomeProps {
   isDark: boolean;
   onToggleDark: () => void;
   onSelectModule: (moduleId: ModuleId, recordId?: string) => void;
+  publishedModules: PublishedModulesMap;
+  moduleVisibilityReady: boolean;
+  onToggleModulePublished: (moduleId: ModuleId) => Promise<void>;
   savedSeismicRecords: SavedSpectrumRecord[];
   savedWindRecords: SavedWindRecord[];
   savedFrameRecords: SavedFrameRecord[];
@@ -57,6 +64,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   isDark,
   onToggleDark,
   onSelectModule,
+  publishedModules,
+  moduleVisibilityReady,
+  onToggleModulePublished,
   savedSeismicRecords,
   savedWindRecords,
   savedFrameRecords,
@@ -69,42 +79,85 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
 }) => {
   const { user, allowlistEntry, isAdmin, pendingRequestCount, signOut } = useAuth();
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [previewAsUser, setPreviewAsUser] = useState(false);
+  const [togglingModuleId, setTogglingModuleId] = useState<ModuleId | null>(null);
+
+  const effectiveAdminView = isAdmin && !previewAsUser;
+  const awaitingUserVisibility = !isAdmin && !moduleVisibilityReady;
+
+  const publishedModuleList = useMemo(
+    () =>
+      awaitingUserVisibility
+        ? []
+        : PLATFORM_MODULES.filter((mod) => publishedModules[mod.id]),
+    [awaitingUserVisibility, publishedModules]
+  );
+
+  const visibleModules = useMemo(
+    () => (effectiveAdminView ? PLATFORM_MODULES : publishedModuleList),
+    [effectiveAdminView, publishedModuleList]
+  );
+
+  const visibleModuleIdSet = useMemo(
+    () => new Set<ModuleId>(visibleModules.map((mod) => mod.id)),
+    [visibleModules]
+  );
+
+  const primaryModule = visibleModules[0];
 
   const totalSavedCount =
-    savedSeismicRecords.length + savedWindRecords.length + savedFrameRecords.length;
+    (visibleModuleIdSet.has('seismic') ? savedSeismicRecords.length : 0) +
+    (visibleModuleIdSet.has('wind') ? savedWindRecords.length : 0) +
+    (visibleModuleIdSet.has('frame') ? savedFrameRecords.length : 0);
 
   const recentRecords = useMemo(() => {
-    const seismicItems = savedSeismicRecords.map((rec) => ({
-      id: rec.id,
-      moduleId: 'seismic' as ModuleId,
-      moduleLabel: '01 · 耐震反應譜',
-      name: rec.name,
-      siteLabel: `${rec.summary.locationLabel} · ${rec.summary.soilLabel}`,
-      metricLabel: `Vd ${rec.summary.Vd.toFixed(2)} tf`,
-      updatedAt: rec.updatedAt,
-    }));
-    const windItems = savedWindRecords.map((rec) => ({
-      id: rec.id,
-      moduleId: 'wind' as ModuleId,
-      moduleLabel: '02 · 耐風設計風力',
-      name: rec.name,
-      siteLabel: `${rec.summary.locationLabel} · ${rec.summary.terrainLabel}`,
-      metricLabel: `V_D ${rec.summary.baseShearDTf.toFixed(2)} tf`,
-      updatedAt: rec.updatedAt,
-    }));
-    const frameItems = savedFrameRecords.map((rec) => ({
-      id: rec.id,
-      moduleId: 'frame' as ModuleId,
-      moduleLabel: '03 · 平面剛架結構學',
-      name: rec.name,
-      siteLabel: `${rec.summary.nodeCount} 節點 · ${rec.summary.memberCount} 桿件 · r=${rec.summary.indeterminacy}`,
-      metricLabel: `Mmax ${rec.summary.maxMoment.toFixed(2)} ${rec.summary.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m'}`,
-      updatedAt: rec.updatedAt,
-    }));
+    const seismicItems = visibleModuleIdSet.has('seismic')
+      ? savedSeismicRecords.map((rec) => ({
+          id: rec.id,
+          moduleId: 'seismic' as ModuleId,
+          moduleLabel: '01 · 耐震反應譜',
+          name: rec.name,
+          siteLabel: `${rec.summary.locationLabel} · ${rec.summary.soilLabel}`,
+          metricLabel: `Vd ${rec.summary.Vd.toFixed(2)} tf`,
+          updatedAt: rec.updatedAt,
+        }))
+      : [];
+    const windItems = visibleModuleIdSet.has('wind')
+      ? savedWindRecords.map((rec) => ({
+          id: rec.id,
+          moduleId: 'wind' as ModuleId,
+          moduleLabel: '02 · 耐風設計風力',
+          name: rec.name,
+          siteLabel: `${rec.summary.locationLabel} · ${rec.summary.terrainLabel}`,
+          metricLabel: `V_D ${rec.summary.baseShearDTf.toFixed(2)} tf`,
+          updatedAt: rec.updatedAt,
+        }))
+      : [];
+    const frameItems = visibleModuleIdSet.has('frame')
+      ? savedFrameRecords.map((rec) => ({
+          id: rec.id,
+          moduleId: 'frame' as ModuleId,
+          moduleLabel: '03 · 平面剛架結構學',
+          name: rec.name,
+          siteLabel: `${rec.summary.nodeCount} 節點 · ${rec.summary.memberCount} 桿件 · r=${rec.summary.indeterminacy}`,
+          metricLabel: `Mmax ${rec.summary.maxMoment.toFixed(2)} ${rec.summary.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m'}`,
+          updatedAt: rec.updatedAt,
+        }))
+      : [];
     return [...seismicItems, ...windItems, ...frameItems]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 8);
-  }, [savedSeismicRecords, savedWindRecords, savedFrameRecords]);
+  }, [savedSeismicRecords, savedWindRecords, savedFrameRecords, visibleModuleIdSet]);
+
+  const handleQuickToggleModule = async (moduleId: ModuleId) => {
+    if (!isAdmin || togglingModuleId) return;
+    setTogglingModuleId(moduleId);
+    try {
+      await onToggleModulePublished(moduleId);
+    } finally {
+      setTogglingModuleId(null);
+    }
+  };
 
   const { greeting, todayLabel } = useMemo(() => {
     const now = new Date();
@@ -175,6 +228,16 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
               <>
                 <button
                   type="button"
+                  onClick={() => onOpenContentAdmin('modules')}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 transition-colors hover:text-slate-950 dark:hover:text-white whitespace-nowrap shrink-0"
+                >
+                  <span>模組上架</span>
+                  <span className="font-mono text-xs text-slate-400 dark:text-slate-500">
+                    ({publishedModuleList.length}/{PLATFORM_MODULES.length})
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => onOpenContentAdmin('version')}
                   className="min-h-[40px] transition-colors hover:text-slate-950 dark:hover:text-white whitespace-nowrap shrink-0"
                 >
@@ -198,14 +261,16 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
 
           {/* Zone 3: Primary Action */}
           <div className="flex shrink-0 items-center">
-            <button
-              type="button"
-              onClick={() => onSelectModule('frame')}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap shrink-0"
-            >
-              <span>平面剛架模組</span>
-              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-            </button>
+            {primaryModule && (
+              <button
+                type="button"
+                onClick={() => onSelectModule(primaryModule.id)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap shrink-0"
+              >
+                <span>{primaryModule.shortName}</span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -257,6 +322,14 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
 
             {isAdmin && (
               <>
+                <button
+                  type="button"
+                  onClick={() => onOpenContentAdmin('modules')}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 md:hidden dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 whitespace-nowrap shrink-0"
+                >
+                  <Layers className="h-4 w-4 text-blue-600 dark:text-sky-400" />
+                  <span>模組上架</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => onOpenContentAdmin('version')}
@@ -347,9 +420,13 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
 
             <div className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2 border-t border-slate-100 pt-4 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-6 dark:border-slate-800">
               <div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">已啟用模組</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {effectiveAdminView ? '已上架模組' : '可用模組'}
+                </div>
                 <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-white">
-                  {PLATFORM_MODULES.length}
+                  {effectiveAdminView
+                    ? `${publishedModuleList.length} / ${PLATFORM_MODULES.length}`
+                    : visibleModules.length}
                 </div>
               </div>
               <div>
@@ -364,100 +441,238 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
 
         {/* Registered Modules Grid */}
         <section aria-labelledby="modules-heading" className="space-y-4">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2
-              id="modules-heading"
-              className="text-base font-semibold text-slate-900 dark:text-slate-100"
-            >
-              已上線計算模組
-            </h2>
-            <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-              共 {PLATFORM_MODULES.length} 個模組
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-baseline gap-2.5">
+              <h2
+                id="modules-heading"
+                className="text-base font-semibold text-slate-900 dark:text-slate-100"
+              >
+                {effectiveAdminView ? '計算模組管理與入口' : '已上線計算模組'}
+              </h2>
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                {effectiveAdminView
+                  ? `已上架 ${publishedModuleList.length} / 共 ${PLATFORM_MODULES.length} 個模組`
+                  : `共 ${visibleModules.length} 個模組`}
+              </span>
+            </div>
+
+            {isAdmin && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPreviewAsUser((prev) => !prev)}
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    previewAsUser
+                      ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {previewAsUser ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                  <span>{previewAsUser ? '返回管理員視角' : '預覽一般使用者視角'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenContentAdmin('modules')}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>上架下架管理</span>
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            {PLATFORM_MODULES.map((mod) => {
-              const modRecordCount =
-                mod.id === 'seismic'
-                  ? savedSeismicRecords.length
-                  : mod.id === 'wind'
-                    ? savedWindRecords.length
-                    : savedFrameRecords.length;
-              return (
-                <article
-                  key={mod.id}
-                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 transition-colors hover:border-blue-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-sky-700"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-semibold text-blue-700 dark:text-sky-400">
-                          模組 {mod.code}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{mod.codeStandard}</span>
-                      </div>
-                      <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                        {mod.folderPath}
-                      </span>
-                    </div>
+          {isAdmin && previewAsUser && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-900 dark:border-sky-800/70 dark:bg-sky-950/40 dark:text-sky-200">
+              <span>
+                目前正以「一般使用者視角」預覽首頁，僅顯示已上架之 {publishedModuleList.length} 個模組（下架模組與其專案紀錄已隱藏）。
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewAsUser(false)}
+                className="font-semibold underline underline-offset-4 hover:text-blue-700 dark:hover:text-sky-100"
+              >
+                返回管理員視角
+              </button>
+            </div>
+          )}
 
-                    <div className="mt-3 flex items-start gap-3">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-400">
-                        {mod.id === 'wind' ? (
-                          <Wind className="h-5 w-5" />
-                        ) : mod.id === 'frame' ? (
-                          <Compass className="h-5 w-5" />
-                        ) : (
-                          <Activity className="h-5 w-5" />
+          {awaitingUserVisibility ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-12 text-center dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                正在載入已上架模組清單…
+              </p>
+            </div>
+          ) : visibleModules.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center dark:border-slate-700 dark:bg-slate-900">
+              <Layers className="h-8 w-8 text-slate-400 dark:text-slate-500" />
+              <p className="mt-3 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                目前尚無已上架開放的計算模組
+              </p>
+              <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
+                {isAdmin
+                  ? '您目前在「一般使用者視角」預覽中，所有模組皆設定為下架。請開啟「上架下架管理」上架至少一個模組。'
+                  : '系統模組目前正在開發維護中，待管理員完成上架後將自動顯示於此。'}
+              </p>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onOpenContentAdmin('modules')}
+                  className="mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700 dark:bg-sky-600 dark:hover:bg-sky-500"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  前往模組上架管理
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              {visibleModules.map((mod) => {
+                const isPublished = publishedModules[mod.id];
+                const isToggling = togglingModuleId === mod.id;
+                const modRecordCount =
+                  mod.id === 'seismic'
+                    ? savedSeismicRecords.length
+                    : mod.id === 'wind'
+                      ? savedWindRecords.length
+                      : savedFrameRecords.length;
+                return (
+                  <article
+                    key={mod.id}
+                    className={`flex flex-col justify-between rounded-xl border p-6 transition-colors ${
+                      effectiveAdminView && !isPublished
+                        ? 'border-dashed border-amber-300 bg-amber-50/25 hover:border-amber-400 dark:border-amber-800/80 dark:bg-amber-950/15 dark:hover:border-amber-700'
+                        : 'border-slate-200 bg-white hover:border-blue-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-sky-700'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-semibold text-blue-700 dark:text-sky-400">
+                            模組 {mod.code}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{mod.codeStandard}</span>
+                        </div>
+                        {effectiveAdminView && (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${
+                              isPublished
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-amber-100/90 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                            }`}
+                          >
+                            {isPublished ? (
+                              <Eye className="h-3 w-3" />
+                            ) : (
+                              <EyeOff className="h-3 w-3" />
+                            )}
+                            {isPublished ? '已上架' : '已下架（僅管理員可見）'}
+                          </span>
                         )}
                       </div>
-                      <h3 className="text-lg font-bold tracking-tight text-slate-950 dark:text-white">
-                        {mod.name}
-                      </h3>
+
+                      <div className="mt-3 flex items-start gap-3">
+                        <div
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
+                            effectiveAdminView && !isPublished
+                              ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-400'
+                              : 'border-blue-200 bg-blue-50 text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-400'
+                          }`}
+                        >
+                          {mod.id === 'wind' ? (
+                            <Wind className="h-5 w-5" />
+                          ) : mod.id === 'frame' ? (
+                            <Compass className="h-5 w-5" />
+                          ) : (
+                            <Activity className="h-5 w-5" />
+                          )}
+                        </div>
+                        <h3 className="text-lg font-bold tracking-tight text-slate-950 dark:text-white">
+                          {mod.name}
+                        </h3>
+                      </div>
+
+                      <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                        {mod.description}
+                      </p>
+
+                      <ul className="mt-4 space-y-1.5 border-t border-slate-100 pt-4 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
+                        {mod.capabilities.map((cap, idx) => (
+                          <li key={idx} className="flex items-start gap-2">
+                            <span className="mt-0.5 font-mono text-slate-400 dark:text-slate-500">
+                              —
+                            </span>
+                            <span>{cap}</span>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
 
-                    <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                      {mod.description}
-                    </p>
+                    <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <span
+                          className={
+                            effectiveAdminView && !isPublished
+                              ? 'font-medium text-amber-700 dark:text-amber-400'
+                              : ''
+                          }
+                        >
+                          {effectiveAdminView
+                            ? isPublished
+                              ? '一般使用者可見'
+                              : '開發中・已對一般使用者隱藏'
+                            : '狀態：已啟用'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          本機已存 {modRecordCount} 筆專案
+                        </span>
+                      </div>
 
-                    <ul className="mt-4 space-y-1.5 border-t border-slate-100 pt-4 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
-                      {mod.capabilities.map((cap, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <span className="mt-0.5 font-mono text-slate-400 dark:text-slate-500">
-                            —
-                          </span>
-                          <span>{cap}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
-                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <span>狀態：已啟用</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">
-                        本機已存 {modRecordCount} 筆專案
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {effectiveAdminView && (
+                          <button
+                            type="button"
+                            disabled={isToggling}
+                            onClick={() => void handleQuickToggleModule(mod.id)}
+                            className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${
+                              isPublished
+                                ? 'border-slate-300 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-amber-700 dark:hover:bg-amber-950/40 dark:hover:text-amber-300'
+                                : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950'
+                            }`}
+                          >
+                            {isPublished ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {isToggling ? '更新中…' : isPublished ? '下架模組' : '上架模組'}
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onSelectModule(mod.id)}
+                          className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap"
+                        >
+                          <span>{effectiveAdminView && !isPublished ? '管理員測試進入' : '進入模組'}</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
+                  </article>
+                );
+              })}
 
-                    <button
-                      type="button"
-                      onClick={() => onSelectModule(mod.id)}
-                      className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap"
-                    >
-                      <span>進入模組</span>
-                      <ArrowRight className="h-4 w-4" />
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-
-            {/* Clean Architectural Guide Panel (Non-clickable info panel — zero dead stubs) */}
-            <aside className="flex flex-col justify-between rounded-xl border border-dashed border-slate-300 bg-slate-100/50 p-6 lg:col-span-2 dark:border-slate-800 dark:bg-slate-900/40">
+              {/* Clean Architectural Guide Panel (Admin-only so unpublished module paths are never exposed to regular users) */}
+              {effectiveAdminView && (
+                <aside className="flex flex-col justify-between rounded-xl border border-dashed border-slate-300 bg-slate-100/50 p-6 lg:col-span-2 dark:border-slate-800 dark:bg-slate-900/40">
               <div>
                 <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span className="font-mono font-semibold text-slate-600 dark:text-slate-300">
@@ -517,8 +732,10 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
               <div className="mt-4 border-t border-slate-200/80 pt-4 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 新模組將自動繼承現有 Firebase 帳號登入、白名單審核、深淺色模式與 PWA 離線安裝能力。
               </div>
-            </aside>
-          </div>
+                </aside>
+              )}
+            </div>
+          )}
         </section>
 
         {/* Recent Saved Projects Quick Access */}
@@ -552,32 +769,21 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                   進入任一工程計算模組並點擊右上角「儲存專案」後，紀錄將顯示於此處供快速開啟。
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onSelectModule('seismic')}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
-                >
-                  <span>開啟耐震模組</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectModule('wind')}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
-                >
-                  <span>開啟耐風模組</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectModule('frame')}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
-                >
-                  <span>開啟平面剛架模組</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              {visibleModules.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {visibleModules.map((mod) => (
+                    <button
+                      key={mod.id}
+                      type="button"
+                      onClick={() => onSelectModule(mod.id)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
+                    >
+                      <span>開啟{mod.shortName}</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">

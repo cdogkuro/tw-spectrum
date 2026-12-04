@@ -314,7 +314,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
             {(
               [
                 { id: 'diagrams', label: '內力與變位圖' },
-                { id: 'solutions', label: '考題詳解（7法）' },
+                { id: 'solutions', label: '考題詳解（8法）' },
                 { id: 'compare', label: '方法對照檢核' },
                 { id: 'saved', label: `已儲存題庫（${savedRecords.length}）` },
               ] as Array<{ id: FrameActiveTab; label: string }>
@@ -513,7 +513,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
           {(
             [
               { id: 'diagrams', label: '內力變位', Icon: Layers },
-              { id: 'solutions', label: '7法詳解', Icon: FileText },
+              { id: 'solutions', label: '8法詳解', Icon: FileText },
               { id: 'compare', label: '對照檢核', Icon: CheckSquare },
               { id: 'saved', label: '題庫', Icon: Database },
             ] as const

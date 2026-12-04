@@ -309,6 +309,40 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ModuleVisibilityConfig": {
+      "title": "ModuleVisibilityConfig",
+      "description": "Administrator-managed module publish/unpublish visibility settings stored at /app_settings/module_visibility.",
+      "type": "object",
+      "properties": {
+        "publishedModules": {
+          "type": "object",
+          "description": "Strict boolean map keyed by registered module IDs (seismic, wind, frame) indicating whether each module is published to regular users."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator who last updated module visibility.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this visibility configuration was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this visibility configuration was last updated."
+        }
+      },
+      "required": [
+        "publishedModules",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -331,6 +365,10 @@
     "/app_settings/user_manual": {
       "schema": { "$ref": "#/entities/UserManualConfig" },
       "description": "Singleton document storing editable APP installation and user manual content exported to Word (.docx). Readable by authorized users; writable only by administrators."
+    },
+    "/app_settings/module_visibility": {
+      "schema": { "$ref": "#/entities/ModuleVisibilityConfig" },
+      "description": "Singleton document controlling which engineering modules are published to regular users. Readable by authorized users; writable only by administrators."
     }
   }
 }

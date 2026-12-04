@@ -22,14 +22,14 @@
    - Ownership/identity fields (`email`, `addedByUid`, `addedByEmail` on `allowed_users`; `uid`, `email` on `access_requests`) are immutable after creation.
 7. **Terminal State Locking**:
    - On `/access_requests/{requestUid}`, a non-admin requester can only create with `status == 'pending'` and can only update `note`, `displayName`, and `updatedAt` while `existing().status == 'pending'`. Once `status` becomes `'approved'` or `'rejected'`, non-admins cannot mutate the document.
-8. **Admin-Only Content Management (`/app_settings/version_info` & `/app_settings/user_manual`)**:
-   - Only the exact two singleton document IDs (`version_info`, `user_manual`) are accessible under `/app_settings`; `list` queries are denied.
+8. **Admin-Only Content & Visibility Management (`/app_settings/version_info`, `/app_settings/user_manual`, `/app_settings/module_visibility`)**:
+   - Only the exact three singleton document IDs (`version_info`, `user_manual`, `module_visibility`) are accessible under `/app_settings`; `list` queries are denied.
    - Only authorized verified users (`isAuthorizedUser()`) may `get` these documents; unauthenticated or non-allowlisted users are denied.
    - Only verified administrators (`isAdmin()`) may `create`, `update`, or `delete` these documents.
    - Zero PII (no emails) is stored in `/app_settings/*`; only `updatedByUid` (matching `request.auth.uid`) is recorded.
-   - Native Maps and bounded Lists (`changelog` max 30 entries, `chapters` max 25 entries) are validated via standalone `isValidVersionInfo` / `isValidUserManual` helpers on both create and update, with strict string `.size()` limits, `createdAt` immutability, and `request.time` timestamp enforcement.
+   - Native Maps and bounded Lists (`changelog` max 30 entries, `chapters` max 25 entries, `publishedModules` strict boolean map with exact keys `['seismic', 'wind', 'frame']`) are validated via standalone `isValidVersionInfo` / `isValidUserManual` / `isValidModuleVisibility` helpers on both create and update, with strict string `.size()` limits, `createdAt` immutability, and `request.time` timestamp enforcement.
 
-## 2. The "Dirty Dozen" (+ App Docs) Adversarial Payloads
+## 2. The "Dirty Dozen" (+ App Settings) Adversarial Payloads
 
 | # | Attack Vector | Target Path | Adversarial Action / Payload | Expected Result |
 |---|---|---|---|---|
@@ -49,3 +49,5 @@
 | 14 | Unauthorized Non-Allowlisted Doc Read | `/app_settings/user_manual` | Signed-in user NOT on allowlist attempts `get` on user_manual | `PERMISSION_DENIED` |
 | 15 | Shadow Field / Unbounded List Poisoning | `/app_settings/user_manual` | Admin attempts `create`/`update` with ghost key or >25 chapters / oversized chapter body | `PERMISSION_DENIED` |
 | 16 | Arbitrary Singleton ID Injection | `/app_settings/arbitrary_doc` | Admin attempts `create` on unknown path under `/app_settings` | `PERMISSION_DENIED` |
+| 17 | Non-Admin Module Publish Tampering | `/app_settings/module_visibility` | Authorized regular user attempts `update` to publish an unpublished module | `PERMISSION_DENIED` |
+| 18 | Module Map Shadow Key / Type Poisoning | `/app_settings/module_visibility` | Admin attempts `create`/`update` with extra unknown module key or non-boolean value in `publishedModules` | `PERMISSION_DENIED` |

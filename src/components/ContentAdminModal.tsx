@@ -1,18 +1,27 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   ArrowDown,
   ArrowUp,
   BookOpen,
+  Compass,
   Download,
   Eye,
+  EyeOff,
   FileEdit,
   History,
+  Layers,
   Plus,
   RotateCcw,
   Save,
   Trash2,
+  Wind,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_PUBLISHED_MODULES,
+  type PublishedModulesMap,
+} from '../config/moduleVisibility';
 import {
   DEFAULT_USER_MANUAL_CONTENT,
   type ManualChapter,
@@ -23,6 +32,7 @@ import {
   type VersionHistoryEntry,
   type VersionInfoContent,
 } from '../config/version';
+import { PLATFORM_MODULES, type ModuleId } from '../modules/registry';
 import {
   AUTHOR_MAX_LENGTH,
   CHANGELOG_MAX_ENTRIES,
@@ -47,19 +57,23 @@ import {
 } from '../hooks/useAppDocs';
 import { exportUserManualDocx } from '../utils/userManualDocx';
 
-export type ContentAdminTab = 'version' | 'manual';
+export type ContentAdminTab = 'modules' | 'version' | 'manual';
 
 interface ContentAdminModalProps {
   open: boolean;
   initialTab?: ContentAdminTab;
   versionInfo: VersionInfoContent;
   userManual: UserManualContent;
+  publishedModules: PublishedModulesMap;
   versionCustomized: boolean;
   manualCustomized: boolean;
+  moduleVisibilityCustomized: boolean;
   onSaveVersionInfo: (draft: VersionInfoContent) => Promise<void>;
   onResetVersionInfo: () => Promise<void>;
   onSaveUserManual: (draft: UserManualContent) => Promise<void>;
   onResetUserManual: () => Promise<void>;
+  onSaveModuleVisibility: (draft: PublishedModulesMap) => Promise<void>;
+  onResetModuleVisibility: () => Promise<void>;
   onClose: () => void;
   onToast: (message: string) => void;
 }
@@ -230,24 +244,29 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
   initialTab = 'version',
   versionInfo,
   userManual,
+  publishedModules,
   versionCustomized,
   manualCustomized,
+  moduleVisibilityCustomized,
   onSaveVersionInfo,
   onResetVersionInfo,
   onSaveUserManual,
   onResetUserManual,
+  onSaveModuleVisibility,
+  onResetModuleVisibility,
   onClose,
   onToast,
 }) => {
   const [tab, setTab] = useState<ContentAdminTab>(initialTab);
   const [versionDraft, setVersionDraft] = useState<VersionInfoContent>(versionInfo);
   const [manualDraft, setManualDraft] = useState<UserManualContent>(userManual);
+  const [modulesDraft, setModulesDraft] = useState<PublishedModulesMap>(publishedModules);
   const [selectedChapterIdx, setSelectedChapterIdx] = useState(0);
   const [manualPreviewMode, setManualPreviewMode] = useState(false);
   const [coverMetaOpen, setCoverMetaOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exportingPreview, setExportingPreview] = useState(false);
-  const [confirmReset, setConfirmReset] = useState<'version' | 'manual' | null>(null);
+  const [confirmReset, setConfirmReset] = useState<ContentAdminTab | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -255,11 +274,12 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
     setTab(initialTab);
     setVersionDraft(structuredClone(versionInfo));
     setManualDraft(structuredClone(userManual));
+    setModulesDraft({ ...publishedModules });
     setSelectedChapterIdx(0);
     setManualPreviewMode(false);
     setConfirmReset(null);
     setErrorMsg(null);
-  }, [open, initialTab, versionInfo, userManual]);
+  }, [open, initialTab, versionInfo, userManual, publishedModules]);
 
   useEffect(() => {
     if (!open) return;
@@ -473,6 +493,55 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
     }
   };
 
+  // --- Module visibility handlers ---
+  const publishedDraftCount = PLATFORM_MODULES.filter((m) => modulesDraft[m.id]).length;
+
+  const toggleModuleDraft = (moduleId: ModuleId) => {
+    setModulesDraft((prev) => ({
+      ...prev,
+      [moduleId]: !prev[moduleId],
+    }));
+    setErrorMsg(null);
+  };
+
+  const setAllModulesDraft = (published: boolean) => {
+    setModulesDraft({
+      seismic: published,
+      wind: published,
+      frame: published,
+    });
+    setErrorMsg(null);
+  };
+
+  const handleSaveModules = async () => {
+    setErrorMsg(null);
+    setSaving(true);
+    try {
+      await onSaveModuleVisibility(modulesDraft);
+      const count = PLATFORM_MODULES.filter((m) => modulesDraft[m.id]).length;
+      onToast(`已儲存模組上架設定（目前上架 ${count} / ${PLATFORM_MODULES.length} 個模組）`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '儲存模組上架設定失敗，請稍後再試。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmResetModules = async () => {
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await onResetModuleVisibility();
+      setModulesDraft({ ...DEFAULT_PUBLISHED_MODULES });
+      setConfirmReset(null);
+      onToast('已還原全部模組為上架狀態');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '還原失敗，請稍後再試。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handlePreviewWordExport = async () => {
     setErrorMsg(null);
     const manualCheck = sanitizeUserManualPayload(manualDraft);
@@ -514,17 +583,17 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                 id="content-admin-modal-title"
                 className="truncate text-base font-bold text-slate-950 dark:text-white"
               >
-                說明內容管理後台
+                平台管理後台
               </h2>
               <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                手動編輯版本號、更新紀錄與 APP 使用說明書，儲存後即時同步至全系統與匯出檔案
+                管理模組上架／下架、版本更新紀錄與 APP 使用說明書，儲存後即時同步至所有使用者
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="關閉說明內容後台"
+            aria-label="關閉平台管理後台"
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
           >
             <X className="h-4 w-4" />
@@ -533,7 +602,26 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
 
         {/* Tabs */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-2.5 dark:border-slate-800">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTab('modules');
+                setErrorMsg(null);
+                setConfirmReset(null);
+              }}
+              className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+                tab === 'modules'
+                  ? 'bg-blue-600 text-white dark:bg-sky-600'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              模組上架管理（{publishedDraftCount}/{PLATFORM_MODULES.length}）
+              {moduleVisibilityCustomized && (
+                <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px]">自訂</span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -587,7 +675,134 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
         )}
 
         {/* Main Scrollable Body */}
-        {tab === 'version' ? (
+        {tab === 'modules' ? (
+          <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs dark:border-sky-800/70 dark:bg-sky-950/35">
+              <div className="space-y-0.5 text-blue-950 dark:text-sky-100">
+                <div className="font-bold">
+                  模組上架／下架權限規則（目前草稿已上架 {publishedDraftCount} / {PLATFORM_MODULES.length} 個模組）
+                </div>
+                <p className="text-[11px] text-blue-800/90 dark:text-sky-300/90">
+                  管理員永遠可在主頁檢視與進入所有模組以便開發測試；一般授權使用者僅看得到「已上架」模組，下架模組將從首頁清單、最近紀錄與直接網址路由全面隱藏。
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAllModulesDraft(true)}
+                  className="min-h-[32px] rounded-lg border border-emerald-300 bg-white px-2.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
+                >
+                  全部上架
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllModulesDraft(false)}
+                  className="min-h-[32px] rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  全部下架
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {PLATFORM_MODULES.map((mod) => {
+                const isPublished = modulesDraft[mod.id];
+                const changed = isPublished !== publishedModules[mod.id];
+                return (
+                  <div
+                    key={mod.id}
+                    className={`flex flex-col gap-4 rounded-xl border p-4 transition-colors sm:flex-row sm:items-center sm:justify-between ${
+                      isPublished
+                        ? 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950/50'
+                        : 'border-dashed border-amber-300/90 bg-amber-50/35 dark:border-amber-800/70 dark:bg-amber-950/15'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
+                          isPublished
+                            ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-400'
+                            : 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400'
+                        }`}
+                      >
+                        {mod.id === 'wind' ? (
+                          <Wind className="h-5 w-5" />
+                        ) : mod.id === 'frame' ? (
+                          <Compass className="h-5 w-5" />
+                        ) : (
+                          <Activity className="h-5 w-5" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono font-semibold text-blue-700 dark:text-sky-400">
+                            模組 {mod.code}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            #/{mod.id}
+                          </span>
+                          {changed && (
+                            <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-sky-900/60 dark:text-sky-300">
+                              尚未儲存變更
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="mt-1 text-sm font-bold text-slate-950 dark:text-white">
+                          {mod.name}
+                        </h3>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                          {mod.codeStandard}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center justify-between gap-4 border-t border-slate-100 pt-3 sm:justify-end sm:border-t-0 sm:pt-0 dark:border-slate-800">
+                      <div className="text-right">
+                        <div
+                          className={`inline-flex items-center gap-1.5 text-xs font-bold ${
+                            isPublished
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {isPublished ? (
+                            <Eye className="h-3.5 w-3.5" />
+                          ) : (
+                            <EyeOff className="h-3.5 w-3.5" />
+                          )}
+                          <span>{isPublished ? '已上架' : '已下架'}</span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          {isPublished ? '一般使用者可見' : '僅管理員可見'}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isPublished}
+                        aria-label={`${mod.shortName} 目前${isPublished ? '已上架，點擊下架' : '已下架，點擊上架'}`}
+                        onClick={() => toggleModuleDraft(mod.id)}
+                        className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                          isPublished
+                            ? 'bg-emerald-600 dark:bg-emerald-500'
+                            : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
+                            isPublished ? 'translate-x-5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : tab === 'version' ? (
           <div className="flex-1 overflow-y-auto p-5 space-y-5">
             {/* Version Metadata Card */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3.5 dark:border-slate-800 dark:bg-slate-950/40">
@@ -1100,9 +1315,11 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                   type="button"
                   disabled={saving}
                   onClick={() =>
-                    void (tab === 'version'
-                      ? handleConfirmResetVersion()
-                      : handleConfirmResetManual())
+                    void (tab === 'modules'
+                      ? handleConfirmResetModules()
+                      : tab === 'version'
+                        ? handleConfirmResetVersion()
+                        : handleConfirmResetManual())
                   }
                   className="rounded bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
                 >
@@ -1124,7 +1341,7 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                還原系統預設
+                {tab === 'modules' ? '還原全部上架' : '還原系統預設'}
               </button>
             )}
 
@@ -1153,16 +1370,22 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
               type="button"
               disabled={saving}
               onClick={() =>
-                void (tab === 'version' ? handleSaveVersion() : handleSaveManual())
+                void (tab === 'modules'
+                  ? handleSaveModules()
+                  : tab === 'version'
+                    ? handleSaveVersion()
+                    : handleSaveManual())
               }
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
             >
               <Save className="h-3.5 w-3.5" />
               {saving
                 ? '儲存發佈中…'
-                : tab === 'version'
-                  ? '儲存並發佈版本說明'
-                  : '儲存並發佈使用說明書'}
+                : tab === 'modules'
+                  ? '儲存並套用上架設定'
+                  : tab === 'version'
+                    ? '儲存並發佈版本說明'
+                    : '儲存並發佈使用說明書'}
             </button>
           </div>
         </div>

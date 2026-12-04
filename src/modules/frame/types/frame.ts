@@ -29,6 +29,7 @@ export type QueryDof = 'ux' | 'uy' | 'theta';
 export type FrameSolutionMethod =
   | 'slope_deflection'
   | 'moment_distribution'
+  | 'direct_stiffness'
   | 'matrix_stiffness'
   | 'consistent_deformation'
   | 'least_work'
@@ -285,6 +286,122 @@ export interface MatrixStiffnessDerivation {
   }>;
 }
 
+export interface DirectStiffnessDofSpec {
+  index: number;
+  kind: 'rotation' | 'sway';
+  symbol: string;
+  description: string;
+  unitLabel: string;
+  nodeId?: string;
+  swayModeIndex?: number;
+  /** Applied direct external load P_0 along this DOF */
+  p0: number;
+  /** Locked-structure fixed-end restraining force P_F along this DOF */
+  pF: number;
+  /** Equivalent nodal force P = P_0 - P_F */
+  pEq: number;
+  pFormulaNote: string;
+}
+
+export interface DirectStiffnessUnitMemberEffect {
+  memberId: string;
+  startNodeId: string;
+  endNodeId: string;
+  length: number;
+  iRel: number;
+  /** CW+ end moment / EI_0 at start end due to D_j = 1 */
+  mijEI: number;
+  /** CW+ end moment / EI_0 at end end due to D_j = 1 */
+  mjiEI: number;
+  formulaNote: string;
+}
+
+export interface DirectStiffnessUnitCase {
+  dofIndex: number;
+  symbol: string;
+  description: string;
+  kind: 'rotation' | 'sway';
+  /** Active member end-moment contributions (divided by EI_0) under D_j = 1 */
+  memberEffects: DirectStiffnessUnitMemberEffect[];
+  /** Active spring stiffness contributions (divided by EI_0) under D_j = 1 */
+  springNotes: string[];
+  /** Column j of normalized stiffness matrix S_bar = S / EI_0 */
+  columnBar: number[];
+  /** Equilibrium assembly explanation for each non-zero entry S_{ij} */
+  columnExplanations: Array<{
+    rowIndex: number;
+    rowSymbol: string;
+    valueBar: number;
+    exprLatex: string;
+  }>;
+  /** Nodal deformation pattern for rendering the unit displacement SVG diagram */
+  nodalPattern: Record<string, { ux: number; uy: number; thetaCW: number }>;
+}
+
+export interface DirectStiffnessCondensedNode {
+  nodeId: string;
+  kind: 'internal_hinge' | 'pin_support' | 'roller_support' | 'member_hinge';
+  reason: string;
+  modifiedMemberId?: string;
+}
+
+export interface DirectStiffnessModifiedMember {
+  memberId: string;
+  startNodeId: string;
+  endNodeId: string;
+  /** Effective hinged/released ends used in Direct Stiffness stiffness & FEM assembly */
+  effHingeStart: boolean;
+  effHingeEnd: boolean;
+  /** Whether this member was modified specifically by zero-moment condensation (not already hinged in FEM) */
+  newlyCondensedStart: boolean;
+  newlyCondensedEnd: boolean;
+  reason: string;
+  stiffnessNote: string;
+  femNote: string;
+}
+
+export interface DirectStiffnessDerivation {
+  applicable: boolean;
+  warning?: string;
+  dofs: DirectStiffnessDofSpec[];
+  condensedNodes: DirectStiffnessCondensedNode[];
+  modifiedMembers: DirectStiffnessModifiedMember[];
+  swayModes: SwayModeInfo[];
+  /** Factorized symmetric stiffness matrix S_bar such that S = EI_0 * S_bar */
+  Sbar: number[][];
+  /** Direct nodal load vector {P_0} */
+  P0: number[];
+  /** Locked-structure restraining force vector {P_F} */
+  PF: number[];
+  /** Equivalent nodal force vector {P} = {P_0} - {P_F} */
+  P: number[];
+  /** Solved EI_0 * {D} (CW+ for rotations, sway mode amplitude for sway) */
+  DEI: number[];
+  /** Solved actual {D} (rad CW+ or m) */
+  DActual: number[];
+  /** Per-DOF unit displacement derivation cases (for building each column of [S]) */
+  unitCases: DirectStiffnessUnitCase[];
+  /** Member end-moment superposition breakdown: M = FEM + sum m^(j) * D_j */
+  memberSuperposition: Array<{
+    memberId: string;
+    startNodeId: string;
+    endNodeId: string;
+    femIJ: number;
+    femJI: number;
+    /** Unit-displacement moment coefficients (per EI_0*D_j) for each DOF j */
+    unitCoeffIJ: number[];
+    unitCoeffJI: number[];
+    /** Numerical contributions m^(j) * D_j for each DOF j */
+    contribIJ: number[];
+    contribJI: number[];
+    finalMIJ: number;
+    finalMJI: number;
+  }>;
+  endMoments: Record<string, { mij: number; mji: number }>;
+  /** Reconstructed nodal displacements & rotations (ux right+, uy up+, theta CCW+) */
+  nodalDisplacements: Record<string, { ux: number; uy: number; theta: number }>;
+}
+
 export interface SwayModeInfo {
   index: number;
   symbol: string;
@@ -517,15 +634,88 @@ export interface ForceEnergyDerivation {
   endMoments: Record<string, { mij: number; mji: number }>;
 }
 
+export type SymmetryLoadKind =
+  | 'pure_symmetric'
+  | 'pure_antisymmetric'
+  | 'general_decomposed'
+  | 'asymmetric_structure';
+
+export interface SymmetryHalfSolution {
+  kind: 'symmetric' | 'antisymmetric';
+  title: string;
+  axisBoundaryNote: string;
+  /** Half-structure model used for displacement methods (with slide_shear on symmetric cut beams to minimize DOFs) */
+  dispModel: FrameModel;
+  /** Half-structure model used for force/energy methods (with guided_y on symmetric cut beams) */
+  forceModel: FrameModel;
+  /** Full analysis result of the reduced half-structure (combined disp + force solvers) */
+  analysis: FrameAnalysisResult;
+  /** Active displacement DOF count (Direct Stiffness Method) */
+  dispDofCount: number;
+  /** Active force-method static indeterminacy */
+  forceIndeterminacy: number;
+  /** Whether <= 3 exam limit is satisfied */
+  dispExamFeasible: boolean;
+  forceExamFeasible: boolean;
+  /** Cut midpoint nodes created on the symmetry axis (for diagram rendering) */
+  cutNodeIds: string[];
+  /** On-axis members kept with half stiffness (I/2) */
+  halfStiffnessMemberIds: string[];
+  /** On-axis center columns omitted from symmetric half-structure (M = 0, pure axial) */
+  omittedCenterColumnIds: string[];
+}
+
+export interface SymmetrySuperpositionRow {
+  memberId: string;
+  startNodeId: string;
+  endNodeId: string;
+  category: 'left' | 'right_mirror' | 'crossing' | 'center_column';
+  /** Formula note explaining how full M is reconstructed from M_sym and M_anti */
+  ruleNote: string;
+  symIJ: number;
+  antiIJ: number;
+  fullIJ: number;
+  symJI: number;
+  antiJI: number;
+  fullJI: number;
+}
+
+export interface FrameSymmetryAnalysis {
+  isSymmetric: boolean;
+  axisX?: number;
+  loadKind: SymmetryLoadKind;
+  summaryText: string;
+  /** Original full-structure complexity */
+  fullDispDofCount: number;
+  fullForceIndeterminacy: number;
+  /** Reduced exam complexity (max across required half-structures) */
+  reducedMaxDispDof: number;
+  reducedMaxForceIndeterminacy: number;
+  /** Exam recommendation summary */
+  examRecommendation: string;
+  /** Load decomposition explanation bullets */
+  decompositionNotes: string[];
+  /** Symmetric half-structure solution (present if symmetric load component is non-zero) */
+  symmetricHalf?: SymmetryHalfSolution;
+  /** Anti-symmetric half-structure solution (present if anti-symmetric load component is non-zero) */
+  antisymmetricHalf?: SymmetryHalfSolution;
+  /** Superposition table reconstructing full member end moments from half-structures */
+  superpositionRows: SymmetrySuperpositionRow[];
+  /** Maximum moment discrepancy vs full FEM solution (for numerical verification) */
+  maxSuperpositionError: number;
+}
+
 export interface FrameAnalysisResult {
   model: FrameModel;
   nodes: NodeResult[];
   members: MemberResult[];
   staticCheck: StaticCheckSummary;
   matrixDerivation: MatrixStiffnessDerivation;
+  directStiffness: DirectStiffnessDerivation;
   slopeDeflection: SlopeDeflectionDerivation;
   momentDistribution: MomentDistributionDerivation;
   forceEnergy: ForceEnergyDerivation;
+  symmetry?: FrameSymmetryAnalysis;
 }
 
 export interface SavedFrameRecord {

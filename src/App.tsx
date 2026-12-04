@@ -52,12 +52,18 @@ export default function App() {
   const {
     versionInfo,
     userManual,
+    publishedModules,
     versionCustomized,
     manualCustomized,
+    moduleVisibilityCustomized,
+    moduleVisibilityReady,
     saveVersionInfo,
     resetVersionInfo,
     saveUserManual,
     resetUserManual,
+    saveModuleVisibility,
+    toggleModulePublished,
+    resetModuleVisibility,
   } = useAppDocs();
 
   const [allowlistModalOpen, setAllowlistModalOpen] = useState(false);
@@ -122,8 +128,17 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, []);
 
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(null), 2800);
+  }, []);
+
   const handleSelectModule = useCallback(
     (moduleId: ModuleId, recordId?: string) => {
+      if (!isAdmin && !publishedModules[moduleId]) {
+        showToast('此模組目前尚未上架開放使用');
+        return;
+      }
       if (moduleId === 'seismic' && recordId) {
         setPendingSeismicRecordId(recordId);
       } else if (moduleId === 'wind' && recordId) {
@@ -133,7 +148,38 @@ export default function App() {
       }
       navigateTo(moduleId);
     },
-    [navigateTo]
+    [isAdmin, publishedModules, navigateTo, showToast]
+  );
+
+  // Route guard: redirect regular users away from unpublished modules (including direct URL hashes)
+  useEffect(() => {
+    if (route === 'home') return;
+    if (isAdmin) return;
+    if (!moduleVisibilityReady) return;
+    if (!publishedModules[route]) {
+      navigateTo('home');
+      showToast('此模組目前尚未上架開放使用');
+    }
+  }, [route, isAdmin, moduleVisibilityReady, publishedModules, navigateTo, showToast]);
+
+  const handleToggleModulePublished = useCallback(
+    async (moduleId: ModuleId) => {
+      const mod = getModuleById(moduleId);
+      const label = mod?.shortName ?? moduleId;
+      try {
+        const nextPublished = await toggleModulePublished(moduleId);
+        showToast(
+          nextPublished
+            ? `已上架「${label}」（所有授權使用者可見）`
+            : `已下架「${label}」（僅管理員可見）`
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : '更新模組上架狀態失敗，請稍後再試'
+        );
+      }
+    },
+    [toggleModulePublished, showToast]
   );
 
   const handleBackHome = useCallback(() => {
@@ -150,11 +196,6 @@ export default function App() {
 
   const handleConsumeInitialFrameRecord = useCallback(() => {
     setPendingFrameRecordId(null);
-  }, []);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 2800);
   }, []);
 
   const handleExportUserManual = useCallback(async () => {
@@ -179,13 +220,27 @@ export default function App() {
     setIsDark((prev) => !prev);
   }, []);
 
+  const awaitingDeepLinkVisibilityCheck =
+    route !== 'home' && !isAdmin && !moduleVisibilityReady;
+  const effectiveRoute: PlatformRoute =
+    route !== 'home' && !isAdmin && !publishedModules[route] ? 'home' : route;
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
-      {route === 'home' ? (
+      {awaitingDeepLinkVisibilityCheck ? (
+        <div className="flex min-h-screen items-center justify-center p-6">
+          <div className="rounded-xl border border-slate-200 bg-white px-6 py-4 text-xs font-medium text-slate-600 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+            正在確認模組開放狀態…
+          </div>
+        </div>
+      ) : effectiveRoute === 'home' ? (
         <PortalHome
           isDark={isDark}
           onToggleDark={handleToggleDark}
           onSelectModule={handleSelectModule}
+          publishedModules={publishedModules}
+          moduleVisibilityReady={moduleVisibilityReady}
+          onToggleModulePublished={handleToggleModulePublished}
           savedSeismicRecords={savedSeismicRecords}
           savedWindRecords={savedWindRecords}
           savedFrameRecords={savedFrameRecords}
@@ -196,7 +251,7 @@ export default function App() {
           onExportManual={() => void handleExportUserManual()}
           exportingManual={exportingManual}
         />
-      ) : route === 'wind' ? (
+      ) : effectiveRoute === 'wind' ? (
         <WindModule
           isDark={isDark}
           onToggleDark={handleToggleDark}
@@ -212,7 +267,7 @@ export default function App() {
           showToast={showToast}
           onRecordsChanged={setSavedWindRecords}
         />
-      ) : route === 'frame' ? (
+      ) : effectiveRoute === 'frame' ? (
         <FrameModule
           isDark={isDark}
           onToggleDark={handleToggleDark}
@@ -388,12 +443,16 @@ export default function App() {
           initialTab={contentAdminInitialTab}
           versionInfo={versionInfo}
           userManual={userManual}
+          publishedModules={publishedModules}
           versionCustomized={versionCustomized}
           manualCustomized={manualCustomized}
+          moduleVisibilityCustomized={moduleVisibilityCustomized}
           onSaveVersionInfo={saveVersionInfo}
           onResetVersionInfo={resetVersionInfo}
           onSaveUserManual={saveUserManual}
           onResetUserManual={resetUserManual}
+          onSaveModuleVisibility={saveModuleVisibility}
+          onResetModuleVisibility={resetModuleVisibility}
           onClose={() => setContentAdminModalOpen(false)}
           onToast={showToast}
         />

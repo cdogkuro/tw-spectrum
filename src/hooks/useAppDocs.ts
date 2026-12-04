@@ -9,6 +9,10 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../auth/AuthContext';
 import {
+  DEFAULT_PUBLISHED_MODULES,
+  type PublishedModulesMap,
+} from '../config/moduleVisibility';
+import {
   DEFAULT_USER_MANUAL_CONTENT,
   type ManualChapter,
   type UserManualContent,
@@ -18,6 +22,7 @@ import {
   type VersionHistoryEntry,
   type VersionInfoContent,
 } from '../config/version';
+import type { ModuleId } from '../modules/registry';
 import {
   AUTHOR_MAX_LENGTH,
   CHANGELOG_CHANGES_MAX_ITEMS,
@@ -47,6 +52,7 @@ import {
 
 const VERSION_CACHE_KEY = 'tw_spectrum_version_info_cache_v1';
 const MANUAL_CACHE_KEY = 'tw_spectrum_user_manual_cache_v1';
+const MODULE_VISIBILITY_CACHE_KEY = 'tw_spectrum_module_visibility_cache_v1';
 
 function loadCached<T extends object>(key: string, fallback: T): T {
   try {
@@ -147,6 +153,41 @@ function parseManualDoc(data: Record<string, unknown>): UserManualContent {
         ? data.quickGuideBody
         : DEFAULT_USER_MANUAL_CONTENT.quickGuideBody,
     chapters: chapters.length > 0 ? chapters : DEFAULT_USER_MANUAL_CONTENT.chapters,
+  };
+}
+
+function parseModuleVisibilityDoc(data: Record<string, unknown>): PublishedModulesMap {
+  const raw =
+    typeof data.publishedModules === 'object' && data.publishedModules !== null
+      ? (data.publishedModules as Record<string, unknown>)
+      : {};
+  return {
+    seismic:
+      typeof raw.seismic === 'boolean' ? raw.seismic : DEFAULT_PUBLISHED_MODULES.seismic,
+    wind: typeof raw.wind === 'boolean' ? raw.wind : DEFAULT_PUBLISHED_MODULES.wind,
+    frame: typeof raw.frame === 'boolean' ? raw.frame : DEFAULT_PUBLISHED_MODULES.frame,
+  };
+}
+
+export function sanitizeModuleVisibilityPayload(draft: PublishedModulesMap): {
+  valid: boolean;
+  error?: string;
+  sanitized?: PublishedModulesMap;
+} {
+  if (
+    typeof draft.seismic !== 'boolean' ||
+    typeof draft.wind !== 'boolean' ||
+    typeof draft.frame !== 'boolean'
+  ) {
+    return { valid: false, error: '模組上架狀態格式不正確，須為布林值。' };
+  }
+  return {
+    valid: true,
+    sanitized: {
+      seismic: draft.seismic,
+      wind: draft.wind,
+      frame: draft.frame,
+    },
   };
 }
 
@@ -274,12 +315,18 @@ export function sanitizeUserManualPayload(draft: UserManualContent): {
 export interface UseAppDocsResult {
   versionInfo: VersionInfoContent;
   userManual: UserManualContent;
+  publishedModules: PublishedModulesMap;
   versionCustomized: boolean;
   manualCustomized: boolean;
+  moduleVisibilityCustomized: boolean;
+  moduleVisibilityReady: boolean;
   saveVersionInfo: (draft: VersionInfoContent) => Promise<void>;
   resetVersionInfo: () => Promise<void>;
   saveUserManual: (draft: UserManualContent) => Promise<void>;
   resetUserManual: () => Promise<void>;
+  saveModuleVisibility: (draft: PublishedModulesMap) => Promise<void>;
+  toggleModulePublished: (moduleId: ModuleId) => Promise<boolean>;
+  resetModuleVisibility: () => Promise<void>;
 }
 
 export function useAppDocs(): UseAppDocsResult {
@@ -290,8 +337,13 @@ export function useAppDocs(): UseAppDocsResult {
   const [userManual, setUserManual] = useState<UserManualContent>(() =>
     loadCached(MANUAL_CACHE_KEY, DEFAULT_USER_MANUAL_CONTENT)
   );
+  const [publishedModules, setPublishedModules] = useState<PublishedModulesMap>(() =>
+    loadCached(MODULE_VISIBILITY_CACHE_KEY, DEFAULT_PUBLISHED_MODULES)
+  );
   const [versionCustomized, setVersionCustomized] = useState(false);
   const [manualCustomized, setManualCustomized] = useState(false);
+  const [moduleVisibilityCustomized, setModuleVisibilityCustomized] = useState(false);
+  const [moduleVisibilityReady, setModuleVisibilityReady] = useState(false);
 
   useEffect(() => {
     if (!user || !isAuthorized) return;
@@ -344,9 +396,36 @@ export function useAppDocs(): UseAppDocsResult {
       }
     );
 
+    const moduleVisibilityRef = doc(db, 'app_settings', 'module_visibility');
+    const unsubModuleVisibility = onSnapshot(
+      moduleVisibilityRef,
+      (snap) => {
+        if (snap.exists()) {
+          const parsed = parseModuleVisibilityDoc(snap.data() as Record<string, unknown>);
+          setPublishedModules(parsed);
+          setModuleVisibilityCustomized(true);
+          saveCached(MODULE_VISIBILITY_CACHE_KEY, parsed);
+        } else {
+          setPublishedModules(DEFAULT_PUBLISHED_MODULES);
+          setModuleVisibilityCustomized(false);
+          saveCached(MODULE_VISIBILITY_CACHE_KEY, DEFAULT_PUBLISHED_MODULES);
+        }
+        setModuleVisibilityReady(true);
+      },
+      (error) => {
+        setModuleVisibilityReady(true);
+        try {
+          handleFirestoreError(error, OperationType.GET, 'app_settings/module_visibility');
+        } catch {
+          // Keep cached/default visibility gracefully on transient offline/permission error
+        }
+      }
+    );
+
     return () => {
       unsubVersion();
       unsubManual();
+      unsubModuleVisibility();
     };
   }, [user, isAuthorized]);
 
@@ -466,14 +545,91 @@ export function useAppDocs(): UseAppDocsResult {
     }
   }, [user, isAdmin, manualCustomized]);
 
+  const saveModuleVisibility = useCallback(
+    async (draft: PublishedModulesMap) => {
+      if (!user || !isAdmin) {
+        throw new Error('僅管理員可調整模組上架／下架設定。');
+      }
+      const check = sanitizeModuleVisibilityPayload(draft);
+      if (!check.valid || !check.sanitized) {
+        throw new Error(check.error || '模組上架設定驗證失敗。');
+      }
+
+      const path = 'app_settings/module_visibility';
+      const ref = doc(db, 'app_settings', 'module_visibility');
+      const payload = {
+        publishedModules: check.sanitized,
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        if (moduleVisibilityCustomized) {
+          await updateDoc(ref, payload);
+        } else {
+          await setDoc(ref, {
+            ...payload,
+            createdAt: serverTimestamp(),
+          });
+        }
+        setPublishedModules(check.sanitized);
+        setModuleVisibilityCustomized(true);
+        saveCached(MODULE_VISIBILITY_CACHE_KEY, check.sanitized);
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          moduleVisibilityCustomized ? OperationType.UPDATE : OperationType.CREATE,
+          path
+        );
+      }
+    },
+    [user, isAdmin, moduleVisibilityCustomized]
+  );
+
+  const toggleModulePublished = useCallback(
+    async (moduleId: ModuleId): Promise<boolean> => {
+      const nextValue = !publishedModules[moduleId];
+      const nextMap: PublishedModulesMap = {
+        ...publishedModules,
+        [moduleId]: nextValue,
+      };
+      await saveModuleVisibility(nextMap);
+      return nextValue;
+    },
+    [publishedModules, saveModuleVisibility]
+  );
+
+  const resetModuleVisibility = useCallback(async () => {
+    if (!user || !isAdmin) {
+      throw new Error('僅管理員可還原模組上架預設值。');
+    }
+    const path = 'app_settings/module_visibility';
+    try {
+      if (moduleVisibilityCustomized) {
+        await deleteDoc(doc(db, 'app_settings', 'module_visibility'));
+      }
+      setPublishedModules(DEFAULT_PUBLISHED_MODULES);
+      setModuleVisibilityCustomized(false);
+      saveCached(MODULE_VISIBILITY_CACHE_KEY, DEFAULT_PUBLISHED_MODULES);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }, [user, isAdmin, moduleVisibilityCustomized]);
+
   return {
     versionInfo,
     userManual,
+    publishedModules,
     versionCustomized,
     manualCustomized,
+    moduleVisibilityCustomized,
+    moduleVisibilityReady,
     saveVersionInfo,
     resetVersionInfo,
     saveUserManual,
     resetUserManual,
+    saveModuleVisibility,
+    toggleModulePublished,
+    resetModuleVisibility,
   };
 }

@@ -11,6 +11,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
   const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
   const sd = result.slopeDeflection;
   const md = result.momentDistribution;
+  const ds = result.directStiffness;
   const fe = result.forceEnergy;
 
   let maxDiffAll = 0;
@@ -18,6 +19,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
   const rows = result.members.flatMap((m) => {
     const dsmIJ = cleanZero(-m.endForcesLocal[2], 1e-6);
     const dsmJI = cleanZero(-m.endForcesLocal[5], 1e-6);
+    const dsEnd = ds.applicable ? ds.endMoments[m.memberId] : undefined;
     const sdEnd = sd.applicable ? sd.endMoments[m.memberId] : undefined;
     const mdEnd = md.applicable ? md.endMoments[m.memberId] : undefined;
     const feEnd = fe.applicable ? fe.endMoments[m.memberId] : undefined;
@@ -39,19 +41,21 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
         label: `M_${m.startNodeId}${m.endNodeId}`,
         memberId: m.memberId,
         dsm: dsmIJ,
+        ds: dsEnd?.mij,
         sd: sdEnd?.mij,
         md: mdEnd?.mij,
         fe: feEnd?.mij,
-        diff: calcDiff(dsmIJ, [sdEnd?.mij, mdEnd?.mij, feEnd?.mij]),
+        diff: calcDiff(dsmIJ, [dsEnd?.mij, sdEnd?.mij, mdEnd?.mij, feEnd?.mij]),
       },
       {
         label: `M_${m.endNodeId}${m.startNodeId}`,
         memberId: m.memberId,
         dsm: dsmJI,
+        ds: dsEnd?.mji,
         sd: sdEnd?.mji,
         md: mdEnd?.mji,
         fe: feEnd?.mji,
-        diff: calcDiff(dsmJI, [sdEnd?.mji, mdEnd?.mji, feEnd?.mji]),
+        diff: calcDiff(dsmJI, [dsEnd?.mji, sdEnd?.mji, mdEnd?.mji, feEnd?.mji]),
       },
     ];
   });
@@ -66,10 +70,10 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="text-base font-bold text-slate-950 dark:text-white">
-              七大結構學解法數值交叉檢核表
+              八大結構學解法數值交叉檢核表
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              並列比對結構矩陣法、傾角變位法、綜合彎矩分配法，以及力法／能量法（諧合變位法、最小功法、單位力法、卡氏第二定理）所得之桿端彎矩（順時針 CW 為正）。
+              並列比對傳統結構矩陣法、直接勁度法、傾角變位法、綜合彎矩分配法，以及力法／能量法（諧合變位法、最小功法、單位力法、卡氏第二定理）所得之桿端彎矩（順時針 CW 為正）。
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
@@ -84,7 +88,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
           <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              目前模型已取消「忽略軸向變形」，結構矩陣法納入 EA 軸向變形，而傾角變位法、彎矩分配法與力法／能量法依經典手算假設忽略軸向變形（EA→∞），兩者間可能出現微小差異。
+              目前模型已取消「忽略軸向變形」，傳統結構矩陣法納入 EA 軸向變形，而直接勁度法、傾角變位法、綜合彎矩分配法與力法／能量法依經典手算假設忽略軸向變形（EA→∞），兩者間可能出現微小差異。
             </span>
           </div>
         )}
@@ -94,7 +98,8 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
               <tr>
                 <th className="px-3 py-2.5 font-medium">桿端彎矩</th>
-                <th className="px-3 py-2.5 text-right font-medium">結構矩陣法 ({mUnit})</th>
+                <th className="px-3 py-2.5 text-right font-medium">傳統矩陣法 ({mUnit})</th>
+                <th className="px-3 py-2.5 text-right font-medium">直接勁度法 ({mUnit})</th>
                 <th className="px-3 py-2.5 text-right font-medium">傾角變位法 ({mUnit})</th>
                 <th className="px-3 py-2.5 text-right font-medium">綜合彎矩分配法 ({mUnit})</th>
                 <th className="px-3 py-2.5 text-right font-medium">諧合變位／最小功法 ({mUnit})</th>
@@ -109,6 +114,9 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums">
                     {fmtNum(r.dsm, 3)}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">
+                    {r.ds !== undefined ? fmtNum(r.ds, 3) : '—'}
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums">
                     {r.sd !== undefined ? fmtNum(r.sd, 3) : '—'}
@@ -155,6 +163,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
         let maxRotRadDiff = 0;
 
         const dispRows = result.nodes.flatMap((n) => {
+          const dsD = ds.applicable ? ds.nodalDisplacements[n.nodeId] : undefined;
           const sdD = sd.applicable ? sd.nodalDisplacements[n.nodeId] : undefined;
           const mdD = md.applicable ? md.nodalDisplacements[n.nodeId] : undefined;
 
@@ -170,14 +179,16 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
           };
 
           const uxDiffMm = calcD(n.ux * 1000, [
+            dsD ? dsD.ux * 1000 : undefined,
             sdD ? sdD.ux * 1000 : undefined,
             mdD ? mdD.ux * 1000 : undefined,
           ]);
           const uyDiffMm = calcD(n.uy * 1000, [
+            dsD ? dsD.uy * 1000 : undefined,
             sdD ? sdD.uy * 1000 : undefined,
             mdD ? mdD.uy * 1000 : undefined,
           ]);
-          const thDiffRad = calcD(n.theta, [sdD?.theta, mdD?.theta]);
+          const thDiffRad = calcD(n.theta, [dsD?.theta, sdD?.theta, mdD?.theta]);
 
           if (uxDiffMm > maxDispMmDiff) maxDispMmDiff = uxDiffMm;
           if (uyDiffMm > maxDispMmDiff) maxDispMmDiff = uyDiffMm;
@@ -190,6 +201,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
               unit: 'mm',
               digits: 3,
               dsm: n.ux * 1000,
+              ds: dsD ? dsD.ux * 1000 : undefined,
               sd: sdD ? sdD.ux * 1000 : undefined,
               md: mdD ? mdD.ux * 1000 : undefined,
               diff: uxDiffMm,
@@ -201,6 +213,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
               unit: 'mm',
               digits: 3,
               dsm: n.uy * 1000,
+              ds: dsD ? dsD.uy * 1000 : undefined,
               sd: sdD ? sdD.uy * 1000 : undefined,
               md: mdD ? mdD.uy * 1000 : undefined,
               diff: uyDiffMm,
@@ -212,6 +225,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
               unit: 'rad',
               digits: 6,
               dsm: n.theta,
+              ds: dsD?.theta,
               sd: sdD?.theta,
               md: mdD?.theta,
               diff: thDiffRad,
@@ -228,7 +242,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
                   各節點變位（位移與轉角）多法交叉檢核表
                 </h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  比對結構矩陣法、傾角變位法與綜合彎矩分配法求得之全部節點水平位移 uₓ（→+）、垂直位移 uᵧ（↑+）及轉角 θ（↺+）。
+                  比對傳統結構矩陣法、直接勁度法、傾角變位法與綜合彎矩分配法求得之全部節點水平位移 uₓ（→+）、垂直位移 uᵧ（↑+）及轉角 θ（↺+）。
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
@@ -243,7 +257,8 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
                   <tr>
                     <th className="px-3 py-2.5 font-medium">變位分量</th>
                     <th className="px-3 py-2.5 font-medium">單位</th>
-                    <th className="px-3 py-2.5 text-right font-medium">結構矩陣法</th>
+                    <th className="px-3 py-2.5 text-right font-medium">傳統矩陣法</th>
+                    <th className="px-3 py-2.5 text-right font-medium">直接勁度法</th>
                     <th className="px-3 py-2.5 text-right font-medium">傾角變位法</th>
                     <th className="px-3 py-2.5 text-right font-medium">綜合彎矩分配法</th>
                     <th className="px-3 py-2.5 text-right font-medium">最大偏差</th>
@@ -260,6 +275,9 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
                       </td>
                       <td className="px-3 py-1.5 text-right font-mono tabular-nums">
                         {fmtNum(r.dsm, r.digits)}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                        {r.ds !== undefined ? fmtNum(r.ds, r.digits) : '—'}
                       </td>
                       <td className="px-3 py-1.5 text-right font-mono tabular-nums">
                         {r.sd !== undefined ? fmtNum(r.sd, r.digits) : '—'}

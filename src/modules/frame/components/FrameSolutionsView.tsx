@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
-import { AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Scale } from 'lucide-react';
 import type {
+  DirectStiffnessUnitCase,
   DisplacementQuery,
   FrameAnalysisResult,
   FrameSolutionMethod,
   QueryDof,
+  SymmetryHalfSolution,
   SyntheticMdColumn,
   SyntheticMdTableRow,
 } from '../types/frame';
@@ -23,7 +25,8 @@ const METHOD_TABS: Array<{
 }> = [
   { id: 'slope_deflection', label: '傾角變位法', group: '位移法' },
   { id: 'moment_distribution', label: '綜合彎矩分配法', group: '位移法' },
-  { id: 'matrix_stiffness', label: '結構矩陣法', group: '位移法' },
+  { id: 'direct_stiffness', label: '直接勁度法', group: '位移法' },
+  { id: 'matrix_stiffness', label: '傳統結構矩陣法', group: '位移法' },
   { id: 'consistent_deformation', label: '諧合變位法', group: '力法／能量法' },
   { id: 'least_work', label: '最小功法', group: '力法／能量法' },
   { id: 'unit_load', label: '單位力法', group: '力法／能量法' },
@@ -47,6 +50,318 @@ const StepCard: React.FC<{
     </div>
   </section>
 );
+
+const UnitDisplacementDiagramSvg: React.FC<{
+  result: FrameAnalysisResult;
+  unitCase: DirectStiffnessUnitCase;
+}> = ({ result, unitCase }) => {
+  const nodes = result.model.nodes;
+  const members = result.members;
+  if (nodes.length === 0) return null;
+
+  const xs = nodes.map((n) => n.x);
+  const ys = nodes.map((n) => n.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanX = Math.max(maxX - minX, 1);
+  const spanY = Math.max(maxY - minY, 1);
+  const maxSpan = Math.max(spanX, spanY, 1);
+
+  const W = 240;
+  const H = 148;
+  const padX = 32;
+  const padY = 26;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const toX = (x: number) => W / 2 + (x - cx) * scale;
+  const toY = (y: number) => H / 2 - (y - cy) * scale;
+
+  let maxDisp = 0;
+  for (const n of nodes) {
+    const p = unitCase.nodalPattern[n.id];
+    if (p) {
+      const mag = Math.hypot(p.ux, p.uy);
+      if (mag > maxDisp) maxDisp = mag;
+    }
+  }
+  const dispVisScale = maxDisp > 1e-9 ? (0.16 * maxSpan) / maxDisp : 0;
+  const rotVisRad = 0.42;
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+
+  const modMemberMap = new Map(
+    result.directStiffness.modifiedMembers.map((mm) => [mm.memberId, mm])
+  );
+
+  const buildDeformedPath = (m: FrameAnalysisResult['members'][number]) => {
+    const ni = nodeMap.get(m.startNodeId);
+    const nj = nodeMap.get(m.endNodeId);
+    if (!ni || !nj) return '';
+    const pi = unitCase.nodalPattern[ni.id] ?? { ux: 0, uy: 0, thetaCW: 0 };
+    const pj = unitCase.nodalPattern[nj.id] ?? { ux: 0, uy: 0, thetaCW: 0 };
+
+    const uix = pi.ux * dispVisScale;
+    const uiy = pi.uy * dispVisScale;
+    const ujx = pj.ux * dispVisScale;
+    const ujy = pj.uy * dispVisScale;
+
+    const c = m.cos;
+    const s = m.sin;
+    const L = m.length;
+
+    const u1 = c * uix + s * uiy;
+    const v1 = -s * uix + c * uiy;
+    const u2 = c * ujx + s * ujy;
+    const v2 = -s * ujx + c * ujy;
+
+    let th1 = -pi.thetaCW * rotVisRad;
+    let th2 = -pj.thetaCW * rotVisRad;
+
+    const modInfo = modMemberMap.get(m.memberId);
+    const startPin =
+      Boolean(modInfo?.effHingeStart) || m.hingeStart || ni.internalJoint === 'hinge';
+    const endPin =
+      Boolean(modInfo?.effHingeEnd) || m.hingeEnd || nj.internalJoint === 'hinge';
+
+    if (startPin && endPin) {
+      th1 = (v2 - v1) / L;
+      th2 = (v2 - v1) / L;
+    } else if (startPin) {
+      th1 = (1.5 * (v2 - v1)) / L - 0.5 * th2;
+    } else if (endPin) {
+      th2 = (1.5 * (v2 - v1)) / L - 0.5 * th1;
+    }
+
+    const steps = 20;
+    const pts: string[] = [];
+    for (let k = 0; k <= steps; k++) {
+      const xi = k / steps;
+      const xi2 = xi * xi;
+      const xi3 = xi2 * xi;
+      const h1 = 1 - 3 * xi2 + 2 * xi3;
+      const h2 = xi - 2 * xi2 + xi3;
+      const h3 = 3 * xi2 - 2 * xi3;
+      const h4 = -xi2 + xi3;
+      const u = (1 - xi) * u1 + xi * u2;
+      const v = h1 * v1 + h2 * L * th1 + h3 * v2 + h4 * L * th2;
+      const gx = ni.x + xi * (nj.x - ni.x) + u * c - v * s;
+      const gy = ni.y + xi * (nj.y - ni.y) + u * s + v * c;
+      pts.push(`${k === 0 ? 'M' : 'L'} ${toX(gx).toFixed(1)} ${toY(gy).toFixed(1)}`);
+    }
+    return pts.join(' ');
+  };
+
+  // Find active node for indicator arrow
+  const activeRotNode =
+    unitCase.kind === 'rotation'
+      ? nodes.find((n) => Math.abs(unitCase.nodalPattern[n.id]?.thetaCW ?? 0) > 1e-6)
+      : undefined;
+
+  const activeSwayNode =
+    unitCase.kind === 'sway'
+      ? nodes.reduce<typeof nodes[number] | undefined>((best, n) => {
+          const p = unitCase.nodalPattern[n.id];
+          if (!p) return best;
+          const mag = Math.hypot(p.ux, p.uy);
+          if (mag < 1e-6) return best;
+          if (!best) return n;
+          const bp = unitCase.nodalPattern[best.id];
+          const bMag = bp ? Math.hypot(bp.ux, bp.uy) : 0;
+          if (mag > bMag + 1e-6) return n;
+          if (Math.abs(mag - bMag) < 1e-6 && n.y >= best.y && n.x <= best.x) return n;
+          return best;
+        }, undefined)
+      : undefined;
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-36 w-full max-w-[260px] shrink-0 rounded-lg border border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-950/60"
+      role="img"
+      aria-label={`單位變位圖 ${unitCase.description}`}
+    >
+      {/* Undeformed dashed geometry */}
+      {members.map((m) => {
+        const ni = nodeMap.get(m.startNodeId);
+        const nj = nodeMap.get(m.endNodeId);
+        if (!ni || !nj) return null;
+        return (
+          <line
+            key={`u-${m.memberId}`}
+            x1={toX(ni.x)}
+            y1={toY(ni.y)}
+            x2={toX(nj.x)}
+            y2={toY(nj.y)}
+            className="stroke-slate-400/75 dark:stroke-slate-600"
+            strokeWidth={1.25}
+            strokeDasharray="4 3"
+          />
+        );
+      })}
+
+      {/* Deformed Hermite cubic elastic curves */}
+      {members.map((m) => (
+        <path
+          key={`d-${m.memberId}`}
+          d={buildDeformedPath(m)}
+          fill="none"
+          className="stroke-blue-600 dark:stroke-sky-400"
+          strokeWidth={2.2}
+          strokeLinecap="round"
+        />
+      ))}
+
+      {/* Support marks + node labels (no hollow circles on rigid joints) */}
+      {nodes.map((n) => {
+        const sx = toX(n.x);
+        const sy = toY(n.y);
+        const p = unitCase.nodalPattern[n.id] ?? { ux: 0, uy: 0, thetaCW: 0 };
+        const dx = toX(n.x + p.ux * dispVisScale);
+        const dy = toY(n.y + p.uy * dispVisScale);
+        const isFixedH = n.support === 'fixed';
+        const isFixedV = n.support === 'fixed_y';
+        const isPin = n.support === 'pin';
+        const isRoller = n.support === 'roller_x' || n.support === 'roller_y';
+
+        return (
+          <g key={n.id}>
+            {isFixedH && (
+              <line
+                x1={sx - 8}
+                y1={sy + 2}
+                x2={sx + 8}
+                y2={sy + 2}
+                className="stroke-slate-600 dark:stroke-slate-400"
+                strokeWidth={2.5}
+              />
+            )}
+            {isFixedV && (
+              <line
+                x1={sx - 2}
+                y1={sy - 8}
+                x2={sx - 2}
+                y2={sy + 8}
+                className="stroke-slate-600 dark:stroke-slate-400"
+                strokeWidth={2.5}
+              />
+            )}
+            {isPin && (
+              <polygon
+                points={`${sx},${sy + 1} ${sx - 6},${sy + 9} ${sx + 6},${sy + 9}`}
+                className="fill-slate-200 stroke-slate-600 dark:fill-slate-800 dark:stroke-slate-400"
+                strokeWidth={1.2}
+              />
+            )}
+            {isRoller && (
+              <g>
+                <polygon
+                  points={`${sx},${sy + 1} ${sx - 5.5},${sy + 8} ${sx + 5.5},${sy + 8}`}
+                  className="fill-slate-200 stroke-slate-600 dark:fill-slate-800 dark:stroke-slate-400"
+                  strokeWidth={1.1}
+                />
+                <line
+                  x1={sx - 7}
+                  y1={sy + 10.5}
+                  x2={sx + 7}
+                  y2={sy + 10.5}
+                  className="stroke-slate-600 dark:stroke-slate-400"
+                  strokeWidth={1.2}
+                />
+              </g>
+            )}
+            {n.internalJoint === 'hinge' && (
+              <circle
+                cx={dx}
+                cy={dy}
+                r={3.2}
+                className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
+                strokeWidth={1.5}
+              />
+            )}
+            <text
+              x={sx + (n.x >= cx ? 7 : -12)}
+              y={sy + (n.y >= cy ? -7 : 15)}
+              className="fill-slate-600 font-mono text-[10px] font-bold dark:fill-slate-300"
+            >
+              {n.id}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* Active CW rotation indicator */}
+      {activeRotNode && (() => {
+        const cxN = toX(activeRotNode.x);
+        const cyN = toY(activeRotNode.y);
+        return (
+          <g>
+            <path
+              d={`M ${cxN - 9} ${cyN - 7} A 11 11 0 0 1 ${cxN + 9} ${cyN - 5}`}
+              fill="none"
+              className="stroke-rose-600 dark:stroke-rose-400"
+              strokeWidth={1.6}
+            />
+            <polygon
+              points={`${cxN + 11},${cyN - 3} ${cxN + 5.5},${cyN - 4} ${cxN + 9},${cyN - 9}`}
+              className="fill-rose-600 dark:fill-rose-400"
+            />
+            <text
+              x={cxN}
+              y={Math.max(12, cyN - 15)}
+              textAnchor="middle"
+              className="fill-rose-600 font-mono text-[9.5px] font-bold dark:fill-rose-400"
+            >
+              θ=1 (CW)
+            </text>
+          </g>
+        );
+      })()}
+
+      {/* Active sway displacement indicator */}
+      {activeSwayNode && (() => {
+        const p = unitCase.nodalPattern[activeSwayNode.id];
+        if (!p) return null;
+        const x0 = toX(activeSwayNode.x);
+        const y0 = toY(activeSwayNode.y);
+        const x1 = toX(activeSwayNode.x + p.ux * dispVisScale);
+        const y1 = toY(activeSwayNode.y + p.uy * dispVisScale);
+        const len = Math.hypot(x1 - x0, y1 - y0);
+        if (len < 2) return null;
+        const ux = (x1 - x0) / len;
+        const uy = (y1 - y0) / len;
+        const ax = x1 - ux * 5;
+        const ay = y1 - uy * 5;
+        return (
+          <g>
+            <line
+              x1={x0}
+              y1={y0 - 9}
+              x2={x1}
+              y2={y1 - 9}
+              className="stroke-rose-600 dark:stroke-rose-400"
+              strokeWidth={1.6}
+            />
+            <polygon
+              points={`${x1},${y1 - 9} ${ax - uy * 3},${ay - 9 + ux * 3} ${ax + uy * 3},${ay - 9 - ux * 3}`}
+              className="fill-rose-600 dark:fill-rose-400"
+            />
+            <text
+              x={(x0 + x1) / 2}
+              y={Math.max(12, Math.min(y0, y1) - 14)}
+              textAnchor="middle"
+              className="fill-rose-600 font-mono text-[9.5px] font-bold dark:fill-rose-400"
+            >
+              Δ=1
+            </text>
+          </g>
+        );
+      })()}
+    </svg>
+  );
+};
 
 const NodalDisplacementSummaryTable: React.FC<{
   nodeIds: string[];
@@ -222,49 +537,339 @@ const SyntheticMdTable: React.FC<{
   );
 };
 
+const HalfStructureDiagramSvg: React.FC<{
+  half: SymmetryHalfSolution;
+  axisX: number;
+  forForceMethod: boolean;
+}> = ({ half, axisX, forForceMethod }) => {
+  const model = forForceMethod ? half.forceModel : half.dispModel;
+  const nodes = model.nodes;
+  const members = model.members;
+  if (nodes.length === 0) return null;
+
+  const xs = [...nodes.map((n) => n.x), axisX];
+  const ys = nodes.map((n) => n.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanX = Math.max(maxX - minX, 1);
+  const spanY = Math.max(maxY - minY, 1);
+
+  const W = 250;
+  const H = 152;
+  const padX = 36;
+  const padY = 26;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const toX = (x: number) => W / 2 + (x - cx) * scale;
+  const toY = (y: number) => H / 2 - (y - cy) * scale;
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const halfStiffSet = new Set(half.halfStiffnessMemberIds);
+  const cutSet = new Set(half.cutNodeIds);
+  const axSvgX = toX(axisX);
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-36 w-full max-w-[260px] shrink-0 rounded-lg border border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-950/60"
+      role="img"
+      aria-label={`${half.title}簡圖`}
+    >
+      {/* Symmetry axis dashed line */}
+      <line
+        x1={axSvgX}
+        y1={10}
+        x2={axSvgX}
+        y2={H - 10}
+        className="stroke-rose-500/70 dark:stroke-rose-400/70"
+        strokeWidth={1.3}
+        strokeDasharray="5 3"
+      />
+      <text
+        x={Math.min(W - 26, axSvgX + 4)}
+        y={16}
+        className="fill-rose-600 font-mono text-[9px] font-bold dark:fill-rose-400"
+      >
+        對稱軸
+      </text>
+
+      {/* Members */}
+      {members.map((m) => {
+        const ni = nodeMap.get(m.startNodeId);
+        const nj = nodeMap.get(m.endNodeId);
+        if (!ni || !nj) return null;
+        const x1 = toX(ni.x);
+        const y1 = toY(ni.y);
+        const x2 = toX(nj.x);
+        const y2 = toY(nj.y);
+        const isHalfStiff = halfStiffSet.has(m.id);
+        const isSlideBeam = m.releaseEnd === 'slide_shear';
+        return (
+          <g key={m.id}>
+            <line
+              x1={x1}
+              y1={y1}
+              x2={x2}
+              y2={y2}
+              className="stroke-slate-800 dark:stroke-slate-200"
+              strokeWidth={2.4}
+              strokeLinecap="round"
+            />
+            {isHalfStiff && (
+              <text
+                x={(x1 + x2) / 2 - 18}
+                y={(y1 + y2) / 2 + 3}
+                className="fill-amber-700 font-mono text-[9px] font-bold dark:fill-amber-400"
+              >
+                ½I
+              </text>
+            )}
+            {isSlideBeam && (
+              <text
+                x={(x1 + x2) / 2}
+                y={(y1 + y2) / 2 - 7}
+                textAnchor="middle"
+                className="fill-blue-700 font-mono text-[8.5px] font-bold dark:fill-sky-400"
+              >
+                K=2EI/L
+              </text>
+            )}
+          </g>
+        );
+      })}
+
+      {/* Nodes & boundary supports */}
+      {nodes.map((n) => {
+        const sx = toX(n.x);
+        const sy = toY(n.y);
+        const isCut = cutSet.has(n.id);
+        const isFixedH = n.support === 'fixed';
+        const isFixedV = n.support === 'fixed_y';
+        const isPin = n.support === 'pin';
+        const isRollerX = n.support === 'roller_x';
+        const isGuidedY = n.support === 'guided_y';
+
+        return (
+          <g key={n.id}>
+            {isFixedH && (
+              <line
+                x1={sx - 8}
+                y1={sy + 2}
+                x2={sx + 8}
+                y2={sy + 2}
+                className="stroke-slate-700 dark:stroke-slate-300"
+                strokeWidth={2.6}
+              />
+            )}
+            {isFixedV && (
+              <line
+                x1={sx - 2}
+                y1={sy - 8}
+                x2={sx - 2}
+                y2={sy + 8}
+                className="stroke-slate-700 dark:stroke-slate-300"
+                strokeWidth={2.6}
+              />
+            )}
+            {isPin && (
+              <polygon
+                points={`${sx},${sy + 1} ${sx - 6},${sy + 9} ${sx + 6},${sy + 9}`}
+                className="fill-slate-200 stroke-slate-700 dark:fill-slate-800 dark:stroke-slate-300"
+                strokeWidth={1.2}
+              />
+            )}
+            {isRollerX && (
+              <g>
+                <polygon
+                  points={`${sx},${sy + 1} ${sx - 5.5},${sy + 8} ${sx + 5.5},${sy + 8}`}
+                  className="fill-blue-100 stroke-blue-700 dark:fill-sky-900 dark:stroke-sky-400"
+                  strokeWidth={1.2}
+                />
+                <line
+                  x1={sx - 7}
+                  y1={sy + 10.5}
+                  x2={sx + 7}
+                  y2={sy + 10.5}
+                  className="stroke-blue-700 dark:stroke-sky-400"
+                  strokeWidth={1.3}
+                />
+              </g>
+            )}
+            {isGuidedY && (
+              <g>
+                <rect
+                  x={sx + 1}
+                  y={sy - 6}
+                  width={4}
+                  height={12}
+                  className="fill-blue-100 stroke-blue-700 dark:fill-sky-900 dark:stroke-sky-400"
+                  strokeWidth={1.2}
+                />
+                <line
+                  x1={sx + 7.5}
+                  y1={sy - 8}
+                  x2={sx + 7.5}
+                  y2={sy + 8}
+                  className="stroke-blue-700 dark:stroke-sky-400"
+                  strokeWidth={1.4}
+                />
+              </g>
+            )}
+            {n.internalJoint === 'hinge' && (
+              <circle
+                cx={sx}
+                cy={sy}
+                r={3.2}
+                className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
+                strokeWidth={1.5}
+              />
+            )}
+            <text
+              x={sx + (isCut ? 10 : n.x >= cx ? 6 : -13)}
+              y={sy + (n.y >= cy ? -7 : 15)}
+              className={`font-mono text-[10px] font-bold ${
+                isCut
+                  ? 'fill-blue-700 dark:fill-sky-400'
+                  : 'fill-slate-700 dark:fill-slate-300'
+              }`}
+            >
+              {n.id}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+};
+
+type SolutionScope = 'sym' | 'anti' | 'superpose' | 'full';
+
 export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
-  result,
+  result: fullResult,
   onChangeDisplacementQuery,
 }) => {
   const [method, setMethod] = useState<FrameSolutionMethod>('slope_deflection');
   const [expandedMatrixMembers, setExpandedMatrixMembers] = useState<Record<string, boolean>>({});
+  const symmetry = fullResult.symmetry;
+
+  const getDefaultScope = (): SolutionScope => {
+    if (!symmetry?.isSymmetric) return 'full';
+    if (symmetry.loadKind === 'pure_antisymmetric' && symmetry.antisymmetricHalf) return 'anti';
+    if (symmetry.symmetricHalf) return 'sym';
+    if (symmetry.antisymmetricHalf) return 'anti';
+    return 'full';
+  };
+
+  const [scope, setScope] = useState<SolutionScope>(getDefaultScope);
+
+  useEffect(() => {
+    setScope(getDefaultScope());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fullResult.model]);
+
+  const effectiveScope: SolutionScope = (() => {
+    if (!symmetry?.isSymmetric) return 'full';
+    if (scope === 'sym' && !symmetry.symmetricHalf) return getDefaultScope();
+    if (scope === 'anti' && !symmetry.antisymmetricHalf) return getDefaultScope();
+    if (scope === 'superpose' && symmetry.superpositionRows.length === 0) return getDefaultScope();
+    return scope;
+  })();
+
+  const activeHalf: SymmetryHalfSolution | undefined =
+    effectiveScope === 'sym'
+      ? symmetry?.symmetricHalf
+      : effectiveScope === 'anti'
+        ? symmetry?.antisymmetricHalf
+        : undefined;
+
+  const result = activeHalf ? activeHalf.analysis : fullResult;
+  const isHalfView = Boolean(activeHalf);
 
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
   const sd = result.slopeDeflection;
   const md = result.momentDistribution;
+  const ds = result.directStiffness;
   const dsm = result.matrixDerivation;
   const fe = result.forceEnergy;
+
+  const isForceMethod = method === 'consistent_deformation' || method === 'least_work';
+  const isEnergyDispMethod = method === 'unit_load' || method === 'castigliano';
+  const isDispHandMethod =
+    method === 'slope_deflection' ||
+    method === 'moment_distribution' ||
+    method === 'direct_stiffness';
+
+  const activeDispCount = ds.applicable
+    ? ds.dofs.length
+    : result.staticCheck.kinematicIndeterminacyInext;
+  const activeForceCount = fe.applicable ? fe.indeterminacy : result.staticCheck.staticIndeterminacy;
+  const examOverLimitMessage = (() => {
+    if (isForceMethod && activeForceCount > 3) {
+      const altHint =
+        activeDispCount <= 3
+          ? `建議考場改採位移法（僅 ${activeDispCount} 次動不定度，≤ 3 次可手算）。`
+          : !isHalfView && symmetry?.isSymmetric
+            ? '建議切換上方「對稱／反對稱半結構」進行降階濃縮。'
+            : '此子結構靜不定度亦超過 3 度，實務考題不會要求手算超過 3×3 柔度矩陣。';
+      return `考場上限提醒：目前靜不定度為 ${activeForceCount} 度（超過考場手算上限 3 度）。${altHint}`;
+    }
+    if (isDispHandMethod && activeDispCount > 3) {
+      const altHint =
+        activeForceCount <= 3
+          ? `建議考場改採力法（僅 ${activeForceCount} 度靜不定度，≤ 3 度可手算）。`
+          : !isHalfView && symmetry?.isSymmetric
+            ? '建議切換上方「對稱／反對稱半結構」進行降階濃縮。'
+            : '此子結構動不定度亦超過 3 次，實務考題不會要求手算超過 3×3 勁度矩陣。';
+      return `考場上限提醒：目前動不定度為 ${activeDispCount} 次（超過考場手算上限 3 次）。${altHint}`;
+    }
+    return null;
+  })();
 
   const toggleMatrixMember = (id: string) => {
     setExpandedMatrixMembers((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const renderQuerySelector = () => (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-3 text-xs dark:border-sky-800/70 dark:bg-sky-950/30">
-      <div className="font-semibold text-blue-950 dark:text-sky-100">
-        指定欲求變位之節點與自由度（即時重新推導積分過程）：
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
-          <span>節點</span>
-          <select
-            value={fe.query.nodeId}
-            onChange={(e) =>
-              onChangeDisplacementQuery({
-                nodeId: e.target.value,
-                dof: fe.query.dof,
-              })
-            }
-            className="rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-900"
-          >
-            {result.nodes.map((n) => (
-              <option key={n.nodeId} value={n.nodeId}>
-                節點 {n.nodeId}
-              </option>
-            ))}
-          </select>
-        </label>
+  const renderQuerySelector = () => {
+    const halfOriginalNodes = isHalfView
+      ? result.nodes.filter((n) =>
+          fullResult.nodes.some((fn) => fn.nodeId === n.nodeId)
+        )
+      : result.nodes;
+    const queryNodes =
+      halfOriginalNodes.length > 0 &&
+      halfOriginalNodes.some((n) => n.nodeId === fe.query.nodeId)
+        ? halfOriginalNodes
+        : result.nodes;
+
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-3 text-xs dark:border-sky-800/70 dark:bg-sky-950/30">
+        <div className="font-semibold text-blue-950 dark:text-sky-100">
+          指定欲求變位之節點與自由度（即時重新推導積分過程）：
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
+            <span>節點</span>
+            <select
+              value={fe.query.nodeId}
+              onChange={(e) =>
+                onChangeDisplacementQuery({
+                  nodeId: e.target.value,
+                  dof: fe.query.dof,
+                })
+              }
+              className="rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-900"
+            >
+              {queryNodes.map((n) => (
+                <option key={n.nodeId} value={n.nodeId}>
+                  節點 {n.nodeId}
+                </option>
+              ))}
+            </select>
+          </label>
         <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
           <span>變位分量</span>
           <select
@@ -284,7 +889,8 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
         </label>
       </div>
     </div>
-  );
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -310,16 +916,17 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
           })}
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-          <span>題目：{result.model.title}</span>
+          <span>目前檢視：{result.model.title}</span>
           <span aria-hidden="true">·</span>
           <span>
-            靜不定度 r = {result.staticCheck.staticIndeterminacy}
-            {result.model.ignoreAxialDeformation && result.staticCheck.axialIndeterminacy > 0
-              ? `（不計軸向，已扣 ${result.staticCheck.axialIndeterminacy} 軸向束制）`
-              : ''}
+            力法靜不定度 r = {activeForceCount}
+            {activeForceCount <= 3 ? '（≤3 可手算）' : '（>3 逾考場上限）'}
           </span>
           <span aria-hidden="true">·</span>
-          <span>動不定度 = {result.staticCheck.kinematicIndeterminacyInext}</span>
+          <span>
+            位法動不定度 = {activeDispCount}
+            {activeDispCount <= 3 ? '（≤3 可手算）' : '（>3 逾考場上限）'}
+          </span>
           <span aria-hidden="true">·</span>
           <span>獨立側移數 s = {result.staticCheck.swayModeCount}</span>
           <span aria-hidden="true">·</span>
@@ -327,8 +934,268 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
         </div>
       </div>
 
+      {/* Symmetry / Anti-Symmetry Half-Structure Exam Reduction Panel */}
+      {symmetry && (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Scale className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 dark:text-sky-400" />
+              <div className="space-y-1 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-bold text-slate-950 dark:text-white">
+                    {symmetry.isSymmetric
+                      ? '對稱／反對稱半結構考試濃縮（力法 ≤ 3 度・位法 ≤ 3 次）'
+                      : '考場手算複雜度檢核（力法 ≤ 3 度・位法 ≤ 3 次）'}
+                  </h3>
+                  {symmetry.isSymmetric && (
+                    <span className="rounded bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-700 dark:bg-sky-950/60 dark:text-sky-300">
+                      {symmetry.loadKind === 'pure_symmetric'
+                        ? '純對稱載重'
+                        : symmetry.loadKind === 'pure_antisymmetric'
+                          ? '純反對稱載重'
+                          : '對稱＋反對稱疊加'}
+                    </span>
+                  )}
+                </div>
+                <p className="text-slate-600 dark:text-slate-300">{symmetry.summaryText}</p>
+                <p className="font-medium text-emerald-700 dark:text-emerald-400">
+                  {symmetry.examRecommendation}
+                </p>
+              </div>
+            </div>
+
+            {symmetry.isSymmetric && (
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>疊加檢核誤差：{fmtNum(symmetry.maxSuperpositionError, 4)} {mUnit}</span>
+              </div>
+            )}
+          </div>
+
+          {symmetry.isSymmetric && (
+            <>
+              {/* Scope Switcher Tabs */}
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3 dark:border-slate-800">
+                {symmetry.symmetricHalf && (
+                  <button
+                    type="button"
+                    onClick={() => setScope('sym')}
+                    className={`min-h-[34px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      effectiveScope === 'sym'
+                        ? 'bg-slate-900 text-white dark:bg-sky-600'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    對稱半結構（位 {symmetry.symmetricHalf.dispDofCount} / 力{' '}
+                    {symmetry.symmetricHalf.forceIndeterminacy}）
+                  </button>
+                )}
+                {symmetry.antisymmetricHalf && (
+                  <button
+                    type="button"
+                    onClick={() => setScope('anti')}
+                    className={`min-h-[34px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      effectiveScope === 'anti'
+                        ? 'bg-slate-900 text-white dark:bg-sky-600'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    反對稱半結構（位 {symmetry.antisymmetricHalf.dispDofCount} / 力{' '}
+                    {symmetry.antisymmetricHalf.forceIndeterminacy}）
+                  </button>
+                )}
+                {symmetry.superpositionRows.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setScope('superpose')}
+                    className={`min-h-[34px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      effectiveScope === 'superpose'
+                        ? 'bg-slate-900 text-white dark:bg-sky-600'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    疊加還原總表（M = M_S + M_A）
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setScope('full')}
+                  className={`min-h-[34px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    effectiveScope === 'full'
+                      ? 'bg-slate-900 text-white dark:bg-sky-600'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  完整原結構（位 {symmetry.fullDispDofCount} / 力 {symmetry.fullForceIndeterminacy}）
+                </button>
+              </div>
+
+              {/* Active Half-Structure Sketch & Boundary Note */}
+              {activeHalf && symmetry.axisX !== undefined && (
+                <div className="mt-3 flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50/50 p-3 md:flex-row md:items-center dark:border-slate-800 dark:bg-slate-950/40">
+                  <HalfStructureDiagramSvg
+                    half={activeHalf}
+                    axisX={symmetry.axisX}
+                    forForceMethod={isForceMethod || isEnergyDispMethod}
+                  />
+                  <div className="min-w-0 flex-1 space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+                    <div className="font-bold text-slate-950 dark:text-white">
+                      {activeHalf.title}模型設定（下方詳解即以此濃縮模型逐步推導）
+                    </div>
+                    <p>{activeHalf.axisBoundaryNote}</p>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px]">
+                      <span
+                        className={
+                          activeHalf.dispExamFeasible
+                            ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                            : 'font-semibold text-rose-700 dark:text-rose-400'
+                        }
+                      >
+                        位法動不定度：{activeHalf.dispDofCount} 次
+                        {activeHalf.dispExamFeasible ? '（符合 ≤3）' : '（逾 3 次上限）'}
+                      </span>
+                      <span
+                        className={
+                          activeHalf.forceExamFeasible
+                            ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                            : 'font-semibold text-rose-700 dark:text-rose-400'
+                        }
+                      >
+                        力法靜不定度：{activeHalf.forceIndeterminacy} 度
+                        {activeHalf.forceExamFeasible ? '（符合 ≤3）' : '（逾 3 度上限）'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Exam >3 Complexity Warning Banner for Active Method */}
+      {effectiveScope !== 'superpose' && examOverLimitMessage && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>{examOverLimitMessage}</span>
+        </div>
+      )}
+
+      {/* ================= 對稱＋反對稱疊加還原總表 ================= */}
+      {effectiveScope === 'superpose' && symmetry?.isSymmetric && (
+        <div className="space-y-4">
+          {symmetry.decompositionNotes.length > 0 && (
+            <StepCard stepNum={1} title="外載重對稱與反對稱分解（P = P_S + P_A）">
+              <ul className="list-disc space-y-1 pl-4 text-slate-700 dark:text-slate-300">
+                {symmetry.decompositionNotes.map((note, idx) => (
+                  <li key={idx}>{note}</li>
+                ))}
+              </ul>
+            </StepCard>
+          )}
+
+          <StepCard stepNum={2} title="半結構邊界條件對照簡圖">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {symmetry.symmetricHalf && symmetry.axisX !== undefined && (
+                <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                  <div className="mb-2 text-xs font-bold text-slate-900 dark:text-white">
+                    對稱半結構（位法 {symmetry.symmetricHalf.dispDofCount} 次／力法{' '}
+                    {symmetry.symmetricHalf.forceIndeterminacy} 度）
+                  </div>
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                    <HalfStructureDiagramSvg
+                      half={symmetry.symmetricHalf}
+                      axisX={symmetry.axisX}
+                      forForceMethod={false}
+                    />
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      {symmetry.symmetricHalf.axisBoundaryNote}
+                    </p>
+                  </div>
+                </div>
+              )}
+              {symmetry.antisymmetricHalf && symmetry.axisX !== undefined && (
+                <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                  <div className="mb-2 text-xs font-bold text-slate-900 dark:text-white">
+                    反對稱半結構（位法 {symmetry.antisymmetricHalf.dispDofCount} 次／力法{' '}
+                    {symmetry.antisymmetricHalf.forceIndeterminacy} 度）
+                  </div>
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                    <HalfStructureDiagramSvg
+                      half={symmetry.antisymmetricHalf}
+                      axisX={symmetry.axisX}
+                      forForceMethod={false}
+                    />
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      {symmetry.antisymmetricHalf.axisBoundaryNote}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </StepCard>
+
+          <StepCard stepNum={3} title="全結構桿端彎矩疊加還原總表（順時針 CW 為正）">
+            <p>
+              左半結構直接疊加 <MathInline tex="M = M_S + M_A" />；右半鏡射桿件依對稱反號、反對稱同號規則還原{' '}
+              <MathInline tex="M = -M_S + M_A" />；對稱軸中柱（半結構採 ½I）由反對稱結果乘以 2 得全柱彎矩：
+            </p>
+            <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">桿端</th>
+                    <th className="px-3 py-2 text-right font-medium">對稱貢獻 M_S ({mUnit})</th>
+                    <th className="px-3 py-2 text-right font-medium">反對稱貢獻 M_A ({mUnit})</th>
+                    <th className="px-3 py-2 text-right font-medium">還原最終彎矩 ({mUnit})</th>
+                    <th className="px-3 py-2 font-medium">疊加規則</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {symmetry.superpositionRows.flatMap((row) => [
+                    <tr key={`${row.memberId}-ij`}>
+                      <td className="px-3 py-1.5 font-mono font-bold text-slate-900 dark:text-white">
+                        M_{row.startNodeId}
+                        {row.endNodeId}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                        {fmtNum(row.symIJ, 3)}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                        {fmtNum(row.antiIJ, 3)}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono font-bold tabular-nums text-blue-700 dark:text-sky-400">
+                        {fmtNum(row.fullIJ, 3)}
+                      </td>
+                      <td className="px-3 py-1.5 text-[11px] text-slate-500 dark:text-slate-400" rowSpan={2}>
+                        {row.ruleNote}
+                      </td>
+                    </tr>,
+                    <tr key={`${row.memberId}-ji`}>
+                      <td className="px-3 py-1.5 font-mono font-bold text-slate-900 dark:text-white">
+                        M_{row.endNodeId}
+                        {row.startNodeId}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                        {fmtNum(row.symJI, 3)}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                        {fmtNum(row.antiJI, 3)}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono font-bold tabular-nums text-blue-700 dark:text-sky-400">
+                        {fmtNum(row.fullJI, 3)}
+                      </td>
+                    </tr>,
+                  ])}
+                </tbody>
+              </table>
+            </div>
+          </StepCard>
+        </div>
+      )}
+
       {/* ================= 1. 傾角變位法 ================= */}
-      {method === 'slope_deflection' && (
+      {effectiveScope !== 'superpose' && method === 'slope_deflection' && (
         <div className="space-y-4">
           {sd.warning && (
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
@@ -499,7 +1366,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
       )}
 
       {/* ================= 2. 綜合彎矩分配法（精確一次分配法） ================= */}
-      {method === 'moment_distribution' && (
+      {effectiveScope !== 'superpose' && method === 'moment_distribution' && (
         <div className="space-y-4">
           {md.warning && (
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
@@ -735,8 +1602,402 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
         </div>
       )}
 
-      {/* ================= 3. 結構矩陣法（直接勁度法） ================= */}
-      {method === 'matrix_stiffness' && (
+      {/* ================= 3. 直接勁度法（單位變位手算矩陣法） ================= */}
+      {effectiveScope !== 'superpose' && method === 'direct_stiffness' && (
+        <div className="space-y-4">
+          {!ds.applicable && ds.warning && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{ds.warning}</span>
+            </div>
+          )}
+
+          {ds.applicable && (
+            <>
+              <StepCard stepNum={1} title="判別獨立自由度向量 {D} 與零彎矩桿件修正">
+                <p>
+                  手算直接勁度法忽略桿件軸向變形，並將彎矩為零之<strong>內鉸接、外端鉸支承及外端滾支承</strong>不計入動不定度（改以修正桿件處理），將傳統結構矩陣法之{' '}
+                  <strong className="font-mono">{dsm.freeDofLabels.length}</strong> 個整體自由度精簡為{' '}
+                  <strong className="font-mono text-blue-700 dark:text-sky-400">{ds.dofs.length}</strong>{' '}
+                  個獨立運動自由度（{ds.dofs.filter((d) => d.kind === 'rotation').length} 個節點轉角 +{' '}
+                  {ds.swayModes.length} 個獨立側移模態），轉角與桿端彎矩均採<strong>順時針（CW）為正</strong>：
+                </p>
+
+                {ds.condensedNodes.length > 0 && (
+                  <div className="rounded-lg border border-blue-200/80 bg-blue-50/60 p-3 text-xs dark:border-sky-800/70 dark:bg-sky-950/30">
+                    <div className="font-semibold text-blue-950 dark:text-sky-100">
+                      零彎矩節點凝縮（不計轉角自由度，改行桿件修正）：
+                    </div>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-700 dark:text-slate-300">
+                      {ds.condensedNodes.map((cn) => (
+                        <li key={cn.nodeId}>{cn.reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {ds.modifiedMembers.length > 0 && (
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                        <tr>
+                          <th className="px-3 py-2 font-medium">修正桿件</th>
+                          <th className="px-3 py-2 font-medium">修正條件</th>
+                          <th className="px-3 py-2 font-medium">修正勁度係數</th>
+                          <th className="px-3 py-2 font-medium">修正固端彎矩 FEM*</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {ds.modifiedMembers.map((mm) => (
+                          <tr key={mm.memberId}>
+                            <td className="px-3 py-1.5 font-mono font-bold text-blue-700 dark:text-sky-400">
+                              桿 {mm.memberId}
+                            </td>
+                            <td className="px-3 py-1.5 text-slate-600 dark:text-slate-300">
+                              {mm.reason}
+                            </td>
+                            <td className="px-3 py-1.5 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                              {mm.stiffnessNote}
+                            </td>
+                            <td className="px-3 py-1.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                              {mm.femNote}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {ds.dofs.length > 0 ? (
+                  <>
+                    <MathBlock
+                      tex={`\\{D\\} = \\begin{bmatrix} ${ds.dofs.map((d) => d.symbol).join(' & ')} \\end{bmatrix}^T`}
+                    />
+                    <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                      <table className="w-full border-collapse text-left text-xs">
+                        <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">編號</th>
+                            <th className="px-3 py-2 font-medium">自由度符號</th>
+                            <th className="px-3 py-2 font-medium">類別</th>
+                            <th className="px-3 py-2 font-medium">物理意義</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {ds.dofs.map((d) => (
+                            <tr key={d.index}>
+                              <td className="px-3 py-1.5 font-mono font-bold text-slate-700 dark:text-slate-200">
+                                D{d.index + 1}
+                              </td>
+                              <td className="px-3 py-1.5">
+                                <MathInline tex={d.symbol} />
+                              </td>
+                              <td className="px-3 py-1.5">
+                                <span
+                                  className={`font-semibold ${
+                                    d.kind === 'rotation'
+                                      ? 'text-blue-700 dark:text-sky-400'
+                                      : 'text-amber-700 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {d.kind === 'rotation' ? '節點轉角' : '獨立側移'}
+                                </span>
+                              </td>
+                              <td className="px-3 py-1.5 text-slate-600 dark:text-slate-300">
+                                {d.description}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-slate-600 dark:text-slate-300">
+                    經零彎矩節點凝縮後，本結構無未知獨立自由度（{ds.dofs.length} 個自由度），桿端力即等於修正後之束制結構固端力。
+                  </p>
+                )}
+              </StepCard>
+
+              <StepCard stepNum={2} title="束制結構修正固端力 {P_F} 與等值節點力向量 {P} = {P_0} − {P_F}">
+                <p>
+                  令獨立自由度 <MathInline tex="\{D\}=\{0\}" />（零彎矩鉸端保持自由轉動並採用修正固端彎矩{' '}
+                  <MathInline tex="FEM^*" /> 與修正剪力 <MathInline tex="V^*" />），計算節點外力{' '}
+                  <MathInline tex="\{P_0\}" /> 與固端束制力 <MathInline tex="\{P_F\}" />，得等值節點力向量{' '}
+                  <MathInline tex="\{P\} = \{P_0\} - \{P_F\}" />：
+                </p>
+                {ds.dofs.length > 0 && (
+                  <>
+                    <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                      <table className="w-full border-collapse text-left text-xs">
+                        <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">自由度</th>
+                            <th className="px-3 py-2 text-right font-medium">節點外力 P₀</th>
+                            <th className="px-3 py-2 text-right font-medium">固端束制力 P_F</th>
+                            <th className="px-3 py-2 text-right font-medium">等值節點力 P = P₀ − P_F</th>
+                            <th className="px-3 py-2 font-medium">組裝說明</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {ds.dofs.map((d) => (
+                            <tr key={d.index}>
+                              <td className="px-3 py-1.5">
+                                <MathInline tex={d.symbol} />
+                              </td>
+                              <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                                {fmtNum(d.p0, 3)} {d.unitLabel}
+                              </td>
+                              <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                                {fmtNum(d.pF, 3)} {d.unitLabel}
+                              </td>
+                              <td className="px-3 py-1.5 text-right font-mono font-bold tabular-nums text-blue-700 dark:text-sky-400">
+                                {fmtNum(d.pEq, 3)} {d.unitLabel}
+                              </td>
+                              <td className="px-3 py-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                {d.pFormulaNote}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <MathBlock
+                      tex={`\\{P\\} = \\{P_0\\} - \\{P_F\\} = ${formatVectorLatex(ds.P0, 3)} - ${formatVectorLatex(ds.PF, 3)} = ${formatVectorLatex(ds.P, 3)}`}
+                    />
+                  </>
+                )}
+              </StepCard>
+
+              <StepCard stepNum={3} title="單位變位法逐行建立對稱勁度矩陣 [K] = EI₀[K̄]">
+                <p>
+                  每次僅令單一自由度 <MathInline tex="D_j = 1" />（其餘自由度保持為 0），依桿端勁度係數（如{' '}
+                  <MathInline tex="4EI/L,\; 2EI/L,\; 3EI/L,\; 6EI/L^2,\; 12EI/L^3" />）求各桿端力，再由節點彎矩平衡與側移虛功平衡直接組裝勁度矩陣第{' '}
+                  <MathInline tex="j" /> 行元素 <MathInline tex="K_{ij}" />（必滿足對稱性{' '}
+                  <MathInline tex="K_{ij} = K_{ji}" />）：
+                </p>
+
+                <div className="space-y-3">
+                  {ds.unitCases.map((uc) => (
+                    <div
+                      key={uc.dofIndex}
+                      className="rounded-lg border border-slate-200 bg-slate-50/40 p-3.5 dark:border-slate-800 dark:bg-slate-950/30"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2 dark:border-slate-800">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-blue-700 dark:text-sky-400">
+                            第 {uc.dofIndex + 1} 行：
+                          </span>
+                          <MathInline tex={`${uc.symbol} = 1`} />
+                          <span className="text-xs text-slate-600 dark:text-slate-300">
+                            （{uc.description}，其餘自由度為 0）
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 flex flex-col gap-3 md:flex-row md:items-start">
+                        <UnitDisplacementDiagramSvg result={result} unitCase={uc} />
+
+                        <div className="min-w-0 flex-1 space-y-2.5">
+                          {uc.memberEffects.length > 0 && (
+                            <div>
+                              <div className="mb-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                產生桿端彎矩（以 <MathInline tex="EI_0" /> 為公因數，CW+）：
+                              </div>
+                              <div className="space-y-1">
+                                {uc.memberEffects.map((me) => (
+                                  <div
+                                    key={me.memberId}
+                                    className="rounded bg-white px-2.5 py-1 text-[11px] text-slate-700 ring-1 ring-slate-200/80 dark:bg-slate-900 dark:text-slate-200 dark:ring-slate-800"
+                                  >
+                                    <span className="mr-2 font-mono font-bold text-slate-900 dark:text-white">
+                                      桿 {me.memberId}
+                                    </span>
+                                    <MathInline tex={me.formulaNote} />
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {uc.springNotes.length > 0 && (
+                            <div className="rounded bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                              <span className="font-semibold">彈性支承貢獻：</span>
+                              {uc.springNotes.join('；')}
+                            </div>
+                          )}
+
+                          <div>
+                            <div className="mb-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                              由平衡條件組裝第 {uc.dofIndex + 1} 行勁度元素：
+                            </div>
+                            <div className="space-y-1">
+                              {uc.columnExplanations.map((ce) => (
+                                <div
+                                  key={ce.rowIndex}
+                                  className="overflow-x-auto rounded bg-white px-2.5 py-1 dark:bg-slate-900"
+                                >
+                                  <MathInline tex={ce.exprLatex} />
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {ds.dofs.length > 0 && (
+                  <div className="pt-1">
+                    <div className="mb-1 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      組裝完成之對稱直接勁度矩陣 <MathInline tex="[K] = EI_0[\bar{K}]" />（
+                      {ds.dofs.length}×{ds.dofs.length}）：
+                    </div>
+                    <MathBlock tex={`[K] = EI_0\\,${formatMatrixLatex(ds.Sbar, 4)}`} />
+                  </div>
+                )}
+              </StepCard>
+
+              <StepCard stepNum={4} title="求解直接勁度方程式 [K]{D} = {P} 得節點變位與轉角">
+                {ds.dofs.length > 0 ? (
+                  <>
+                    <MathBlock
+                      tex={`EI_0\\,${formatMatrixLatex(ds.Sbar, 4)} \\begin{bmatrix} ${ds.dofs.map((d) => d.symbol).join(' \\\\ ')} \\end{bmatrix} = ${formatVectorLatex(ds.P, 3)}`}
+                    />
+                    <MathBlock
+                      tex={`EI_0\\{D\\} = [\\bar{K}]^{-1}\\{P\\} = ${formatVectorLatex(ds.DEI, 4)}`}
+                    />
+
+                    <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                      <table className="w-full border-collapse text-left text-xs">
+                        <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">獨立自由度</th>
+                            <th className="px-3 py-2 font-medium">物理意義</th>
+                            <th className="px-3 py-2 text-right font-medium">EI₀ · Dᵢ</th>
+                            <th className="px-3 py-2 text-right font-medium">
+                              實際變位（EI₀ = {fmtNum(result.model.baseEI, 0)}）
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {ds.dofs.map((d, idx) => (
+                            <tr key={d.index}>
+                              <td className="px-3 py-1.5">
+                                <MathInline tex={d.symbol} />
+                              </td>
+                              <td className="px-3 py-1.5 text-slate-600 dark:text-slate-300">
+                                {d.description}
+                              </td>
+                              <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                                {fmtNum(ds.DEI[idx], 4)}
+                              </td>
+                              <td className="px-3 py-1.5 text-right font-mono font-bold tabular-nums text-blue-700 dark:text-sky-400 whitespace-nowrap">
+                                {d.kind === 'rotation'
+                                  ? `${fmtNum(ds.DActual[idx], 6)} rad (CW+)`
+                                  : `${fmtNum(ds.DActual[idx] * 1000, 3)} mm`}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                ) : (
+                  <p>無未知自由度，所有獨立變位均為 0。</p>
+                )}
+
+                <div className="pt-1">
+                  <div className="mb-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    全結構各節點整體座標變位彙整（uₓ →+、uᵧ ↑+、θ ↺+
+                    {ds.condensedNodes.some((c) => c.modifiedMemberId)
+                      ? '；已凝縮之外端鉸／滾支承轉角由 M = 0 條件精確反求'
+                      : ''}
+                    ）：
+                  </div>
+                  <NodalDisplacementSummaryTable
+                    nodeIds={result.nodes.map((n) => n.nodeId)}
+                    displacements={ds.nodalDisplacements}
+                    baseEI={result.model.baseEI}
+                  />
+                </div>
+              </StepCard>
+
+              <StepCard stepNum={5} title="疊加原理回算各桿端最終彎矩 M = FEM* + Σ m⁽ʲ⁾ Dⱼ">
+                <p>
+                  將求得之各自由度變位 <MathInline tex="EI_0 D_j" /> 乘以步驟 03 之單位變位桿端彎矩係數{' '}
+                  <MathInline tex="\bar{m}^{(j)}" />，與束制結構修正固端彎矩 <MathInline tex="FEM^*" /> 疊加即得最終桿端彎矩（順時針 CW 為正）：
+                </p>
+                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">桿端</th>
+                        <th className="px-3 py-2 text-right font-medium">FEM* ({mUnit})</th>
+                        {ds.dofs.map((d) => (
+                          <th key={d.index} className="px-3 py-2 text-right font-medium whitespace-nowrap">
+                            <MathInline tex={`${d.symbol}`} /> 貢獻
+                          </th>
+                        ))}
+                        <th className="px-3 py-2 text-right font-medium">最終彎矩 ({mUnit})</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {ds.memberSuperposition.flatMap((ms) => [
+                        <tr key={`${ms.memberId}-ij`}>
+                          <td className="px-3 py-1.5 font-mono font-bold text-slate-900 dark:text-white">
+                            M_{ms.startNodeId}
+                            {ms.endNodeId}
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                            {fmtNum(ms.femIJ, 3)}
+                          </td>
+                          {ms.contribIJ.map((val, j) => (
+                            <td
+                              key={j}
+                              className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300"
+                            >
+                              {Math.abs(val) > 1e-6 ? fmtSigned(val, 3) : '0'}
+                            </td>
+                          ))}
+                          <td className="px-3 py-1.5 text-right font-mono font-bold tabular-nums text-blue-700 dark:text-sky-400">
+                            {fmtNum(ms.finalMIJ, 3)}
+                          </td>
+                        </tr>,
+                        <tr key={`${ms.memberId}-ji`}>
+                          <td className="px-3 py-1.5 font-mono font-bold text-slate-900 dark:text-white">
+                            M_{ms.endNodeId}
+                            {ms.startNodeId}
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                            {fmtNum(ms.femJI, 3)}
+                          </td>
+                          {ms.contribJI.map((val, j) => (
+                            <td
+                              key={j}
+                              className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300"
+                            >
+                              {Math.abs(val) > 1e-6 ? fmtSigned(val, 3) : '0'}
+                            </td>
+                          ))}
+                          <td className="px-3 py-1.5 text-right font-mono font-bold tabular-nums text-blue-700 dark:text-sky-400">
+                            {fmtNum(ms.finalMJI, 3)}
+                          </td>
+                        </tr>,
+                      ])}
+                    </tbody>
+                  </table>
+                </div>
+              </StepCard>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ================= 4. 傳統結構矩陣法（座標轉換有限元素法） ================= */}
+      {effectiveScope !== 'superpose' && method === 'matrix_stiffness' && (
         <div className="space-y-4">
           <StepCard stepNum={1} title="結構整體自由度編號與邊界劃分">
             <p>
@@ -898,7 +2159,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
       )}
 
       {/* ================= 4. 諧合變位法 ================= */}
-      {method === 'consistent_deformation' && (
+      {effectiveScope !== 'superpose' && method === 'consistent_deformation' && (
         <div className="space-y-4">
           {fe.warning && (
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
@@ -1102,7 +2363,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
       )}
 
       {/* ================= 5. 最小功法 ================= */}
-      {method === 'least_work' && (
+      {effectiveScope !== 'superpose' && method === 'least_work' && (
         <div className="space-y-4">
           {fe.warning && (
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
@@ -1253,7 +2514,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
       )}
 
       {/* ================= 6. 單位力法（虛功法） ================= */}
-      {method === 'unit_load' && (
+      {effectiveScope !== 'superpose' && method === 'unit_load' && (
         <div className="space-y-4">
           {renderQuerySelector()}
           {fe.warning && (
@@ -1356,7 +2617,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
       )}
 
       {/* ================= 7. 卡氏第二定理 ================= */}
-      {method === 'castigliano' && (
+      {effectiveScope !== 'superpose' && method === 'castigliano' && (
         <div className="space-y-4">
           {renderQuerySelector()}
           {fe.warning && (

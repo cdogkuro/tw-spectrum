@@ -315,6 +315,31 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidModuleVisibility(data) {
+      return data.keys().hasAll([
+          'publishedModules',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'publishedModules',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.publishedModules is map
+        && data.publishedModules.keys().hasAll(['seismic', 'wind', 'frame'])
+        && data.publishedModules.keys().hasOnly(['seismic', 'wind', 'frame'])
+        && data.publishedModules.seismic is bool
+        && data.publishedModules.wind is bool
+        && data.publishedModules.frame is bool
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection 1: /allowed_users/{emailHash} ---
     match /allowed_users/{emailHash} {
       // PII isolation: non-admin can ONLY get their own allowlist doc by email hash.
@@ -496,6 +521,30 @@ service cloud.firestore {
           'quickGuideTitle',
           'quickGuideBody',
           'chapters',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && isAdmin();
+
+      allow delete: if isVerifiedSignedIn() && isAdmin();
+    }
+
+    match /app_settings/module_visibility {
+      allow get: if isVerifiedSignedIn() && isAuthorizedUser();
+      allow list: if false;
+
+      allow create: if isVerifiedSignedIn()
+        && isValidModuleVisibility(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerifiedSignedIn()
+        && isValidModuleVisibility(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'publishedModules',
           'updatedByUid',
           'updatedAt'
         ])
