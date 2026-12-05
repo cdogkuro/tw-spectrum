@@ -49,12 +49,15 @@ const LOAD_TYPE_OPTIONS: Array<{ value: MemberLoadType; label: string }> = [
   { value: 'udl', label: '均佈載重' },
   { value: 'point', label: '集中載重' },
   { value: 'linear', label: '線性／三角' },
-  { value: 'moment', label: '集中力偶' },
+  { value: 'moment', label: '集中彎矩 (↻+)' },
+  { value: 'uniform_moment', label: '均佈彎矩 (↻+)' },
 ];
 
 const LOAD_DIR_OPTIONS: Array<{ value: LoadDirection; label: string }> = [
-  { value: 'global_y', label: '垂直向下 (-Y)' },
-  { value: 'global_x', label: '水平向右 (+X)' },
+  { value: 'global_y', label: '垂直向下 (-Y，沿桿長)' },
+  { value: 'global_y_proj', label: '垂直向下 (-Y，水平投影)' },
+  { value: 'global_x', label: '水平向右 (+X，沿桿長)' },
+  { value: 'global_x_proj', label: '水平向右 (+X，垂直投影)' },
   { value: 'local_perp', label: '垂直桿軸' },
 ];
 
@@ -719,9 +722,8 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                 </div>
                 {(() => {
                   const [rxLocked, ryLocked, mzLocked] = getSupportRestraints(node.support);
-                  const isRoller = node.support === 'roller_x' || node.support === 'roller_y';
-                  const hasKx = !rxLocked && !isRoller && (node.springKx ?? 0) > 0;
-                  const hasKy = !ryLocked && !isRoller && (node.springKy ?? 0) > 0;
+                  const hasKx = !rxLocked && (node.springKx ?? 0) > 0;
+                  const hasKy = !ryLocked && (node.springKy ?? 0) > 0;
                   const hasKt = !mzLocked && (node.springKtheta ?? 0) > 0;
                   const springCount = (hasKx ? 1 : 0) + (hasKy ? 1 : 0) + (hasKt ? 1 : 0);
 
@@ -730,13 +732,19 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                       ? node.support
                       : springCount === 0
                         ? 'free'
-                        : springCount > 1
-                          ? 'spring_combo'
-                          : hasKy
-                            ? 'spring_y'
-                            : hasKx
-                              ? 'spring_x'
-                              : 'spring_theta';
+                        : hasKx && hasKy && hasKt
+                          ? 'spring_all'
+                          : hasKy && hasKt
+                            ? 'spring_y_theta'
+                            : hasKx && hasKt
+                              ? 'spring_x_theta'
+                              : hasKx && hasKy
+                                ? 'spring_xy'
+                                : hasKy
+                                  ? 'spring_y'
+                                  : hasKx
+                                    ? 'spring_x'
+                                    : 'spring_theta';
 
                   const handleSupportSelect = (val: string) => {
                     if (val === 'spring_y') {
@@ -744,12 +752,14 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                         support: 'free',
                         springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
                         springKx: undefined,
+                        springKtheta: undefined,
                       });
                     } else if (val === 'spring_x') {
                       updateNode(idx, {
                         support: 'free',
                         springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
                         springKy: undefined,
+                        springKtheta: undefined,
                       });
                     } else if (val === 'spring_theta') {
                       updateNode(idx, {
@@ -758,25 +768,49 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                         springKx: undefined,
                         springKy: undefined,
                       });
-                    } else if (val === 'spring_combo') {
-                      updateNode(idx, { support: 'free' });
+                    } else if (val === 'spring_y_theta') {
+                      updateNode(idx, {
+                        support: 'free',
+                        springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
+                        springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
+                        springKx: undefined,
+                      });
+                    } else if (val === 'spring_x_theta') {
+                      updateNode(idx, {
+                        support: 'free',
+                        springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
+                        springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
+                        springKy: undefined,
+                      });
+                    } else if (val === 'spring_xy') {
+                      updateNode(idx, {
+                        support: 'free',
+                        springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
+                        springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
+                        springKtheta: undefined,
+                      });
+                    } else if (val === 'spring_all') {
+                      updateNode(idx, {
+                        support: 'free',
+                        springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
+                        springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
+                        springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
+                      });
                     } else {
                       const nextSupport = val as SupportType;
                       const [nRx, nRy, nMz] = getSupportRestraints(nextSupport);
-                      const nextIsRoller =
-                        nextSupport === 'roller_x' || nextSupport === 'roller_y';
                       updateNode(idx, {
                         support: nextSupport,
                         springKx:
                           nextSupport === 'free'
                             ? undefined
-                            : nRx || nextIsRoller
+                            : nRx
                               ? undefined
                               : node.springKx,
                         springKy:
                           nextSupport === 'free'
                             ? undefined
-                            : nRy || nextIsRoller
+                            : nRy
                               ? undefined
                               : node.springKy,
                         springKtheta:
@@ -790,8 +824,6 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                   };
 
                   const allLocked = rxLocked && ryLocked && mzLocked;
-                  const kxDisabled = rxLocked || isRoller;
-                  const kyDisabled = ryLocked || isRoller;
                   const fU = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
 
                   return (
@@ -807,7 +839,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                             aria-label={`節點 ${node.id} 支承類型`}
                             className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
                           >
-                            <optgroup label="剛性支承">
+                            <optgroup label="剛性支承（未束制向仍可加彈簧）">
                               {SUPPORT_OPTIONS.map((opt) => (
                                 <option key={opt.value} value={opt.value}>
                                   {opt.label}
@@ -818,9 +850,10 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                               <option value="spring_y">垂直軸力彈簧 (ky)</option>
                               <option value="spring_x">水平軸力彈簧 (kx)</option>
                               <option value="spring_theta">抗彎彈簧 (kθ)</option>
-                              {uiSupportValue === 'spring_combo' && (
-                                <option value="spring_combo">複合彈簧支承</option>
-                              )}
+                              <option value="spring_y_theta">複合彈簧：垂直 + 抗彎 (ky, kθ)</option>
+                              <option value="spring_x_theta">複合彈簧：水平 + 抗彎 (kx, kθ)</option>
+                              <option value="spring_xy">複合彈簧：雙向軸力 (kx, ky)</option>
+                              <option value="spring_all">三向複合彈簧 (kx, ky, kθ)</option>
                             </optgroup>
                           </select>
                         </label>
@@ -851,57 +884,90 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                           <label
                             className="flex flex-col gap-0.5"
                             title={
-                              isRoller
-                                ? '滾支承不配置軸力彈簧；若需軸力彈簧請直接選「水平軸力彈簧」或「自由節點」'
-                                : `水平軸力彈簧 kx (${fU}/m)，一端接節點、一端接垂直固定端`
+                              rxLocked
+                                ? '水平位移已由支承束制'
+                                : `水平軸力彈簧 kx (${fU}/m)，可與抗彎彈簧同時設定`
                             }
                           >
-                            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                            <span
+                              className={`text-[10px] ${
+                                hasKx
+                                  ? 'font-semibold text-blue-700 dark:text-sky-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
                               水平彈簧 kₓ
                             </span>
                             <input
                               type="number"
                               min={0}
                               step={100}
-                              disabled={kxDisabled}
-                              value={kxDisabled ? '' : node.springKx ?? 0}
-                              placeholder={rxLocked ? '已束制' : isRoller ? '不適用' : '0'}
+                              disabled={rxLocked}
+                              value={rxLocked ? '' : node.springKx ?? 0}
+                              placeholder={rxLocked ? '已束制' : '0'}
                               onChange={(e) => {
                                 const v = Math.max(0, Number(e.target.value) || 0);
                                 updateNode(idx, { springKx: v > 0 ? v : undefined });
                               }}
                               aria-label={`節點 ${node.id} 水平軸力彈簧 kx`}
-                              className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-900"
+                              className={`w-full rounded border bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:bg-slate-950 dark:disabled:bg-slate-900 ${
+                                hasKx
+                                  ? 'border-blue-400 text-blue-900 dark:border-sky-600 dark:text-sky-200'
+                                  : 'border-slate-300 dark:border-slate-700'
+                              }`}
                             />
                           </label>
                           <label
                             className="flex flex-col gap-0.5"
                             title={
-                              isRoller
-                                ? '滾支承不配置軸力彈簧；若需軸力彈簧請直接選「垂直軸力彈簧」或「自由節點」'
-                                : `垂直軸力彈簧 ky (${fU}/m)，一端接節點、一端接水平固定端`
+                              ryLocked
+                                ? '垂直位移已由支承束制'
+                                : `垂直軸力彈簧 ky (${fU}/m)，可與抗彎彈簧同時設定`
                             }
                           >
-                            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                            <span
+                              className={`text-[10px] ${
+                                hasKy
+                                  ? 'font-semibold text-blue-700 dark:text-sky-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
                               垂直彈簧 kᵧ
                             </span>
                             <input
                               type="number"
                               min={0}
                               step={100}
-                              disabled={kyDisabled}
-                              value={kyDisabled ? '' : node.springKy ?? 0}
-                              placeholder={ryLocked ? '已束制' : isRoller ? '不適用' : '0'}
+                              disabled={ryLocked}
+                              value={ryLocked ? '' : node.springKy ?? 0}
+                              placeholder={ryLocked ? '已束制' : '0'}
                               onChange={(e) => {
                                 const v = Math.max(0, Number(e.target.value) || 0);
                                 updateNode(idx, { springKy: v > 0 ? v : undefined });
                               }}
                               aria-label={`節點 ${node.id} 垂直軸力彈簧 ky`}
-                              className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-900"
+                              className={`w-full rounded border bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:bg-slate-950 dark:disabled:bg-slate-900 ${
+                                hasKy
+                                  ? 'border-blue-400 text-blue-900 dark:border-sky-600 dark:text-sky-200'
+                                  : 'border-slate-300 dark:border-slate-700'
+                              }`}
                             />
                           </label>
-                          <label className="flex flex-col gap-0.5" title={`抗彎彈簧 kθ (${fU}·m/rad)`}>
-                            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          <label
+                            className="flex flex-col gap-0.5"
+                            title={
+                              mzLocked
+                                ? '節點轉角已由支承束制'
+                                : `抗彎彈簧 kθ (${fU}·m/rad)，可與軸力彈簧同時設定`
+                            }
+                          >
+                            <span
+                              className={`text-[10px] ${
+                                hasKt
+                                  ? 'font-semibold text-blue-700 dark:text-sky-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
                               抗彎彈簧 kθ
                             </span>
                             <input
@@ -916,7 +982,11 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                                 updateNode(idx, { springKtheta: v > 0 ? v : undefined });
                               }}
                               aria-label={`節點 ${node.id} 抗彎彈簧 ktheta`}
-                              className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-900"
+                              className={`w-full rounded border bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:bg-slate-950 dark:disabled:bg-slate-900 ${
+                                hasKt
+                                  ? 'border-blue-400 text-blue-900 dark:border-sky-600 dark:text-sky-200'
+                                  : 'border-slate-300 dark:border-slate-700'
+                              }`}
                             />
                           </label>
                         </div>
@@ -1065,14 +1135,14 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
           <div className="mt-3 space-y-4">
             {/* Nodal Loads */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                  節點外力（Fx→, Fy↑, Mz↺）
+                  節點外力（Fx→, Fy↑, Mz↻）
                 </span>
                 <button
                   type="button"
                   onClick={addNodalLoad}
-                  className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
                 >
                   <Plus className="h-3 w-3" />
                   <span>新增節點力</span>
@@ -1084,51 +1154,75 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                 model.nodalLoads.map((nl, idx) => (
                   <div
                     key={nl.id}
-                    className="grid grid-cols-[54px_1fr_1fr_1fr_24px] items-center gap-1 text-xs"
+                    className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-2 text-xs dark:border-slate-800 dark:bg-slate-950/40"
                   >
-                    <select
-                      value={nl.nodeId}
-                      onChange={(e) => updateNodalLoad(idx, { nodeId: e.target.value })}
-                      className="rounded border border-slate-300 bg-white px-1 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                    >
-                      {model.nodes.map((n) => (
-                        <option key={n.id} value={n.id}>
-                          {n.id}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      value={nl.fx}
-                      onChange={(e) => updateNodalLoad(idx, { fx: Number(e.target.value) })}
-                      title={`Fx (${fUnit})`}
-                      placeholder="Fx"
-                      className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                    />
-                    <input
-                      type="number"
-                      value={nl.fy}
-                      onChange={(e) => updateNodalLoad(idx, { fy: Number(e.target.value) })}
-                      title={`Fy (${fUnit})`}
-                      placeholder="Fy"
-                      className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                    />
-                    <input
-                      type="number"
-                      value={nl.mz}
-                      onChange={(e) => updateNodalLoad(idx, { mz: Number(e.target.value) })}
-                      title={`Mz (${mUnit})`}
-                      placeholder="Mz"
-                      className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => deleteNodalLoad(nl.id)}
-                      aria-label="刪除節點載重"
-                      className="flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          作用節點
+                        </span>
+                        <select
+                          value={nl.nodeId}
+                          onChange={(e) => updateNodalLoad(idx, { nodeId: e.target.value })}
+                          className="min-w-0 rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-950"
+                        >
+                          {model.nodes.map((n) => (
+                            <option key={n.id} value={n.id}>
+                              {n.id}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => deleteNodalLoad(nl.id)}
+                        aria-label="刪除節點載重"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <label className="min-w-0 space-y-0.5">
+                        <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                          Fx ({fUnit}, →)
+                        </span>
+                        <input
+                          type="number"
+                          value={nl.fx}
+                          onChange={(e) => updateNodalLoad(idx, { fx: Number(e.target.value) })}
+                          title={`水平力 Fx (${fUnit}，向右為正)`}
+                          placeholder="0"
+                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </label>
+                      <label className="min-w-0 space-y-0.5">
+                        <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                          Fy ({fUnit}, ↑)
+                        </span>
+                        <input
+                          type="number"
+                          value={nl.fy}
+                          onChange={(e) => updateNodalLoad(idx, { fy: Number(e.target.value) })}
+                          title={`垂直力 Fy (${fUnit}，向上為正)`}
+                          placeholder="0"
+                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </label>
+                      <label className="min-w-0 space-y-0.5">
+                        <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                          Mz ({mUnit}, ↻+)
+                        </span>
+                        <input
+                          type="number"
+                          value={nl.mz}
+                          onChange={(e) => updateNodalLoad(idx, { mz: Number(e.target.value) })}
+                          title={`節點彎矩 Mz (${mUnit}，順時鐘為正)`}
+                          placeholder="0"
+                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </label>
+                    </div>
                   </div>
                 ))
               )}
@@ -1136,14 +1230,14 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
 
             {/* Member Loads */}
             <div className="space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                  桿件載重（均佈／集中／線性／力偶）
+                  桿件載重（均佈／集中／線性／彎矩）
                 </span>
                 <button
                   type="button"
                   onClick={addMemberLoad}
-                  className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
                 >
                   <Plus className="h-3 w-3" />
                   <span>新增桿件載重</span>
@@ -1161,7 +1255,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                       <select
                         value={ml.memberId}
                         onChange={(e) => updateMemberLoad(idx, { memberId: e.target.value })}
-                        className="rounded border border-slate-300 bg-white px-1 py-1 font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-950"
+                        className="min-w-0 w-full rounded border border-slate-300 bg-white px-1 py-1 font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-950"
                       >
                         {model.members.map((m) => (
                           <option key={m.id} value={m.id}>
@@ -1171,10 +1265,17 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                       </select>
                       <select
                         value={ml.type}
-                        onChange={(e) =>
-                          updateMemberLoad(idx, { type: e.target.value as MemberLoadType })
-                        }
-                        className="rounded border border-slate-300 bg-white px-1.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        onChange={(e) => {
+                          const nextType = e.target.value as MemberLoadType;
+                          const nextDir: LoadDirection =
+                            nextType === 'point' && ml.direction === 'global_y_proj'
+                              ? 'global_y'
+                              : nextType === 'point' && ml.direction === 'global_x_proj'
+                                ? 'global_x'
+                                : ml.direction;
+                          updateMemberLoad(idx, { type: nextType, direction: nextDir });
+                        }}
+                        className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
                       >
                         {LOAD_TYPE_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -1186,44 +1287,65 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                         type="button"
                         onClick={() => deleteMemberLoad(ml.id)}
                         aria-label="刪除桿件載重"
-                        className="flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
                     <div className="grid grid-cols-2 gap-1.5">
-                      {ml.type !== 'moment' && (
+                      {ml.type !== 'moment' && ml.type !== 'uniform_moment' && (
                         <select
                           value={ml.direction}
                           onChange={(e) =>
                             updateMemberLoad(idx, { direction: e.target.value as LoadDirection })
                           }
-                          className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
                         >
-                          {LOAD_DIR_OPTIONS.map((opt) => (
+                          {LOAD_DIR_OPTIONS.filter(
+                            (opt) =>
+                              ml.type !== 'point' ||
+                              (opt.value !== 'global_y_proj' && opt.value !== 'global_x_proj')
+                          ).map((opt) => (
                             <option key={opt.value} value={opt.value}>
                               {opt.label}
                             </option>
                           ))}
                         </select>
                       )}
-                      <input
-                        type="number"
-                        step={1}
-                        value={ml.w}
-                        onChange={(e) => updateMemberLoad(idx, { w: Number(e.target.value) })}
-                        title={
-                          ml.type === 'udl'
-                            ? `均佈載重 w (${fUnit}/m)`
-                            : ml.type === 'point'
-                              ? `集中力 P (${fUnit})`
-                              : ml.type === 'moment'
-                                ? `集中力偶 M (${mUnit}, CCW+)`
-                                : `起點強度 w1 (${fUnit}/m)`
-                        }
-                        placeholder="數值"
-                        className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                      />
+                      {ml.type === 'uniform_moment' ? (
+                        <label className="col-span-2 flex items-center gap-1.5 min-w-0">
+                          <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">
+                            m ({mUnit}/m, ↻+)
+                          </span>
+                          <input
+                            type="number"
+                            step={1}
+                            value={ml.w}
+                            onChange={(e) => updateMemberLoad(idx, { w: Number(e.target.value) })}
+                            title={`均佈彎矩 m (${mUnit}/m，順時鐘為正)`}
+                            placeholder="均佈彎矩"
+                            className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          />
+                        </label>
+                      ) : (
+                        <input
+                          type="number"
+                          step={1}
+                          value={ml.w}
+                          onChange={(e) => updateMemberLoad(idx, { w: Number(e.target.value) })}
+                          title={
+                            ml.type === 'udl'
+                              ? `均佈載重 w (${fUnit}/m)`
+                              : ml.type === 'point'
+                                ? `集中力 P (${fUnit})`
+                                : ml.type === 'moment'
+                                  ? `集中彎矩 M (${mUnit}，順時鐘為正)`
+                                  : `起點強度 w1 (${fUnit}/m)`
+                          }
+                          placeholder={ml.type === 'moment' ? `M (${mUnit}, ↻+)` : '數值'}
+                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      )}
                       {(ml.type === 'point' || ml.type === 'moment') && (
                         <input
                           type="number"
@@ -1233,7 +1355,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                           onChange={(e) => updateMemberLoad(idx, { a: Number(e.target.value) })}
                           title="距桿件起點距離 a (m)"
                           placeholder="距離 a (m)"
-                          className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                         />
                       )}
                       {ml.type === 'linear' && (
@@ -1244,7 +1366,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                           onChange={(e) => updateMemberLoad(idx, { w2: Number(e.target.value) })}
                           title={`終點強度 w2 (${fUnit}/m)`}
                           placeholder="終點 w2"
-                          className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                         />
                       )}
                     </div>

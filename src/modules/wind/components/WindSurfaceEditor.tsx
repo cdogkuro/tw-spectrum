@@ -125,6 +125,29 @@ export const WindSurfaceEditor: React.FC<WindSurfaceEditorProps> = ({ form, onCh
   const primaryCount = surfaces.filter((s) => s.direction === 'primary').length;
   const orthogonalCount = surfaces.filter((s) => s.direction === 'orthogonal').length;
 
+  const effectiveNLevels = useMemo(() => {
+    if (form.storyHeightMode === 'custom') {
+      try {
+        return parseStoryHeightText(form.storyHeightsText).length;
+      } catch {
+        // fallback
+      }
+    }
+    return Math.max(1, Math.round(form.n_levels));
+  }, [form.storyHeightMode, form.storyHeightsText, form.n_levels]);
+
+  const surfaceGeometryMismatch = useMemo(() => {
+    if (surfaces.length === 0) return null;
+    const primarySurfaces = surfaces.filter((s) => s.direction === 'primary');
+    const target = primarySurfaces.length > 0 ? primarySurfaces : surfaces;
+    const uniqueZ = Array.from(new Set(target.map((s) => Number(s.z.toFixed(4)))));
+    const maxZ = Math.max(...uniqueZ);
+    const heightDiff = Math.abs(maxZ - effectiveH) > 0.05;
+    const levelDiff = uniqueZ.length !== effectiveNLevels;
+    if (!heightDiff && !levelDiff) return null;
+    return `自訂表面共 ${uniqueZ.length} 層（最高 z = ${maxZ.toFixed(2)} m），與目前幾何（h = ${Number(effectiveH.toFixed(2))} m、${effectiveNLevels} 層）不同`;
+  }, [surfaces, effectiveH, effectiveNLevels]);
+
   const commitSurfaces = (next: WindSurfaceInput[]) => {
     const csv = next.length === 0 ? '' : serializeSurfacesToCsv(next);
     onChange((prev) => ({ ...prev, surfaceCsvText: csv }));
@@ -329,6 +352,19 @@ export const WindSurfaceEditor: React.FC<WindSurfaceEditorProps> = ({ form, onCh
             {missingDirWarning && (
               <div className="rounded-md border border-amber-200 bg-amber-50/80 px-2 py-1 text-[10px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
                 {missingDirWarning}
+              </div>
+            )}
+            {surfaceGeometryMismatch && (
+              <div className="space-y-1.5 rounded-md border border-amber-300 bg-amber-50/90 px-2 py-1.5 text-[10px] text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/45 dark:text-amber-200">
+                <div>⚠ {surfaceGeometryMismatch}</div>
+                <button
+                  type="button"
+                  onClick={handleLoadFromGeometry}
+                  className="inline-flex items-center gap-1 rounded border border-amber-400 bg-white px-2 py-0.5 font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200 dark:hover:bg-amber-950/60"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>依目前高度與樓層重設矩形表面</span>
+                </button>
               </div>
             )}
             <div className="max-h-28 space-y-1 overflow-y-auto pr-0.5">

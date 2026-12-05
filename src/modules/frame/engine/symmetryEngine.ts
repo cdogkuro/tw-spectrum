@@ -279,9 +279,9 @@ function memberLoadReflectionSign(
   rightMember: FrameMember,
   nodeMap: Map<string, FrameNode>
 ): number {
-  if (load.type === 'moment') return -1;
-  if (load.direction === 'global_y') return 1;
-  if (load.direction === 'global_x') return -1;
+  if (load.type === 'moment' || load.type === 'uniform_moment') return -1;
+  if (load.direction === 'global_y' || load.direction === 'global_y_proj') return 1;
+  if (load.direction === 'global_x' || load.direction === 'global_x_proj') return -1;
   // local_perp: unit vector along local -y is (sin(alpha), -cos(alpha))
   const ls = nodeMap.get(leftMember.startNodeId)!;
   const le = nodeMap.get(leftMember.endNodeId)!;
@@ -648,15 +648,19 @@ function buildHalfModelsAndLoads(
     const leftLoads = model.memberLoads.filter((ml) => ml.memberId === leftId);
     const rightLoads = model.memberLoads.filter((ml) => ml.memberId === rightId);
 
-    // Quick consolidation for same-type UDL on left & right (gives crisp textbook values e.g. 20 & 12 -> 16 & ±4!)
+    // Quick consolidation for same-type UDL and uniform_moment on left & right (gives crisp textbook values)
     const leftUdls = new Map<string, number>();
     const rightUdls = new Map<string, number>();
+    let leftUm = 0;
+    let rightUm = 0;
     const otherLeft: MemberLoad[] = [];
     const otherRight: MemberLoad[] = [];
 
     for (const ml of leftLoads) {
       if (ml.type === 'udl') {
         leftUdls.set(ml.direction, (leftUdls.get(ml.direction) ?? 0) + ml.w);
+      } else if (ml.type === 'uniform_moment') {
+        leftUm += ml.w;
       } else {
         otherLeft.push(ml);
       }
@@ -664,6 +668,8 @@ function buildHalfModelsAndLoads(
     for (const ml of rightLoads) {
       if (ml.type === 'udl') {
         rightUdls.set(ml.direction, (rightUdls.get(ml.direction) ?? 0) + ml.w);
+      } else if (ml.type === 'uniform_moment') {
+        rightUm += ml.w;
       } else {
         otherRight.push(ml);
       }
@@ -702,6 +708,29 @@ function buildHalfModelsAndLoads(
           `桿 ${leftId}/${rightId} 均佈載重（${fmtNum(wL, 2)} / ${fmtNum(wR, 2)} ${fUnit}/m）→ 對稱 ${fmtNum(wS, 2)}、反對稱 ${fmtNum(wA, 2)} ${fUnit}/m`
         );
       }
+    }
+
+    if (Math.abs(leftUm) > LOAD_TOL || Math.abs(rightUm) > LOAD_TOL) {
+      // Uniform moment reflects with sign s = -1 (CW mirrors to CCW)
+      const wS = cleanZero(0.5 * (leftUm - rightUm), LOAD_TOL);
+      const wA = cleanZero(0.5 * (leftUm + rightUm), LOAD_TOL);
+      pushIfNonZero(symMemberLoads, {
+        id: `sym-ml-${mlSeq++}`,
+        memberId: leftId,
+        type: 'uniform_moment',
+        direction: 'local_perp',
+        w: wS,
+      });
+      pushIfNonZero(antiMemberLoads, {
+        id: `anti-ml-${mlSeq++}`,
+        memberId: leftId,
+        type: 'uniform_moment',
+        direction: 'local_perp',
+        w: wA,
+      });
+      decompositionNotes.push(
+        `桿 ${leftId}/${rightId} 均佈彎矩（${fmtNum(leftUm, 2)} / ${fmtNum(rightUm, 2)} ${fUnit}·m/m）→ 對稱 ${fmtNum(wS, 2)}、反對稱 ${fmtNum(wA, 2)} ${fUnit}·m/m`
+      );
     }
 
     // Other member loads (point, linear, moment) on left member
@@ -784,7 +813,13 @@ function buildHalfModelsAndLoads(
       }
       if (dir === 'local_perp') dir = 'global_y';
 
-      const s = ml.type === 'moment' || dir === 'global_x' ? -1 : 1;
+      const s =
+        ml.type === 'moment' ||
+        ml.type === 'uniform_moment' ||
+        dir === 'global_x' ||
+        dir === 'global_x_proj'
+          ? -1
+          : 1;
 
       if (ml.type === 'udl') {
         if (s === 1) {
@@ -807,6 +842,18 @@ function buildHalfModelsAndLoads(
             w,
           });
         }
+      } else if (ml.type === 'uniform_moment') {
+        // Uniform distributed moment across the full span is purely antisymmetric (s = -1)
+        pushIfNonZero(antiMemberLoads, {
+          id: `anti-ml-${mlSeq++}`,
+          memberId: cm.halfMemberId,
+          type: 'uniform_moment',
+          direction: 'local_perp',
+          w,
+        });
+        decompositionNotes.push(
+          `跨中橫梁 ${cm.member.id} 均佈彎矩 ${fmtNum(w, 2)} ${fUnit}·m/m 為純反對稱，半梁 ${cm.halfMemberId}（長 ${fmtNum(Lh, 2)} m）承受全值`
+        );
       } else if (ml.type === 'linear') {
         const w1Val = w;
         const w2Val = w2 ?? 0;
@@ -847,7 +894,10 @@ function buildHalfModelsAndLoads(
             antiNodalLoads.push({
               id: `anti-nl-${nlSeq++}`,
               nodeId: cm.cutNodeId,
-              fx: ml.type === 'point' && dir === 'global_x' ? cleanZero(0.5 * w, LOAD_TOL) : 0,
+              fx:
+                ml.type === 'point' && (dir === 'global_x' || dir === 'global_x_proj')
+                  ? cleanZero(0.5 * w, LOAD_TOL)
+                  : 0,
               fy: 0,
               mz: ml.type === 'moment' ? cleanZero(0.5 * w, LOAD_TOL) : 0,
             });
@@ -905,7 +955,11 @@ function buildHalfModelsAndLoads(
   for (const col of topo.centerColumns) {
     const loads = model.memberLoads.filter((ml) => ml.memberId === col.id);
     for (const ml of loads) {
-      if (ml.direction === 'global_y' && ml.type !== 'moment') {
+      if (
+        (ml.direction === 'global_y' || ml.direction === 'global_y_proj') &&
+        ml.type !== 'moment' &&
+        ml.type !== 'uniform_moment'
+      ) {
         if (!omittedColSet.has(col.id)) {
           pushIfNonZero(symMemberLoads, {
             ...ml,

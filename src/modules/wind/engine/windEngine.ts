@@ -254,14 +254,15 @@ export function gustFactorFlexible(
 
   const gQ = 3.4;
   const gV = 3.4;
-  const lnTerm = Math.sqrt(2.0 * Math.log(3600.0 * fn));
+  const lnArg = Math.max(3600.0 * fn, 1.0001);
+  const lnTerm = Math.sqrt(2.0 * Math.log(lnArg));
   const gR = lnTerm + 0.577 / lnTerm;
 
   const N1 = (fn * Lz) / Vz;
   const Rn = (7.47 * N1) / Math.pow(1.0 + 10.3 * N1, 5.0 / 3.0);
 
   const Rj = (eta: number): number => {
-    if (eta === 0) return 1.0;
+    if (eta <= 1e-8) return 1.0;
     return 1.0 / eta - (1.0 / (2.0 * eta * eta)) * (1.0 - Math.exp(-2.0 * eta));
   };
 
@@ -484,7 +485,7 @@ export function generateDefaultRectangularSurfaces(form: WindFormState): WindSur
   let story_heights: number[] | null = null;
   if (form.storyHeightMode === 'custom') {
     story_heights = parseStoryHeightText(form.storyHeightsText);
-    h = story_heights.reduce((s, v) => s + v, 0);
+    h = Number(story_heights.reduce((s, v) => s + v, 0).toFixed(6));
     n_levels = story_heights.length;
   }
   const zones = floorTributaryZones(h, n_levels, story_heights);
@@ -558,6 +559,22 @@ export function generateDefaultRectangularSurfaces(form: WindFormState): WindSur
     ...buildDir('primary', form.B, form.L),
     ...buildDir('orthogonal', form.L, form.B),
   ];
+}
+
+/**
+ * 檢查表單目前的 surfaceCsvText 是否完全等於依該表單幾何自動產生的預設矩形表面
+ */
+export function isAutoRectangularSurfaceCsv(form: WindFormState): boolean {
+  const trimmed = form.surfaceCsvText.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = parseSurfaceCsv(trimmed);
+    if (parsed.length === 0) return false;
+    const generatedCsv = serializeSurfacesToCsv(generateDefaultRectangularSurfaces(form)).trim();
+    return serializeSurfacesToCsv(parsed).trim() === generatedCsv;
+  } catch {
+    return false;
+  }
 }
 
 // =============================================================================
@@ -678,11 +695,14 @@ function alongwindWallLoads(
   inp: WindInput,
   G: number,
   width: number,
-  depth: number
+  depth: number,
+  internalCases: Record<'positive' | 'negative', InternalPressureCase>
 ): DirectionLoadResult {
   const q_h = velocityPressure(inp.h, inp.terrain, inp.v10c, inp.I, kztAtHeight(inp, inp.h));
   const cp_w = cpWindwardWall();
   const cp_l = cpLeewardWall(depth, width);
+  const qi_gcpi_pos = internalCases.positive.q_i * internalCases.positive.GCpi;
+  const qi_gcpi_neg = internalCases.negative.q_i * internalCases.negative.GCpi;
   const levels: AlongwindLevelResult[] = [];
   let totalShear = 0.0;
   let totalMoment = 0.0;
@@ -696,9 +716,18 @@ function alongwindWallLoads(
     const z_mid = z_top;
     const kzt_z = kztAtHeight(inp, z_top);
     const q_z = velocityPressure(z_top, inp.terrain, inp.v10c, inp.I, kzt_z);
-    const p_windward = q_z * G * cp_w;
-    const p_leeward = q_h * G * cp_l;
-    const p_net = p_windward - p_leeward;
+    // 表 2.4 外風壓：迎風面 q(z)·G(f)·Cp,w，背風面 q(h)·G(f)·Cp,l
+    const p_windward_ext = q_z * G * cp_w;
+    const p_leeward_ext = q_h * G * cp_l;
+    // 式 (2.1)/(2.2) 設計風壓：p = q·G(f)·Cp − qi·(GCpi)，依表 2.17 分別計算 +GCpi 與 −GCpi
+    const p_windward_pos = p_windward_ext - qi_gcpi_pos;
+    const p_leeward_pos = p_leeward_ext - qi_gcpi_pos;
+    const p_windward_neg = p_windward_ext - qi_gcpi_neg;
+    const p_leeward_neg = p_leeward_ext - qi_gcpi_neg;
+    const p_windward = p_windward_pos;
+    const p_leeward = p_leeward_pos;
+    // 順風向淨設計風壓 = p1(z) − p2(z)（正、負內壓於相對牆面互消）
+    const p_net = p_windward_pos - p_leeward_pos;
     const p_mean = q_z * cp_w - q_h * cp_l;
     const area = width * tributary_height;
     const W_Dz = p_net * area;
@@ -714,6 +743,12 @@ function alongwindWallLoads(
       tributary_height,
       Kzt: kzt_z,
       q_z,
+      p_windward_ext,
+      p_leeward_ext,
+      p_windward_pos,
+      p_leeward_pos,
+      p_windward_neg,
+      p_leeward_neg,
       p_windward,
       p_leeward,
       p_net,
@@ -1469,26 +1504,31 @@ export function computeWindLoads(inp: WindInput): GeneralWindResult {
   const fa_orth = inp.fa_orth ?? estimateNaturalFrequency(inp.h);
   const ft_orth = inp.ft_orth ?? 1.3 * fn_orth;
   const is_flexible = fn < 1.0;
+  const is_flexible_orth = fn_orth < 1.0;
 
-  let gust: GustRigidResult | GustFlexibleResult;
-  let G: number;
-  let G_type: string;
-  if (is_flexible) {
-    const gf = gustFactorFlexible(inp.h, inp.B, inp.L, inp.terrain, fn, inp.v10c, inp.beta);
-    gust = gf;
-    G = gf.Gf;
-    G_type = 'Gf（柔性建築物）';
-  } else {
-    const gr = gustFactorRigid(inp.h, inp.B, inp.terrain);
-    gust = gr;
-    G = gr.G;
-    G_type = 'G（普通建築物）';
-  }
+  // 同時計算 2.7 節普通建築物 G（式 2.9）與柔性建築物 Gf（式 2.13），供雙向設計選用與核對
+  const gust_rigid = gustFactorRigid(inp.h, inp.B, inp.terrain);
+  const gust_rigid_orth = gustFactorRigid(inp.h, inp.L, inp.terrain);
+  const gust_flexible = gustFactorFlexible(inp.h, inp.B, inp.L, inp.terrain, fn, inp.v10c, inp.beta);
+  const gust_flexible_orth = gustFactorFlexible(
+    inp.h,
+    inp.L,
+    inp.B,
+    inp.terrain,
+    fn_orth,
+    inp.v10c,
+    inp.beta
+  );
 
-  const G_orth =
-    fn_orth < 1.0
-      ? gustFactorFlexible(inp.h, inp.L, inp.B, inp.terrain, fn_orth, inp.v10c, inp.beta).Gf
-      : gustFactorRigid(inp.h, inp.L, inp.terrain).G;
+  const gust: GustRigidResult | GustFlexibleResult = is_flexible ? gust_flexible : gust_rigid;
+  const G = is_flexible ? gust_flexible.Gf : gust_rigid.G;
+  const G_type = is_flexible ? 'Gf（柔性建築物，式 2.13）' : 'G（普通建築物，式 2.9）';
+
+  const gust_orth: GustRigidResult | GustFlexibleResult = is_flexible_orth
+    ? gust_flexible_orth
+    : gust_rigid_orth;
+  const G_orth = is_flexible_orth ? gust_flexible_orth.Gf : gust_rigid_orth.G;
+  const G_type_orth = is_flexible_orth ? 'Gf（柔性建築物，式 2.13）' : 'G（普通建築物，式 2.9）';
 
   const GCpi_base = INTERNAL_PRESSURE_COEFF[inp.enclosure];
   const Ri =
@@ -1540,7 +1580,7 @@ export function computeWindLoads(inp: WindInput): GeneralWindResult {
 
   // ---- 開放式建築物／獨立結構物：式 (2.4) ----
   if (inp.enclosure === 'open') {
-    const G_open = gustFactorRigid(inp.h, inp.B, inp.terrain).G;
+    const G_open = gust_rigid.G;
     const z_ac = inp.open_zAc;
     let force = 0.0;
     let q_ac = 0.0;
@@ -1566,10 +1606,17 @@ export function computeWindLoads(inp: WindInput): GeneralWindResult {
       fa_orth,
       ft_orth,
       is_flexible,
-      gust,
-      G_type,
-      G,
-      G_orth,
+      is_flexible_orth,
+      gust: gust_rigid,
+      gust_orth: gust_rigid_orth,
+      gust_rigid,
+      gust_rigid_orth,
+      gust_flexible,
+      gust_flexible_orth,
+      G_type: 'G（開放式依表 2.1 採式 2.9）',
+      G_type_orth: 'G（開放式依表 2.1 採式 2.9）',
+      G: G_open,
+      G_orth: gust_rigid_orth.G,
       GCpi_base,
       Ri,
       GCpi,
@@ -1684,8 +1731,8 @@ export function computeWindLoads(inp: WindInput): GeneralWindResult {
     analysis_note =
       '逐表面壓力與三向表面合力均已保留；非剛性樓版時，應將各表面力施加至實際結構模型，不可僅以樓層集中力取代。';
   } else {
-    primary = alongwindWallLoads(inp, G, inp.B, inp.L);
-    orthogonal = alongwindWallLoads(inp, G_orth, inp.L, inp.B);
+    primary = alongwindWallLoads(inp, G, inp.B, inp.L, internal_pressure_cases);
+    orthogonal = alongwindWallLoads(inp, G_orth, inp.L, inp.B, internal_pressure_cases);
   }
 
   const directions: Record<WindDirectionKey, DirectionLoadResult> = {
@@ -1695,11 +1742,13 @@ export function computeWindLoads(inp: WindInput): GeneralWindResult {
 
   // ---- 雙路徑一致性檢核 ----
   const explanationPrimary =
-    calculation_method === 'simplified' ? primary : alongwindWallLoads(inp, G, inp.B, inp.L);
+    calculation_method === 'simplified'
+      ? primary
+      : alongwindWallLoads(inp, G, inp.B, inp.L, internal_pressure_cases);
   const explanationOrthogonal =
     calculation_method === 'simplified'
       ? orthogonal
-      : alongwindWallLoads(inp, G_orth, inp.L, inp.B);
+      : alongwindWallLoads(inp, G_orth, inp.L, inp.B, internal_pressure_cases);
 
   let comparisonSurfacePrimary: DirectionLoadResult;
   let comparisonSurfaceOrthogonal: DirectionLoadResult;
@@ -1735,25 +1784,23 @@ export function computeWindLoads(inp: WindInput): GeneralWindResult {
     | Record<'positive' | 'negative', SurfacePressureRangeLevel[]>
     | undefined;
   if (calculation_method === 'simplified') {
+    const qi_gcpi_pos =
+      internal_pressure_cases.positive.q_i * internal_pressure_cases.positive.GCpi;
+    const qi_gcpi_neg =
+      internal_pressure_cases.negative.q_i * internal_pressure_cases.negative.GCpi;
     surface_pressure_cases = {
-      positive: primary.levels.map((lv) => {
-        const qi_gcpi = internal_pressure_cases.positive.q_i * internal_pressure_cases.positive.GCpi;
-        return {
-          z_top: lv.z_top,
-          p_windward: lv.p_windward - qi_gcpi,
-          p_leeward: lv.p_leeward - qi_gcpi,
-          p_side: q_h * G * cpSideWall() - qi_gcpi,
-        };
-      }),
-      negative: primary.levels.map((lv) => {
-        const qi_gcpi = internal_pressure_cases.negative.q_i * internal_pressure_cases.negative.GCpi;
-        return {
-          z_top: lv.z_top,
-          p_windward: lv.p_windward - qi_gcpi,
-          p_leeward: lv.p_leeward - qi_gcpi,
-          p_side: q_h * G * cpSideWall() - qi_gcpi,
-        };
-      }),
+      positive: primary.levels.map((lv) => ({
+        z_top: lv.z_top,
+        p_windward: lv.p_windward_pos ?? lv.p_windward,
+        p_leeward: lv.p_leeward_pos ?? lv.p_leeward,
+        p_side: q_h * G * cpSideWall() - qi_gcpi_pos,
+      })),
+      negative: primary.levels.map((lv) => ({
+        z_top: lv.z_top,
+        p_windward: lv.p_windward_neg ?? lv.p_windward,
+        p_leeward: lv.p_leeward_neg ?? lv.p_leeward,
+        p_side: q_h * G * cpSideWall() - qi_gcpi_neg,
+      })),
     };
   }
 
@@ -1927,8 +1974,15 @@ export function computeWindLoads(inp: WindInput): GeneralWindResult {
     fa_orth,
     ft_orth,
     is_flexible,
+    is_flexible_orth,
     gust,
+    gust_orth,
+    gust_rigid,
+    gust_rigid_orth,
+    gust_flexible,
+    gust_flexible_orth,
     G_type,
+    G_type_orth,
     G,
     G_orth,
     GCpi_base,
@@ -2376,7 +2430,7 @@ export function runWindFormCalculation(form: WindFormState): {
     let story_heights: number[] | null = null;
     if (form.storyHeightMode === 'custom') {
       story_heights = parseStoryHeightText(form.storyHeightsText);
-      h = story_heights.reduce((s, v) => s + v, 0);
+      h = Number(story_heights.reduce((s, v) => s + v, 0).toFixed(6));
       n_levels = story_heights.length;
     }
 

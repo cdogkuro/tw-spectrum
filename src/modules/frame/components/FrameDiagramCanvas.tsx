@@ -356,8 +356,7 @@ const SpringSymbols: React.FC<{
   const hxDir = memberDirX < -0.15 ? 1 : -1;
 
   // Build rotational spring k_theta geometry:
-  // - Member-to-member (>= 2 incident members): spiral starts on member 1 and terminates on member 2.
-  // - Member-to-ground (1 incident member): spiral starts on the member and terminates into a ground anchor.
+  // A nodal rotational spring ALWAYS acts between the frame node (0,0) and ground (大地固定端).
   const rotSpringGeom = (() => {
     if (node.springKtheta <= 0) return null;
 
@@ -373,92 +372,82 @@ const SpringSymbols: React.FC<{
     };
 
     const rays = memberRayAnglesSvg.map(normAng);
-    const isMemberToMember = rays.length >= 2;
 
-    const rInner = compact ? 5.5 : 7;
-    const rOuter = compact ? 12.5 : 15.5;
-    const rGround = rOuter + (compact ? 5.5 : 7);
-
-    let startAngle = -Math.PI / 2;
-    let endAngle = Math.PI / 2;
-
-    if (isMemberToMember) {
-      // Pick 2 distinct member rays (if >2 members, choose the pair with widest separation)
-      let bestA = rays[0];
-      let bestB = rays[1];
-      let bestSep = angDist(bestA, bestB);
-      for (let i = 0; i < rays.length; i++) {
-        for (let j = i + 1; j < rays.length; j++) {
-          const sep = angDist(rays[i], rays[j]);
-          if (sep > bestSep + 1e-4) {
-            bestSep = sep;
-            bestA = rays[i];
-            bestB = rays[j];
-          }
-        }
-      }
-      startAngle = bestA;
-      endAngle = bestB;
-    } else {
-      startAngle = rays.length === 1 ? rays[0] : Math.PI;
-      // Collect occupied ray directions (member, axial springs, ground support) to pick cleanest ground anchor direction
-      const occupied: number[] = [...rays];
-      if (node.springKy > 0 || node.support === 'pin' || node.support === 'roller_x') {
-        occupied.push(Math.PI / 2);
-      }
-      if (node.springKx > 0 || node.support === 'roller_y') {
-        occupied.push(hxDir > 0 ? 0 : Math.PI);
-      }
-      const candidates = [
-        normAng(startAngle + Math.PI),
-        normAng(startAngle + Math.PI / 2),
-        normAng(startAngle - Math.PI / 2),
-        Math.PI / 2,
-        0,
-        Math.PI,
-        (3 * Math.PI) / 2,
-      ];
-      let chosen = candidates[0];
-      let bestMinClearance = -1;
-      for (const cand of candidates) {
-        const minClear = occupied.reduce((minD, o) => Math.min(minD, angDist(cand, o)), Math.PI);
-        if (minClear >= (55 * Math.PI) / 180) {
-          chosen = cand;
-          break;
-        }
-        if (minClear > bestMinClearance) {
-          bestMinClearance = minClear;
-          chosen = cand;
-        }
-      }
-      endAngle = chosen;
+    // Collect occupied ray directions (incident members, axial springs, rigid supports)
+    const occupied: number[] = [...rays];
+    if (
+      node.springKy > 0 ||
+      node.support === 'pin' ||
+      node.support === 'roller_x' ||
+      node.support === 'guided_x'
+    ) {
+      occupied.push(Math.PI / 2); // downward (+Y in SVG)
+    }
+    if (node.springKx > 0 || node.support === 'roller_y' || node.support === 'guided_y') {
+      occupied.push(hxDir > 0 ? 0 : Math.PI);
     }
 
+    // Prefer clean ground-side directions first (down, side, lower diagonals, then upper)
+    const candidates = [
+      Math.PI / 2, // straight down (horizontal ground)
+      hxDir > 0 ? 0 : Math.PI, // outward horizontal side
+      hxDir > 0 ? Math.PI : 0, // opposite horizontal side
+      Math.PI / 4, // lower-right 45°
+      (3 * Math.PI) / 4, // lower-left 45°
+      (3 * Math.PI) / 2, // straight up
+      (7 * Math.PI) / 4, // upper-right 45°
+      (5 * Math.PI) / 4, // upper-left 45°
+    ].map(normAng);
+
+    let endAngle = Math.PI / 2;
+    let bestMinClearance = -1;
+    for (const cand of candidates) {
+      const minClear =
+        occupied.length > 0
+          ? occupied.reduce((minD, o) => Math.min(minD, angDist(cand, o)), Math.PI)
+          : Math.PI;
+      if (minClear >= (70 * Math.PI) / 180) {
+        endAngle = cand;
+        bestMinClearance = minClear;
+        break;
+      }
+      if (minClear > bestMinClearance + 1e-4) {
+        bestMinClearance = minClear;
+        endAngle = cand;
+      }
+    }
+
+    const rInner = compact ? 3.5 : 4.5;
+    const rOuter = compact ? 11.5 : 14.5;
+    const extraStem = bestMinClearance < (60 * Math.PI) / 180 ? (compact ? 8 : 11) : compact ? 6.5 : 8.5;
+    const rGround = rOuter + extraStem;
+
+    // Inner end anchors directly into the node (0,0) along the first incident member direction (or opposite ground)
+    const startAngle = rays.length > 0 ? rays[0] : normAng(endAngle + Math.PI);
     const baseGap = wrapPos(endAngle - startAngle);
     const extraTurns = baseGap < Math.PI * 0.75 ? 2 : 1;
     const totalSweep = baseGap + extraTurns * twoPi;
-    const steps = 64;
-    const pts: string[] = [];
+    const steps = 72;
+    const pts: string[] = ['M 0 0'];
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const ang = startAngle + t * totalSweep;
       const rad = rInner + (rOuter - rInner) * t;
       const px = rad * Math.cos(ang);
       const py = rad * Math.sin(ang);
-      pts.push(`${i === 0 ? 'M' : 'L'} ${px.toFixed(2)} ${py.toFixed(2)}`);
+      pts.push(`L ${px.toFixed(2)} ${py.toFixed(2)}`);
     }
 
-    const p1 = { x: rInner * Math.cos(startAngle), y: rInner * Math.sin(startAngle) };
     const p2 = { x: rOuter * Math.cos(endAngle), y: rOuter * Math.sin(endAngle) };
 
-    // Ground anchor geometry (only used for member-to-ground)
+    // Ground fixed wall (大地固定端) perpendicular to endAngle
     const ux = Math.cos(endAngle);
     const uy = Math.sin(endAngle);
     const nx = -uy;
     const ny = ux;
     const pg = { x: rGround * ux, y: rGround * uy };
-    const hw = compact ? 8.5 : 10.5;
-    const depth = compact ? 5.5 : 6.5;
+    const hw = compact ? 9 : 11.5;
+    const depth = compact ? 5.5 : 7;
     const w1 = { x: pg.x - hw * nx, y: pg.y - hw * ny };
     const w2 = { x: pg.x + hw * nx, y: pg.y + hw * ny };
     const b1 = { x: w1.x + depth * ux, y: w1.y + depth * uy };
@@ -467,21 +456,14 @@ const SpringSymbols: React.FC<{
     const hatches = hatchOffsets.map((s) => ({
       x1: pg.x + s * nx,
       y1: pg.y + s * ny,
-      x2: pg.x + (s - 3.2) * nx + depth * ux,
-      y2: pg.y + (s - 3.2) * ny + depth * uy,
+      x2: pg.x + (s - 3.4) * nx + depth * ux,
+      y2: pg.y + (s - 3.4) * ny + depth * uy,
     }));
 
     // Choose an unobstructed label angle in the widest open sector
-    const labelBlocked: number[] = [...rays];
-    if (!isMemberToMember) labelBlocked.push(endAngle);
-    if (node.springKy > 0 || node.support === 'pin' || node.support === 'roller_x') {
-      labelBlocked.push(Math.PI / 2);
-    }
-    if (node.springKx > 0 || node.support === 'roller_y') {
-      labelBlocked.push(hxDir > 0 ? 0 : Math.PI);
-    }
+    const labelBlocked: number[] = [...occupied, endAngle];
     const sorted = [...labelBlocked].map(normAng).sort((a, b) => a - b);
-    let labelAng = -Math.PI / 4;
+    let labelAng = normAng(endAngle + 0.55);
     if (sorted.length > 0) {
       let bestGap = -1;
       for (let i = 0; i < sorted.length; i++) {
@@ -498,7 +480,7 @@ const SpringSymbols: React.FC<{
     if (angDist(labelAng, (5 * Math.PI) / 4) < 0.35) {
       labelAng = normAng(labelAng + 0.45);
     }
-    const rLabel = rOuter + 10;
+    const rLabel = rOuter + 12;
     const lx = rLabel * Math.cos(labelAng);
     const ly = rLabel * Math.sin(labelAng);
     const cosL = Math.cos(labelAng);
@@ -506,9 +488,7 @@ const SpringSymbols: React.FC<{
       cosL > 0.28 ? 'start' : cosL < -0.28 ? 'end' : 'middle';
 
     return {
-      isMemberToMember,
       spiralPath: pts.join(' '),
-      p1,
       p2,
       pg,
       w1,
@@ -617,7 +597,7 @@ const SpringSymbols: React.FC<{
         </g>
       )}
 
-      {/* Rotational (flexural/bending) spiral spring kθ */}
+      {/* Rotational (flexural/bending) spiral spring kθ: always connects frame node (0,0) <-> ground fixed anchor */}
       {rotSpringGeom && (
         <g>
           <path
@@ -626,60 +606,42 @@ const SpringSymbols: React.FC<{
             stroke={springColor}
             strokeWidth={1.75}
             strokeLinecap="round"
+            strokeLinejoin="round"
           />
-          {/* Attachment point on member 1 */}
-          <circle
-            cx={rotSpringGeom.p1.x}
-            cy={rotSpringGeom.p1.y}
-            r={compact ? 2 : 2.5}
-            fill={springColor}
+          {/* Outer end extends directly into fixed ground anchor (大地) */}
+          <line
+            x1={rotSpringGeom.p2.x}
+            y1={rotSpringGeom.p2.y}
+            x2={rotSpringGeom.pg.x}
+            y2={rotSpringGeom.pg.y}
+            stroke={springColor}
+            strokeWidth={1.8}
+            strokeLinecap="round"
           />
-          {rotSpringGeom.isMemberToMember ? (
-            /* Member-to-member: outer end attaches directly to member 2 */
-            <circle
-              cx={rotSpringGeom.p2.x}
-              cy={rotSpringGeom.p2.y}
-              r={compact ? 2 : 2.5}
-              fill={springColor}
+          <polygon
+            points={rotSpringGeom.backingPoints}
+            fill={groundFill}
+            opacity={0.35}
+          />
+          <line
+            x1={rotSpringGeom.w1.x}
+            y1={rotSpringGeom.w1.y}
+            x2={rotSpringGeom.w2.x}
+            y2={rotSpringGeom.w2.y}
+            stroke={groundColor}
+            strokeWidth={2.5}
+          />
+          {rotSpringGeom.hatches.map((h, i) => (
+            <line
+              key={i}
+              x1={h.x1}
+              y1={h.y1}
+              x2={h.x2}
+              y2={h.y2}
+              stroke={groundColor}
+              strokeWidth={1.3}
             />
-          ) : (
-            /* Member-to-ground: outer end extends into a ground fixed anchor */
-            <g>
-              <line
-                x1={rotSpringGeom.p2.x}
-                y1={rotSpringGeom.p2.y}
-                x2={rotSpringGeom.pg.x}
-                y2={rotSpringGeom.pg.y}
-                stroke={springColor}
-                strokeWidth={1.75}
-                strokeLinecap="round"
-              />
-              <polygon
-                points={rotSpringGeom.backingPoints}
-                fill={groundFill}
-                opacity={0.35}
-              />
-              <line
-                x1={rotSpringGeom.w1.x}
-                y1={rotSpringGeom.w1.y}
-                x2={rotSpringGeom.w2.x}
-                y2={rotSpringGeom.w2.y}
-                stroke={groundColor}
-                strokeWidth={2.3}
-              />
-              {rotSpringGeom.hatches.map((h, i) => (
-                <line
-                  key={i}
-                  x1={h.x1}
-                  y1={h.y1}
-                  x2={h.x2}
-                  y2={h.y2}
-                  stroke={groundColor}
-                  strokeWidth={1.25}
-                />
-              ))}
-            </g>
-          )}
+          ))}
           {!compact && (
             <text
               x={rotSpringGeom.lx}
@@ -880,10 +842,10 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         // Determine arrow direction in SVG coordinates (tip touches member)
         let dirSvgX = 0;
         let dirSvgY = 1; // default downward
-        if (ld.direction === 'global_y') {
+        if (ld.direction === 'global_y' || ld.direction === 'global_y_proj') {
           dirSvgX = 0;
           dirSvgY = 1;
-        } else if (ld.direction === 'global_x') {
+        } else if (ld.direction === 'global_x' || ld.direction === 'global_x_proj') {
           dirSvgX = 1;
           dirSvgY = 0;
         } else {
@@ -892,8 +854,16 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           dirSvgY = m.cos;
         }
 
+        const isInclined = Math.abs(m.cos) > 1e-4 && Math.abs(m.sin) > 1e-4;
+        const isYProj = ld.direction === 'global_y_proj' && isInclined;
+        const isXProj = ld.direction === 'global_x_proj' && isInclined;
         const tailPts: Array<{ x: number; y: number }> = [];
         const arrows: React.ReactNode[] = [];
+
+        const topY = Math.min(startPt.y, endPt.y);
+        const botY = Math.max(startPt.y, endPt.y);
+        const leftX = Math.min(startPt.x, endPt.x);
+        const rightX = Math.max(startPt.x, endPt.x);
 
         for (let i = 0; i <= nArrows; i++) {
           const t = i / nArrows;
@@ -902,8 +872,15 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           const py = startPt.y + (endPt.y - startPt.y) * t;
           const len = (Math.abs(wVal) / maxW) * maxArrowLen;
           const sign = wVal >= 0 ? 1 : -1;
-          const tx = px - dirSvgX * sign * Math.max(len, 6);
-          const ty = py - dirSvgY * sign * Math.max(len, 6);
+          let tx = px - dirSvgX * sign * Math.max(len, 6);
+          let ty = py - dirSvgY * sign * Math.max(len, 6);
+          if (isYProj) {
+            tx = px;
+            ty = sign >= 0 ? topY - Math.max(len, 10) : botY + Math.max(len, 10);
+          } else if (isXProj) {
+            tx = sign >= 0 ? leftX - Math.max(len, 10) : rightX + Math.max(len, 10);
+            ty = py;
+          }
           tailPts.push({ x: tx, y: ty });
           if (Math.abs(wVal) > 1e-6) {
             arrows.push(
@@ -923,10 +900,12 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
 
         const midIdx = Math.floor(nArrows / 2);
         const labelPt = tailPts[midIdx];
+        const projSuffix =
+          ld.direction === 'global_y_proj' || ld.direction === 'global_x_proj' ? ' (投影)' : '';
         const labelTxt =
           ld.type === 'udl'
-            ? `${fmtNum(w1, 1)} ${fUnit}/m`
-            : `${fmtNum(w1, 1)}→${fmtNum(w2, 1)} ${fUnit}/m`;
+            ? `${fmtNum(w1, 1)} ${fUnit}/m${projSuffix}`
+            : `${fmtNum(w1, 1)}→${fmtNum(w2, 1)} ${fUnit}/m${projSuffix}`;
 
         return (
           <g key={ld.id}>
@@ -962,7 +941,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         const sign = ld.w >= 0 ? 1 : -1;
         let dirSvgX = 0;
         let dirSvgY = 1;
-        if (ld.direction === 'global_x') {
+        if (ld.direction === 'global_x' || ld.direction === 'global_x_proj') {
           dirSvgX = 1;
           dirSvgY = 0;
         } else if (ld.direction === 'local_perp') {
@@ -1000,12 +979,63 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         );
       }
 
-      // Concentrated moment (drawn cleanly on the open side away from the member axis)
+      if (ld.type === 'uniform_moment') {
+        if (Math.abs(ld.w) <= 1e-6) return null;
+        // Model uniform_moment ld.w is CW+ -> ccw is false when ld.w > 0
+        const ccw = ld.w < 0;
+        const memAngleSvg = Math.atan2(-m.sin, m.cos);
+        const arcR = compact ? 8.5 : 11;
+        const arc = computeAwayMomentArc([memAngleSvg, memAngleSvg + Math.PI], arcR, ccw, false);
+        const nArcs = compact ? 4 : 6;
+        const midPtX = 0.5 * (startPt.x + endPt.x);
+        const midPtY = 0.5 * (startPt.y + endPt.y);
+        const labelDist = Math.hypot(arc.labelX, arc.labelY) || 1;
+        const labelPad = compact ? 4 : 8;
+        const lx = midPtX + arc.labelX * ((labelDist + labelPad) / labelDist);
+        const ly = midPtY + arc.labelY * ((labelDist + labelPad) / labelDist);
+
+        return (
+          <g key={ld.id}>
+            {Array.from({ length: nArcs }, (_, i) => {
+              const t = (i + 0.5) / nArcs;
+              const px = startPt.x + (endPt.x - startPt.x) * t;
+              const py = startPt.y + (endPt.y - startPt.y) * t;
+              return (
+                <g key={i} transform={`translate(${px}, ${py})`}>
+                  <path
+                    d={arc.d}
+                    fill="none"
+                    stroke={colors.load}
+                    strokeWidth={1.6}
+                    strokeLinecap="round"
+                    markerEnd={`url(#${uid}-load)`}
+                  />
+                </g>
+              );
+            })}
+            {!compact && (
+              <text
+                x={lx}
+                y={ly}
+                textAnchor={arc.textAnchor}
+                fill={colors.load}
+                fontSize={11}
+                fontWeight={700}
+                className="font-mono"
+              >
+                {fmtNum(Math.abs(ld.w), 1)} {mUnit}/m {ld.w >= 0 ? '↻' : '↺'}
+              </text>
+            )}
+          </g>
+        );
+      }
+
+      // Concentrated moment (drawn cleanly on the open side away from the member axis; CW+ convention)
       const a = Math.max(0, Math.min(m.length, ld.a ?? m.length / 2));
       const t = a / m.length;
       const px = startPt.x + (endPt.x - startPt.x) * t;
       const py = startPt.y + (endPt.y - startPt.y) * t;
-      const ccw = ld.w >= 0;
+      const ccw = ld.w < 0;
       const memAngleSvg = Math.atan2(-m.sin, m.cos);
       const arc = computeAwayMomentArc([memAngleSvg, memAngleSvg + Math.PI], 15, ccw, false);
       return (
@@ -1028,7 +1058,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               fontWeight={700}
               className="font-mono"
             >
-              {fmtNum(ld.w, 1)} {mUnit}
+              {fmtNum(Math.abs(ld.w), 1)} {mUnit} {ld.w >= 0 ? '↻' : '↺'}
             </text>
           )}
         </g>
@@ -1434,7 +1464,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                       const sign = m.startNodeId === node.nodeId ? 1 : -1;
                       return Math.atan2(-sign * m.sin, sign * m.cos);
                     });
-                  const arc = computeAwayMomentArc(rayAngles, 18, nl.mz > 0, false);
+                  // Model nodal external moment nl.mz is CW+ -> ccw is false when nl.mz > 0
+                  const arc = computeAwayMomentArc(rayAngles, 18, nl.mz < 0, false);
                   return (
                     <g transform={`translate(${pt.x}, ${pt.y})`}>
                       <path
@@ -1455,7 +1486,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                           fontWeight={700}
                           className="font-mono"
                         >
-                          {fmtNum(nl.mz, 1)} {mUnit}
+                          {fmtNum(Math.abs(nl.mz), 1)} {mUnit} {nl.mz >= 0 ? '↻' : '↺'}
                         </text>
                       )}
                     </g>

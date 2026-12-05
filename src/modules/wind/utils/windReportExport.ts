@@ -252,21 +252,30 @@ export async function exportWindWordReport(
         `q(z) = 0.06·K(z)·Kzt·(I·V₁₀(C))²；頂部 K(h=${inp.h} m) = ${kzH.toFixed(4)}，q(h) = ${result.q_h.toFixed(2)} kgf/m²。`
       )
     );
-    const g = result.gust;
+    const grX = result.gust_rigid;
+    const grY = result.gust_rigid_orth;
+    const gfX = result.gust_flexible;
+    const gfY = result.gust_flexible_orth;
     const gustRows: string[][] = [
       [
-        '基本自然頻率 fn',
+        'X 向基本自然頻率 fn,X',
         `${result.fn.toFixed(3)} Hz → ${result.is_flexible ? '柔性建築物（fn < 1 Hz）' : '普通建築物（fn ≥ 1 Hz）'}`,
       ],
-      ['等效高度 z̄', `${g.zbar.toFixed(2)} m`],
-      ['紊流強度 Iz̄ / 積分尺度 Lz̄', `${g.Iz.toFixed(4)} / ${g.Lz.toFixed(2)} m`],
-      ['背景反應 Q', g.Q.toFixed(4)],
+      [
+        'Y 向基本自然頻率 fn,Y',
+        `${result.fn_orth.toFixed(3)} Hz → ${result.is_flexible_orth ? '柔性建築物（fn < 1 Hz）' : '普通建築物（fn ≥ 1 Hz）'}`,
+      ],
+      ['等效結構高度 z̄', `${grX.zbar.toFixed(2)} m`],
+      ['紊流強度 Iz̄（式 2.10） / 積分尺度 L̄z（式 2.12）', `${grX.Iz.toFixed(4)} / ${grX.Lz.toFixed(2)} m`],
+      ['背景反應因子 Q（式 2.11，X 向 / Y 向）', `${grX.Q.toFixed(4)} / ${grY.Q.toFixed(4)}`],
+      ['普通建築物陣風反應因子 G（式 2.9，X 向 / Y 向）', `${grX.G.toFixed(3)} / ${grY.G.toFixed(3)}（簡化保守值 1.880）`],
+      ['每小時平均風速 V̄z̄（式 2.19）', `${gfX.Vz.toFixed(2)} m/s`],
+      ['共振尖峰因子 gR（式 2.14，X 向 / Y 向）', `${gfX.gR.toFixed(4)} / ${gfY.gR.toFixed(4)}`],
+      ['共振反應因子 R（式 2.15～2.18，X 向 / Y 向）', `${gfX.R.toFixed(4)} / ${gfY.R.toFixed(4)}`],
+      ['柔性建築物陣風反應因子 Gf（式 2.13，X 向 / Y 向）', `${gfX.Gf.toFixed(3)} / ${gfY.Gf.toFixed(3)}`],
+      [`X 向設計採用陣風反應因子 ${result.G_type}`, result.G.toFixed(3)],
+      [`Y 向設計採用陣風反應因子 ${result.G_type_orth}`, result.G_orth.toFixed(3)],
     ];
-    if ('R' in g) {
-      gustRows.push(['共振反應因子 R', g.R.toFixed(4)]);
-    }
-    gustRows.push([`X 向陣風反應因子 ${result.G_type}`, result.G.toFixed(3)]);
-    gustRows.push(['Y 向陣風反應因子 G_Y / Gf_Y', result.G_orth.toFixed(3)]);
     children.push(makeTable(['風速壓／陣風參數', '數值'], gustRows));
 
     if (result.open_structure && result.open_force) {

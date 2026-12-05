@@ -31,8 +31,12 @@ import { WindSavedRecordsView } from './components/WindSavedRecordsView';
 import { DEFAULT_WIND_FORM_STATE, TERRAIN_NAMES } from './data/windCodeData';
 import {
   evaluateLowRiseEligibility,
+  generateDefaultRectangularSurfaces,
   getLocationLabel,
+  isAutoRectangularSurfaceCsv,
+  parseStoryHeightText,
   runWindFormCalculation,
+  serializeSurfacesToCsv,
 } from './engine/windEngine';
 import {
   type WindDraft,
@@ -88,8 +92,21 @@ export const WindModule: React.FC<WindModuleProps> = ({
     const regular = merged.regular_rectangular && merged.lowrise_regular_rectangular;
     const rigid = merged.rigid_diaphragm && merged.lowrise_rigid_diaphragm;
     const opposing = merged.opposing_areas_similar && merged.lowrise_opposing_areas_similar;
+    let h = merged.h;
+    let n_levels = Number.isFinite(merged.n_levels) ? Math.max(1, Math.round(merged.n_levels)) : DEFAULT_WIND_FORM_STATE.n_levels;
+    if (merged.storyHeightMode === 'custom') {
+      try {
+        const hs = parseStoryHeightText(merged.storyHeightsText);
+        h = Number(hs.reduce((s, v) => s + v, 0).toFixed(6));
+        n_levels = hs.length;
+      } catch {
+        // 保留原值並由計算引擎提示輸入錯誤
+      }
+    }
     const synced: WindFormState = {
       ...merged,
+      h,
+      n_levels,
       regular_rectangular: regular,
       lowrise_regular_rectangular: regular,
       rigid_diaphragm: rigid,
@@ -152,7 +169,13 @@ export const WindModule: React.FC<WindModuleProps> = ({
           (!initialSyncDraft.current || idbTs > syncTs)
         ) {
           if (idbDraft.form) {
-            setForm(normalizeLoadedForm(idbDraft.form));
+            const hydrated = normalizeLoadedForm(idbDraft.form);
+            latestDraftRef.current = {
+              form: hydrated,
+              activeRecordId: idbDraft.activeRecordId ?? null,
+              activeRecordName: idbDraft.activeRecordName ?? '',
+            };
+            setForm(hydrated);
           }
           setActiveRecordId(idbDraft.activeRecordId ?? null);
           setActiveRecordName(idbDraft.activeRecordName ?? '');
@@ -196,7 +219,13 @@ export const WindModule: React.FC<WindModuleProps> = ({
         if (initialRecordId) {
           const target = list.find((r) => r.id === initialRecordId);
           if (target) {
-            setForm(normalizeLoadedForm(target.form));
+            const normalized = normalizeLoadedForm(target.form);
+            latestDraftRef.current = {
+              form: normalized,
+              activeRecordId: target.id,
+              activeRecordName: target.name,
+            };
+            setForm(normalized);
             setActiveRecordId(target.id);
             setActiveRecordName(target.name);
             setActiveTab('analysis');
@@ -217,6 +246,50 @@ export const WindModule: React.FC<WindModuleProps> = ({
     hasUserMutatedRef.current = true;
     const prev = latestDraftRef.current.form;
     let next = updater(prev);
+
+    // 確保高度與分層數在自訂／均分模式下皆與實際計算一致
+    if (next.storyHeightMode === 'custom') {
+      try {
+        const hs = parseStoryHeightText(next.storyHeightsText);
+        next = {
+          ...next,
+          h: Number(hs.reduce((s, v) => s + v, 0).toFixed(6)),
+          n_levels: hs.length,
+        };
+      } catch {
+        // 使用者尚在編輯自訂樓高字串時保留原值，由計算區顯示錯誤提示
+      }
+    } else if (Number.isFinite(next.n_levels) && next.n_levels >= 1) {
+      const roundedLevels = Math.round(next.n_levels);
+      if (roundedLevels !== next.n_levels) {
+        next = { ...next, n_levels: roundedLevels };
+      }
+    }
+
+    // 若原本為「帶入矩形」產生之逐表面資料且未手動修改，幾何變更時自動同步更新
+    const geometryChanged =
+      prev.h !== next.h ||
+      prev.B !== next.B ||
+      prev.L !== next.L ||
+      prev.n_levels !== next.n_levels ||
+      prev.storyHeightMode !== next.storyHeightMode ||
+      prev.storyHeightsText !== next.storyHeightsText;
+    if (
+      geometryChanged &&
+      next.surfaceCsvText === prev.surfaceCsvText &&
+      isAutoRectangularSurfaceCsv(prev)
+    ) {
+      try {
+        const regenerated = generateDefaultRectangularSurfaces(next);
+        next = {
+          ...next,
+          surfaceCsvText: serializeSurfacesToCsv(regenerated),
+        };
+      } catch {
+        // 幾何暫時無效時不覆寫
+      }
+    }
+
     let fallbackReason: string | null = null;
     if (next.method === 'low_rise') {
       const check = evaluateLowRiseEligibility(next);
@@ -232,8 +305,32 @@ export const WindModule: React.FC<WindModuleProps> = ({
     }
   };
 
+  const handleSyncSurfacesToGeometry = (mode: 'regenerate' | 'auto') => {
+    handleFormChange((prev) => {
+      if (mode === 'auto') {
+        return { ...prev, surfaceCsvText: '' };
+      }
+      try {
+        const regenerated = generateDefaultRectangularSurfaces(prev);
+        return { ...prev, surfaceCsvText: serializeSurfacesToCsv(regenerated) };
+      } catch {
+        return prev;
+      }
+    });
+    showToast(
+      mode === 'auto'
+        ? '已切回自動依建築高度與樓層建立逐表面資料'
+        : '已依目前建築高度與樓層重新帶入矩形逐表面資料'
+    );
+  };
+
   const handleResetDefaults = () => {
     hasUserMutatedRef.current = true;
+    latestDraftRef.current = {
+      form: DEFAULT_WIND_FORM_STATE,
+      activeRecordId: null,
+      activeRecordName: '',
+    };
     setForm(DEFAULT_WIND_FORM_STATE);
     setActiveRecordId(null);
     setActiveRecordName('');
@@ -281,6 +378,11 @@ export const WindModule: React.FC<WindModuleProps> = ({
   const handleLoadRecord = (record: SavedWindRecord) => {
     hasUserMutatedRef.current = true;
     const normalized = normalizeLoadedForm(record.form);
+    latestDraftRef.current = {
+      form: normalized,
+      activeRecordId: record.id,
+      activeRecordName: record.name,
+    };
     setForm(normalized);
     setActiveRecordId(record.id);
     setActiveRecordName(record.name);
@@ -399,7 +501,8 @@ export const WindModule: React.FC<WindModuleProps> = ({
             <span className="font-mono">V₁₀(C) = {form.v10c} m/s</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">
-              h×B×L = {form.h}×{form.B}×{form.L} m
+              h×B×L = {result ? result.input.h : form.h}×{form.B}×{form.L} m ·{' '}
+              {result ? result.input.n_levels : Math.max(1, Math.round(form.n_levels))} 層
             </span>
           </div>
 
@@ -508,6 +611,7 @@ export const WindModule: React.FC<WindModuleProps> = ({
                   <WindResultTablesView
                     result={result}
                     projectName={activeRecordName || locationLabel}
+                    onSyncSurfacesToGeometry={handleSyncSurfacesToGeometry}
                   />
                 ) : (
                   <WindChartsView result={result} isDark={isDark} />

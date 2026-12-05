@@ -103,8 +103,6 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     [visibleModules]
   );
 
-  const primaryModule = visibleModules[0];
-
   const totalSavedCount =
     (visibleModuleIdSet.has('seismic') ? savedSeismicRecords.length : 0) +
     (visibleModuleIdSet.has('wind') ? savedWindRecords.length : 0) +
@@ -258,20 +256,6 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
               </>
             )}
           </nav>
-
-          {/* Zone 3: Primary Action */}
-          <div className="flex shrink-0 items-center">
-            {primaryModule && (
-              <button
-                type="button"
-                onClick={() => onSelectModule(primaryModule.id)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap shrink-0"
-              >
-                <span>{primaryModule.shortName}</span>
-                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-              </button>
-            )}
-          </div>
         </div>
       </header>
 

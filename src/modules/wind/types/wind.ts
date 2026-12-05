@@ -230,6 +230,12 @@ export interface AlongwindLevelResult {
   q_height_min?: number;
   Kzt: number;
   q_z: number;
+  p_windward_ext?: number;
+  p_leeward_ext?: number;
+  p_windward_pos?: number;
+  p_leeward_pos?: number;
+  p_windward_neg?: number;
+  p_leeward_neg?: number;
   p_windward: number;
   p_leeward: number;
   p_net: number;
@@ -464,8 +470,15 @@ export interface GeneralWindResult {
   fa_orth: number;
   ft_orth: number;
   is_flexible: boolean;
+  is_flexible_orth: boolean;
   gust: GustRigidResult | GustFlexibleResult;
+  gust_orth: GustRigidResult | GustFlexibleResult;
+  gust_rigid: GustRigidResult;
+  gust_rigid_orth: GustRigidResult;
+  gust_flexible: GustFlexibleResult;
+  gust_flexible_orth: GustFlexibleResult;
   G_type: string;
+  G_type_orth: string;
   G: number;
   G_orth: number;
   GCpi_base: number;

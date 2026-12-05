@@ -1,0 +1,1970 @@
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  HeadingLevel,
+  ImageRun,
+  Packer,
+  PageBreak,
+  Paragraph,
+  ShadingType,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from 'docx';
+import { APP_VERSION } from '../../../config/version';
+import { cleanZero, fmtNum } from '../engine/matrixMath';
+import type {
+  DirectStiffnessDerivation,
+  ForceEnergyDerivation,
+  FrameAnalysisResult,
+  FrameSolutionMethod,
+  LoadDirection,
+  MatrixStiffnessDerivation,
+  MemberEndRelease,
+  MomentDistributionDerivation,
+  SlopeDeflectionDerivation,
+  SupportType,
+  SymmetryHalfSolution,
+} from '../types/frame';
+
+export interface FrameExportMethodMeta {
+  id: FrameSolutionMethod;
+  label: string;
+  group: '位移法' | '力法／能量法';
+  shortDesc: string;
+}
+
+export const FRAME_EXPORT_METHODS: FrameExportMethodMeta[] = [
+  {
+    id: 'slope_deflection',
+    label: '傾角變位法',
+    group: '位移法',
+    shortDesc: '固端彎矩、傾角變位方程式、節點／側移平衡解聯立',
+  },
+  {
+    id: 'moment_distribution',
+    label: '綜合彎矩分配法',
+    group: '位移法',
+    shortDesc: '勁度分配係數 DF/COF、綜合分配聯立式與完整分配表',
+  },
+  {
+    id: 'direct_stiffness',
+    label: '直接勁度法',
+    group: '位移法',
+    shortDesc: '靜力濃縮、單位變位勁度推導、總勁度矩陣與疊加表',
+  },
+  {
+    id: 'matrix_stiffness',
+    label: '傳統結構矩陣法',
+    group: '位移法',
+    shortDesc: '自由度編號、局部／整體轉換參數與 [Kff]{Df}={Pf}',
+  },
+  {
+    id: 'consistent_deformation',
+    label: '諧合變位法',
+    group: '力法／能量法',
+    shortDesc: '基本結構與贅力、M₀/mᵢ 函數、柔度矩陣 [δ] 與積分明細',
+  },
+  {
+    id: 'least_work',
+    label: '最小功法',
+    group: '力法／能量法',
+    shortDesc: '總應變能 U、∂U/∂Xᵢ=0 最小功聯立式與最終彎矩',
+  },
+  {
+    id: 'unit_load',
+    label: '單位力法',
+    group: '力法／能量法',
+    shortDesc: '指定節點變位虛力彎矩 m̄(x)、逐桿虛功積分與檢核',
+  },
+  {
+    id: 'castigliano',
+    label: '卡氏第二定理',
+    group: '力法／能量法',
+    shortDesc: '彎矩偏導數 ∂M/∂Q、應變能微分積分明細與檢核',
+  },
+];
+
+export interface DiagramImageAsset {
+  title: string;
+  data: Uint8Array;
+  width: number;
+  height: number;
+}
+
+export interface FrameWordExportOptions {
+  result: FrameAnalysisResult;
+  selectedMethods: FrameSolutionMethod[];
+  includeSummary: boolean;
+  includeSymmetry: boolean;
+  includeDiagrams?: boolean;
+  diagramImages?: DiagramImageAsset[];
+  documentTitle?: string;
+}
+
+const FONT_ZH = 'Microsoft JhengHei';
+const FONT_MONO = 'Consolas';
+
+const SUPPORT_LABELS: Record<SupportType, string> = {
+  free: '自由節點',
+  fixed: '水平固定端 (Rx,Ry,Mz)',
+  fixed_y: '垂直固定端 (Rx,Ry,Mz)',
+  pin: '鉸支承 (Rx,Ry)',
+  roller_x: '水平滾支 (Ry)',
+  roller_y: '垂直滾支 (Rx)',
+  guided_x: '水平滑動固定 (Ry,Mz)',
+  guided_y: '垂直滑動固定 (Rx,Mz)',
+};
+
+const RELEASE_LABELS: Record<MemberEndRelease, string> = {
+  rigid: '剛接',
+  hinge: '內鉸 (M=0)',
+  roller: '內滾 (N,M=0)',
+  slide_shear: '剪力滑接 (V=0)',
+  slide_axial: '軸向滑接 (N=0)',
+};
+
+const LOAD_DIR_LABELS: Record<LoadDirection, string> = {
+  global_y: '垂直向下 (-Y，沿桿長)',
+  global_y_proj: '垂直向下 (-Y，水平投影)',
+  global_x: '水平向右 (+X，沿桿長)',
+  global_x_proj: '水平向右 (+X，垂直投影)',
+  local_perp: '垂直桿軸',
+};
+
+const SUPERSCRIPT_MAP: Record<string, string> = {
+  '0': '⁰',
+  '1': '¹',
+  '2': '²',
+  '3': '³',
+  '4': '⁴',
+  '5': '⁵',
+  '6': '⁶',
+  '7': '⁷',
+  '8': '⁸',
+  '9': '⁹',
+  '+': '⁺',
+  '-': '⁻',
+  '(': '⁽',
+  ')': '⁾',
+  i: 'ⁱ',
+  n: 'ⁿ',
+};
+
+const SUBSCRIPT_MAP: Record<string, string> = {
+  '0': '₀',
+  '1': '₁',
+  '2': '₂',
+  '3': '₃',
+  '4': '₄',
+  '5': '₅',
+  '6': '₆',
+  '7': '₇',
+  '8': '₈',
+  '9': '₉',
+  '+': '₊',
+  '-': '₋',
+};
+
+function extractBracedGroup(src: string, startBraceIdx: number): { content: string; endIdx: number } | null {
+  if (src[startBraceIdx] !== '{') return null;
+  let depth = 0;
+  for (let i = startBraceIdx; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') {
+      depth--;
+      if (depth === 0) {
+        return {
+          content: src.slice(startBraceIdx + 1, i),
+          endIdx: i,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function replaceCommand2(
+  src: string,
+  cmd: string,
+  formatter: (a: string, b: string) => string
+): string {
+  let out = src;
+  let guard = 0;
+  while (guard++ < 80) {
+    const idx = out.indexOf(cmd);
+    if (idx === -1) break;
+    let pos = idx + cmd.length;
+    while (pos < out.length && out[pos] === ' ') pos++;
+    const g1 = extractBracedGroup(out, pos);
+    if (!g1) break;
+    let pos2 = g1.endIdx + 1;
+    while (pos2 < out.length && out[pos2] === ' ') pos2++;
+    const g2 = extractBracedGroup(out, pos2);
+    if (!g2) break;
+    out = out.slice(0, idx) + formatter(g1.content, g2.content) + out.slice(g2.endIdx + 1);
+  }
+  return out;
+}
+
+function replaceCommand1(src: string, cmd: string, formatter: (a: string) => string): string {
+  let out = src;
+  let guard = 0;
+  while (guard++ < 80) {
+    const idx = out.indexOf(cmd);
+    if (idx === -1) break;
+    let pos = idx + cmd.length;
+    while (pos < out.length && out[pos] === ' ') pos++;
+    const g1 = extractBracedGroup(out, pos);
+    if (!g1) break;
+    out = out.slice(0, idx) + formatter(g1.content) + out.slice(g1.endIdx + 1);
+  }
+  return out;
+}
+
+function toSuper(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return '';
+  if ([...clean].every((ch) => SUPERSCRIPT_MAP[ch] !== undefined)) {
+    return [...clean].map((ch) => SUPERSCRIPT_MAP[ch]).join('');
+  }
+  return clean.length === 1 ? `^${clean}` : `^(${clean})`;
+}
+
+function toSub(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return '';
+  if ([...clean].every((ch) => SUBSCRIPT_MAP[ch] !== undefined)) {
+    return [...clean].map((ch) => SUBSCRIPT_MAP[ch]).join('');
+  }
+  return `_${clean}`;
+}
+
+/**
+ * Converts LaTeX expressions emitted by the frame solvers into clean, readable
+ * Unicode math text for Word documents.
+ */
+export function latexToReadableText(tex: string): string {
+  if (!tex) return '';
+  let s = tex.trim();
+  if (s.startsWith('$$') && s.endsWith('$$')) s = s.slice(2, -2);
+  else if (s.startsWith('$') && s.endsWith('$')) s = s.slice(1, -1);
+
+  // Strip structural display wrappers
+  s = s
+    .replace(/\\displaystyle\b/g, '')
+    .replace(/\\textstyle\b/g, '')
+    .replace(/\\left\b/g, '')
+    .replace(/\\right\b/g, '')
+    .replace(/\\qquad/g, '   ')
+    .replace(/\\quad/g, '  ')
+    .replace(/\\[,;:!]/g, ' ')
+    .replace(/\\\\/g, ' ; ');
+
+  // Handle \underbrace{A}_{B}
+  let guard = 0;
+  while (s.includes('\\underbrace') && guard++ < 30) {
+    const idx = s.indexOf('\\underbrace');
+    const g1 = extractBracedGroup(s, idx + '\\underbrace'.length);
+    if (!g1) break;
+    let endIdx = g1.endIdx;
+    let label = '';
+    if (s[endIdx + 1] === '_' && s[endIdx + 2] === '{') {
+      const g2 = extractBracedGroup(s, endIdx + 2);
+      if (g2) {
+        label = g2.content;
+        endIdx = g2.endIdx;
+      }
+    }
+    const replacement = label ? `${g1.content} [${label}]` : g1.content;
+    s = s.slice(0, idx) + replacement + s.slice(endIdx + 1);
+  }
+
+  // Handle fractions
+  const formatFrac = (num: string, den: string): string => {
+    const n = num.trim();
+    const d = den.trim();
+    const simpleN = /^[A-Za-z0-9._\\]+$/.test(n) ? n : `(${n})`;
+    const simpleD = /^[A-Za-z0-9._\\]+$/.test(d) ? d : `(${d})`;
+    return `${simpleN}/${simpleD}`;
+  };
+  s = replaceCommand2(s, '\\dfrac', formatFrac);
+  s = replaceCommand2(s, '\\tfrac', formatFrac);
+  s = replaceCommand2(s, '\\frac', formatFrac);
+
+  // Handle single-argument wrappers
+  s = replaceCommand1(s, '\\text', (a) => a);
+  s = replaceCommand1(s, '\\mathrm', (a) => a);
+  s = replaceCommand1(s, '\\mathbf', (a) => a);
+  s = replaceCommand1(s, '\\textbf', (a) => a);
+  s = replaceCommand1(s, '\\operatorname', (a) => a);
+  s = replaceCommand1(s, '\\boxed', (a) => `[ ${a} ]`);
+  s = replaceCommand1(s, '\\sqrt', (a) => `√(${a})`);
+  s = replaceCommand1(s, '\\bar', (a) => `${a}̄`);
+  s = replaceCommand1(s, '\\overline', (a) => `${a}̄`);
+  s = replaceCommand1(s, '\\hat', (a) => `${a}̂`);
+
+  // Replace Greek letters & operators
+  const symbolMap: Array<[RegExp, string]> = [
+    [/\\theta\b/g, 'θ'],
+    [/\\Delta\b/g, 'Δ'],
+    [/\\delta\b/g, 'δ'],
+    [/\\psi\b/g, 'ψ'],
+    [/\\alpha\b/g, 'α'],
+    [/\\beta\b/g, 'β'],
+    [/\\gamma\b/g, 'γ'],
+    [/\\phi\b/g, 'φ'],
+    [/\\varphi\b/g, 'φ'],
+    [/\\lambda\b/g, 'λ'],
+    [/\\mu\b/g, 'μ'],
+    [/\\Sigma\b/g, 'Σ'],
+    [/\\sum\b/g, 'Σ'],
+    [/\\int\b/g, '∫'],
+    [/\\partial\b/g, '∂'],
+    [/\\times\b/g, '×'],
+    [/\\cdot\b/g, '·'],
+    [/\\pm\b/g, '±'],
+    [/\\mp\b/g, '∓'],
+    [/\\leq?\b/g, '≤'],
+    [/\\geq?\b/g, '≥'],
+    [/\\neq?\b/g, '≠'],
+    [/\\approx\b/g, '≈'],
+    [/\\Rightarrow\b/g, '⇒'],
+    [/\\rightarrow\b/g, '→'],
+    [/\\to\b/g, '→'],
+    [/\\infty\b/g, '∞'],
+    [/\\circ\b/g, '°'],
+    [/\\cos\b/g, 'cos'],
+    [/\\sin\b/g, 'sin'],
+    [/\\tan\b/g, 'tan'],
+    [/\\{/g, '{'],
+    [/\\}/g, '}'],
+    [/\\%/g, '%'],
+  ];
+  for (const [re, rep] of symbolMap) {
+    s = s.replace(re, rep);
+  }
+
+  // Convert braced superscripts and subscripts
+  guard = 0;
+  while (s.includes('^{') && guard++ < 80) {
+    const idx = s.indexOf('^{');
+    const g = extractBracedGroup(s, idx + 1);
+    if (!g) break;
+    s = s.slice(0, idx) + toSuper(g.content) + s.slice(g.endIdx + 1);
+  }
+  guard = 0;
+  while (s.includes('_{') && guard++ < 80) {
+    const idx = s.indexOf('_{');
+    const g = extractBracedGroup(s, idx + 1);
+    if (!g) break;
+    s = s.slice(0, idx) + toSub(g.content) + s.slice(g.endIdx + 1);
+  }
+
+  // Single-character ^x and _x
+  s = s.replace(/\^([0-9+-])/g, (_, ch: string) => toSuper(ch));
+  s = s.replace(/_([0-9])/g, (_, ch: string) => toSub(ch));
+
+  // Clean remaining braces and excessive spaces
+  s = s.replace(/[{}]/g, '').replace(/\s{2,}/g, ' ').trim();
+  return s;
+}
+
+function makeTitle(text: string): Paragraph {
+  return new Paragraph({
+    alignment: AlignmentType.CENTER,
+    spacing: { before: 40, after: 100 },
+    children: [
+      new TextRun({
+        text,
+        bold: true,
+        size: 32,
+        color: '0F172A',
+        font: FONT_ZH,
+      }),
+    ],
+  });
+}
+
+function makeSubtitle(text: string): Paragraph {
+  return new Paragraph({
+    alignment: AlignmentType.CENTER,
+    spacing: { before: 0, after: 180 },
+    children: [
+      new TextRun({
+        text,
+        size: 18,
+        color: '475569',
+        font: FONT_ZH,
+      }),
+    ],
+  });
+}
+
+function makeH1(text: string, pageBreakBefore = false): Paragraph {
+  return new Paragraph({
+    heading: HeadingLevel.HEADING_1,
+    pageBreakBefore,
+    spacing: { before: 260, after: 120 },
+    border: {
+      bottom: { style: BorderStyle.SINGLE, size: 8, color: '1D4ED8', space: 4 },
+    },
+    children: [
+      new TextRun({
+        text,
+        bold: true,
+        size: 26,
+        color: '1E3A8A',
+        font: FONT_ZH,
+      }),
+    ],
+  });
+}
+
+function makeH2(text: string): Paragraph {
+  return new Paragraph({
+    heading: HeadingLevel.HEADING_2,
+    spacing: { before: 180, after: 80 },
+    children: [
+      new TextRun({
+        text,
+        bold: true,
+        size: 22,
+        color: '1D4ED8',
+        font: FONT_ZH,
+      }),
+    ],
+  });
+}
+
+function makeBody(
+  text: string,
+  options?: { bold?: boolean; color?: string; indent?: number }
+): Paragraph {
+  return new Paragraph({
+    spacing: { before: 40, after: 65 },
+    indent: options?.indent ? { left: options.indent } : undefined,
+    children: [
+      new TextRun({
+        text,
+        size: 19,
+        bold: options?.bold,
+        color: options?.color ?? '1E293B',
+        font: FONT_ZH,
+      }),
+    ],
+  });
+}
+
+function makeFormula(text: string, label?: string): Paragraph {
+  const runs: TextRun[] = [];
+  if (label) {
+    runs.push(
+      new TextRun({
+        text: `${label}：`,
+        bold: true,
+        size: 18,
+        color: '1E3A8A',
+        font: FONT_ZH,
+      })
+    );
+  }
+  runs.push(
+    new TextRun({
+      text: latexToReadableText(text),
+      size: 18,
+      color: '0F172A',
+      font: FONT_MONO,
+    })
+  );
+  return new Paragraph({
+    spacing: { before: 45, after: 60 },
+    indent: { left: 260 },
+    shading: { type: ShadingType.CLEAR, fill: 'F8FAFC' },
+    border: {
+      left: { style: BorderStyle.SINGLE, size: 10, color: '3B82F6', space: 6 },
+    },
+    children: runs,
+  });
+}
+
+function makeWarning(text: string): Paragraph {
+  return new Paragraph({
+    spacing: { before: 80, after: 100 },
+    shading: { type: ShadingType.CLEAR, fill: 'FFFBEB' },
+    border: {
+      left: { style: BorderStyle.SINGLE, size: 12, color: 'D97706', space: 8 },
+    },
+    children: [
+      new TextRun({
+        text: `⚠ ${text}`,
+        size: 19,
+        bold: true,
+        color: 'B45309',
+        font: FONT_ZH,
+      }),
+    ],
+  });
+}
+
+function makeTable(
+  headers: string[],
+  rows: string[][],
+  options?: { compact?: boolean; highlightLastRow?: boolean }
+): Table {
+  const border = { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' };
+  const borders = { top: border, bottom: border, left: border, right: border };
+  const fontSize = options?.compact ? 16 : 18;
+  const padV = options?.compact ? 45 : 60;
+  const padH = options?.compact ? 55 : 75;
+
+  const headerRow = new TableRow({
+    tableHeader: true,
+    children: headers.map(
+      (h) =>
+        new TableCell({
+          borders,
+          shading: { type: ShadingType.CLEAR, fill: '1E3A8A' },
+          margins: { top: padV + 10, bottom: padV + 10, left: padH, right: padH },
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              children: [
+                new TextRun({
+                  text: h,
+                  bold: true,
+                  size: fontSize,
+                  color: 'FFFFFF',
+                  font: FONT_ZH,
+                }),
+              ],
+            }),
+          ],
+        })
+    ),
+  });
+
+  const dataRows = rows.map((r, idx) => {
+    const isLast = options?.highlightLastRow && idx === rows.length - 1;
+    const fill = isLast ? 'EFF6FF' : idx % 2 === 1 ? 'F8FAFC' : undefined;
+    return new TableRow({
+      children: r.map(
+        (cellText, colIdx) =>
+          new TableCell({
+            borders,
+            shading: fill ? { type: ShadingType.CLEAR, fill } : undefined,
+            margins: { top: padV, bottom: padV, left: padH, right: padH },
+            children: [
+              new Paragraph({
+                alignment: colIdx === 0 ? AlignmentType.LEFT : AlignmentType.RIGHT,
+                children: [
+                  new TextRun({
+                    text: cellText,
+                    bold: isLast,
+                    size: fontSize,
+                    color: isLast ? '1E3A8A' : '0F172A',
+                    font: FONT_ZH,
+                  }),
+                ],
+              }),
+            ],
+          })
+      ),
+    });
+  });
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [headerRow, ...dataRows],
+  });
+}
+
+function makeMatrixTable(
+  rowLabels: string[],
+  colLabels: string[],
+  matrix: number[][],
+  rhsLabel?: string,
+  rhs?: number[],
+  digits = 3
+): Table {
+  const headers = ['DOF / 項目', ...colLabels.map((c) => latexToReadableText(c))];
+  if (rhsLabel && rhs) headers.push(rhsLabel);
+  const rows = matrix.map((row, rIdx) => {
+    const cells = [
+      latexToReadableText(rowLabels[rIdx] ?? `${rIdx + 1}`),
+      ...row.map((v) => fmtNum(cleanZero(v, 1e-8), digits)),
+    ];
+    if (rhsLabel && rhs) {
+      cells.push(fmtNum(cleanZero(rhs[rIdx] ?? 0, 1e-8), digits));
+    }
+    return cells;
+  });
+  return makeTable(headers, rows, { compact: headers.length > 6 });
+}
+
+function getUnits(result: FrameAnalysisResult) {
+  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+  return { fUnit, mUnit };
+}
+
+function appendSlopeDeflectionSection(
+  children: Array<Paragraph | Table>,
+  result: FrameAnalysisResult,
+  sd: SlopeDeflectionDerivation,
+  headingPrefix: string
+) {
+  const { mUnit } = getUnits(result);
+  children.push(makeH1(`${headingPrefix}傾角變位法（Slope-Deflection Method）`, true));
+
+  if (!sd.applicable) {
+    children.push(makeWarning(sd.warning ?? '本結構不適用傾角變位法。'));
+    return;
+  }
+
+  children.push(
+    makeH2('步驟 01：靜不定度、側移模態與基本未知數'),
+    makeBody(
+      `本題採用標準教材慣例（桿端順時鐘彎矩與順時鐘轉角為正），共計 ${sd.unknownSymbols.length} 個基本位移未知數，包含 ${sd.unknownSymbols.length - sd.swayModes.length} 個自由節點轉角與 ${sd.swayModes.length} 個獨立側移模態。`
+    )
+  );
+
+  if (sd.unknownSymbols.length > 0) {
+    children.push(
+      makeTable(
+        ['編號', '未知數符號', '物理意義'],
+        sd.unknownSymbols.map((sym, i) => [
+          String(i + 1),
+          latexToReadableText(sym),
+          sd.unknownDescriptions[i] ?? '',
+        ])
+      )
+    );
+  }
+
+  children.push(makeH2('步驟 02：各桿件固端彎矩（FEM）'));
+  children.push(
+    makeTable(
+      ['桿件', '起終節點', 'L (m)', 'I/I₀', `FEM_ij (${mUnit})`, `FEM_ji (${mUnit})`, '載重公式說明'],
+      sd.memberEquations.map((eq) => [
+        eq.memberId,
+        `${eq.startNodeId}→${eq.endNodeId}`,
+        fmtNum(eq.length, 2),
+        fmtNum(eq.iRel, 2),
+        fmtNum(eq.femIJ, 3),
+        fmtNum(eq.femJI, 3),
+        eq.femFormulaNote,
+      ]),
+      { compact: true }
+    )
+  );
+
+  children.push(makeH2('步驟 03：各桿件傾角變位方程式'));
+  for (const eq of sd.memberEquations) {
+    children.push(
+      makeBody(`桿件 ${eq.memberId}（${eq.startNodeId}→${eq.endNodeId}，L=${fmtNum(eq.length, 2)} m，I=${fmtNum(eq.iRel, 2)}I₀）：`, { bold: true }),
+      makeFormula(eq.eqIJLatex, `M_${eq.startNodeId}${eq.endNodeId}`),
+      makeFormula(eq.eqJILatex, `M_${eq.endNodeId}${eq.startNodeId}`)
+    );
+  }
+
+  children.push(makeH2('步驟 04：節點力矩平衡與側移平衡方程式'));
+  for (const eq of sd.equilibriumEquations) {
+    children.push(
+      makeBody(eq.title, { bold: true }),
+      makeFormula(eq.latex, '平衡式'),
+      makeFormula(eq.expandedLatex, '代入展開')
+    );
+  }
+
+  if (sd.unknownSymbols.length > 0 && sd.matrixA.length > 0) {
+    children.push(makeH2('步驟 05：聯立方程式求解結果'));
+    children.push(
+      makeMatrixTable(
+        sd.equilibriumEquations.map((e, i) => `式 ${i + 1}`),
+        sd.unknownSymbols.map((s) => `EI₀·${s}`),
+        sd.matrixA,
+        '右端項 b',
+        sd.vectorB,
+        3
+      )
+    );
+    children.push(
+      makeTable(
+        ['未知數', 'EI₀ × 未知數', '實際值（rad 或 m）'],
+        sd.unknownSymbols.map((sym, i) => [
+          latexToReadableText(sym),
+          fmtNum(sd.unknownValuesEI[i] ?? 0, 4),
+          (sd.unknownValuesActual[i] ?? 0).toExponential(4),
+        ])
+      )
+    );
+  }
+
+  children.push(makeH2('步驟 06：回代求最終桿端彎矩（順時鐘為正）'));
+  children.push(
+    makeTable(
+      ['桿件', '節點 i → j', `M_ij (${mUnit}, ↻+)`, `M_ji (${mUnit}, ↻+)`],
+      sd.memberEquations.map((eq) => [
+        eq.memberId,
+        `${eq.startNodeId} → ${eq.endNodeId}`,
+        fmtNum(eq.finalMIJ, 3),
+        fmtNum(eq.finalMJI, 3),
+      ])
+    )
+  );
+}
+
+function appendMomentDistributionSection(
+  children: Array<Paragraph | Table>,
+  result: FrameAnalysisResult,
+  md: MomentDistributionDerivation,
+  headingPrefix: string
+) {
+  const { mUnit } = getUnits(result);
+  children.push(makeH1(`${headingPrefix}綜合彎矩分配法（Synthetic Moment Distribution）`, true));
+
+  if (!md.applicable) {
+    children.push(makeWarning(md.warning ?? '本結構不適用綜合彎矩分配法。'));
+    return;
+  }
+
+  children.push(
+    makeH2('步驟 01：各節點桿端勁度係數（K）、分配係數（DF）與傳遞係數（COF）'),
+    makeBody(
+      md.hasSway
+        ? '本結構具有側移模態，採用綜合彎矩分配法直接以節點總分配量 D 與側移參數 S 建立閉合聯立方程式，一次求得精確解（無迭代截斷誤差）。'
+        : '本結構無獨立側移模態，以綜合彎矩分配法建立各自由節點總分配量 D 之精確聯立式並一次列表疊加。'
+    )
+  );
+
+  const stiffRows: string[][] = [];
+  for (const jt of md.jointStiffnessTable) {
+    for (const m of jt.members) {
+      stiffRows.push([
+        jt.nodeId,
+        m.isSpring ? '旋轉彈簧' : `${m.memberId} (${jt.nodeId}→${m.farNodeId})`,
+        m.stiffnessFormula,
+        fmtNum(m.stiffnessFactor, 4),
+        fmtNum(m.df, 4),
+        fmtNum(m.cof, 2),
+      ]);
+    }
+  }
+  if (stiffRows.length > 0) {
+    children.push(
+      makeTable(['節點', '桿端 / 彈簧', '相對勁度公式', 'K_rel', 'DF', 'COF'], stiffRows, {
+        compact: true,
+      })
+    );
+  }
+
+  if (md.swayParams.length > 0) {
+    children.push(makeH2('步驟 02：側移固端彎矩參數設定'));
+    for (const sp of md.swayParams) {
+      children.push(
+        makeBody(`${sp.description}：`, { bold: true }),
+        makeFormula(sp.relationLatex, '參數定義')
+      );
+      if (sp.swayFemLatex.length > 0) {
+        children.push(
+          makeTable(
+            ['桿端', '側移固端彎矩表示式', '比例係數 φ'],
+            sp.swayFemLatex.map((s) => [s.key, latexToReadableText(s.expr), fmtNum(s.phi, 4)]),
+            { compact: true }
+          )
+        );
+      }
+    }
+  }
+
+  if (md.equations.length > 0) {
+    children.push(makeH2('步驟 03：綜合彎矩分配平衡聯立方程式'));
+    if (md.twoJointLoopNote) {
+      children.push(makeFormula(md.twoJointLoopNote.formulaLatex, '兩節點閉合迴圈公式'));
+    }
+    for (const eq of md.equations) {
+      children.push(
+        makeBody(eq.title, { bold: true }),
+        makeFormula(eq.symbolicLatex, '符號式'),
+        makeFormula(eq.expandedLatex, '展開式')
+      );
+    }
+  }
+
+  if (md.jointUnknowns.length > 0 || md.swayParams.length > 0) {
+    children.push(makeH2('步驟 04：聯立解得節點總分配量 D 與側移參數 S'));
+    const solRows: string[][] = [
+      ...md.jointUnknowns.map((ju) => [
+        latexToReadableText(ju.symbol),
+        `節點 ${ju.nodeId} 總分配彎矩`,
+        `${fmtNum(ju.solvedD, 4)} ${mUnit}`,
+        `θ_${ju.nodeId} = ${ju.solvedThetaCW.toExponential(4)} rad`,
+      ]),
+      ...md.swayParams.map((sp) => [
+        latexToReadableText(sp.symbol),
+        sp.description,
+        `${fmtNum(sp.solvedS, 4)} ${mUnit}`,
+        `${latexToReadableText(sp.swaySymbol)} = ${sp.solvedDelta.toExponential(4)} m`,
+      ]),
+    ];
+    children.push(makeTable(['未知參數', '說明', '求得數值', '對應實際變位'], solRows));
+  }
+
+  if (md.columns.length > 0 && md.tableRows.length > 0) {
+    children.push(makeH2('步驟 05：綜合彎矩分配總表'));
+    const headers = ['項目', ...md.columns.map((c) => `${c.nodeId}-${c.farNodeId}`)];
+    const rows = md.tableRows.map((row) => [
+      row.label,
+      ...md.columns.map((c) => {
+        if (row.textValues && row.textValues[c.key] !== undefined) {
+          return latexToReadableText(row.textValues[c.key]);
+        }
+        const val = row.values?.[c.key];
+        if (val === undefined) return '—';
+        if (row.type === 'df') return fmtNum(val, 3);
+        if (row.type === 'cof') return fmtNum(val, 2);
+        return fmtNum(val, 2);
+      }),
+    ]);
+    children.push(makeTable(headers, rows, { compact: true, highlightLastRow: true }));
+  }
+
+  if (md.jointBalanceChecks.length > 0) {
+    children.push(makeH2('步驟 06：節點彎矩平衡檢核'));
+    children.push(
+      makeTable(
+        ['節點', `桿端彎矩總和 ΣM (${mUnit})`, `外加節點彎矩 Mz (${mUnit})`, '不平衡殘差'],
+        md.jointBalanceChecks.map((jc) => [
+          jc.nodeId,
+          fmtNum(jc.sumMoment, 4),
+          fmtNum(jc.externalMomentCW, 4),
+          fmtNum(jc.residual, 5),
+        ])
+      )
+    );
+  }
+}
+
+function appendDirectStiffnessSection(
+  children: Array<Paragraph | Table>,
+  result: FrameAnalysisResult,
+  ds: DirectStiffnessDerivation,
+  headingPrefix: string
+) {
+  const { fUnit, mUnit } = getUnits(result);
+  children.push(makeH1(`${headingPrefix}直接勁度法（Direct Stiffness Method）`, true));
+
+  if (!ds.applicable) {
+    children.push(makeWarning(ds.warning ?? '本結構不適用直接勁度法。'));
+    return;
+  }
+
+  children.push(
+    makeH2('步驟 01：靜力濃縮與獨立自由度（DOF）定義'),
+    makeBody(
+      `忽略軸向變形後，經零彎矩節點靜力濃縮，共選定 ${ds.dofs.length} 個獨立位移自由度（轉角順時鐘為正）。`
+    )
+  );
+
+  if (ds.condensedNodes.length > 0) {
+    children.push(
+      makeBody('靜力濃縮節點說明：', { bold: true }),
+      ...ds.condensedNodes.map((cn) => makeBody(`• 節點 ${cn.nodeId}：${cn.reason}`, { indent: 220 }))
+    );
+  }
+  if (ds.modifiedMembers.length > 0) {
+    children.push(
+      makeTable(
+        ['修正桿件', '勁度修正', '固端彎矩修正', '原因'],
+        ds.modifiedMembers.map((mm) => [
+          `${mm.memberId} (${mm.startNodeId}→${mm.endNodeId})`,
+          mm.stiffnessNote,
+          mm.femNote,
+          mm.reason,
+        ]),
+        { compact: true }
+      )
+    );
+  }
+
+  if (ds.dofs.length > 0) {
+    children.push(makeH2('步驟 02：等值節點力向量 {P} = {P₀} − {P_F}'));
+    children.push(
+      makeTable(
+        ['DOF', '說明', `直接外力 P₀`, `固端束制力 P_F`, `等值載重 P`, '單位'],
+        ds.dofs.map((d) => [
+          latexToReadableText(d.symbol),
+          d.description,
+          fmtNum(d.p0, 3),
+          fmtNum(d.pF, 3),
+          fmtNum(d.pEq, 3),
+          d.unitLabel,
+        ]),
+        { compact: true }
+      )
+    );
+
+    children.push(makeH2('步驟 03：各單位變位勁度係數推導（[S] = EI₀[S̄]）'));
+    for (const uc of ds.unitCases) {
+      children.push(makeBody(`令 ${latexToReadableText(uc.symbol)} = 1，其餘自由度為 0（${uc.description}）：`, { bold: true }));
+      if (uc.memberEffects.length > 0) {
+        children.push(
+          makeTable(
+            ['桿件', 'm_ij / EI₀', 'm_ji / EI₀', '推導公式'],
+            uc.memberEffects.map((me) => [
+              `${me.memberId} (${me.startNodeId}→${me.endNodeId})`,
+              fmtNum(me.mijEI, 4),
+              fmtNum(me.mjiEI, 4),
+              latexToReadableText(me.formulaNote),
+            ]),
+            { compact: true }
+          )
+        );
+      }
+      for (const sn of uc.springNotes) {
+        children.push(makeBody(`• 彈簧貢獻：${latexToReadableText(sn)}`, { indent: 220 }));
+      }
+      for (const exp of uc.columnExplanations) {
+        children.push(makeFormula(exp.exprLatex, `S(${exp.rowIndex + 1},${uc.dofIndex + 1})`));
+      }
+    }
+
+    children.push(makeH2('步驟 04：總勁度矩陣 [S̄] 與位移求解 [S]{D} = {P}'));
+    children.push(
+      makeMatrixTable(
+        ds.dofs.map((d) => d.symbol),
+        ds.dofs.map((d) => d.symbol),
+        ds.Sbar,
+        `{P} (${fUnit} / ${mUnit})`,
+        ds.P,
+        4
+      )
+    );
+    children.push(
+      makeTable(
+        ['自由度', 'EI₀ × D_j', '實際位移 D_j', '單位'],
+        ds.dofs.map((d, i) => [
+          latexToReadableText(d.symbol),
+          fmtNum(ds.DEI[i] ?? 0, 4),
+          (ds.DActual[i] ?? 0).toExponential(4),
+          d.kind === 'rotation' ? 'rad (↻+)' : 'm',
+        ])
+      )
+    );
+  }
+
+  children.push(makeH2('步驟 05：桿端彎矩疊加 M = FEM* + Σ m^(j) · D_j'));
+  children.push(
+    makeTable(
+      ['桿件', '節點 i→j', `FEM*_ij`, `FEM*_ji`, `最終 M_ij (${mUnit})`, `最終 M_ji (${mUnit})`],
+      ds.memberSuperposition.map((ms) => [
+        ms.memberId,
+        `${ms.startNodeId}→${ms.endNodeId}`,
+        fmtNum(ms.femIJ, 3),
+        fmtNum(ms.femJI, 3),
+        fmtNum(ms.finalMIJ, 3),
+        fmtNum(ms.finalMJI, 3),
+      ])
+    )
+  );
+}
+
+function appendMatrixStiffnessSection(
+  children: Array<Paragraph | Table>,
+  result: FrameAnalysisResult,
+  ms: MatrixStiffnessDerivation,
+  headingPrefix: string
+) {
+  const { fUnit, mUnit } = getUnits(result);
+  children.push(makeH1(`${headingPrefix}傳統結構矩陣法（Matrix Stiffness / FEM）`, true));
+
+  children.push(
+    makeH2('步驟 01：整體自由度編號與邊界條件'),
+    makeBody(
+      `總自由度數 ${ms.KfullSize} 個，其中自由自由度 ${ms.freeDofLabels.length} 個：[${ms.freeDofLabels.map(latexToReadableText).join(', ')}]，束制自由度 ${ms.restrainedDofLabels.length} 個。`
+    )
+  );
+
+  children.push(makeH2('步驟 02：各桿件幾何轉換與桿端內力彙整'));
+  children.push(
+    makeTable(
+      ['桿件', '節點', 'L (m)', '傾角 α (°)', 'cosα', 'sinα', `Mi (${mUnit}, CCW+)`, `Mj (${mUnit}, CCW+)`],
+      ms.memberSummaries.map((m) => [
+        m.memberId,
+        `${m.startNodeId}→${m.endNodeId}`,
+        fmtNum(m.length, 2),
+        fmtNum(m.angleDeg, 1),
+        fmtNum(m.cos, 4),
+        fmtNum(m.sin, 4),
+        fmtNum(m.endForcesLocal[2], 3),
+        fmtNum(m.endForcesLocal[5], 3),
+      ]),
+      { compact: true }
+    )
+  );
+
+  children.push(makeH2('步驟 03：縮減剛度方程式 [K_ff]{D_f} = {P_f} 與位移解'));
+  if (ms.freeDofLabels.length > 0 && ms.freeDofLabels.length <= 10) {
+    children.push(
+      makeMatrixTable(
+        ms.freeDofLabels,
+        ms.freeDofLabels,
+        ms.Kff,
+        `P_f (${fUnit}/${mUnit})`,
+        ms.Pf,
+        2
+      )
+    );
+  } else if (ms.freeDofLabels.length > 10) {
+    children.push(
+      makeBody(
+        `縮減勁度矩陣 [K_ff] 維度為 ${ms.freeDofLabels.length} × ${ms.freeDofLabels.length}（為保持版面簡潔，以下直接列出各自由度之等值外力 P_f 與精確位移解 D_f）。`
+      )
+    );
+  }
+
+  children.push(
+    makeTable(
+      ['自由度', `等值載重 P_f (${fUnit} / ${mUnit})`, '求得位移 D_f (m 或 rad)'],
+      ms.freeDofLabels.map((lbl, i) => [
+        latexToReadableText(lbl),
+        fmtNum(ms.Pf[i] ?? 0, 3),
+        (ms.Df[i] ?? 0).toExponential(5),
+      ])
+    )
+  );
+}
+
+function appendForceMethodCore(
+  children: Array<Paragraph | Table>,
+  result: FrameAnalysisResult,
+  fe: ForceEnergyDerivation,
+  mode: 'consistent_deformation' | 'least_work' | 'unit_load' | 'castigliano',
+  headingPrefix: string
+) {
+  const { mUnit } = getUnits(result);
+  const titleMap = {
+    consistent_deformation: '諧合變位法（Method of Consistent Deformation）',
+    least_work: '最小功法（Theorem of Least Work）',
+    unit_load: '單位力法（Unit Load Method）',
+    castigliano: '卡氏第二定理（Castigliano’s Second Theorem）',
+  };
+  children.push(makeH1(`${headingPrefix}${titleMap[mode]}`, true));
+
+  if (!fe.applicable) {
+    children.push(makeWarning(fe.warning ?? '本結構不適用此力法／能量法。'));
+    return;
+  }
+
+  const isDispQueryMode = mode === 'unit_load' || mode === 'castigliano';
+
+  if (!isDispQueryMode) {
+    children.push(
+      makeH2('步驟 01：靜不定度判定與靜定基本結構選定'),
+      makeBody(
+        fe.isStaticallyDeterminate
+          ? `本結構為靜定結構（靜不定度 r = 0），無須設定贅力即可直接由靜力平衡求得全部內力與彎矩函數。`
+          : `靜不定度 r = ${fe.indeterminacy}。${fe.primaryStructureNote}`
+      )
+    );
+
+    if (fe.axialRedundantNotes.length > 0) {
+      for (const note of fe.axialRedundantNotes) {
+        children.push(makeBody(`• 軸向贅力解耦說明：${note}`, { indent: 220 }));
+      }
+    }
+
+    if (fe.redundants.length > 0) {
+      children.push(
+        makeTable(
+          ['贅力符號', '說明', '單位', '求得贅力值'],
+          fe.redundants.map((r) => [
+            latexToReadableText(r.symbol),
+            r.description,
+            r.unit,
+            fmtNum(r.solvedValue, 4),
+          ])
+        )
+      );
+    }
+
+    children.push(makeH2('步驟 02：基本結構彎矩函數 M₀(x) 與單位贅力彎矩函數 mᵢ(x)'));
+    const fnHeaders = [
+      '桿件 (L, I/I₀)',
+      'M₀(x)',
+      ...fe.redundants.map((r) => `m_${r.index + 1}(x) [${latexToReadableText(r.symbol)}=1]`),
+      '最終 M(x)',
+    ];
+    children.push(
+      makeTable(
+        fnHeaders,
+        fe.memberFunctions.map((mf) => [
+          `${mf.memberId} (${fmtNum(mf.length, 2)}m, ${fmtNum(mf.iRel, 2)}I₀)`,
+          latexToReadableText(mf.m0Latex),
+          ...mf.miLatex.map((ml) => latexToReadableText(ml)),
+          latexToReadableText(mf.finalMLatex),
+        ]),
+        { compact: true }
+      )
+    );
+
+    if (fe.redundants.length > 0) {
+      children.push(
+        makeH2(
+          mode === 'consistent_deformation'
+            ? '步驟 03：柔度係數 [δ] 與基本結構變位 {Δ₀}（皆乘以 EI₀）'
+            : '步驟 03：最小功條件 ∂U/∂Xᵢ = ∫(M·mᵢ / EI)dx = 0 聯立矩陣（乘以 EI₀）'
+        )
+      );
+      children.push(
+        makeMatrixTable(
+          fe.redundants.map((r) => `式 ${r.index + 1} (${r.symbol})`),
+          fe.redundants.map((r) => r.symbol),
+          fe.deltaMatrixEI,
+          'Δᵢ₀ · EI₀',
+          fe.delta0VectorEI,
+          3
+        )
+      );
+
+      // Detailed member integrals for Delta_i0
+      for (let i = 0; i < fe.redundants.length; i++) {
+        const details = fe.delta0Details[i] ?? [];
+        if (details.length > 0) {
+          children.push(
+            makeBody(
+              `Δ_${i + 1}0 · EI₀ = Σ ∫(M₀·m_${i + 1}/I_rel)dx = ${fmtNum(fe.delta0VectorEI[i] ?? 0, 4)}：`,
+              { bold: true }
+            )
+          );
+          children.push(
+            makeTable(
+              ['桿件', 'L (m)', 'I/I₀', 'M₀(x)', `m_${i + 1}(x)`, '積分值 (×EI₀)'],
+              details.map((d) => [
+                d.memberId,
+                fmtNum(d.length, 2),
+                fmtNum(d.iRel, 2),
+                latexToReadableText(d.mAPolyLatex),
+                latexToReadableText(d.mBPolyLatex),
+                fmtNum(d.integralEI, 4),
+              ]),
+              { compact: true }
+            )
+          );
+        }
+      }
+
+      children.push(
+        makeH2(
+          mode === 'consistent_deformation'
+            ? '步驟 04：諧合方程式 [δ]{X} + {Δ₀} = {0} 解得贅力'
+            : '步驟 04：最小功法解得贅力與總應變能 U'
+        )
+      );
+      for (const r of fe.redundants) {
+        children.push(
+          makeFormula(`${r.symbol} = ${fmtNum(r.solvedValue, 4)}\\text{ ${r.unit}}`, r.description)
+        );
+      }
+    }
+
+    if (mode === 'least_work') {
+      children.push(
+        makeFormula(
+          `U \\cdot EI_0 = \\sum \\int_0^L \\frac{M(x)^2}{2\\,I_{rel}}\\,dx = ${fmtNum(fe.strainEnergyEI, 4)}\\text{ ; } U = ${fe.strainEnergyActual.toExponential(4)}`,
+          '總彎曲應變能 U'
+        )
+      );
+    }
+
+    children.push(makeH2('步驟 05：疊加最終桿端彎矩（順時鐘為正）'));
+    children.push(
+      makeTable(
+        ['桿件', '節點 i→j', `M_ij (${mUnit}, ↻+)`, `M_ji (${mUnit}, ↻+)`],
+        result.members.map((m) => {
+          const em = fe.endMoments[m.memberId];
+          return [
+            m.memberId,
+            `${m.startNodeId}→${m.endNodeId}`,
+            fmtNum(em?.mij ?? -m.endForcesLocal[2], 3),
+            fmtNum(em?.mji ?? -m.endForcesLocal[5], 3),
+          ];
+        })
+      )
+    );
+  } else {
+    // Unit load or Castigliano displacement query
+    const q = fe.query;
+    children.push(
+      makeH2(
+        mode === 'unit_load'
+          ? '步驟 01：查詢變位標的與單位虛力系統設定'
+          : '步驟 01：查詢變位與虛擬廣義力 Q（偏微分 ∂M/∂Q）'
+      ),
+      makeBody(
+        mode === 'unit_load'
+          ? `欲求節點 ${q.nodeId} 之「${q.dofLabel}」，於靜定基本結構上施加「${q.unitLoadLabel}」求得單位虛力彎矩函數 m̄(x)，再與真實結構之最終彎矩函數 M(x) 進行虛功積分。`
+          : `欲求節點 ${q.nodeId} 之「${q.dofLabel}」，於基本結構對應自由度施加虛擬外力 Q，由卡氏第二定理 Δ = ∂U/∂Q = Σ ∫[M(x)·(∂M/∂Q)/(EI)]dx，其中 ∂M/∂Q 即等於單位虛力彎矩 m̄(x)。`
+      )
+    );
+
+    if (mode === 'castigliano') {
+      children.push(
+        makeFormula(
+          `U = \\sum \\int_0^L \\frac{M(x)^2}{2EI}\\,dx = ${fe.strainEnergyActual.toExponential(4)}\\text{（}U\\cdot EI_0 = ${fmtNum(fe.strainEnergyEI, 4)}\\text{）}`,
+          '總彎曲應變能'
+        )
+      );
+    }
+
+    children.push(
+      makeH2(
+        mode === 'unit_load'
+          ? '步驟 02：實彎矩 M(x) 與單位虛力彎矩 m̄(x) 逐桿積分表'
+          : '步驟 02：M(x) 與 ∂M/∂Q 逐桿卡氏積分明細表'
+      )
+    );
+    children.push(
+      makeTable(
+        [
+          '桿件',
+          'L (m)',
+          'I/I₀',
+          '實彎矩 M(x)',
+          mode === 'unit_load' ? '虛力彎矩 m̄(x)' : '偏導數 ∂M/∂Q',
+          '積分值 (×EI₀)',
+        ],
+        q.memberDetails.map((d) => [
+          d.memberId,
+          fmtNum(d.length, 2),
+          fmtNum(d.iRel, 2),
+          latexToReadableText(d.mAPolyLatex),
+          latexToReadableText(d.mBPolyLatex),
+          fmtNum(d.integralEI, 4),
+        ]),
+        { compact: true }
+      )
+    );
+
+    const diff = Math.abs(q.valueActual - q.dsmCheckActual);
+    children.push(
+      makeH2('步驟 03：變位計算結果與直接勁度法（DSM）核對'),
+      makeFormula(
+        `\\Delta \\cdot EI_0 = ${fmtNum(q.valueEI, 4)}\\text{ ; } \\Delta = ${q.valueActual.toExponential(5)}\\text{ ${q.resultUnit}}`,
+        `${q.nodeId} 點 ${q.dofLabel}`
+      ),
+      makeTable(
+        ['項目', '數值'],
+        [
+          ['目標節點與自由度', `節點 ${q.nodeId} — ${q.dofLabel}`],
+          [mode === 'unit_load' ? '單位力法求得變位' : '卡氏第二定理求得變位', `${q.valueActual.toExponential(5)} ${q.resultUnit}`],
+          ['直接勁度法 (DSM) 基準值', `${q.dsmCheckActual.toExponential(5)} ${q.resultUnit}`],
+          ['兩法絕對誤差', `${diff.toExponential(3)} ${q.resultUnit}`],
+        ]
+      )
+    );
+  }
+}
+
+function appendMethodToDoc(
+  children: Array<Paragraph | Table>,
+  result: FrameAnalysisResult,
+  method: FrameSolutionMethod,
+  headingPrefix: string
+) {
+  switch (method) {
+    case 'slope_deflection':
+      appendSlopeDeflectionSection(children, result, result.slopeDeflection, headingPrefix);
+      break;
+    case 'moment_distribution':
+      appendMomentDistributionSection(children, result, result.momentDistribution, headingPrefix);
+      break;
+    case 'direct_stiffness':
+      appendDirectStiffnessSection(children, result, result.directStiffness, headingPrefix);
+      break;
+    case 'matrix_stiffness':
+      appendMatrixStiffnessSection(children, result, result.matrixDerivation, headingPrefix);
+      break;
+    case 'consistent_deformation':
+    case 'least_work':
+    case 'unit_load':
+    case 'castigliano':
+      appendForceMethodCore(children, result, result.forceEnergy, method, headingPrefix);
+      break;
+  }
+}
+
+function appendHalfStructureNote(
+  children: Array<Paragraph | Table>,
+  half: SymmetryHalfSolution,
+  selectedMethods: FrameSolutionMethod[]
+) {
+  children.push(
+    makeH2(`${half.title}（位移法 ${half.dispDofCount} DOF / 力法 r=${half.forceIndeterminacy}）`),
+    makeBody(`對稱軸邊界條件：${half.axisBoundaryNote}`)
+  );
+  // If user selected force/energy methods and half structure is feasible, include its concise derivation
+  const wantForce = selectedMethods.some((m) =>
+    ['consistent_deformation', 'least_work', 'unit_load', 'castigliano'].includes(m)
+  );
+  const wantDisp = selectedMethods.some((m) =>
+    ['slope_deflection', 'moment_distribution', 'direct_stiffness'].includes(m)
+  );
+
+  if (wantDisp && half.analysis.directStiffness.applicable) {
+    const ds = half.analysis.directStiffness;
+    children.push(
+      makeBody(
+        `半結構位移自由度（共 ${ds.dofs.length} 個）：${ds.dofs.map((d) => `${latexToReadableText(d.symbol)} = ${fmtNum(ds.DEI[d.index] ?? 0, 3)} / EI₀`).join('；')}`,
+        { indent: 220 }
+      )
+    );
+  }
+  if (wantForce && half.analysis.forceEnergy.applicable) {
+    const fe = half.analysis.forceEnergy;
+    children.push(
+      makeBody(
+        fe.redundants.length === 0
+          ? '半結構於力法為靜定（r = 0），直接靜力平衡求解。'
+          : `半結構贅力解（r = ${fe.indeterminacy}）：${fe.redundants.map((r) => `${latexToReadableText(r.symbol)} = ${fmtNum(r.solvedValue, 3)} ${r.unit}`).join('；')}`,
+        { indent: 220 }
+      )
+    );
+  }
+}
+
+/**
+ * Pure builder returning a `docx.Document` instance.
+ * Separated from browser download logic so it can be unit-tested in Node.
+ */
+export function buildFrameWordDocument(options: FrameWordExportOptions): Document {
+  const {
+    result,
+    selectedMethods,
+    includeSummary,
+    includeSymmetry,
+    diagramImages = [],
+    documentTitle,
+  } = options;
+  const { model, staticCheck } = result;
+  const { fUnit, mUnit } = getUnits(result);
+  const titleName = (documentTitle || model.title || '平面剛架結構學解答').trim();
+  const today = new Date().toLocaleDateString('zh-TW', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+
+  const selectedLabels = selectedMethods
+    .map((id) => FRAME_EXPORT_METHODS.find((m) => m.id === id)?.label ?? id)
+    .join('、');
+
+  const children: Array<Paragraph | Table> = [
+    makeTitle(`平面剛架結構學詳解報告書 — ${titleName}`),
+    makeSubtitle(
+      `匯出日期：${today} ｜ 系統版本：${APP_VERSION} ｜ 單位制：${model.unitSystem} ｜ 包含解法：${selectedLabels || '僅總表'}`
+    ),
+  ];
+
+  // Section 1: Problem definition
+  children.push(makeH1('一、題目模型與輸入條件'));
+  if (model.description) {
+    children.push(makeBody(`題目說明：${model.description}`));
+  }
+
+  children.push(
+    makeTable(
+      ['基本參數項目', '設定值'],
+      [
+        ['參考抗彎剛度 EI₀', `${fmtNum(model.baseEI, 2)} ${mUnit}·m`],
+        ['參考軸向剛度 EA₀', `${fmtNum(model.baseEA, 2)} ${fUnit}`],
+        ['軸向變形假設', model.ignoreAxialDeformation ? '忽略軸向變形（EA → ∞，標準考題假設）' : '計入軸向變形（完整 FEM）'],
+        ['節點數 / 桿件數', `${staticCheck.nodeCount} 節點 / ${staticCheck.memberCount} 桿件`],
+        [
+          '靜不定度 r',
+          `r = ${staticCheck.staticIndeterminacy}（總靜不定度 ${staticCheck.totalStaticIndeterminacy}，彎矩靜不定度 ${staticCheck.flexuralIndeterminacy}，軸向贅力 ${staticCheck.axialIndeterminacy}）`,
+        ],
+        [
+          '動不定度（不計軸向）',
+          `${staticCheck.kinematicIndeterminacyInext}（自由轉角 ${staticCheck.freeRotationCount} + 獨立側移模態 ${staticCheck.swayModeCount}）`,
+        ],
+      ]
+    )
+  );
+
+  children.push(makeH2('1.1 節點座標、支承與彈簧設定'));
+  children.push(
+    makeTable(
+      ['節點', 'X (m)', 'Y (m)', '支承型式', '內部接頭', '彈簧剛度 (kx / ky / kθ)'],
+      model.nodes.map((n) => {
+        const sp: string[] = [];
+        if ((n.springKx ?? 0) > 0) sp.push(`kx=${fmtNum(n.springKx!, 1)}`);
+        if ((n.springKy ?? 0) > 0) sp.push(`ky=${fmtNum(n.springKy!, 1)}`);
+        if ((n.springKtheta ?? 0) > 0) sp.push(`kθ=${fmtNum(n.springKtheta!, 1)}`);
+        return [
+          n.id,
+          fmtNum(n.x, 2),
+          fmtNum(n.y, 2),
+          SUPPORT_LABELS[n.support] ?? n.support,
+          RELEASE_LABELS[n.internalJoint ?? 'rigid'],
+          sp.length > 0 ? sp.join(', ') : '無',
+        ];
+      }),
+      { compact: true }
+    )
+  );
+
+  children.push(makeH2('1.2 桿件幾何與端點釋放'));
+  children.push(
+    makeTable(
+      ['桿件', '起點 → 終點', '長度 L (m)', '傾角 (°)', '相對慣性矩 I/I₀', '起端釋放', '終端釋放'],
+      result.members.map((m) => [
+        m.memberId,
+        `${m.startNodeId} → ${m.endNodeId}`,
+        fmtNum(m.length, 3),
+        fmtNum((m.angleRad * 180) / Math.PI, 1),
+        fmtNum(m.iRel, 2),
+        RELEASE_LABELS[m.releaseStart],
+        RELEASE_LABELS[m.releaseEnd],
+      ]),
+      { compact: true }
+    )
+  );
+
+  children.push(makeH2('1.3 外力載重清單'));
+  const loadRows: string[][] = [];
+  for (const nl of model.nodalLoads) {
+    if (Math.abs(nl.fx) < 1e-9 && Math.abs(nl.fy) < 1e-9 && Math.abs(nl.mz) < 1e-9) continue;
+    loadRows.push([
+      '節點外力',
+      `節點 ${nl.nodeId}`,
+      `Fx=${fmtNum(nl.fx, 2)} ${fUnit}(→+), Fy=${fmtNum(nl.fy, 2)} ${fUnit}(↑+), Mz=${fmtNum(nl.mz, 2)} ${mUnit}(↻+)`,
+    ]);
+  }
+  for (const ml of model.memberLoads) {
+    let desc = '';
+    if (ml.type === 'udl') {
+      desc = `均佈載重 w=${fmtNum(ml.w, 2)} ${fUnit}/m（${LOAD_DIR_LABELS[ml.direction]}）`;
+    } else if (ml.type === 'linear') {
+      desc = `線性載重 w₁=${fmtNum(ml.w, 2)} → w₂=${fmtNum(ml.w2 ?? 0, 2)} ${fUnit}/m（${LOAD_DIR_LABELS[ml.direction]}）`;
+    } else if (ml.type === 'point') {
+      desc = `集中力 P=${fmtNum(ml.w, 2)} ${fUnit} 於 a=${fmtNum(ml.a ?? 0, 2)} m（${LOAD_DIR_LABELS[ml.direction]}）`;
+    } else if (ml.type === 'moment') {
+      desc = `集中彎矩 M=${fmtNum(ml.w, 2)} ${mUnit} (↻+) 於 a=${fmtNum(ml.a ?? 0, 2)} m`;
+    } else {
+      desc = `均佈彎矩 m=${fmtNum(ml.w, 2)} ${mUnit}/m (↻+)`;
+    }
+    loadRows.push(['桿件載重', `桿件 ${ml.memberId}`, desc]);
+  }
+  if (loadRows.length === 0) {
+    children.push(makeBody('目前無施加任何外力載重。'));
+  } else {
+    children.push(makeTable(['類別', '作用位置', '載重內容'], loadRows));
+  }
+
+  // Optional diagrams
+  if (diagramImages.length > 0) {
+    children.push(makeH1('二、結構幾何與內力分析圖'));
+    for (const img of diagramImages) {
+      children.push(
+        makeH2(img.title),
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 60, after: 140 },
+          children: [
+            new ImageRun({
+              type: 'png',
+              data: img.data,
+              transformation: {
+                width: img.width,
+                height: img.height,
+              },
+            }),
+          ],
+        })
+      );
+    }
+  }
+
+  // Optional summary tables
+  if (includeSummary) {
+    const secLabel = diagramImages.length > 0 ? '三、' : '二、';
+    children.push(makeH1(`${secLabel}靜力平衡檢核、反力、變位與內力總表`));
+    children.push(
+      makeBody(
+        `整體靜力平衡殘差檢核：ΣFx = ${fmtNum(staticCheck.sumFx, 5)} ${fUnit}，ΣFy = ${fmtNum(staticCheck.sumFy, 5)} ${fUnit}，ΣMz = ${fmtNum(staticCheck.sumMz, 5)} ${mUnit}（精確滿足平衡）。`
+      )
+    );
+
+    const reactionNodes = result.nodes.filter(
+      (n) =>
+        n.support !== 'free' ||
+        n.springKx > 0 ||
+        n.springKy > 0 ||
+        n.springKtheta > 0 ||
+        Math.abs(n.rx) > 1e-6 ||
+        Math.abs(n.ry) > 1e-6 ||
+        Math.abs(n.mz) > 1e-6
+    );
+    children.push(makeH2('支承與彈簧反力表'));
+    children.push(
+      makeTable(
+        ['節點', '支承型式', `Rx (${fUnit}, →+)`, `Ry (${fUnit}, ↑+)`, `Mz (${mUnit}, ↻+)`],
+        reactionNodes.map((n) => [
+          n.nodeId,
+          SUPPORT_LABELS[n.support] ?? n.support,
+          fmtNum(n.rx, 3),
+          fmtNum(n.ry, 3),
+          fmtNum(-n.mz, 3),
+        ])
+      )
+    );
+
+    children.push(makeH2('節點變位與轉角表'));
+    children.push(
+      makeTable(
+        ['節點', 'ux (mm, →+)', 'uy (mm, ↑+)', 'θ (mrad, ↻+)'],
+        result.nodes.map((n) => [
+          n.nodeId,
+          fmtNum(n.ux * 1000, 4),
+          fmtNum(n.uy * 1000, 4),
+          fmtNum(-n.theta * 1000, 4),
+        ])
+      )
+    );
+
+    children.push(makeH2('各桿件桿端力與彎矩／剪力極值表'));
+    children.push(
+      makeTable(
+        [
+          '桿件',
+          `M_ij (${mUnit}, ↻+)`,
+          `M_ji (${mUnit}, ↻+)`,
+          `V_i (${fUnit})`,
+          `V_j (${fUnit})`,
+          `N_i (${fUnit})`,
+          `最大正彎矩 (${mUnit})`,
+          `最大負彎矩 (${mUnit})`,
+        ],
+        result.members.map((m) => [
+          `${m.memberId} (${m.startNodeId}→${m.endNodeId})`,
+          fmtNum(-m.endForcesLocal[2], 3),
+          fmtNum(-m.endForcesLocal[5], 3),
+          fmtNum(m.endForcesLocal[1], 3),
+          fmtNum(m.endForcesLocal[4], 3),
+          fmtNum(m.endForcesLocal[0], 3),
+          `${fmtNum(m.maxPosM.value, 2)} @${fmtNum(m.maxPosM.x, 2)}m`,
+          `${fmtNum(m.maxNegM.value, 2)} @${fmtNum(m.maxNegM.x, 2)}m`,
+        ]),
+        { compact: true }
+      )
+    );
+  }
+
+  // Optional symmetry section
+  if (includeSymmetry && result.symmetry?.isSymmetric) {
+    const sym = result.symmetry;
+    children.push(makeH1('對稱／反對稱半結構濃縮分析', true));
+    children.push(
+      makeBody(sym.summaryText, { bold: true }),
+      makeBody(`對稱軸位置：x = ${fmtNum(sym.axisX ?? 0, 2)} m ｜ 考場建議：${sym.examRecommendation}`),
+      makeBody(
+        `複雜度濃縮效果：位移法 DOF 由 ${sym.fullDispDofCount} 降至 ${sym.reducedMaxDispDof}；力法靜不定度由 ${sym.fullForceIndeterminacy} 降至 ${sym.reducedMaxForceIndeterminacy}。`
+      )
+    );
+
+    if (sym.decompositionNotes.length > 0) {
+      children.push(makeH2('載重對稱／反對稱分解說明'));
+      for (const note of sym.decompositionNotes) {
+        children.push(makeBody(`• ${note}`, { indent: 220 }));
+      }
+    }
+
+    if (sym.symmetricHalf) {
+      appendHalfStructureNote(children, sym.symmetricHalf, selectedMethods);
+    }
+    if (sym.antisymmetricHalf) {
+      appendHalfStructureNote(children, sym.antisymmetricHalf, selectedMethods);
+    }
+
+    if (sym.superpositionRows.length > 0) {
+      children.push(makeH2('半結構疊加還原原結構桿端彎矩檢核表'));
+      children.push(
+        makeTable(
+          [
+            '桿件',
+            '疊加規則',
+            `M_ij(對稱)`,
+            `M_ij(反對稱)`,
+            `M_ij(原結構)`,
+            `M_ji(對稱)`,
+            `M_ji(反對稱)`,
+            `M_ji(原結構)`,
+          ],
+          sym.superpositionRows.map((r) => [
+            `${r.memberId} (${r.startNodeId}→${r.endNodeId})`,
+            r.ruleNote,
+            fmtNum(r.symIJ, 2),
+            fmtNum(r.antiIJ, 2),
+            fmtNum(r.fullIJ, 2),
+            fmtNum(r.symJI, 2),
+            fmtNum(r.antiJI, 2),
+            fmtNum(r.fullJI, 2),
+          ]),
+          { compact: true }
+        ),
+        makeBody(
+          `疊加還原與全結構精確解之最大誤差：${sym.maxSuperpositionError.toExponential(3)} ${mUnit}。`,
+          { color: '475569' }
+        )
+      );
+    }
+  }
+
+  // Selected Solution Methods
+  selectedMethods.forEach((methodId, idx) => {
+    const prefix = `解法 ${idx + 1}：`;
+    // If full structure force method is inapplicable due to high indeterminacy,
+    // but symmetry half-structure IS applicable, print both the warning and the reduced half-structure derivations!
+    const isForceMethod =
+      methodId === 'consistent_deformation' ||
+      methodId === 'least_work' ||
+      methodId === 'unit_load' ||
+      methodId === 'castigliano';
+
+    if (isForceMethod && !result.forceEnergy.applicable && result.symmetry?.isSymmetric) {
+      const halves = [result.symmetry.symmetricHalf, result.symmetry.antisymmetricHalf].filter(
+        (h): h is SymmetryHalfSolution => Boolean(h && h.analysis.forceEnergy.applicable)
+      );
+      if (halves.length > 0) {
+        appendMethodToDoc(children, result, methodId, prefix);
+        children.push(
+          makeBody(
+            '註：原結構靜不定度較高，以下自動附上對稱／反對稱半結構之考場可手算詳解：',
+            { bold: true, color: '1D4ED8' }
+          )
+        );
+        for (const half of halves) {
+          appendMethodToDoc(children, half.analysis, methodId, `${prefix}${half.title} — `);
+        }
+        return;
+      }
+    }
+
+    appendMethodToDoc(children, result, methodId, prefix);
+  });
+
+  // Footer note
+  children.push(
+    new Paragraph({
+      spacing: { before: 240, after: 40 },
+      alignment: AlignmentType.RIGHT,
+      children: [
+        new TextRun({
+          text: `— 平面剛架結構學解題系統（${APP_VERSION}）自動產生 —`,
+          size: 16,
+          color: '64748B',
+          font: FONT_ZH,
+        }),
+      ],
+    })
+  );
+
+  // Clean out unused PageBreak import warning check
+  void PageBreak;
+
+  return new Document({
+    creator: '平面剛架結構學解題系統',
+    title: titleName,
+    description: `平面剛架結構學詳解報告書（${selectedLabels}）`,
+    sections: [
+      {
+        properties: {
+          page: {
+            margin: {
+              top: 900,
+              bottom: 900,
+              left: 900,
+              right: 900,
+            },
+          },
+        },
+        children,
+      },
+    ],
+  });
+}
+
+/**
+ * Generates a clean white-background SVG string of the frame (structure / moment / shear)
+ * directly from FrameAnalysisResult so diagrams can be embedded into Word regardless of active tab.
+ */
+function buildStandaloneDiagramSvg(
+  result: FrameAnalysisResult,
+  mode: 'structure' | 'moment' | 'shear'
+): string {
+  const nodes = result.model.nodes;
+  const members = result.members;
+  const { fUnit, mUnit } = getUnits(result);
+  const W = 820;
+  const H = 440;
+  const padX = 95;
+  const padY = 75;
+
+  const xs = nodes.map((n) => n.x);
+  const ys = nodes.map((n) => n.y);
+  const minX = Math.min(...xs, 0);
+  const maxX = Math.max(...xs, 1);
+  const minY = Math.min(...ys, 0);
+  const maxY = Math.max(...ys, 1);
+  const spanX = Math.max(maxX - minX, 1);
+  const spanY = Math.max(maxY - minY, 1);
+  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const toX = (x: number) => W / 2 + (x - cx) * scale;
+  const toY = (y: number) => H / 2 - (y - cy) * scale;
+
+  let maxVal = 1e-6;
+  if (mode === 'moment') {
+    for (const m of members) {
+      for (const s of m.samples) maxVal = Math.max(maxVal, Math.abs(s.M));
+    }
+  } else if (mode === 'shear') {
+    for (const m of members) {
+      for (const s of m.samples) maxVal = Math.max(maxVal, Math.abs(s.V));
+    }
+  }
+  const diagPx = 54;
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
+    `<rect x="0" y="0" width="${W}" height="${H}" fill="#FFFFFF"/>`,
+    `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" fill="none" stroke="#E2E8F0" stroke-width="1"/>`,
+  ];
+
+  // Title caption inside diagram
+  const cap =
+    mode === 'structure'
+      ? `結構簡圖與支承（單位：${fUnit}, ${mUnit}）`
+      : mode === 'moment'
+        ? `彎矩圖 BMD（單位：${mUnit}，繪於受拉側）`
+        : `剪力圖 SFD（單位：${fUnit}）`;
+  parts.push(
+    `<text x="16" y="24" font-family="Microsoft JhengHei, sans-serif" font-size="13" font-weight="700" fill="#1E3A8A">${cap}</text>`
+  );
+
+  // Diagram fills for M or V
+  if (mode === 'moment' || mode === 'shear') {
+    const stroke = mode === 'moment' ? '#DC2626' : '#2563EB';
+    const fill = mode === 'moment' ? 'rgba(220,38,38,0.16)' : 'rgba(37,99,235,0.16)';
+    for (const m of members) {
+      if (m.samples.length < 2) continue;
+      // Normal vector in SVG coords: local +y is (-sin, cos) in global => (-sin, -cos) in SVG
+      // For BMD tension side (positive M = bottom tension => local -y = (sin, cos) in SVG)
+      const nx = mode === 'moment' ? m.sin : -m.sin;
+      const ny = mode === 'moment' ? m.cos : -m.cos;
+      const pts: string[] = [];
+      const first = m.samples[0];
+      const last = m.samples[m.samples.length - 1];
+      pts.push(`${toX(first.gx).toFixed(1)},${toY(first.gy).toFixed(1)}`);
+      for (const s of m.samples) {
+        const val = mode === 'moment' ? s.M : s.V;
+        const off = (val / maxVal) * diagPx;
+        pts.push(`${(toX(s.gx) + nx * off).toFixed(1)},${(toY(s.gy) + ny * off).toFixed(1)}`);
+      }
+      pts.push(`${toX(last.gx).toFixed(1)},${toY(last.gy).toFixed(1)}`);
+      parts.push(`<polygon points="${pts.join(' ')}" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`);
+
+      // Key value labels (start, end, extremum)
+      const picks = [first, last];
+      let ext = first;
+      for (const s of m.samples) {
+        const v = Math.abs(mode === 'moment' ? s.M : s.V);
+        const ve = Math.abs(mode === 'moment' ? ext.M : ext.V);
+        if (v > ve) ext = s;
+      }
+      if (ext !== first && ext !== last) picks.push(ext);
+      for (const p of picks) {
+        const val = mode === 'moment' ? p.M : p.V;
+        if (Math.abs(val) < 1e-3) continue;
+        const off = (val / maxVal) * diagPx + (val >= 0 ? 12 : -12);
+        const lx = toX(p.gx) + nx * off;
+        const ly = toY(p.gy) + ny * off;
+        parts.push(
+          `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="${stroke}">${fmtNum(val, 2)}</text>`
+        );
+      }
+    }
+  }
+
+  // Draw members
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  for (const m of members) {
+    const ni = nodeMap.get(m.startNodeId);
+    const nj = nodeMap.get(m.endNodeId);
+    if (!ni || !nj) continue;
+    const x1 = toX(ni.x);
+    const y1 = toY(ni.y);
+    const x2 = toX(nj.x);
+    const y2 = toY(nj.y);
+    parts.push(
+      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>`
+    );
+    if (mode === 'structure') {
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2;
+      parts.push(
+        `<text x="${mx.toFixed(1)}" y="${(my - 8).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="600" fill="#334155">${m.memberId} (L=${fmtNum(m.length, 1)}m, ${fmtNum(m.iRel, 1)}I)</text>`
+      );
+    }
+    // Hinge circles at released ends
+    if (m.hingeStart) {
+      const hx = x1 + (x2 - x1) * 0.08;
+      const hy = y1 + (y2 - y1) * 0.08;
+      parts.push(`<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="4.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>`);
+    }
+    if (m.hingeEnd) {
+      const hx = x2 - (x2 - x1) * 0.08;
+      const hy = y2 - (y2 - y1) * 0.08;
+      parts.push(`<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="4.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>`);
+    }
+  }
+
+  // Draw supports and nodes
+  for (const n of nodes) {
+    const x = toX(n.x);
+    const y = toY(n.y);
+    if (n.support === 'fixed' || n.support === 'fixed_y') {
+      parts.push(`<rect x="${(x - 14).toFixed(1)}" y="${y.toFixed(1)}" width="28" height="8" fill="#CBD5E1" stroke="#334155" stroke-width="1.5"/>`);
+    } else if (n.support === 'pin') {
+      parts.push(
+        `<polygon points="${x.toFixed(1)},${y.toFixed(1)} ${(x - 10).toFixed(1)},${(y + 14).toFixed(1)} ${(x + 10).toFixed(1)},${(y + 14).toFixed(1)}" fill="#E2E8F0" stroke="#334155" stroke-width="1.5"/>`
+      );
+    } else if (n.support === 'roller_x' || n.support === 'roller_y') {
+      parts.push(
+        `<polygon points="${x.toFixed(1)},${y.toFixed(1)} ${(x - 9).toFixed(1)},${(y + 12).toFixed(1)} ${(x + 9).toFixed(1)},${(y + 12).toFixed(1)}" fill="#E2E8F0" stroke="#334155" stroke-width="1.4"/>`,
+        `<circle cx="${(x - 5).toFixed(1)}" cy="${(y + 15.5).toFixed(1)}" r="2.8" fill="#FFFFFF" stroke="#334155" stroke-width="1.2"/>`,
+        `<circle cx="${(x + 5).toFixed(1)}" cy="${(y + 15.5).toFixed(1)}" r="2.8" fill="#FFFFFF" stroke="#334155" stroke-width="1.2"/>`
+      );
+    }
+    const isHingeNode = n.internalJoint === 'hinge' || n.internalJoint === 'roller';
+    parts.push(
+      `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" fill="${isHingeNode ? '#FFFFFF' : '#1D4ED8'}" stroke="#0F172A" stroke-width="1.5"/>`,
+      `<text x="${(x + 10).toFixed(1)}" y="${(y - 8).toFixed(1)}" font-family="Microsoft JhengHei, sans-serif" font-size="12" font-weight="700" fill="#0F172A">${n.id}</text>`
+    );
+  }
+
+  parts.push('</svg>');
+  return parts.join('');
+}
+
+async function svgStringToPngBytes(
+  svgString: string,
+  pixelWidth = 820,
+  pixelHeight = 440
+): Promise<Uint8Array | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  try {
+    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = (err) => reject(err);
+        el.src = url;
+      });
+      const scale = 2; // 2x retina crispness in Word
+      const canvas = document.createElement('canvas');
+      canvas.width = pixelWidth * scale;
+      canvas.height = pixelHeight * scale;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const pngBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png')
+      );
+      if (!pngBlob) return null;
+      const buf = await pngBlob.arrayBuffer();
+      return new Uint8Array(buf);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function buildDiagramAssets(result: FrameAnalysisResult): Promise<DiagramImageAsset[]> {
+  const configs: Array<{ mode: 'structure' | 'moment' | 'shear'; title: string }> = [
+    { mode: 'structure', title: '2.1 結構幾何與支承簡圖' },
+    { mode: 'moment', title: '2.2 彎矩圖（BMD）' },
+    { mode: 'shear', title: '2.3 剪力圖（SFD）' },
+  ];
+  const assets: DiagramImageAsset[] = [];
+  for (const cfg of configs) {
+    const svg = buildStandaloneDiagramSvg(result, cfg.mode);
+    const data = await svgStringToPngBytes(svg, 820, 440);
+    if (data && data.length > 0) {
+      assets.push({
+        title: cfg.title,
+        data,
+        width: 540,
+        height: 290,
+      });
+    }
+  }
+  return assets;
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  window.setTimeout(() => {
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }, 1500);
+}
+
+/**
+ * Generates and downloads a Word (.docx) file containing the selected
+ * structural analysis solution methods and optional summary / symmetry / diagrams.
+ */
+export async function exportFrameWordReport(options: FrameWordExportOptions): Promise<string> {
+  let diagramImages = options.diagramImages ?? [];
+  if (options.includeDiagrams && diagramImages.length === 0) {
+    diagramImages = await buildDiagramAssets(options.result);
+  }
+
+  const doc = buildFrameWordDocument({
+    ...options,
+    diagramImages,
+  });
+
+  const blob = await Packer.toBlob(doc);
+  const rawTitle = (options.documentTitle || options.result.model.title || '平面剛架').trim();
+  const safeTitle = rawTitle.replace(/[\\/:*?"<>|]/g, '_');
+  const methodSuffix =
+    options.selectedMethods.length === 1
+      ? `_${FRAME_EXPORT_METHODS.find((m) => m.id === options.selectedMethods[0])?.label ?? ''}`
+      : options.selectedMethods.length === FRAME_EXPORT_METHODS.length
+        ? '_全8法詳解'
+        : options.selectedMethods.length > 1
+          ? `_${options.selectedMethods.length}種解法`
+          : '_分析總表';
+  const fileName = `${safeTitle}${methodSuffix}.docx`;
+  triggerBlobDownload(blob, fileName);
+  return fileName;
+}

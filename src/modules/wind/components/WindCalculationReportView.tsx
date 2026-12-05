@@ -66,13 +66,25 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
   const gPrimary = result.method === 'general' ? result.G : 1.88;
   const gOrthogonal = result.method === 'general' ? result.G_orth : 1.88;
   const gForLinear = comboDirection === 'primary' ? gPrimary : gOrthogonal;
+  const primaryUsesGf =
+    result.method === 'general' && !result.open_structure && result.is_flexible;
+  const orthogonalUsesGf =
+    result.method === 'general' && !result.open_structure && result.is_flexible_orth;
+  const primarySym = primaryUsesGf ? 'Gf,X' : 'G_X';
+  const orthogonalSym = orthogonalUsesGf ? 'Gf,Y' : 'G_Y';
+  const activeSym =
+    result.method === 'general'
+      ? comboDirection === 'primary'
+        ? primarySym
+        : orthogonalSym
+      : 'G';
   const gLabelPrimary =
     result.method === 'general'
-      ? `${result.is_flexible ? 'Gf,X' : 'G_X'} = ${gPrimary.toFixed(3)}`
+      ? `${primarySym} = ${gPrimary.toFixed(3)}`
       : 'G = 1.880（2.7 節保守值）';
   const gLabelOrthogonal =
     result.method === 'general'
-      ? `${result.fn_orth < 1.0 ? 'Gf,Y' : 'G_Y'} = ${gOrthogonal.toFixed(3)}`
+      ? `${orthogonalSym} = ${gOrthogonal.toFixed(3)}`
       : 'G = 1.880（2.7 節保守值）';
 
   const calcAlongwindLinearFactor = (g: number) => {
@@ -140,7 +152,7 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
               : '低矮建築物簡化法計算結果（第 2 章 2.13 節）'}
           </h3>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            建築物耐風設計規範及解說 · {inp.location} · h×B×L = {inp.h}×{inp.B}×{inp.L} m
+            建築物耐風設計規範及解說 · {inp.location} · h×B×L = {inp.h}×{inp.B}×{inp.L} m · {inp.n_levels} 層
           </p>
         </div>
 
@@ -336,28 +348,58 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-slate-500 dark:text-slate-400">自然頻率（X向 / Y向）</dt>
-                  <dd className="font-mono">
-                    fn={result.fn.toFixed(3)} / {result.fn_orth.toFixed(3)} Hz（{result.is_flexible ? '柔性' : '普通'}）
+                  <dt className="text-slate-500 dark:text-slate-400">自然頻率判定（X向 / Y向）</dt>
+                  <dd className="font-mono text-right">
+                    {result.fn.toFixed(3)} Hz（{result.is_flexible ? '柔性' : '普通'}） /{' '}
+                    {result.fn_orth.toFixed(3)} Hz（{result.is_flexible_orth ? '柔性' : '普通'}）
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-slate-500 dark:text-slate-400">等效高度 z̄ / Iz̄ / Lz̄</dt>
+                  <dt className="text-slate-500 dark:text-slate-400">等效高度 z̄ / Iz̄ / L̄z</dt>
                   <dd className="font-mono">
-                    {result.gust.zbar.toFixed(2)}m · {result.gust.Iz.toFixed(4)} · {result.gust.Lz.toFixed(1)}m
+                    {result.gust_rigid.zbar.toFixed(2)}m · {result.gust_rigid.Iz.toFixed(4)} ·{' '}
+                    {result.gust_rigid.Lz.toFixed(1)}m
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-slate-500 dark:text-slate-400">背景反應 Q {'R' in result.gust ? '/ 共振反應 R' : ''}</dt>
+                  <dt className="text-slate-500 dark:text-slate-400">背景反應 Q（X向 / Y向）</dt>
                   <dd className="font-mono">
-                    Q={result.gust.Q.toFixed(4)}
-                    {'R' in result.gust && ` · R=${result.gust.R.toFixed(4)}`}
+                    {result.gust_rigid.Q.toFixed(4)} / {result.gust_rigid_orth.Q.toFixed(4)}
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-slate-500 dark:text-slate-400">陣風反應因子（X向 / Y向）</dt>
+                  <dt className="text-slate-500 dark:text-slate-400">普通建築物 G（式 2.9，X / Y）</dt>
+                  <dd className="font-mono">
+                    {result.gust_rigid.G.toFixed(3)} / {result.gust_rigid_orth.G.toFixed(3)}
+                    <span className="ml-1 text-[10px] text-slate-400">（簡化保守 1.880）</span>
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-slate-400">柔性建築物 Gf（式 2.13，X / Y）</dt>
+                  <dd className="font-mono">
+                    {result.gust_flexible.Gf.toFixed(3)} / {result.gust_flexible_orth.Gf.toFixed(3)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-slate-400">共振反應 R / gR（式 2.14～2.19）</dt>
+                  <dd className="font-mono text-right">
+                    R={result.gust_flexible.R.toFixed(4)} / {result.gust_flexible_orth.R.toFixed(4)} ·
+                    gR={result.gust_flexible.gR.toFixed(3)} / {result.gust_flexible_orth.gR.toFixed(3)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <dt>V̄z̄（式 2.19） / N₁（X / Y）</dt>
+                  <dd className="font-mono">
+                    {result.gust_flexible.Vz.toFixed(2)} m/s · N₁={result.gust_flexible.N1.toFixed(3)} /{' '}
+                    {result.gust_flexible_orth.N1.toFixed(3)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2 border-t border-slate-100 pt-1.5 dark:border-slate-800">
+                  <dt className="font-medium text-slate-700 dark:text-slate-200">
+                    設計採用陣風因子（X / Y）
+                  </dt>
                   <dd className="font-mono font-semibold text-blue-700 dark:text-sky-400">
-                    {result.G.toFixed(3)} / {result.G_orth.toFixed(3)}
+                    {primarySym}={result.G.toFixed(3)} / {orthogonalSym}={result.G_orth.toFixed(3)}
                   </dd>
                 </div>
               </dl>
@@ -434,6 +476,19 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
                   <div className="mb-1.5 font-semibold text-slate-800 dark:text-slate-200">
                     {item.label}
                   </div>
+                  {'cp_windward' in (item.dir ?? {}) &&
+                    (item.dir as { cp_windward?: number; cp_leeward?: number; width: number; depth: number })
+                      .cp_windward !== undefined && (
+                      <div className="mb-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        表 2.4：L/B ={' '}
+                        {(
+                          (item.dir as { depth: number; width: number }).depth /
+                          (item.dir as { depth: number; width: number }).width
+                        ).toFixed(2)}
+                        ，Cp,w = {(item.dir as { cp_windward?: number }).cp_windward?.toFixed(3)}，Cp,l ={' '}
+                        {(item.dir as { cp_leeward?: number }).cp_leeward?.toFixed(3)}
+                      </div>
+                    )}
                   <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
                     <div>
                       <span className="text-slate-500 dark:text-slate-400">順風剪力 V_D：</span>
@@ -723,7 +778,7 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
                   }`}
                 >
-                  X 向（G={gPrimary.toFixed(3)}）
+                  X 向（{result.method === 'general' ? primarySym : 'G'}={gPrimary.toFixed(3)}）
                 </button>
                 <button
                   type="button"
@@ -734,7 +789,7 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
                   }`}
                 >
-                  Y 向（G={gOrthogonal.toFixed(3)}）
+                  Y 向（{result.method === 'general' ? orthogonalSym : 'G'}={gOrthogonal.toFixed(3)}）
                 </button>
               </div>
             </div>
@@ -799,7 +854,7 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
               </div>
               <div className="flex flex-col justify-center rounded border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900">
                 <span className="text-[10px] text-slate-500">
-                  線性化 (G={gForLinear.toFixed(3)})
+                  線性化 ({activeSym}={gForLinear.toFixed(3)})
                 </span>
                 <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
                   {comboAnalysis ? comboAnalysis.linear.toFixed(2) : '—'}

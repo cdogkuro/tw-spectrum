@@ -43,7 +43,13 @@ const PressureProfileSvg: React.FC<{
 
   const allP = isSurface
     ? levels.map((l) => l.p_net)
-    : levels.flatMap((l) => [l.p_windward, l.p_leeward, l.p_net]);
+    : levels.flatMap((l) => [
+        l.p_windward_pos ?? l.p_windward,
+        l.p_leeward_pos ?? l.p_leeward,
+        l.p_windward_neg ?? l.p_windward,
+        l.p_leeward_neg ?? l.p_leeward,
+        l.p_net,
+      ]);
   const [minP, maxP] = niceRange(allP);
   const spanP = Math.max(1e-6, maxP - minP);
 
@@ -70,22 +76,22 @@ const PressureProfileSvg: React.FC<{
     <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
       <div className="mb-2 flex items-center justify-between">
         <h4 className="text-xs font-bold text-slate-900 dark:text-white">{title}</h4>
-        <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-500 dark:text-slate-400">
           {!isSurface && (
             <>
               <span className="inline-flex items-center gap-1">
                 <span className="h-2 w-2 rounded-full bg-blue-600" />
-                迎風面
+                迎風面 p₁(±GCpi)
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="h-2 w-2 rounded-full bg-emerald-600" />
-                背風面
+                背風面 p₂(±GCpi)
               </span>
             </>
           )}
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-rose-600" />
-            {isSurface ? '等效淨風壓' : '淨風壓'}
+            {isSurface ? '等效淨風壓' : '淨風壓 p₁−p₂'}
           </span>
         </div>
       </div>
@@ -122,16 +128,36 @@ const PressureProfileSvg: React.FC<{
         {!isSurface && (
           <>
             <path
-              d={makePath(levels.map((l) => [xOf(l.p_windward), yOf(l.z_top)]))}
+              d={makePath(levels.map((l) => [xOf(l.p_windward_neg ?? l.p_windward), yOf(l.z_top)]))}
+              fill="none"
+              stroke="#60a5fa"
+              strokeWidth="1.5"
+              strokeDasharray="4 3"
+            />
+            <path
+              d={makePath(levels.map((l) => [xOf(l.p_leeward_neg ?? l.p_leeward), yOf(l.z_top)]))}
+              fill="none"
+              stroke="#34d399"
+              strokeWidth="1.5"
+              strokeDasharray="4 3"
+            />
+            <path
+              d={makePath(levels.map((l) => [xOf(l.p_windward_pos ?? l.p_windward), yOf(l.z_top)]))}
               fill="none"
               stroke="#2563eb"
               strokeWidth="2"
             />
             {levels.map((l, idx) => (
-              <circle key={`pw-${idx}`} cx={xOf(l.p_windward)} cy={yOf(l.z_top)} r="3" fill="#2563eb" />
+              <circle
+                key={`pw-${idx}`}
+                cx={xOf(l.p_windward_pos ?? l.p_windward)}
+                cy={yOf(l.z_top)}
+                r="3"
+                fill="#2563eb"
+              />
             ))}
             <path
-              d={makePath(levels.map((l) => [xOf(l.p_leeward), yOf(l.z_top)]))}
+              d={makePath(levels.map((l) => [xOf(l.p_leeward_pos ?? l.p_leeward), yOf(l.z_top)]))}
               fill="none"
               stroke="#10b981"
               strokeWidth="2"
@@ -139,7 +165,7 @@ const PressureProfileSvg: React.FC<{
             {levels.map((l, idx) => (
               <rect
                 key={`pl-${idx}`}
-                x={xOf(l.p_leeward) - 2.5}
+                x={xOf(l.p_leeward_pos ?? l.p_leeward) - 2.5}
                 y={yOf(l.z_top) - 2.5}
                 width="5"
                 height="5"
@@ -189,16 +215,16 @@ const LevelForceSvg: React.FC<{
 
   const cwByZ = new Map<number, number>();
   for (const lv of cw?.level_forces ?? []) {
-    cwByZ.set(Number(lv.z_top.toFixed(6)), lv.W_Lz / 1000);
+    cwByZ.set(Number(lv.z_top.toFixed(4)), lv.W_Lz / 1000);
   }
   const torByZ = new Map<number, number>();
   for (const lv of tor?.level_torsion ?? []) {
-    torByZ.set(Number(lv.z_top.toFixed(6)), (lv.M_Tz ?? lv.S_Tz ?? 0) / 1000);
+    torByZ.set(Number(lv.z_top.toFixed(4)), (lv.M_Tz ?? lv.S_Tz ?? 0) / 1000);
   }
 
   const rows = levels.map((lv) => {
     const z = lv.z_top;
-    const zKey = Number(z.toFixed(6));
+    const zKey = Number(z.toFixed(4));
     const wd = (('W_Dz' in lv ? lv.W_Dz : lv.S_Dz) ?? 0) / 1000;
     const wl = cwByZ.get(zKey) ?? 0;
     const mt = torByZ.get(zKey);

@@ -6,12 +6,12 @@ import {
   CheckSquare,
   Compass,
   Database,
+  FileDown,
   FileEdit,
   FileText,
   Layers,
   LogOut,
   Moon,
-  Printer,
   RotateCcw,
   Save,
   Shield,
@@ -24,6 +24,7 @@ import { PWAInstallButton } from '../../components/PWAInstallButton';
 import type { VersionInfoContent } from '../../config/version';
 import { FrameComparisonView } from './components/FrameComparisonView';
 import { FrameDiagramCanvas } from './components/FrameDiagramCanvas';
+import { FrameExportWordModal } from './components/FrameExportWordModal';
 import { FrameParameterPanel } from './components/FrameParameterPanel';
 import { FrameSavedRecordsView } from './components/FrameSavedRecordsView';
 import { FrameSolutionsView } from './components/FrameSolutionsView';
@@ -42,7 +43,12 @@ import {
   saveFrameDraftToIndexedDB,
   saveFrameRecord,
 } from './storage/frameStorage';
-import type { DisplacementQuery, FrameModel, SavedFrameRecord } from './types/frame';
+import type {
+  DisplacementQuery,
+  FrameModel,
+  FrameSolutionMethod,
+  SavedFrameRecord,
+} from './types/frame';
 
 type FrameActiveTab = 'diagrams' | 'solutions' | 'compare' | 'saved';
 
@@ -97,6 +103,9 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
   const { user, isAdmin, pendingRequestCount, signOut } = useAuth();
   const [savedRecords, setSavedRecords] = useState<SavedFrameRecord[]>([]);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [exportWordModalOpen, setExportWordModalOpen] = useState(false);
+  const [activeSolutionMethod, setActiveSolutionMethod] =
+    useState<FrameSolutionMethod>('slope_deflection');
   const [draftName, setDraftName] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
 
@@ -382,11 +391,13 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+              onClick={() => setExportWordModalOpen(true)}
+              disabled={!result}
+              title="選擇解法並匯出 Microsoft Word (.docx) 詳解檔案"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60 whitespace-nowrap"
             >
-              <Printer className="h-3.5 w-3.5" />
-              <span>列印解答</span>
+              <FileDown className="h-3.5 w-3.5" />
+              <span>匯出 Word 解答</span>
             </button>
 
             <button
@@ -494,6 +505,8 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
                   <FrameSolutionsView
                     result={result}
                     onChangeDisplacementQuery={handleChangeDisplacementQuery}
+                    activeMethod={activeSolutionMethod}
+                    onChangeActiveMethod={setActiveSolutionMethod}
                   />
                 ) : (
                   <FrameComparisonView result={result} />
@@ -624,6 +637,17 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* Export Word Modal */}
+      {result && (
+        <FrameExportWordModal
+          isOpen={exportWordModalOpen}
+          onClose={() => setExportWordModalOpen(false)}
+          result={result}
+          activeMethod={activeSolutionMethod}
+          defaultTitle={activeRecordName || model.title || '平面剛架結構學解答'}
+          onExportSuccess={(fileName) => showToast(`已匯出 Word 解答檔「${fileName}」`)}
+        />
       )}
     </>
   );

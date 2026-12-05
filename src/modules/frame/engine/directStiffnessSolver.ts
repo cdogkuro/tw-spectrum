@@ -144,12 +144,12 @@ export function solveDirectStiffness(
     freeRotNodes.push(node.id);
   }
 
-  // Helper: CW+ external nodal moment at a node
+  // Helper: CW+ external nodal moment at a node (nl.mz is CW+)
   const getExtMomentCW = (nodeId: string): number => {
-    const extMzCCW = model.nodalLoads
+    const extMzCW = model.nodalLoads
       .filter((nl) => nl.nodeId === nodeId)
       .reduce((acc, nl) => acc + nl.mz, 0);
-    return cleanZero(-extMzCCW, 1e-8);
+    return cleanZero(extMzCW, 1e-8);
   };
 
   // Build modified member states (stiffness & modified FEM / modified fixed-end shears)

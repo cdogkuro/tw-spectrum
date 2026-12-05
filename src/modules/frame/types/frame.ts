@@ -20,9 +20,14 @@ export type NodeInternalJoint = MemberEndRelease;
 
 export type UnitSystem = 'kN-m' | 'tf-m';
 
-export type MemberLoadType = 'udl' | 'point' | 'moment' | 'linear';
+export type MemberLoadType = 'udl' | 'point' | 'moment' | 'uniform_moment' | 'linear';
 
-export type LoadDirection = 'global_y' | 'global_x' | 'local_perp';
+export type LoadDirection =
+  | 'global_y'
+  | 'global_y_proj'
+  | 'global_x'
+  | 'global_x_proj'
+  | 'local_perp';
 
 export type QueryDof = 'ux' | 'uy' | 'theta';
 
@@ -76,7 +81,7 @@ export interface NodalLoad {
   fx: number;
   /** Global +Y force (up positive) */
   fy: number;
-  /** Global +Z moment (CCW positive) */
+  /** Global Z external moment (CW positive) */
   mz: number;
 }
 
@@ -85,12 +90,14 @@ export interface MemberLoad {
   memberId: string;
   type: MemberLoadType;
   /**
-   * global_y: positive value means DOWNWARD (-Y)
-   * global_x: positive value means RIGHTWARD (+X)
+   * global_y: positive value means DOWNWARD (-Y), intensity per unit member length L
+   * global_y_proj: positive value means DOWNWARD (-Y), intensity per unit HORIZONTAL projection L_x = L|cos|
+   * global_x: positive value means RIGHTWARD (+X), intensity per unit member length L
+   * global_x_proj: positive value means RIGHTWARD (+X), intensity per unit VERTICAL projection L_y = L|sin|
    * local_perp: positive value means along local -y (downward for horizontal L->R beam, rightward for bottom->top column)
    */
   direction: LoadDirection;
-  /** Intensity w (for udl) or magnitude P (for point) or moment M (for moment, CCW positive) */
+  /** Intensity w (udl, uniform_moment CW+ per m) or magnitude P (point) or moment M (moment, CW positive) */
   w: number;
   /** Distance from start node along member (for point / moment loads) */
   a?: number;

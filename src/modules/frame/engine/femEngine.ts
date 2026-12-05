@@ -60,9 +60,8 @@ export function getActiveNodeSprings(
   restraints?: [boolean, boolean, boolean]
 ): [number, number, number] {
   const r = restraints ?? getSupportRestraints(node.support);
-  const isRoller = node.support === 'roller_x' || node.support === 'roller_y';
-  const kx = !r[0] && !isRoller && (node.springKx ?? 0) > 0 ? Number(node.springKx) : 0;
-  const ky = !r[1] && !isRoller && (node.springKy ?? 0) > 0 ? Number(node.springKy) : 0;
+  const kx = !r[0] && (node.springKx ?? 0) > 0 ? Number(node.springKx) : 0;
+  const ky = !r[1] && (node.springKy ?? 0) > 0 ? Number(node.springKy) : 0;
   const kt = !r[2] && (node.springKtheta ?? 0) > 0 ? Number(node.springKtheta) : 0;
   return [kx, ky, kt];
 }
@@ -196,18 +195,30 @@ export function projectMemberLoadToLocal(
   cos: number,
   sin: number
 ): { qx1: number; qy1: number; qx2: number; qy2: number; m0: number } {
-  if (load.type === 'moment') {
-    return { qx1: 0, qy1: 0, qx2: 0, qy2: 0, m0: load.w };
+  if (load.type === 'moment' || load.type === 'uniform_moment') {
+    // Model moment loads are CW positive; convert to internal FEM CCW positive
+    return { qx1: 0, qy1: 0, qx2: 0, qy2: 0, m0: -load.w };
   }
 
+  const isDist = load.type === 'udl' || load.type === 'linear';
   const projectScalar = (mag: number): { qx: number; qy: number } => {
     if (load.direction === 'global_y') {
-      // Positive input = downward (-Y)
+      // Positive input = downward (-Y), per unit inclined member length L
       return { qx: -mag * sin, qy: -mag * cos };
     }
+    if (load.direction === 'global_y_proj') {
+      // Positive input = downward (-Y), per unit horizontal projection L_x = L * |cos|
+      const scale = isDist ? Math.abs(cos) : 1;
+      return { qx: -mag * scale * sin, qy: -mag * scale * cos };
+    }
     if (load.direction === 'global_x') {
-      // Positive input = rightward (+X)
+      // Positive input = rightward (+X), per unit inclined member length L
       return { qx: mag * cos, qy: -mag * sin };
+    }
+    if (load.direction === 'global_x_proj') {
+      // Positive input = rightward (+X), per unit vertical projection L_y = L * |sin|
+      const scale = isDist ? Math.abs(sin) : 1;
+      return { qx: mag * scale * cos, qy: -mag * scale * sin };
     }
     // local_perp: positive = along local -y
     return { qx: 0, qy: -mag };
@@ -267,6 +278,11 @@ export function computeRawFixedEndForces(
       fem[4] += (-6 * m0 * a * b) / L3;
       fem[2] += (m0 * b * (2 * a - b)) / L2;
       fem[5] += (m0 * a * (2 * b - a)) / L2;
+    } else if (load.type === 'uniform_moment') {
+      // Uniform distributed moment m0 (CCW+/m) along [0, L]:
+      // Integrating concentrated-moment FEM over a in [0, L] yields Vi = m0, Vj = -m0, Mi = Mj = 0
+      fem[1] += m0;
+      fem[4] -= m0;
     }
   }
   return fem;
@@ -386,11 +402,12 @@ export function buildMemberInternalPolys(
   }
   const breaks = Array.from(breakSet).sort((a, b) => a - b);
 
-  // Continuous distributed load coefficients: qx(x) = qx0 + qxSlope * x, qy(x) = qy0 + qySlope * x
+  // Continuous distributed load coefficients: qx(x) = qx0 + qxSlope * x, qy(x) = qy0 + qySlope * x, mDist (CCW+/m)
   let qx0 = 0;
   let qxSlope = 0;
   let qy0 = 0;
   let qySlope = 0;
+  let mDist = 0;
   for (const ld of loads) {
     const p = projectMemberLoadToLocal(ld, cos, sin);
     if (ld.type === 'udl') {
@@ -401,6 +418,8 @@ export function buildMemberInternalPolys(
       qxSlope += (p.qx2 - p.qx1) / L;
       qy0 += p.qy1;
       qySlope += (p.qy2 - p.qy1) / L;
+    } else if (ld.type === 'uniform_moment') {
+      mDist += p.m0;
     }
   }
 
@@ -418,8 +437,8 @@ export function buildMemberInternalPolys(
     const nC = [-Ni, -qx0, -0.5 * qxSlope];
     // dV/dx = qy(x) => V(x) = Vi + qy0*x + 0.5*qySlope*x^2
     const vC = [Vi, qy0, 0.5 * qySlope];
-    // dM/dx = V(x) => M(x) = -Mi + Vi*x + 0.5*qy0*x^2 + (1/6)*qySlope*x^3
-    const mC = [-Mi, Vi, 0.5 * qy0, qySlope / 6];
+    // dM/dx = V(x) - mDist => M(x) = -Mi + (Vi - mDist)*x + 0.5*qy0*x^2 + (1/6)*qySlope*x^3
+    const mC = [-Mi, Vi - mDist, 0.5 * qy0, qySlope / 6];
 
     // Add contributions from point loads and concentrated moments with a <= x0
     for (const ld of loads) {
@@ -436,8 +455,8 @@ export function buildMemberInternalPolys(
       } else if (ld.type === 'moment') {
         const a = Math.max(0, Math.min(L, ld.a ?? L / 2));
         if (a <= x0 + 1e-8) {
-          // CCW external moment M0 causes M(a+) - M(a-) = -M0
-          mC[0] -= ld.w;
+          // Model moment ld.w is CW+ (internal CCW m0 = -ld.w), so M(a+) - M(a-) = -m0 = +ld.w
+          mC[0] += ld.w;
         }
       }
     }
@@ -602,7 +621,8 @@ export function solveFrameDSM(
     const base = entry.idx * 3;
     directNodalGlobal[base] += nl.fx;
     directNodalGlobal[base + 1] += nl.fy;
-    directNodalGlobal[base + 2] += nl.mz;
+    // Model nodal moment nl.mz is CW positive; internal global theta DOF is CCW positive
+    directNodalGlobal[base + 2] += -nl.mz;
   }
 
   // When ignoring axial deformation, use very large EA so axial shortening is negligible (~1e-8)
@@ -909,6 +929,31 @@ export function solveFrameDSM(
         }
       }
     }
+    // Also add exact roots of dM/dx = 0 directly from momentPoly (handles UDL/linear + uniform_moment)
+    for (const seg of momentPoly) {
+      const c1 = seg.coeffs[1] ?? 0;
+      const c2 = seg.coeffs[2] ?? 0;
+      const c3 = seg.coeffs[3] ?? 0;
+      if (Math.abs(c3) > 1e-9) {
+        const A = 3 * c3;
+        const B = 2 * c2;
+        const C = c1;
+        const disc = B * B - 4 * A * C;
+        if (disc >= 0) {
+          const sqrtD = Math.sqrt(disc);
+          for (const root of [(-B - sqrtD) / (2 * A), (-B + sqrtD) / (2 * A)]) {
+            if (root > seg.x0 + 1e-6 && root < seg.x1 - 1e-6) {
+              sampleXs.add(root);
+            }
+          }
+        }
+      } else if (Math.abs(c2) > 1e-9) {
+        const root = -c1 / (2 * c2);
+        if (root > seg.x0 + 1e-6 && root < seg.x1 - 1e-6) {
+          sampleXs.add(root);
+        }
+      }
+    }
     // Locate exact roots of theta(x) = 0 inside each segment via bisection for exact max transverse deflection
     for (const seg of slopePoly) {
       const nSub = 12;
@@ -1058,7 +1103,8 @@ export function solveFrameDSM(
     if (!entry) continue;
     sumFx += nl.fx;
     sumFy += nl.fy;
-    sumMz += nl.mz + entry.node.x * nl.fy - entry.node.y * nl.fx;
+    // nl.mz is CW+, sumMz is CCW+
+    sumMz += -nl.mz + entry.node.x * nl.fy - entry.node.y * nl.fx;
   }
   for (const am of assembledMembers) {
     const startNode = model.nodes[am.iIdx];
@@ -1098,7 +1144,9 @@ export function solveFrameDSM(
         sumFy += fy;
         sumMz += px * fy - py * fx;
       } else if (ld.type === 'moment') {
-        sumMz += ld.w;
+        sumMz += -ld.w;
+      } else if (ld.type === 'uniform_moment') {
+        sumMz += -ld.w * am.L;
       }
     }
   }

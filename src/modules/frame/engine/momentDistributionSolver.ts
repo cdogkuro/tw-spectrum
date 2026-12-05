@@ -342,11 +342,11 @@ export function solveMomentDistribution(
     fem0[endKey] = cleanZero(fJI, 1e-8);
   }
 
-  // External direct nodal moments in CW+ convention
+  // External direct nodal moments in CW+ convention (nl.mz is CW+)
   const extJointMomentsCW: Record<string, number> = {};
   for (const nl of model.nodalLoads) {
     if (Math.abs(nl.mz) > 1e-9) {
-      extJointMomentsCW[nl.nodeId] = (extJointMomentsCW[nl.nodeId] ?? 0) - nl.mz;
+      extJointMomentsCW[nl.nodeId] = (extJointMomentsCW[nl.nodeId] ?? 0) + nl.mz;
     }
   }
 

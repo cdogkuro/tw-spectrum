@@ -16,6 +16,8 @@ import { MathBlock, MathInline } from './MathFormula';
 interface FrameSolutionsViewProps {
   result: FrameAnalysisResult;
   onChangeDisplacementQuery: (query: DisplacementQuery) => void;
+  activeMethod?: FrameSolutionMethod;
+  onChangeActiveMethod?: (method: FrameSolutionMethod) => void;
 }
 
 const METHOD_TABS: Array<{
@@ -750,8 +752,15 @@ type SolutionScope = 'sym' | 'anti' | 'superpose' | 'full';
 export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
   result: fullResult,
   onChangeDisplacementQuery,
+  activeMethod,
+  onChangeActiveMethod,
 }) => {
-  const [method, setMethod] = useState<FrameSolutionMethod>('slope_deflection');
+  const [internalMethod, setInternalMethod] = useState<FrameSolutionMethod>('slope_deflection');
+  const method = activeMethod ?? internalMethod;
+  const setMethod = (next: FrameSolutionMethod) => {
+    setInternalMethod(next);
+    onChangeActiveMethod?.(next);
+  };
   const [expandedMatrixMembers, setExpandedMatrixMembers] = useState<Record<string, boolean>>({});
   const symmetry = fullResult.symmetry;
 

@@ -2,6 +2,7 @@ import type {
   ForceEnergyDerivation,
   ForceEnergyMemberFunctions,
   FrameModel,
+  MemberEndRelease,
   MemberIntegralDetail,
   MemberResult,
   PolySegment,
@@ -12,6 +13,7 @@ import {
   type FemCoreOutput,
   getActiveNodeSprings,
   getSupportRestraints,
+  releaseHasAxial,
   releaseHasMoment,
   resolveMemberEndReleases,
   solveFrameDSM,
@@ -227,18 +229,30 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
   return list;
 }
 
+function addMomentRelease(rel: MemberEndRelease): MemberEndRelease {
+  if (rel === 'rigid') return 'hinge';
+  if (rel === 'slide_axial') return 'roller';
+  return rel;
+}
+
+function addAxialRelease(rel: MemberEndRelease): MemberEndRelease {
+  if (rel === 'rigid') return 'slide_axial';
+  if (rel === 'hinge') return 'roller';
+  return rel;
+}
+
 /**
- * Test if a candidate primary structure (with given released restraints & hinges) is kinematically stable.
+ * Test if a candidate primary structure (with given released restraints & member releases) is kinematically stable.
  */
 function isPrimaryStable(
   model: FrameModel,
   restraints: Map<string, [boolean, boolean, boolean]>,
-  hinges: Map<string, { start: boolean; end: boolean }>
+  releases: Map<string, { start: MemberEndRelease; end: MemberEndRelease }>
 ): boolean {
   try {
     solveFrameDSM(model, {
       customRestraints: restraints,
-      customHinges: hinges,
+      customReleases: releases,
       overrideNodalLoads: [],
       overrideMemberLoads: [],
       ignoreSprings: true,
@@ -258,13 +272,13 @@ function isPrimaryStable(
 function solveUnitRedundantOnPrimary(
   model: FrameModel,
   restraints: Map<string, [boolean, boolean, boolean]>,
-  hinges: Map<string, { start: boolean; end: boolean }>,
+  releases: Map<string, { start: MemberEndRelease; end: MemberEndRelease }>,
   release: CandidateRelease
 ): FemCoreOutput {
   if (release.kind === 'support_rx' || release.kind === 'spring_kx') {
     return solveFrameDSM(model, {
       customRestraints: restraints,
-      customHinges: hinges,
+      customReleases: releases,
       overrideNodalLoads: [{ nodeId: release.targetId, fx: 1, fy: 0, mz: 0 }],
       overrideMemberLoads: [],
       ignoreSprings: true,
@@ -273,7 +287,7 @@ function solveUnitRedundantOnPrimary(
   if (release.kind === 'support_ry' || release.kind === 'spring_ky') {
     return solveFrameDSM(model, {
       customRestraints: restraints,
-      customHinges: hinges,
+      customReleases: releases,
       overrideNodalLoads: [{ nodeId: release.targetId, fx: 0, fy: 1, mz: 0 }],
       overrideMemberLoads: [],
       ignoreSprings: true,
@@ -282,14 +296,15 @@ function solveUnitRedundantOnPrimary(
   if (release.kind === 'support_mz' || release.kind === 'spring_ktheta') {
     return solveFrameDSM(model, {
       customRestraints: restraints,
-      customHinges: hinges,
-      overrideNodalLoads: [{ nodeId: release.targetId, fx: 0, fy: 0, mz: 1 }],
+      customReleases: releases,
+      // Model mz is CW+; mz = -1 applies +1 CCW matching NodeResult.mz
+      overrideNodalLoads: [{ nodeId: release.targetId, fx: 0, fy: 0, mz: -1 }],
       overrideMemberLoads: [],
       ignoreSprings: true,
     });
   }
   // Internal moment hinge at start or end of member:
-  // Apply +1 CCW moment on member just inside the hinge, and -1 CW moment on the joint node!
+  // Apply +1 CCW (w = -1 CW+) moment on member just inside the hinge, and -1 CCW (mz = +1 CW+) moment on the joint node!
   const mem = model.members.find((m) => m.id === release.targetId)!;
   const startNode = model.nodes.find((n) => n.id === mem.startNodeId)!;
   const endNode = model.nodes.find((n) => n.id === mem.endNodeId)!;
@@ -299,20 +314,20 @@ function solveUnitRedundantOnPrimary(
   if (release.kind === 'member_hinge_start') {
     return solveFrameDSM(model, {
       customRestraints: restraints,
-      customHinges: hinges,
-      overrideNodalLoads: [{ nodeId: mem.startNodeId, fx: 0, fy: 0, mz: -1 }],
+      customReleases: releases,
+      overrideNodalLoads: [{ nodeId: mem.startNodeId, fx: 0, fy: 0, mz: 1 }],
       overrideMemberLoads: [
-        { id: '__unit_m', memberId: mem.id, type: 'moment', direction: 'local_perp', w: 1, a: epsDist },
+        { id: '__unit_m', memberId: mem.id, type: 'moment', direction: 'local_perp', w: -1, a: epsDist },
       ],
       ignoreSprings: true,
     });
   }
   return solveFrameDSM(model, {
     customRestraints: restraints,
-    customHinges: hinges,
-    overrideNodalLoads: [{ nodeId: mem.endNodeId, fx: 0, fy: 0, mz: -1 }],
+    customReleases: releases,
+    overrideNodalLoads: [{ nodeId: mem.endNodeId, fx: 0, fy: 0, mz: 1 }],
     overrideMemberLoads: [
-      { id: '__unit_m', memberId: mem.id, type: 'moment', direction: 'local_perp', w: 1, a: L - epsDist },
+      { id: '__unit_m', memberId: mem.id, type: 'moment', direction: 'local_perp', w: -1, a: L - epsDist },
     ],
     ignoreSprings: true,
   });
@@ -483,13 +498,13 @@ export function solveForceAndEnergy(
     if (kt > 0) baseR[2] = true;
     restraints.set(n.id, baseR);
   }
-  const hinges = new Map<string, { start: boolean; end: boolean }>();
+  const releases = new Map<string, { start: MemberEndRelease; end: MemberEndRelease }>();
   const resolvedInitialRel = resolveMemberEndReleases(model);
   for (const m of model.members) {
     const rel = resolvedInitialRel.get(m.id);
-    hinges.set(m.id, {
-      start: rel ? releaseHasMoment(rel.start) : Boolean(m.hingeStart),
-      end: rel ? releaseHasMoment(rel.end) : Boolean(m.hingeEnd),
+    releases.set(m.id, {
+      start: rel ? rel.start : m.hingeStart ? 'hinge' : 'rigid',
+      end: rel ? rel.end : m.hingeEnd ? 'hinge' : 'rigid',
     });
   }
 
@@ -512,8 +527,11 @@ export function solveForceAndEnergy(
     return 2;
   };
 
-  // Phase 1: Decouple purely-axial support over-restraints (e.g., extra horizontal pin restraints on collinear beams)
-  // A restraint is purely axial if releasing it keeps the structure stable AND applying a unit load on it produces zero bending moment everywhere!
+  // Purely axial redundants produce zero theoretical bending moment; allow small numerical leakage (O(1e-6)) from finite EA_eff penalty
+  const PURE_AXIAL_M_TOL = 1e-3;
+
+  // Phase 1: Decouple purely-axial over-restraints (support translational over-restraints AND internal diagonal/truss axial redundants)
+  // A restraint/member-axial constraint is purely axial if releasing it keeps the structure stable AND applying a unit axial force produces zero bending moment everywhere!
   if (axialIndeterminacy > 0) {
     const transCandidates = candidates.filter(
       (c) =>
@@ -532,10 +550,10 @@ export function solveForceAndEnergy(
       nextR[idx] = false;
       restraints.set(cand.targetId, nextR);
 
-      if (isPrimaryStable(forceModel, restraints, hinges)) {
+      if (isPrimaryStable(forceModel, restraints, releases)) {
         try {
-          const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, hinges, cand);
-          if (maxAbsBendingMoment(unitRes.members) < 1e-6) {
+          const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, releases, cand);
+          if (maxAbsBendingMoment(unitRes.members) < PURE_AXIAL_M_TOL) {
             usedCandidateKeys.add(candKey(cand));
             axialRedundantNotes.push(`${cand.label}（${cand.description}，僅產生軸力不產生彎矩）`);
             continue;
@@ -545,6 +563,61 @@ export function solveForceAndEnergy(
         }
       }
       restraints.set(cand.targetId, cur);
+    }
+
+    // Phase 1b: Internal axial redundants (e.g. X-braced diagonal members or closed truss-frame loops)
+    if (axialRedundantNotes.length < axialIndeterminacy) {
+      // Prefer double-hinged truss/brace members first, then other members
+      const orderedMembers = [...model.members].sort((a, b) => {
+        const ra = releases.get(a.id)!;
+        const rb = releases.get(b.id)!;
+        const aTruss = releaseHasMoment(ra.start) && releaseHasMoment(ra.end) ? 0 : 1;
+        const bTruss = releaseHasMoment(rb.start) && releaseHasMoment(rb.end) ? 0 : 1;
+        return aTruss - bTruss;
+      });
+      const nodeById = new Map(model.nodes.map((n) => [n.id, n]));
+
+      for (const m of orderedMembers) {
+        if (axialRedundantNotes.length >= axialIndeterminacy) break;
+        const curRel = releases.get(m.id)!;
+        if (releaseHasAxial(curRel.start) || releaseHasAxial(curRel.end)) continue;
+
+        const ns = nodeById.get(m.startNodeId);
+        const ne = nodeById.get(m.endNodeId);
+        if (!ns || !ne) continue;
+        const L = Math.hypot(ne.x - ns.x, ne.y - ns.y);
+        if (L < 1e-6) continue;
+        const cos = (ne.x - ns.x) / L;
+        const sin = (ne.y - ns.y) / L;
+
+        const nextRel = { start: addAxialRelease(curRel.start), end: curRel.end };
+        releases.set(m.id, nextRel);
+
+        if (isPrimaryStable(forceModel, restraints, releases)) {
+          try {
+            // Apply opposing unit axial forces along the released member to verify zero bending work
+            const unitAxialRes = solveFrameDSM(forceModel, {
+              customRestraints: restraints,
+              customReleases: releases,
+              overrideNodalLoads: [
+                { nodeId: m.startNodeId, fx: cos, fy: sin, mz: 0 },
+                { nodeId: m.endNodeId, fx: -cos, fy: -sin, mz: 0 },
+              ],
+              overrideMemberLoads: [],
+              ignoreSprings: true,
+            });
+            if (maxAbsBendingMoment(unitAxialRes.members) < PURE_AXIAL_M_TOL) {
+              axialRedundantNotes.push(
+                `N_{${m.id}}（釋放桿 ${m.id} 軸力，屬閉合斜撐／桁架純軸力贅力，忽略軸向變形時不產生彎矩）`
+              );
+              continue;
+            }
+          } catch {
+            // revert below
+          }
+        }
+        releases.set(m.id, curRel);
+      }
     }
   }
 
@@ -563,11 +636,11 @@ export function solveForceAndEnergy(
         const nextR: [boolean, boolean, boolean] = [cur[0], cur[1], cur[2]];
         nextR[idx] = false;
         restraints.set(cand.targetId, nextR);
-        if (isPrimaryStable(forceModel, restraints, hinges)) {
+        if (isPrimaryStable(forceModel, restraints, releases)) {
           try {
-            const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, hinges, cand);
+            const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, releases, cand);
             const hasSpringEnergy = cand.springStiffness !== undefined && cand.springStiffness > 0;
-            if (maxAbsBendingMoment(unitRes.members) > 1e-6 || hasSpringEnergy) {
+            if (maxAbsBendingMoment(unitRes.members) > PURE_AXIAL_M_TOL || hasSpringEnergy) {
               chosenReleases.push(cand);
               usedCandidateKeys.add(candKey(cand));
               continue;
@@ -578,16 +651,16 @@ export function solveForceAndEnergy(
         }
         restraints.set(cand.targetId, cur);
       } else {
-        const curH = hinges.get(cand.targetId)!;
-        const nextH =
+        const curRel = releases.get(cand.targetId)!;
+        const nextRel =
           cand.kind === 'member_hinge_start'
-            ? { start: true, end: curH.end }
-            : { start: curH.start, end: true };
-        hinges.set(cand.targetId, nextH);
-        if (isPrimaryStable(forceModel, restraints, hinges)) {
+            ? { start: addMomentRelease(curRel.start), end: curRel.end }
+            : { start: curRel.start, end: addMomentRelease(curRel.end) };
+        releases.set(cand.targetId, nextRel);
+        if (isPrimaryStable(forceModel, restraints, releases)) {
           try {
-            const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, hinges, cand);
-            if (maxAbsBendingMoment(unitRes.members) > 1e-6) {
+            const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, releases, cand);
+            if (maxAbsBendingMoment(unitRes.members) > PURE_AXIAL_M_TOL) {
               chosenReleases.push(cand);
               usedCandidateKeys.add(candKey(cand));
               continue;
@@ -596,7 +669,7 @@ export function solveForceAndEnergy(
             // revert below
           }
         }
-        hinges.set(cand.targetId, curH);
+        releases.set(cand.targetId, curRel);
       }
     }
 
@@ -616,26 +689,27 @@ export function solveForceAndEnergy(
   // Step 2: Solve primary structure under external loads -> M_0(x) and retained spring reactions R_{s,0}
   const primary0 = solveFrameDSM(forceModel, {
     customRestraints: restraints,
-    customHinges: hinges,
+    customReleases: releases,
     ignoreSprings: true,
   });
 
   // Step 3: Solve primary structure under each unit redundant X_i = 1 -> m_i(x) and retained spring reactions R_{s,i}
   const unitResultsList: FemCoreOutput[] = chosenReleases.map((rel) =>
-    solveUnitRedundantOnPrimary(forceModel, restraints, hinges, rel)
+    solveUnitRedundantOnPrimary(forceModel, restraints, releases, rel)
   );
   const unitMembersList: MemberResult[][] = unitResultsList.map((ur) => ur.members);
 
   // Step 4: Solve primary structure under unit dummy load Q = 1 at query node/DOF (Reduction Theorem!)
+  // Model mz is CW+; mz = -1 applies +1 CCW matching NodeResult.theta (CCW+)
   const queryLoad = {
     nodeId: queryNodeId,
     fx: queryDof === 'ux' ? 1 : 0,
     fy: queryDof === 'uy' ? 1 : 0,
-    mz: queryDof === 'theta' ? 1 : 0,
+    mz: queryDof === 'theta' ? -1 : 0,
   };
   const primaryQuery = solveFrameDSM(forceModel, {
     customRestraints: restraints,
-    customHinges: hinges,
+    customReleases: releases,
     overrideNodalLoads: [queryLoad],
     overrideMemberLoads: [],
     ignoreSprings: true,
@@ -779,8 +853,19 @@ export function solveForceAndEnergy(
     let mij = m0EndI;
     let mji = m0EndJ;
     for (let i = 0; i < r; i++) {
-      mij += solvedX[i] * -unitMembersList[i][mIdx].endForcesLocal[2];
-      mji += solvedX[i] * -unitMembersList[i][mIdx].endForcesLocal[5];
+      const rel = chosenReleases[i];
+      // Released internal member-hinge end has endForcesLocal = 0 in primary structure;
+      // unit redundant applies +1 CCW on that member end (= -1 CW+), so contribution to CW+ end moment is -X_i
+      if (rel.kind === 'member_hinge_start' && rel.targetId === m.memberId) {
+        mij += -solvedX[i];
+      } else {
+        mij += solvedX[i] * -unitMembersList[i][mIdx].endForcesLocal[2];
+      }
+      if (rel.kind === 'member_hinge_end' && rel.targetId === m.memberId) {
+        mji += -solvedX[i];
+      } else {
+        mji += solvedX[i] * -unitMembersList[i][mIdx].endForcesLocal[5];
+      }
     }
     endMoments[m.memberId] = {
       mij: cleanZero(mij, 1e-6),

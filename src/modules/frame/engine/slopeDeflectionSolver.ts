@@ -195,12 +195,40 @@ export function computeSwayExternalRhs(
 function describeMemberFemFormula(model: FrameModel, memberId: string): string {
   const loads = model.memberLoads.filter((l) => l.memberId === memberId);
   if (loads.length === 0) return '無桿件載重（FEM = 0）';
+  const mem = model.members.find((m) => m.id === memberId);
+  const ni = mem ? model.nodes.find((n) => n.id === mem.startNodeId) : undefined;
+  const nj = mem ? model.nodes.find((n) => n.id === mem.endNodeId) : undefined;
+  const isInclined =
+    Boolean(ni && nj) &&
+    Math.abs((nj!.x - ni!.x)) > 1e-6 &&
+    Math.abs((nj!.y - ni!.y)) > 1e-6;
   return loads
     .map((l) => {
-      if (l.type === 'udl') return `均佈載重 w=${fmtNum(l.w, 2)}（±wL²/12）`;
+      if (l.type === 'udl') {
+        if (l.direction === 'global_y_proj') {
+          return `水平投影均佈載重 w=${fmtNum(l.w, 2)}（±wLₓ²/12）`;
+        }
+        if (l.direction === 'global_x_proj') {
+          return `垂直投影均佈載重 w=${fmtNum(l.w, 2)}（±wLᵧ²/12）`;
+        }
+        if (isInclined && l.direction === 'global_y') {
+          return `沿桿長垂直均佈 w=${fmtNum(l.w, 2)}（±w cosα·L²/12）`;
+        }
+        if (isInclined && l.direction === 'global_x') {
+          return `沿桿長水平均佈 w=${fmtNum(l.w, 2)}（±w sinα·L²/12）`;
+        }
+        return `均佈載重 w=${fmtNum(l.w, 2)}（±wL²/12）`;
+      }
       if (l.type === 'point') return `集中載重 P=${fmtNum(l.w, 2)} 於 a=${fmtNum(l.a ?? 0, 2)}m（±Pab²/L²）`;
-      if (l.type === 'moment') return `集中力偶 M=${fmtNum(l.w, 2)} 於 a=${fmtNum(l.a ?? 0, 2)}m`;
-      return `線性載重 w₁=${fmtNum(l.w, 2)}→w₂=${fmtNum(l.w2 ?? 0, 2)}`;
+      if (l.type === 'moment') return `集中彎矩 M=${fmtNum(l.w, 2)}（↻+）於 a=${fmtNum(l.a ?? 0, 2)}m`;
+      if (l.type === 'uniform_moment') return `均佈彎矩 m=${fmtNum(l.w, 2)}（↻+，固端彎矩 FEM=0，固端剪力=∓m）`;
+      const projTag =
+        l.direction === 'global_y_proj'
+          ? '（水平投影）'
+          : l.direction === 'global_x_proj'
+            ? '（垂直投影）'
+            : '';
+      return `線性載重${projTag} w₁=${fmtNum(l.w, 2)}→w₂=${fmtNum(l.w2 ?? 0, 2)}`;
     })
     .join('；');
 }
@@ -354,15 +382,17 @@ export function solveSlopeDeflection(
   const b = new Array<number>(nUnk).fill(0);
   const equilibriumEquations: Array<{ title: string; latex: string; expandedLatex: string }> = [];
 
-  // 1) Joint moment equilibrium equations (CW+): sum M_{node, far}^CW + k_theta * theta_node = M_ext_node^CW = -M_ext_CCW
+  // 1) Joint moment equilibrium equations (CW+): sum M_{node, far}^CW + k_theta * theta_node = M_ext_node^CW
   freeRotNodes.forEach((nodeId, rIdx) => {
     const nodeObj = model.nodes.find((n) => n.id === nodeId);
     const [, , kTheta] = nodeObj ? getActiveNodeSprings(nodeObj) : [0, 0, 0];
 
-    const extMzCCW = model.nodalLoads
-      .filter((nl) => nl.nodeId === nodeId)
-      .reduce((acc, nl) => acc + nl.mz, 0);
-    const extMzCW = cleanZero(-extMzCCW, 1e-8);
+    const extMzCW = cleanZero(
+      model.nodalLoads
+        .filter((nl) => nl.nodeId === nodeId)
+        .reduce((acc, nl) => acc + nl.mz, 0),
+      1e-8
+    );
 
     const symTerms: string[] = [];
     let constSum = 0;

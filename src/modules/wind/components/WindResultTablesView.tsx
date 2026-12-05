@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Table as TableIcon } from 'lucide-react';
+import { AlertTriangle, Download, RefreshCw, Table as TableIcon } from 'lucide-react';
 import type { WindCalculationResult } from '../types/wind';
 import { exportWindTableCsv } from '../utils/windReportExport';
 import { buildWindResultTables } from '../utils/windResultTables';
@@ -7,11 +7,13 @@ import { buildWindResultTables } from '../utils/windResultTables';
 export interface WindResultTablesViewProps {
   result: WindCalculationResult;
   projectName?: string;
+  onSyncSurfacesToGeometry?: (mode: 'regenerate' | 'auto') => void;
 }
 
 export const WindResultTablesView: React.FC<WindResultTablesViewProps> = ({
   result,
   projectName,
+  onSyncSurfacesToGeometry,
 }) => {
   const tables = useMemo(() => buildWindResultTables(result), [result]);
   const [activeId, setActiveId] = useState<string>(() => tables[0]?.id ?? 'summary');
@@ -21,16 +23,42 @@ export const WindResultTablesView: React.FC<WindResultTablesViewProps> = ({
     [tables, activeId]
   );
 
+  const surfaceMismatch = useMemo(() => {
+    if (
+      result.method !== 'general' ||
+      result.open_structure ||
+      result.calculation_method !== 'surface' ||
+      result.surface_input_source !== 'user'
+    ) {
+      return null;
+    }
+    const levels = result.directions?.primary.levels ?? [];
+    if (levels.length === 0) return null;
+    const maxZ = levels[levels.length - 1]?.z_top ?? 0;
+    const heightDiff = Math.abs(maxZ - result.input.h) > 0.05;
+    const levelDiff = levels.length !== result.input.n_levels;
+    if (!heightDiff && !levelDiff) return null;
+    return {
+      surfaceLevels: levels.length,
+      surfaceMaxZ: maxZ,
+      inputH: result.input.h,
+      inputLevels: result.input.n_levels,
+    };
+  }, [result]);
+
   if (!currentTable) return null;
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <TableIcon className="h-4 w-4 text-blue-600 dark:text-sky-400" />
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
             風力計算參數與結果表格
           </h3>
+          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            h = {result.input.h} m · {result.input.n_levels} 層
+          </span>
           <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
             共 {tables.length} 張表
           </span>
@@ -45,6 +73,37 @@ export const WindResultTablesView: React.FC<WindResultTablesViewProps> = ({
           <span>匯出此表 CSV</span>
         </button>
       </div>
+
+      {surfaceMismatch && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              目前建築幾何為 <strong className="font-mono">h = {surfaceMismatch.inputH} m、{surfaceMismatch.inputLevels} 層</strong>，但自訂逐表面資料為{' '}
+              <strong className="font-mono">最高 z = {surfaceMismatch.surfaceMaxZ.toFixed(2)} m、共 {surfaceMismatch.surfaceLevels} 層</strong>，導致逐層表與幾何設定不同。
+            </span>
+          </div>
+          {onSyncSurfacesToGeometry && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSyncSurfacesToGeometry('regenerate')}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200 dark:hover:bg-amber-950/60"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>依目前幾何重設矩形表面</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSyncSurfacesToGeometry('auto')}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <span>切回自動建立</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Sub-tabs for each table */}
       <div className="flex flex-wrap gap-1.5 border-b border-slate-200 bg-slate-50/70 px-4 py-2 dark:border-slate-800 dark:bg-slate-950/50">

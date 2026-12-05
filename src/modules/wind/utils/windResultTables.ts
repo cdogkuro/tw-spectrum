@@ -52,15 +52,13 @@ const SUMMARY_META: Array<[string, string, string, string, string, string]> = [
   ['fn_orth', '動力計算', 'Y向順風自然頻率', 'fₙ,Y', 'Hz', '動力參數'],
   ['fa_orth', '動力計算', 'Y向橫風自然頻率', 'fₐ,Y', 'Hz', '動力參數'],
   ['ft_orth', '動力計算', 'Y向扭轉自然頻率', 'fₜ,Y', 'Hz', '動力參數'],
-  ['G', '陣風反應', 'X向陣風反應因子', 'G_X／Gf_X', '—', '式2.9／2.13'],
-  ['G_orth', '陣風反應', 'Y向陣風反應因子', 'G_Y／Gf_Y', '—', '式2.9／2.13'],
   ['GCpi_base', '內風壓', '基本內風壓係數', 'GCpi,base', '—', '表2.17'],
   ['Ri', '內風壓', '內風壓折減係數', 'Rᵢ', '—', '式2.20'],
   ['GCpi', '內風壓', '採用內風壓係數', 'GCpi', '—', '表2.17'],
   ['Kzt_h', '風速壓', '建築頂部地形係數', 'Kzt(h)', '—', '式2.8'],
   ['q_h', '風速壓', '建築頂部風速壓', 'q(h)', 'kgf/m²', '式2.6'],
-  ['cp_windward', '外風壓', '迎風面風壓係數', 'Cp,w', '—', '表2.4'],
-  ['cp_leeward', '外風壓', '背風面風壓係數', 'Cp,l', '—', '表2.4'],
+  ['cp_windward', '外風壓', 'X向迎風面風壓係數', 'Cp,w,X', '—', '表2.4'],
+  ['cp_leeward', '外風壓', 'X向背風面風壓係數', 'Cp,l,X', '—', '表2.4'],
   ['base_shear_D', '設計結果', 'X向順風底部剪力', 'V_D,X', 'kgf', 'ΣW_Dz'],
   ['base_shear_D_mean', '設計結果', 'X向平均風底部剪力', 'V̄_D,X', 'kgf', 'ΣW̄_Dz'],
   ['overturning_moment_D', '設計結果', 'X向傾倒彎矩', 'M_D,X', 'kgf-m', 'ΣW_Dz·z'],
@@ -138,16 +136,77 @@ function buildSummaryTable(result: WindCalculationResult): WindTableModel {
   }
 
   if (result.method === 'general') {
+    const grX = result.gust_rigid;
+    const grY = result.gust_rigid_orth;
+    const gfX = result.gust_flexible;
+    const gfY = result.gust_flexible_orth;
+    const xUsesGf = !result.open_structure && result.is_flexible;
+    const yUsesGf = !result.open_structure && result.is_flexible_orth;
+
+    rows.push(
+      [
+        '陣風反應',
+        'X向設計採用陣風反應因子',
+        xUsesGf ? 'Gf,X' : 'G_X',
+        displayValue(result.G),
+        '—',
+        xUsesGf ? '式2.13（柔性）' : result.open_structure ? '式2.9（表2.1開放式）' : '式2.9（普通）',
+      ],
+      [
+        '陣風反應',
+        'Y向設計採用陣風反應因子',
+        yUsesGf ? 'Gf,Y' : 'G_Y',
+        displayValue(result.G_orth),
+        '—',
+        yUsesGf ? '式2.13（柔性）' : result.open_structure ? '式2.9（表2.1開放式）' : '式2.9（普通）',
+      ],
+      ['陣風反應', 'X向普通建築物陣風反應因子', 'G_X', displayValue(grX.G), '—', '式2.9'],
+      ['陣風反應', 'X向柔性建築物陣風反應因子', 'Gf,X', displayValue(gfX.Gf), '—', '式2.13'],
+      ['陣風反應', 'Y向普通建築物陣風反應因子', 'G_Y', displayValue(grY.G), '—', '式2.9'],
+      ['陣風反應', 'Y向柔性建築物陣風反應因子', 'Gf,Y', displayValue(gfY.Gf), '—', '式2.13'],
+      ['陣風反應', '等效結構高度', 'z̄', displayValue(grX.zbar), 'm', '2.7節'],
+      ['陣風反應', '等效高度處紊流強度', 'Iz̄', displayValue(grX.Iz), '—', '式2.10'],
+      ['陣風反應', '紊流積分尺度', 'L̄z', displayValue(grX.Lz), 'm', '式2.12'],
+      ['陣風反應', 'X向背景反應因子', 'Q_X', displayValue(grX.Q), '—', '式2.11'],
+      ['陣風反應', 'Y向背景反應因子', 'Q_Y', displayValue(grY.Q), '—', '式2.11'],
+      ['陣風反應', '等效高度每小時平均風速', 'V̄z̄', displayValue(gfX.Vz), 'm/s', '式2.19'],
+      ['陣風反應', 'X向共振反應尖峰因子', 'gR,X', displayValue(gfX.gR), '—', '式2.14'],
+      ['陣風反應', 'X向無因次頻率 / 頻譜係數 Rn', 'N1 / Rn (X)', `${displayValue(gfX.N1)} / ${displayValue(gfX.Rn)}`, '—', '式2.16／2.17'],
+      ['陣風反應', 'X向氣動力導納 Rh / RB / RL', 'Rh/RB/RL (X)', `${displayValue(gfX.Rh)} / ${displayValue(gfX.RB)} / ${displayValue(gfX.RL)}`, '—', '式2.18'],
+      ['陣風反應', 'X向共振反應因子', 'R_X', displayValue(gfX.R), '—', '式2.15'],
+      ['陣風反應', 'Y向共振反應尖峰因子', 'gR,Y', displayValue(gfY.gR), '—', '式2.14'],
+      ['陣風反應', 'Y向無因次頻率 / 頻譜係數 Rn', 'N1 / Rn (Y)', `${displayValue(gfY.N1)} / ${displayValue(gfY.Rn)}`, '—', '式2.16／2.17'],
+      ['陣風反應', 'Y向氣動力導納 Rh / RB / RL', 'Rh/RB/RL (Y)', `${displayValue(gfY.Rh)} / ${displayValue(gfY.RB)} / ${displayValue(gfY.RL)}`, '—', '式2.18'],
+      ['陣風反應', 'Y向共振反應因子', 'R_Y', displayValue(gfY.R), '—', '式2.15']
+    );
+
+    if (result.directions?.primary && result.directions?.orthogonal) {
+      const pDir = result.directions.primary;
+      const oDir = result.directions.orthogonal;
+      if (pDir.width > 0) {
+        rows.push(['外風壓', 'X向深寬比', 'L/B (X)', displayValue(pDir.depth / pDir.width), '—', '表2.4']);
+      }
+      if (oDir.width > 0) {
+        rows.push(['外風壓', 'Y向深寬比', 'L/B (Y)', displayValue(oDir.depth / oDir.width), '—', '表2.4']);
+      }
+      if (oDir.cp_windward !== undefined) {
+        rows.push(['外風壓', 'Y向迎風面風壓係數', 'Cp,w,Y', displayValue(oDir.cp_windward), '—', '表2.4']);
+      }
+      if (oDir.cp_leeward !== undefined) {
+        rows.push(['外風壓', 'Y向背風面風壓係數', 'Cp,l,Y', displayValue(oDir.cp_leeward), '—', '表2.4']);
+      }
+    }
+
     for (const caseName of ['positive', 'negative'] as const) {
       const c = result.internal_pressure_cases[caseName];
       const caseLabel = caseName === 'positive' ? '正內壓案例' : '負內壓案例';
-      rows.push(['內風壓', `${caseLabel}係數`, 'GCpi', displayValue(c.GCpi), '—', '式2.1']);
-      rows.push(['內風壓', `${caseLabel}速度壓`, 'q_i', displayValue(c.q_i), 'kgf/m²', '式2.1']);
+      rows.push(['內風壓', `${caseLabel}係數`, 'GCpi', displayValue(c.GCpi), '—', '表2.17']);
+      rows.push(['內風壓', `${caseLabel}速度壓`, 'q_i', displayValue(c.q_i), 'kgf/m²', '式2.1／2.2']);
+      rows.push(['內風壓', `${caseLabel}內風壓`, 'q_i(GCpi)', displayValue(c.q_i * c.GCpi), 'kgf/m²', '式2.1／2.2']);
     }
   }
 
   const nestedSections: Array<[string, string]> = [
-    ['gust', '陣風反應'],
     ['topo', '特殊地形'],
     ['open_force', '開放式設計'],
     ['roof', '屋頂設計'],
@@ -238,6 +297,14 @@ function buildBaseForceTable(result: WindCalculationResult): WindTableModel {
   };
 }
 
+function formatWindFloorLabel(index: number, total: number, matchesStoryCount: boolean): string {
+  if (!matchesStoryCount) {
+    return `層級 ${index + 1}`;
+  }
+  const slabLabel = index === total - 1 ? 'RF' : `${index + 2}F`;
+  return `${slabLabel} (${index + 1}F)`;
+}
+
 function buildGeneralLevelTable(
   result: GeneralWindResult,
   directionKey: WindDirectionKey,
@@ -250,20 +317,21 @@ function buildGeneralLevelTable(
 
   const cwByZ = new Map<number, number>();
   for (const lv of cw?.level_forces ?? []) {
-    cwByZ.set(Number(lv.z_top.toFixed(9)), lv.W_Lz);
+    cwByZ.set(Number(lv.z_top.toFixed(4)), lv.W_Lz);
   }
   const torByZ = new Map<number, number>();
   for (const lv of tor?.level_torsion ?? []) {
-    torByZ.set(Number(lv.z_top.toFixed(9)), lv.M_Tz ?? lv.S_Tz ?? 0);
+    torByZ.set(Number(lv.z_top.toFixed(4)), lv.M_Tz ?? lv.S_Tz ?? 0);
   }
 
   const isSurface = direction.calculation_method === 'surface';
+  const matchesStoryCount = levels.length === result.input.n_levels;
   let columns: WindTableColumn[];
   const rows: string[][] = [];
 
   if (isSurface) {
     columns = [
-      { id: 'floor', heading: '樓層', align: 'center' },
+      { id: 'floor', heading: matchesStoryCount ? '樓層（層頂）' : '作用層級', align: 'center' },
       { id: 'z', heading: '作用高度 z (m)', align: 'right' },
       { id: 'trib_h', heading: '分擔高度 (m)', align: 'right' },
       { id: 'q_height', heading: 'q取值高度 (m)', align: 'right' },
@@ -280,12 +348,12 @@ function buildGeneralLevelTable(
     for (let i = levels.length - 1; i >= 0; i--) {
       const lv = levels[i];
       const zAct = lv.z_action ?? lv.z_top;
-      const zKey = Number(zAct.toFixed(9));
+      const zKey = Number(zAct.toFixed(4));
       const qMin = lv.q_height_min ?? lv.q_height ?? 0;
       const qMax = lv.q_height ?? qMin;
       const qRange = Math.abs(qMax - qMin) < 1e-9 ? fmtNum(qMin) : `${qMin.toFixed(2)}～${qMax.toFixed(2)}`;
       rows.push([
-        `${i + 1}F`,
+        formatWindFloorLabel(i, levels.length, matchesStoryCount),
         fmtNum(zAct),
         fmtNum(direction.width > 0 ? lv.area / direction.width : 0),
         qRange,
@@ -302,16 +370,18 @@ function buildGeneralLevelTable(
     }
   } else {
     columns = [
-      { id: 'floor', heading: '樓層', align: 'center' },
-      { id: 'z_floor', heading: '樓層高度 (m)', align: 'right' },
+      { id: 'floor', heading: '樓層（層頂）', align: 'center' },
+      { id: 'z_floor', heading: '樓層高程 z (m)', align: 'right' },
       { id: 'z_lower', heading: '分擔下界 (m)', align: 'right' },
       { id: 'z_upper', heading: '分擔上界 (m)', align: 'right' },
       { id: 'trib_h', heading: '分擔高度 (m)', align: 'right' },
       { id: 'Kzt', heading: 'Kzt (-)', align: 'right' },
       { id: 'q_z', heading: 'q(z) (kgf/m²)', align: 'right' },
-      { id: 'p_w', heading: '迎風面風壓 (kgf/m²)', align: 'right' },
-      { id: 'p_l', heading: '背風面風壓 (kgf/m²)', align: 'right' },
-      { id: 'p_net', heading: '淨設計風壓 (kgf/m²)', align: 'right' },
+      { id: 'p_w_pos', heading: '迎風面風壓 p₁(+GCpi) (kgf/m²)', align: 'right' },
+      { id: 'p_l_pos', heading: '背風面風壓 p₂(+GCpi) (kgf/m²)', align: 'right' },
+      { id: 'p_w_neg', heading: '迎風面風壓 p₁(−GCpi) (kgf/m²)', align: 'right' },
+      { id: 'p_l_neg', heading: '背風面風壓 p₂(−GCpi) (kgf/m²)', align: 'right' },
+      { id: 'p_net', heading: '順風向淨風壓 p₁−p₂ (kgf/m²)', align: 'right' },
       { id: 'area', heading: '受風面積 (m²)', align: 'right' },
       { id: 'W_Dz', heading: '順風向力 (kgf)', align: 'right' },
       { id: 'W_Lz', heading: '橫風向力 (kgf)', align: 'right' },
@@ -320,17 +390,19 @@ function buildGeneralLevelTable(
     ];
     for (let i = levels.length - 1; i >= 0; i--) {
       const lv = levels[i];
-      const zKey = Number(lv.z_top.toFixed(9));
+      const zKey = Number(lv.z_top.toFixed(4));
       rows.push([
-        `${i + 1}F`,
+        formatWindFloorLabel(i, levels.length, true),
         fmtNum(lv.z_top),
         fmtNum(lv.z_bot),
         fmtNum(lv.z_tributary_top ?? lv.z_top),
         fmtNum(lv.tributary_height),
         fmtNum(lv.Kzt, 3),
         fmtNum(lv.q_z),
-        fmtNum(lv.p_windward),
-        fmtNum(lv.p_leeward),
+        fmtNum(lv.p_windward_pos ?? lv.p_windward),
+        fmtNum(lv.p_leeward_pos ?? lv.p_leeward),
+        fmtNum(lv.p_windward_neg ?? lv.p_windward),
+        fmtNum(lv.p_leeward_neg ?? lv.p_leeward),
         fmtNum(lv.p_net),
         fmtNum(lv.area),
         fmtNum(lv.W_Dz, 1),
@@ -341,12 +413,25 @@ function buildGeneralLevelTable(
     }
   }
 
+  const gVal = directionKey === 'primary' ? result.G : result.G_orth;
+  const isFlex = directionKey === 'primary' ? result.is_flexible : result.is_flexible_orth;
+  const gSym = !result.open_structure && isFlex ? 'Gf' : 'G';
+  const lbRatio = direction.width > 0 ? direction.depth / direction.width : 0;
+  const qiPos =
+    result.internal_pressure_cases.positive.q_i * result.internal_pressure_cases.positive.GCpi;
+  const qiNeg =
+    result.internal_pressure_cases.negative.q_i * result.internal_pressure_cases.negative.GCpi;
+  const cpSummary =
+    !isSurface && direction.cp_windward !== undefined && direction.cp_leeward !== undefined
+      ? `表2.4：L/B = ${fmtNum(lbRatio)}，Cp,w = ${fmtNum(direction.cp_windward, 3)}，Cp,l = ${fmtNum(direction.cp_leeward, 3)}｜${gSym} = ${fmtNum(gVal, 3)}，q(h) = ${fmtNum(result.q_h)}，qᵢ(±GCpi) = +${fmtNum(qiPos)} / ${fmtNum(qiNeg)} kgf/m²｜`
+      : '';
+
   return {
     id: `levels-${directionKey}`,
     title,
     columns,
     rows,
-    footer: `底部剪力 = ${fmtNum(direction.base_shear_D, 1)} kgf = ${fmtNum(direction.base_shear_D / 1000, 3)} tf；傾倒彎矩 = ${fmtNum(direction.overturning_moment_D, 1)} kgf-m`,
+    footer: `${cpSummary}共 ${levels.length} 層（頂高 ${fmtNum(levels[levels.length - 1]?.z_top)} m）｜底部剪力 = ${fmtNum(direction.base_shear_D, 1)} kgf = ${fmtNum(direction.base_shear_D / 1000, 3)} tf；傾倒彎矩 = ${fmtNum(direction.overturning_moment_D, 1)} kgf-m`,
   };
 }
 
@@ -430,7 +515,7 @@ function buildLowRiseLevelTable(
     const lv = levels[i];
     const torVal = i < torsionLevels.length ? (torsionLevels[i].S_Tz ?? 0) : 0;
     rows.push([
-      `${i + 1}F`,
+      formatWindFloorLabel(i, levels.length, true),
       fmtNum(lv.z_top),
       fmtNum(lv.z_bot),
       fmtNum(lv.z_tributary_top),
@@ -449,8 +534,8 @@ function buildLowRiseLevelTable(
     id: `levels-${directionKey}`,
     title,
     columns: [
-      { id: 'floor', heading: '樓層', align: 'center' },
-      { id: 'z_floor', heading: '樓層高度 (m)', align: 'right' },
+      { id: 'floor', heading: '樓層（層頂）', align: 'center' },
+      { id: 'z_floor', heading: '樓層高程 z (m)', align: 'right' },
       { id: 'z_lower', heading: '分擔下界 (m)', align: 'right' },
       { id: 'z_upper', heading: '分擔上界 (m)', align: 'right' },
       { id: 'trib_h', heading: '分擔高度 (m)', align: 'right' },
@@ -463,7 +548,7 @@ function buildLowRiseLevelTable(
       { id: 'ST', heading: '扭轉力矩 S_Tz (kgf-m)', align: 'right' },
     ],
     rows,
-    footer: `順風向底部剪力 = ${fmtNum(dir.base_shear_D, 1)} kgf = ${fmtNum(dir.base_shear_D / 1000, 3)} tf`,
+    footer: `共 ${levels.length} 層（頂高 ${fmtNum(levels[levels.length - 1]?.z_top)} m）｜順風向底部剪力 = ${fmtNum(dir.base_shear_D, 1)} kgf = ${fmtNum(dir.base_shear_D / 1000, 3)} tf`,
   };
 }
 

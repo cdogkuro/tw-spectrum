@@ -356,7 +356,14 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
               max="200"
               value={form.n_levels}
               disabled={form.storyHeightMode === 'custom'}
-              onChange={(e) => setNum('n_levels', e.target.value)}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (!Number.isFinite(v)) return;
+                onChange((prev) => ({
+                  ...prev,
+                  n_levels: Math.max(1, Math.min(200, Math.round(v))),
+                }));
+              }}
               className={`${inputCls} font-mono`}
             />
           </div>
@@ -414,17 +421,33 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
                 checked={form.storyHeightMode === 'custom'}
                 onChange={() => {
                   onChange((prev) => {
+                    const n = Math.max(1, Math.round(prev.n_levels));
+                    const curH = prev.h > 0 ? prev.h : 3.0 * n;
+                    let existingMatches = false;
                     try {
                       const hs = parseStoryHeightText(prev.storyHeightsText);
-                      return {
-                        ...prev,
-                        storyHeightMode: 'custom',
-                        h: Number(hs.reduce((s, v) => s + v, 0).toFixed(6)),
-                        n_levels: hs.length,
-                      };
+                      const sum = hs.reduce((s, v) => s + v, 0);
+                      existingMatches = hs.length === n && Math.abs(sum - curH) < 1e-4;
                     } catch {
+                      existingMatches = false;
+                    }
+                    if (existingMatches) {
                       return { ...prev, storyHeightMode: 'custom' };
                     }
+                    const base = Number((curH / n).toFixed(3));
+                    const heights = Array.from({ length: n }, () => base);
+                    const remainder = Number((curH - base * (n - 1)).toFixed(3));
+                    if (remainder > 0) {
+                      heights[n - 1] = remainder;
+                    }
+                    const total = Number(heights.reduce((s, v) => s + v, 0).toFixed(6));
+                    return {
+                      ...prev,
+                      storyHeightMode: 'custom',
+                      storyHeightsText: heights.join(', '),
+                      h: total,
+                      n_levels: heights.length,
+                    };
                   });
                 }}
                 className="accent-blue-600"
