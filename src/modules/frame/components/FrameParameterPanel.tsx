@@ -88,6 +88,8 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
   const [baseSupport, setBaseSupport] = useState<SupportType>('fixed');
   const [colIRel, setColIRel] = useState(1);
   const [beamIRel, setBeamIRel] = useState(2);
+  const [colRigid, setColRigid] = useState(false);
+  const [beamRigid, setBeamRigid] = useState(false);
   const [beamUdl, setBeamUdl] = useState(20);
   const [lateralForce, setLateralForce] = useState(30);
 
@@ -111,6 +113,8 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
       baseSupport,
       colIRel,
       beamIRel,
+      colRigid,
+      beamRigid,
       beamUdl,
       lateralForce,
     });
@@ -414,28 +418,62 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
-              <label className="block">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">柱相對慣性矩 I</span>
-                <input
-                  type="number"
-                  step={0.5}
-                  min={0.1}
-                  value={colIRel}
-                  onChange={(e) => setColIRel(Number(e.target.value))}
-                  className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                />
-              </label>
-              <label className="block">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">梁相對慣性矩 I</span>
-                <input
-                  type="number"
-                  step={0.5}
-                  min={0.1}
-                  value={beamIRel}
-                  onChange={(e) => setBeamIRel(Number(e.target.value))}
-                  className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                />
-              </label>
+              <div className="block">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">柱相對慣性矩 I</span>
+                  <label className="inline-flex cursor-pointer items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                    <input
+                      type="checkbox"
+                      checked={colRigid}
+                      onChange={(e) => setColRigid(e.target.checked)}
+                      className="h-3 w-3 rounded border-slate-300 text-amber-600"
+                    />
+                    <span>剛性 ∞</span>
+                  </label>
+                </div>
+                {colRigid ? (
+                  <div className="mt-0.5 flex h-[30px] items-center justify-center rounded-md border border-amber-300 bg-amber-50/80 px-2 font-mono text-xs font-bold text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                    EI = ∞（剛性柱）
+                  </div>
+                ) : (
+                  <input
+                    type="number"
+                    step={0.5}
+                    min={0.1}
+                    value={colIRel}
+                    onChange={(e) => setColIRel(Number(e.target.value))}
+                    className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                )}
+              </div>
+              <div className="block">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">梁相對慣性矩 I</span>
+                  <label className="inline-flex cursor-pointer items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                    <input
+                      type="checkbox"
+                      checked={beamRigid}
+                      onChange={(e) => setBeamRigid(e.target.checked)}
+                      className="h-3 w-3 rounded border-slate-300 text-amber-600"
+                    />
+                    <span>剛性 ∞</span>
+                  </label>
+                </div>
+                {beamRigid ? (
+                  <div className="mt-0.5 flex h-[30px] items-center justify-center rounded-md border border-amber-300 bg-amber-50/80 px-2 font-mono text-xs font-bold text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                    EI = ∞（剛性梁）
+                  </div>
+                ) : (
+                  <input
+                    type="number"
+                    step={0.5}
+                    min={0.1}
+                    value={beamIRel}
+                    onChange={(e) => setBeamIRel(Number(e.target.value))}
+                    className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                )}
+              </div>
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">梁均佈載重 ({fUnit}/m)</span>
                 <input
@@ -1016,9 +1054,13 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
             {model.members.map((m, idx) => (
               <div
                 key={`${m.id}-${idx}`}
-                className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-2 text-xs dark:border-slate-800 dark:bg-slate-950/40"
+                className={`space-y-1.5 rounded-lg border p-2 text-xs ${
+                  m.isRigid
+                    ? 'border-amber-300/80 bg-amber-50/40 dark:border-amber-800/60 dark:bg-amber-950/20'
+                    : 'border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/40'
+                }`}
               >
-                <div className="grid grid-cols-[54px_1fr_1fr_58px_26px] items-center gap-1.5">
+                <div className="grid grid-cols-[50px_1fr_1fr_54px_48px_26px] items-center gap-1.5">
                   <input
                     type="text"
                     value={m.id}
@@ -1050,17 +1092,42 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                       </option>
                     ))}
                   </select>
-                  <input
-                    type="number"
-                    step={0.5}
-                    min={0.1}
-                    value={m.iRel}
-                    onChange={(e) =>
-                      updateMember(idx, { iRel: Math.max(0.1, Number(e.target.value) || 1) })
+                  {m.isRigid ? (
+                    <div
+                      title="剛性桿：抗彎剛度 EI = ∞（不發生彎曲變形）"
+                      className="flex h-[26px] items-center justify-center rounded border border-amber-300 bg-amber-100/80 font-mono text-[11px] font-bold text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                    >
+                      EI=∞
+                    </div>
+                  ) : (
+                    <input
+                      type="number"
+                      step={0.5}
+                      min={0.1}
+                      value={m.iRel}
+                      onChange={(e) =>
+                        updateMember(idx, { iRel: Math.max(0.1, Number(e.target.value) || 1) })
+                      }
+                      title="相對慣性矩倍數 I/I₀"
+                      className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => updateMember(idx, { isRigid: !m.isRigid })}
+                    title={
+                      m.isRigid
+                        ? '點擊恢復一般彈性桿件（有限 EI）'
+                        : '點擊設為剛性桿（抗彎剛度 EI = ∞）'
                     }
-                    title="相對慣性矩倍數 I/I₀"
-                    className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                  />
+                    className={`flex h-[26px] items-center justify-center rounded border px-1 text-[10px] font-semibold transition-colors ${
+                      m.isRigid
+                        ? 'border-amber-500 bg-amber-500 text-white hover:bg-amber-600 dark:border-amber-600 dark:bg-amber-600'
+                        : 'border-slate-300 bg-white text-slate-600 hover:border-amber-400 hover:text-amber-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-amber-600 dark:hover:text-amber-300'
+                    }`}
+                  >
+                    剛性
+                  </button>
                   <button
                     type="button"
                     onClick={() => deleteMember(m.id)}
@@ -1117,7 +1184,8 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                 </div>
               </div>
             ))}
-            <div className="flex justify-end pt-1">
+            <div className="flex items-center justify-between pt-1 text-[10px] text-slate-400">
+              <span>點選「剛性」可設桿件為剛性桿（EI = ∞，不發生彎曲變形）</span>
               <button
                 type="button"
                 onClick={addMember}

@@ -200,10 +200,11 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
     }
   }
 
-  // Priority 4: Member end internal moment hinges (for multi-bay closed loops)
+  // Priority 4: Member end internal moment hinges (prefer flexible members over rigid EI=infinity members)
   const resolvedRel = resolveMemberEndReleases(model);
   for (const m of model.members) {
     const rel = resolvedRel.get(m.id);
+    const prio = m.isRigid ? 5 : 4;
     if (!rel || !releaseHasMoment(rel.start)) {
       list.push({
         kind: 'member_hinge_start',
@@ -211,7 +212,7 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
         label: `M_{${m.startNodeId}${m.endNodeId}}`,
         description: `於桿件 ${m.id} 之 ${m.startNodeId} 端插入內鉸接`,
         unit: mU,
-        priority: 4,
+        priority: prio,
       });
     }
     if (!rel || !releaseHasMoment(rel.end)) {
@@ -221,12 +222,12 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
         label: `M_{${m.endNodeId}${m.startNodeId}}`,
         description: `於桿件 ${m.id} 之 ${m.endNodeId} 端插入內鉸接`,
         unit: mU,
-        priority: 4,
+        priority: prio,
       });
     }
   }
 
-  return list;
+  return list.sort((a, b) => a.priority - b.priority);
 }
 
 function addMomentRelease(rel: MemberEndRelease): MemberEndRelease {
@@ -347,8 +348,8 @@ function buildIntegralDetails(
     const segA = polysA[i];
     const segB = polysB[i];
     const res = integratePiecewiseProduct(segA, segB);
-    // Divide by relative I_rel so everything is expressed in terms of 1 / EI_0!
-    const valEI = cleanZero(res.total / m.iRel, 1e-7);
+    // Rigid member (EI = infinity) has 1 / EI = 0 -> zero flexural strain energy / flexibility contribution!
+    const valEI = m.isRigid ? 0 : cleanZero(res.total / m.iRel, 1e-7);
     totalEI += valEI;
     details.push({
       memberId: m.memberId,
@@ -356,6 +357,7 @@ function buildIntegralDetails(
       endNodeId: m.endNodeId,
       length: m.length,
       iRel: m.iRel,
+      isRigid: m.isRigid,
       mAPolyLatex: formatPiecewiseLatex(segA, 2),
       mBPolyLatex: formatPiecewiseLatex(segB, 2),
       integralEI: valEI,
@@ -365,7 +367,7 @@ function buildIntegralDetails(
         x1: s.x1,
         mALatex: formatPolyLatex(s.coeffsA, 'x', 2),
         mBLatex: formatPolyLatex(s.coeffsB, 'x', 2),
-        valueEI: cleanZero(s.value / m.iRel, 1e-7),
+        valueEI: m.isRigid ? 0 : cleanZero(s.value / m.iRel, 1e-7),
       })),
     });
   }
@@ -419,6 +421,19 @@ function buildSymbolicTotalMomentLatex(
 function maxAbsBendingMoment(members: MemberResult[]): number {
   let maxM = 0;
   for (const m of members) {
+    for (const sp of m.samples) {
+      const a = Math.abs(sp.M);
+      if (a > maxM) maxM = a;
+    }
+    maxM = Math.max(maxM, Math.abs(m.endForcesLocal[2]), Math.abs(m.endForcesLocal[5]));
+  }
+  return maxM;
+}
+
+function maxFlexibleBendingMoment(members: MemberResult[]): number {
+  let maxM = 0;
+  for (const m of members) {
+    if (m.isRigid) continue;
     for (const sp of m.samples) {
       const a = Math.abs(sp.M);
       if (a > maxM) maxM = a;
@@ -623,6 +638,21 @@ export function solveForceAndEnergy(
 
   // Phase 2: Select r_flex flexural redundants to form a stable statically determinate primary structure
   const chosenReleases: CandidateRelease[] = [];
+  let sawRigidOnlyRedundant = false;
+
+  const hasUnitComplianceWork = (unitRes: FemCoreOutput, hasSpringSelf: boolean): boolean => {
+    if (hasSpringSelf) return true;
+    if (maxFlexibleBendingMoment(unitRes.members) > PURE_AXIAL_M_TOL) return true;
+    for (const sp of activeSprings) {
+      const rNode = restraints.get(sp.nodeId);
+      if (rNode && rNode[sp.dofIdx]) {
+        if (Math.abs(getNodeReactionByDof(unitRes, sp.nodeId, sp.dofIdx)) > PURE_AXIAL_M_TOL) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
 
   if (flexuralIndeterminacy > 0) {
     for (const cand of candidates) {
@@ -640,10 +670,13 @@ export function solveForceAndEnergy(
           try {
             const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, releases, cand);
             const hasSpringEnergy = cand.springStiffness !== undefined && cand.springStiffness > 0;
-            if (maxAbsBendingMoment(unitRes.members) > PURE_AXIAL_M_TOL || hasSpringEnergy) {
+            if (hasUnitComplianceWork(unitRes, hasSpringEnergy)) {
               chosenReleases.push(cand);
               usedCandidateKeys.add(candKey(cand));
               continue;
+            }
+            if (maxAbsBendingMoment(unitRes.members) > PURE_AXIAL_M_TOL) {
+              sawRigidOnlyRedundant = true;
             }
           } catch {
             // revert below
@@ -660,10 +693,13 @@ export function solveForceAndEnergy(
         if (isPrimaryStable(forceModel, restraints, releases)) {
           try {
             const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, releases, cand);
-            if (maxAbsBendingMoment(unitRes.members) > PURE_AXIAL_M_TOL) {
+            if (hasUnitComplianceWork(unitRes, false)) {
               chosenReleases.push(cand);
               usedCandidateKeys.add(candKey(cand));
               continue;
+            }
+            if (maxAbsBendingMoment(unitRes.members) > PURE_AXIAL_M_TOL) {
+              sawRigidOnlyRedundant = true;
             }
           } catch {
             // revert below
@@ -674,6 +710,11 @@ export function solveForceAndEnergy(
     }
 
     if (chosenReleases.length < flexuralIndeterminacy) {
+      if (sawRigidOnlyRedundant) {
+        return emptyFailure(
+          '此結構含有全剛性桿（EI = ∞）構成之超靜定閉合迴路（剛體彎曲應變能為 0，柔度係數 δ = 0，單憑剛體假設無法由力法／能量法唯一決定剛性迴路內力），請參考傳統結構矩陣法之極限剛度解答。'
+        );
+      }
       return emptyFailure(
         `此結構彎曲靜不定度為 ${flexuralIndeterminacy} 次，自動釋放支承與內鉸接仍不足以形成靜定基本結構（可能含多層閉合框架需剖切桿件），建議使用位移法（傾角變位法、彎矩分配法或結構矩陣法）。`
       );
@@ -816,7 +857,11 @@ export function solveForceAndEnergy(
     const negDelta0 = delta0VectorEI.map((v) => -v);
     const sol = solveLinearSystem(deltaMatrixEI, negDelta0);
     if (!sol) {
-      return emptyFailure('柔度矩陣 [δ] 奇異，無法求解贅力，請改用位移法。');
+      return emptyFailure(
+        dsmMembers.some((m) => m.isRigid)
+          ? '此結構含有剛性桿（EI = ∞）構成之剛體超靜定迴路，導致柔度矩陣 [δ] 奇異，請參考傾角變位法、直接勁度法或傳統結構矩陣法。'
+          : '柔度矩陣 [δ] 奇異，無法求解贅力，請改用位移法。'
+      );
     }
     solvedX = sol.map((v) => cleanZero(v, 1e-6));
   }
@@ -934,6 +979,7 @@ export function solveForceAndEnergy(
     endNodeId: m.endNodeId,
     length: m.length,
     iRel: m.iRel,
+    isRigid: m.isRigid,
     m0Poly: m0Polys[idx],
     m0Latex: formatPiecewiseLatex(m0Polys[idx], 2),
     miPolys: miPolysList.map((list) => list[idx]),

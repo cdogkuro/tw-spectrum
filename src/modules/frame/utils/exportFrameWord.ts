@@ -653,7 +653,7 @@ function appendSlopeDeflectionSection(
         eq.memberId,
         `${eq.startNodeId}→${eq.endNodeId}`,
         fmtNum(eq.length, 2),
-        fmtNum(eq.iRel, 2),
+        eq.isRigid ? '∞ (剛性)' : fmtNum(eq.iRel, 2),
         fmtNum(eq.femIJ, 3),
         fmtNum(eq.femJI, 3),
         eq.femFormulaNote,
@@ -665,7 +665,12 @@ function appendSlopeDeflectionSection(
   children.push(makeH2('步驟 03：各桿件傾角變位方程式'));
   for (const eq of sd.memberEquations) {
     children.push(
-      makeBody(`桿件 ${eq.memberId}（${eq.startNodeId}→${eq.endNodeId}，L=${fmtNum(eq.length, 2)} m，I=${fmtNum(eq.iRel, 2)}I₀）：`, { bold: true }),
+      makeBody(
+        `桿件 ${eq.memberId}（${eq.startNodeId}→${eq.endNodeId}，L=${fmtNum(eq.length, 2)} m，${
+          eq.isRigid ? 'EI=∞ 剛性桿' : `I=${fmtNum(eq.iRel, 2)}I₀`
+        }）：`,
+        { bold: true }
+      ),
       makeFormula(eq.eqIJLatex, `M_${eq.startNodeId}${eq.endNodeId}`),
       makeFormula(eq.eqJILatex, `M_${eq.endNodeId}${eq.startNodeId}`)
     );
@@ -748,7 +753,7 @@ function appendMomentDistributionSection(
         jt.nodeId,
         m.isSpring ? '旋轉彈簧' : `${m.memberId} (${jt.nodeId}→${m.farNodeId})`,
         m.stiffnessFormula,
-        fmtNum(m.stiffnessFactor, 4),
+        m.isRigid ? '∞' : fmtNum(m.stiffnessFactor, 4),
         fmtNum(m.df, 4),
         fmtNum(m.cof, 2),
       ]);
@@ -994,7 +999,7 @@ function appendMatrixStiffnessSection(
     makeTable(
       ['桿件', '節點', 'L (m)', '傾角 α (°)', 'cosα', 'sinα', `Mi (${mUnit}, CCW+)`, `Mj (${mUnit}, CCW+)`],
       ms.memberSummaries.map((m) => [
-        m.memberId,
+        m.isRigid ? `${m.memberId} [EI=∞]` : m.memberId,
         `${m.startNodeId}→${m.endNodeId}`,
         fmtNum(m.length, 2),
         fmtNum(m.angleDeg, 1),
@@ -1103,7 +1108,7 @@ function appendForceMethodCore(
       makeTable(
         fnHeaders,
         fe.memberFunctions.map((mf) => [
-          `${mf.memberId} (${fmtNum(mf.length, 2)}m, ${fmtNum(mf.iRel, 2)}I₀)`,
+          `${mf.memberId} (${fmtNum(mf.length, 2)}m, ${mf.isRigid ? 'EI=∞' : `${fmtNum(mf.iRel, 2)}I₀`})`,
           latexToReadableText(mf.m0Latex),
           ...mf.miLatex.map((ml) => latexToReadableText(ml)),
           latexToReadableText(mf.finalMLatex),
@@ -1147,10 +1152,10 @@ function appendForceMethodCore(
               details.map((d) => [
                 d.memberId,
                 fmtNum(d.length, 2),
-                fmtNum(d.iRel, 2),
+                d.isRigid ? '∞ (剛性)' : fmtNum(d.iRel, 2),
                 latexToReadableText(d.mAPolyLatex),
                 latexToReadableText(d.mBPolyLatex),
-                fmtNum(d.integralEI, 4),
+                d.isRigid ? '0 (EI=∞)' : fmtNum(d.integralEI, 4),
               ]),
               { compact: true }
             )
@@ -1241,10 +1246,10 @@ function appendForceMethodCore(
         q.memberDetails.map((d) => [
           d.memberId,
           fmtNum(d.length, 2),
-          fmtNum(d.iRel, 2),
+          d.isRigid ? '∞ (剛性)' : fmtNum(d.iRel, 2),
           latexToReadableText(d.mAPolyLatex),
           latexToReadableText(d.mBPolyLatex),
-          fmtNum(d.integralEI, 4),
+          d.isRigid ? '0 (EI=∞)' : fmtNum(d.integralEI, 4),
         ]),
         { compact: true }
       )
@@ -1427,7 +1432,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
         `${m.startNodeId} → ${m.endNodeId}`,
         fmtNum(m.length, 3),
         fmtNum((m.angleRad * 180) / Math.PI, 1),
-        fmtNum(m.iRel, 2),
+        m.isRigid ? '∞ (剛性桿)' : fmtNum(m.iRel, 2),
         RELEASE_LABELS[m.releaseStart],
         RELEASE_LABELS[m.releaseEnd],
       ]),
@@ -1813,13 +1818,13 @@ function buildStandaloneDiagramSvg(
     const x2 = toX(nj.x);
     const y2 = toY(nj.y);
     parts.push(
-      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>`
+      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#0F172A" stroke-width="${m.isRigid ? '5' : '3'}" stroke-linecap="round"/>`
     );
     if (mode === 'structure') {
       const mx = (x1 + x2) / 2;
       const my = (y1 + y2) / 2;
       parts.push(
-        `<text x="${mx.toFixed(1)}" y="${(my - 8).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="600" fill="#334155">${m.memberId} (L=${fmtNum(m.length, 1)}m, ${fmtNum(m.iRel, 1)}I)</text>`
+        `<text x="${mx.toFixed(1)}" y="${(my - 8).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="600" fill="#334155">${m.memberId} (L=${fmtNum(m.length, 1)}m, ${m.isRigid ? 'EI=∞ 剛性' : `${fmtNum(m.iRel, 1)}I`})</text>`
       );
     }
     // Hinge circles at released ends

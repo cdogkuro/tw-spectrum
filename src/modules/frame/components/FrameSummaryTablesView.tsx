@@ -274,6 +274,11 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                     <span className="ml-1 font-normal text-[10px] text-slate-400">
                       ({m.startNodeId}→{m.endNodeId})
                     </span>
+                    {m.isRigid && (
+                      <span className="ml-1.5 rounded bg-amber-100 px-1 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                        EI=∞
+                      </span>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
                     {fmtNum(m.thetaStart, 6)}
@@ -337,7 +342,7 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                 >
                   {result.members.map((m) => (
                     <option key={m.memberId} value={m.memberId}>
-                      桿件 {m.memberId}（L = {fmtNum(m.length, 2)} m）
+                      桿件 {m.memberId}（L = {fmtNum(m.length, 2)} m{m.isRigid ? '，EI=∞ 剛性' : ''}）
                     </option>
                   ))}
                 </select>
@@ -588,7 +593,13 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                       {fmtNum(m.length, 2)}
                     </td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums">
-                      {fmtNum(m.iRel, 2)}
+                      {m.isRigid ? (
+                        <span className="font-semibold text-amber-700 dark:text-amber-400">
+                          ∞ (剛性)
+                        </span>
+                      ) : (
+                        fmtNum(m.iRel, 2)
+                      )}
                     </td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums">
                       {fmtNum(m.endForcesLocal[0], 2)}

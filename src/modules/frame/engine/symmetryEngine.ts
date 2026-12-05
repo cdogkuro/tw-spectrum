@@ -188,7 +188,11 @@ function detectVerticalSymmetry(model: FrameModel): SymmetryTopology | null {
 
     const twin = model.members.find((cand) => {
       if (cand.id === m.id || pairedMemberIds.has(cand.id)) return false;
-      if (Math.abs(cand.iRel - m.iRel) > 1e-5 || Math.abs(cand.aRel - m.aRel) > 1e-5) {
+      if (Boolean(cand.isRigid) !== Boolean(m.isRigid)) return false;
+      if (
+        (!m.isRigid && Math.abs(cand.iRel - m.iRel) > 1e-5) ||
+        Math.abs(cand.aRel - m.aRel) > 1e-5
+      ) {
         return false;
       }
       const cRelS = getExplicitMemberRelease(cand, 'start');
@@ -501,6 +505,7 @@ function buildHalfModelsAndLoads(
       endNodeId: cm.cutNodeId,
       iRel: cm.member.iRel,
       aRel: cm.member.aRel,
+      isRigid: cm.member.isRigid,
       releaseStart: leftRel,
       releaseEnd: 'slide_shear',
     });
@@ -510,6 +515,7 @@ function buildHalfModelsAndLoads(
       endNodeId: cm.cutNodeId,
       iRel: cm.member.iRel,
       aRel: cm.member.aRel,
+      isRigid: cm.member.isRigid,
       releaseStart: leftRel,
       releaseEnd: 'rigid',
     });
@@ -519,6 +525,7 @@ function buildHalfModelsAndLoads(
       endNodeId: cm.cutNodeId,
       iRel: cm.member.iRel,
       aRel: cm.member.aRel,
+      isRigid: cm.member.isRigid,
       releaseStart: leftRel,
       releaseEnd: 'rigid',
     });

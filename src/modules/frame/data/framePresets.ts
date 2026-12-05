@@ -223,6 +223,38 @@ export const FRAME_PRESETS: FramePresetItem[] = [
       displacementQuery: { nodeId: 'B', dof: 'uy' },
     },
   },
+  {
+    id: 'rigid-beam-portal',
+    name: '剛性梁門型剛架（EI = ∞ 剪力屋架）',
+    subtitle: '橫梁抗彎剛度無限大（EI = ∞）・固定＋鉸支側移分析',
+    examTag: '剛性桿題',
+    model: {
+      title: '剛性梁門型剛架（EI = ∞）',
+      description: '柱 AB、CD 高 4 m（I），橫梁 BC 長 6 m 為剛性桿（EI = ∞，不發生彎曲變形）；A 為固定端、D 為鉸支承，B 點受水平力 30 kN 且梁受均佈載重 18 kN/m。',
+      unitSystem: 'kN-m',
+      baseEI: 20000,
+      baseEA: 2000000,
+      ignoreAxialDeformation: true,
+      nodes: [
+        { id: 'A', x: 0, y: 0, support: 'fixed' },
+        { id: 'B', x: 0, y: 4, support: 'free' },
+        { id: 'C', x: 6, y: 4, support: 'free' },
+        { id: 'D', x: 6, y: 0, support: 'pin' },
+      ],
+      members: [
+        { id: 'AB', startNodeId: 'A', endNodeId: 'B', iRel: 1, aRel: 1 },
+        { id: 'BC', startNodeId: 'B', endNodeId: 'C', iRel: 2, aRel: 1, isRigid: true },
+        { id: 'CD', startNodeId: 'C', endNodeId: 'D', iRel: 1, aRel: 1 },
+      ],
+      nodalLoads: [
+        { id: 'nl-1', nodeId: 'B', fx: 30, fy: 0, mz: 0 },
+      ],
+      memberLoads: [
+        { id: 'ml-1', memberId: 'BC', type: 'udl', direction: 'global_y', w: 18 },
+      ],
+      displacementQuery: { nodeId: 'B', dof: 'ux' },
+    },
+  },
 ];
 
 export const DEFAULT_FRAME_MODEL: FrameModel = FRAME_PRESETS[1].model;
@@ -243,6 +275,8 @@ export interface PortalBuilderParams {
   baseSupport: SupportType;
   colIRel: number;
   beamIRel: number;
+  colRigid?: boolean;
+  beamRigid?: boolean;
   beamUdl: number;
   lateralForce: number;
 }
@@ -287,6 +321,7 @@ export function generatePortalFrame(params: PortalBuilderParams): FrameModel {
         endNodeId: end,
         iRel: Math.max(0.1, params.colIRel),
         aRel: 1,
+        isRigid: params.colRigid ? true : undefined,
       });
     }
   }
@@ -304,6 +339,7 @@ export function generatePortalFrame(params: PortalBuilderParams): FrameModel {
         endNodeId: end,
         iRel: Math.max(0.1, params.beamIRel),
         aRel: 1,
+        isRigid: params.beamRigid ? true : undefined,
       });
       if (Math.abs(params.beamUdl) > 1e-9) {
         memberLoads.push({
@@ -330,9 +366,12 @@ export function generatePortalFrame(params: PortalBuilderParams): FrameModel {
     }
   }
 
+  const colDesc = params.colRigid ? '柱 EI=∞（剛性）' : `柱 I=${params.colIRel}`;
+  const beamDesc = params.beamRigid ? '梁 EI=∞（剛性）' : `梁 I=${params.beamIRel}`;
+
   return {
-    title: `${bays} 跨 ${stories} 層平面剛架`,
-    description: `跨距 ${L} m、層高 ${H} m，柱 I=${params.colIRel}、梁 I=${params.beamIRel}。`,
+    title: `${bays} 跨 ${stories} 層平面剛架${params.beamRigid ? '（剛性梁 EI=∞）' : params.colRigid ? '（剛性柱 EI=∞）' : ''}`,
+    description: `跨距 ${L} m、層高 ${H} m，${colDesc}、${beamDesc}。`,
     unitSystem: 'kN-m',
     baseEI: 20000,
     baseEA: 2000000,

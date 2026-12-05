@@ -128,7 +128,7 @@ const UnitDisplacementDiagramSvg: React.FC<{
     const endPin =
       Boolean(modInfo?.effHingeEnd) || m.hingeEnd || nj.internalJoint === 'hinge';
 
-    if (startPin && endPin) {
+    if (m.isRigid || (startPin && endPin)) {
       th1 = (v2 - v1) / L;
       th2 = (v2 - v1) / L;
     } else if (startPin) {
@@ -211,7 +211,7 @@ const UnitDisplacementDiagramSvg: React.FC<{
           d={buildDeformedPath(m)}
           fill="none"
           className="stroke-blue-600 dark:stroke-sky-400"
-          strokeWidth={2.2}
+          strokeWidth={m.isRigid ? 3.2 : 2.2}
           strokeLinecap="round"
         />
       ))}
@@ -617,27 +617,40 @@ const HalfStructureDiagramSvg: React.FC<{
               x2={x2}
               y2={y2}
               className="stroke-slate-800 dark:stroke-slate-200"
-              strokeWidth={2.4}
+              strokeWidth={m.isRigid ? 3.8 : 2.4}
               strokeLinecap="round"
             />
-            {isHalfStiff && (
-              <text
-                x={(x1 + x2) / 2 - 18}
-                y={(y1 + y2) / 2 + 3}
-                className="fill-amber-700 font-mono text-[9px] font-bold dark:fill-amber-400"
-              >
-                ½I
-              </text>
-            )}
-            {isSlideBeam && (
+            {m.isRigid ? (
               <text
                 x={(x1 + x2) / 2}
                 y={(y1 + y2) / 2 - 7}
                 textAnchor="middle"
-                className="fill-blue-700 font-mono text-[8.5px] font-bold dark:fill-sky-400"
+                className="fill-amber-700 font-mono text-[8.5px] font-bold dark:fill-amber-400"
               >
-                K=2EI/L
+                EI=∞
               </text>
+            ) : (
+              <>
+                {isHalfStiff && (
+                  <text
+                    x={(x1 + x2) / 2 - 18}
+                    y={(y1 + y2) / 2 + 3}
+                    className="fill-amber-700 font-mono text-[9px] font-bold dark:fill-amber-400"
+                  >
+                    ½I
+                  </text>
+                )}
+                {isSlideBeam && (
+                  <text
+                    x={(x1 + x2) / 2}
+                    y={(y1 + y2) / 2 - 7}
+                    textAnchor="middle"
+                    className="fill-blue-700 font-mono text-[8.5px] font-bold dark:fill-sky-400"
+                  >
+                    K=2EI/L
+                  </text>
+                )}
+              </>
             )}
           </g>
         );
@@ -1289,7 +1302,8 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                   {sd.memberEquations.map((me) => (
                     <div key={me.memberId} className="space-y-1 border-b border-slate-200/60 pb-2 last:border-b-0 last:pb-0 dark:border-slate-800">
                       <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        桿件 {me.memberId}（L = {fmtNum(me.length, 2)} m, {fmtNum(me.iRel, 2)}I）
+                        桿件 {me.memberId}（L = {fmtNum(me.length, 2)} m,{' '}
+                        {me.isRigid ? 'EI = ∞ 剛性桿' : `${fmtNum(me.iRel, 2)}I`}）
                       </div>
                       <MathBlock tex={me.eqIJLatex} />
                       <MathBlock tex={me.eqJILatex} />
@@ -1389,7 +1403,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
               綜合彎矩分配法將無窮次分配與傳遞綜合為<strong>精確一次分配</strong>（免除傳統逐次反覆迭代誤差）。遠端剛接／固定端取{' '}
               <MathInline tex="K = \frac{4EI}{L}" />（<MathInline tex="COF = +\frac{1}{2}" />）；遠端為真實鉸端或滾支端則修正為{' '}
               <MathInline tex="K^* = \frac{3EI}{L}" />（<MathInline tex="COF = 0" />，以 * 標註）；桿內剪力滑接取{' '}
-              <MathInline tex="K^* = \frac{EI}{L}" />（<MathInline tex="COF = -1" />）。
+              <MathInline tex="K^* = \frac{EI}{L}" />（<MathInline tex="COF = -1" />）；剛性桿（<MathInline tex="EI = \infty" />）完全承受節點不平衡彎矩（同節點彈性桿 <MathInline tex="DF = 0" />）。
             </p>
             <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
               <table className="w-full border-collapse text-left text-xs">
@@ -1419,7 +1433,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                           {m.stiffnessFormula}
                         </td>
                         <td className="px-3 py-1.5 text-right font-mono tabular-nums">
-                          {fmtNum(m.stiffnessFactor, 3)}
+                          {m.isRigid ? '∞' : fmtNum(m.stiffnessFactor, 3)}
                         </td>
                         <td className="px-3 py-1.5 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400">
                           {fmtNum(m.df, 4)}
@@ -1956,9 +1970,14 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                       {ds.memberSuperposition.flatMap((ms) => [
                         <tr key={`${ms.memberId}-ij`}>
-                          <td className="px-3 py-1.5 font-mono font-bold text-slate-900 dark:text-white">
+                          <td className="px-3 py-1.5 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
                             M_{ms.startNodeId}
                             {ms.endNodeId}
+                            {ms.isRigid && (
+                              <span className="ml-1 font-sans text-[10px] font-normal text-amber-700 dark:text-amber-400">
+                                (剛性)
+                              </span>
+                            )}
                           </td>
                           <td className="px-3 py-1.5 text-right font-mono tabular-nums">
                             {fmtNum(ms.femIJ, 3)}
@@ -1968,7 +1987,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                               key={j}
                               className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300"
                             >
-                              {Math.abs(val) > 1e-6 ? fmtSigned(val, 3) : '0'}
+                              {ms.isRigid
+                                ? '— (平衡)'
+                                : Math.abs(val) > 1e-6
+                                  ? fmtSigned(val, 3)
+                                  : '0'}
                             </td>
                           ))}
                           <td className="px-3 py-1.5 text-right font-mono font-bold tabular-nums text-blue-700 dark:text-sky-400">
@@ -1976,9 +1999,14 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                           </td>
                         </tr>,
                         <tr key={`${ms.memberId}-ji`}>
-                          <td className="px-3 py-1.5 font-mono font-bold text-slate-900 dark:text-white">
+                          <td className="px-3 py-1.5 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
                             M_{ms.endNodeId}
                             {ms.startNodeId}
+                            {ms.isRigid && (
+                              <span className="ml-1 font-sans text-[10px] font-normal text-amber-700 dark:text-amber-400">
+                                (剛性)
+                              </span>
+                            )}
                           </td>
                           <td className="px-3 py-1.5 text-right font-mono tabular-nums">
                             {fmtNum(ms.femJI, 3)}
@@ -1988,7 +2016,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                               key={j}
                               className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300"
                             >
-                              {Math.abs(val) > 1e-6 ? fmtSigned(val, 3) : '0'}
+                              {ms.isRigid
+                                ? '— (平衡)'
+                                : Math.abs(val) > 1e-6
+                                  ? fmtSigned(val, 3)
+                                  : '0'}
                             </td>
                           ))}
                           <td className="px-3 py-1.5 text-right font-mono font-bold tabular-nums text-blue-700 dark:text-sky-400">
@@ -2045,6 +2077,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                         <span className="font-mono font-bold text-blue-700 dark:text-sky-400">
                           桿件 {ms.memberId}
                         </span>
+                        {ms.isRigid && (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                            EI = ∞（剛性桿）
+                          </span>
+                        )}
                         <span className="font-mono text-slate-600 dark:text-slate-300">
                           L = {fmtNum(ms.length, 2)} m · α = {fmtNum(ms.angleDeg, 1)}° · cos ={' '}
                           {fmtNum(ms.cos, 3)} · sin = {fmtNum(ms.sin, 3)}
@@ -2061,6 +2098,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                           對應整體自由度：<MathInline tex={`[${ms.dofMap.join(',\\; ')}]`} />
                         </div>
+                        {ms.isRigid && (
+                          <div className="rounded border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
+                            剛性桿（EI = ∞）：下表 [k_loc] 僅列軸向勁度項；零曲率剛體彎曲束制（θ = ψ）以精確 Lagrange 乘子聯立施加並回算最終桿端力 {'{f}'}。
+                          </div>
+                        )}
                         <div className="text-[11px] font-semibold">局部勁度矩陣 [k_loc]：</div>
                         <MathBlock tex={`[k_{\\text{loc}}]_{${ms.memberId}} = ${formatMatrixLatex(ms.kLocal, 1)}`} />
                         <div className="text-[11px] font-semibold">
@@ -2239,7 +2281,8 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       {fe.memberFunctions.map((mf) => (
                         <tr key={mf.memberId}>
                           <td className="px-3 py-2 font-mono font-bold whitespace-nowrap">
-                            {mf.memberId} ({fmtNum(mf.length, 1)}m, {fmtNum(mf.iRel, 2)}I)
+                            {mf.memberId} ({fmtNum(mf.length, 1)}m,{' '}
+                            {mf.isRigid ? 'EI=∞ 剛性' : `${fmtNum(mf.iRel, 2)}I`})
                           </td>
                           <td className="px-3 py-2">
                             <MathInline tex={mf.m0Latex} />
@@ -2282,7 +2325,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                           <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                             {fe.delta0Details[i].map((d) => (
                               <span key={d.memberId} className="font-mono">
-                                桿 {d.memberId}：{fmtNum(d.integralEI, 3)}/EI₀
+                                桿 {d.memberId}：{d.isRigid ? '0 (EI=∞)' : `${fmtNum(d.integralEI, 3)}/EI₀`}
                               </span>
                             ))}
                           </div>
@@ -2415,7 +2458,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       {fe.memberFunctions.map((mf) => (
                         <tr key={mf.memberId}>
                           <td className="px-3 py-2 font-mono font-bold whitespace-nowrap">
-                            {mf.memberId} ({fmtNum(mf.iRel, 2)}I)
+                            {mf.memberId} ({mf.isRigid ? 'EI=∞ 剛性' : `${fmtNum(mf.iRel, 2)}I`})
                           </td>
                           <td className="px-3 py-2">
                             <MathInline tex={mf.symbolicTotalMLatex} />
@@ -2568,7 +2611,8 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       {fe.query.memberDetails.map((d) => (
                         <tr key={d.memberId}>
                           <td className="px-3 py-2 font-mono font-bold whitespace-nowrap">
-                            {d.memberId} ({fmtNum(d.length, 1)}m, {fmtNum(d.iRel, 2)}I)
+                            {d.memberId} ({fmtNum(d.length, 1)}m,{' '}
+                            {d.isRigid ? 'EI=∞ 剛性' : `${fmtNum(d.iRel, 2)}I`})
                           </td>
                           <td className="px-3 py-2">
                             <MathInline tex={d.mAPolyLatex} />
@@ -2577,7 +2621,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                             <MathInline tex={d.mBPolyLatex} />
                           </td>
                           <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400">
-                            {fmtNum(d.integralEI, 3)} / EI₀
+                            {d.isRigid ? '0（EI=∞）' : `${fmtNum(d.integralEI, 3)} / EI₀`}
                           </td>
                         </tr>
                       ))}
@@ -2668,7 +2712,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       {fe.query.memberDetails.map((d) => (
                         <tr key={d.memberId}>
                           <td className="px-3 py-2 font-mono font-bold whitespace-nowrap">
-                            {d.memberId} ({fmtNum(d.iRel, 2)}I)
+                            {d.memberId} ({d.isRigid ? 'EI=∞ 剛性' : `${fmtNum(d.iRel, 2)}I`})
                           </td>
                           <td className="px-3 py-2">
                             <MathInline tex={d.mAPolyLatex} />
@@ -2677,7 +2721,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                             <MathInline tex={d.mBPolyLatex} />
                           </td>
                           <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400">
-                            {fmtNum(d.integralEI, 3)} / EI₀
+                            {d.isRigid ? '0（EI=∞）' : `${fmtNum(d.integralEI, 3)} / EI₀`}
                           </td>
                         </tr>
                       ))}

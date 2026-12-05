@@ -1327,7 +1327,19 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                     ? colors.memberDim
                     : colors.member
               }
-              strokeWidth={isHover ? 4.2 : mode === 'deformed' ? 1.8 : compact ? 2.5 : 3.2}
+              strokeWidth={
+                isHover
+                  ? 4.6
+                  : mode === 'deformed'
+                    ? 1.8
+                    : m.isRigid
+                      ? compact
+                        ? 3.8
+                        : 5.0
+                      : compact
+                        ? 2.5
+                        : 3.2
+              }
               strokeDasharray={mode === 'deformed' ? '5 4' : undefined}
               strokeLinecap="round"
             />
@@ -1379,7 +1391,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 fontWeight={600}
                 className="font-mono"
               >
-                {m.memberId} ({fmtNum(m.iRel, 2)}I, {fmtNum(m.length, 2)}m)
+                {m.memberId} ({m.isRigid ? 'EI=∞ 剛性' : `${fmtNum(m.iRel, 2)}I`}, {fmtNum(m.length, 2)}m)
               </text>
             )}
           </g>
@@ -1930,7 +1942,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-slate-800 dark:text-slate-200">
               <span className="font-sans font-semibold text-blue-700 dark:text-sky-400">
                 桿件 {hoveredMember.memberId}（L = {fmtNum(hoveredMember.length, 2)} m，
-                {fmtNum(hoveredMember.iRel, 2)}I）
+                {hoveredMember.isRigid ? 'EI = ∞ 剛性桿' : `${fmtNum(hoveredMember.iRel, 2)}I`}）
               </span>
               <span>
                 M_{hoveredMember.startNodeId}

@@ -40,6 +40,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
       {
         label: `M_${m.startNodeId}${m.endNodeId}`,
         memberId: m.memberId,
+        isRigid: m.isRigid,
         dsm: dsmIJ,
         ds: dsEnd?.mij,
         sd: sdEnd?.mij,
@@ -50,6 +51,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
       {
         label: `M_${m.endNodeId}${m.startNodeId}`,
         memberId: m.memberId,
+        isRigid: m.isRigid,
         dsm: dsmJI,
         ds: dsEnd?.mji,
         sd: sdEnd?.mji,
@@ -109,8 +111,13 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {rows.map((r) => (
                 <tr key={r.label}>
-                  <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white">
+                  <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
                     {r.label}
+                    {r.isRigid && (
+                      <span className="ml-1.5 rounded bg-amber-100 px-1 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                        EI=∞
+                      </span>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums">
                     {fmtNum(r.dsm, 3)}
