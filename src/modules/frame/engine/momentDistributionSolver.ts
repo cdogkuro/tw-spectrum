@@ -8,9 +8,15 @@ import type {
   SyntheticMdSwayModeParam,
   SyntheticMdTableRow,
 } from '../types/frame';
-import { getActiveNodeSprings, getSupportRestraints, releaseHasShear } from './femEngine';
+import {
+  getActiveNodeSprings,
+  getSupportRestraints,
+  releaseHasShear,
+  solveFrameDSM,
+} from './femEngine';
 import { cleanZero, fmtNum, solveLinearSystem, zeros } from './matrixMath';
 import {
+  buildRigidKinematicReduction,
   computeSwayExternalRhs,
   computeSwaySpringMatrix,
   extractSwayModes,
@@ -25,6 +31,7 @@ interface EndDescriptor {
   farKey: string;
   length: number;
   iRel: number;
+  isRigid: boolean;
   kRel: number; // relative K / EI_0 (4*I/L, 3*I/L, 1*I/L, or k_theta/EI_0)
   coFactor: number; // 0.5, -1, or 0
   df: number;
@@ -66,6 +73,7 @@ function buildMemberEnds(
   freeJointIds: string[];
   jointSumKRel: Record<string, number>;
   pinEndNodes: Set<string>;
+  rigidLockedJoints: Set<string>;
 } {
   const pinEndNodes = new Set<string>();
   for (const node of model.nodes) {
@@ -125,6 +133,9 @@ function buildMemberEnds(
       modEnd = true;
     }
 
+    const startIsRigid = Boolean(m.isRigid) && kStart > 1e-12;
+    const endIsRigid = Boolean(m.isRigid) && kEnd > 1e-12;
+
     ends.push({
       key: `${m.startNodeId}${m.endNodeId}`,
       memberId: m.memberId,
@@ -134,6 +145,7 @@ function buildMemberEnds(
       farKey: `${m.endNodeId}${m.startNodeId}`,
       length: m.length,
       iRel: m.iRel,
+      isRigid: startIsRigid,
       kRel: kStart,
       coFactor: coStart,
       df: 0,
@@ -150,6 +162,7 @@ function buildMemberEnds(
       farKey: `${m.startNodeId}${m.endNodeId}`,
       length: m.length,
       iRel: m.iRel,
+      isRigid: endIsRigid,
       kRel: kEnd,
       coFactor: coEnd,
       df: 0,
@@ -161,6 +174,7 @@ function buildMemberEnds(
   const jointStiffnessTable: MomentDistributionDerivation['jointStiffnessTable'] = [];
   const freeJointIds: string[] = [];
   const jointSumKRel: Record<string, number> = {};
+  const rigidLockedJoints = new Set<string>();
 
   for (const node of model.nodes) {
     const [, , mRestrained] = getSupportRestraints(node.support);
@@ -179,6 +193,7 @@ function buildMemberEnds(
         farKey: '',
         length: 0,
         iRel: 0,
+        isRigid: false,
         kRel: kTheta / model.baseEI,
         coFactor: 0,
         df: 0,
@@ -190,13 +205,20 @@ function buildMemberEnds(
     }
 
     const nodeEnds = ends.filter((e) => e.nodeId === node.id);
+    const hasInfRigidEnd = nodeEnds.some((e) => e.isRigid);
     const sumK = nodeEnds.reduce((acc, e) => acc + e.kRel, 0);
+    const sumRigidK = nodeEnds
+      .filter((e) => e.isRigid)
+      .reduce((acc, e) => acc + e.kRel, 0);
     jointSumKRel[node.id] = sumK;
     const isFixed = mRestrained;
     const isPinLeaf = pinEndNodes.has(node.id);
 
-    if (!isFixed && !isPinLeaf && sumK > 1e-12) {
+    if (!isFixed && !isPinLeaf && (sumK > 1e-12 || hasInfRigidEnd)) {
       freeJointIds.push(node.id);
+      if (hasInfRigidEnd) {
+        rigidLockedJoints.add(node.id);
+      }
     }
 
     for (const e of nodeEnds) {
@@ -204,6 +226,9 @@ function buildMemberEnds(
         e.df = 0;
       } else if (isPinLeaf) {
         e.df = 1;
+      } else if (hasInfRigidEnd) {
+        // Infinite flexural rigidity absorbs 100% of joint unbalanced moment (DF = 0 on flexible members)
+        e.df = e.isRigid && sumRigidK > 1e-12 ? e.kRel / sumRigidK : 0;
       } else {
         e.df = sumK > 1e-12 ? e.kRel / sumK : 0;
       }
@@ -213,21 +238,25 @@ function buildMemberEnds(
       nodeId: node.id,
       support: node.support,
       sumKRel: cleanZero(sumK, 1e-6),
+      hasRigidMember: hasInfRigidEnd,
       members: nodeEnds.map((e) => ({
         memberId: e.memberId,
         farNodeId: e.farNodeId,
         length: e.length,
         iRel: e.iRel,
+        isRigid: e.isRigid,
         stiffnessFactor: cleanZero(e.kRel, 1e-6),
         stiffnessFormula: e.isSpring
           ? `kθ / EI₀ = ${fmtNum(e.springKtheta ?? 0, 1)} / ${fmtNum(model.baseEI, 0)}（抗彎彈簧）`
           : e.isHingedAtThisEnd
             ? '0（鉸端）'
-            : e.coFactor === -1
-              ? `1(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}（滑接）`
-              : e.isPinModified
-                ? `3(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`
-                : `4(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`,
+            : e.isRigid
+              ? '∞（剛性桿 EI = ∞）'
+              : e.coFactor === -1
+                ? `1(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}（滑接）`
+                : e.isPinModified
+                  ? `3(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`
+                  : `4(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`,
         df: cleanZero(e.df, 1e-6),
         cof: cleanZero(e.coFactor, 1e-6),
         isPinModified: e.isPinModified,
@@ -241,7 +270,7 @@ function buildMemberEnds(
   model.nodes.forEach((n, i) => nodeOrder.set(n.id, i));
   ends.sort((a, b) => (nodeOrder.get(a.nodeId) ?? 0) - (nodeOrder.get(b.nodeId) ?? 0));
 
-  return { ends, jointStiffnessTable, freeJointIds, jointSumKRel, pinEndNodes };
+  return { ends, jointStiffnessTable, freeJointIds, jointSumKRel, pinEndNodes, rigidLockedJoints };
 }
 
 function formatLinearTermsLatex(
@@ -286,30 +315,51 @@ function formatLinearTermsPlain(
 
 /**
  * Exact Synthetic Moment Distribution Method (綜合彎矩分配法 / 精確一次分配法).
- *
- * Instead of traditional iterative Hardy Cross cycles (第1次分配、第1次傳遞...第8次傳遞),
- * this method synthesizes all infinite distribution/carry-over cycles into exact
- * total joint balancing moments D_i and sway fixed-end moment unknowns S_s,
- * solves the compact synthetic balance equations once, and builds a single exact
- * 綜合彎矩分配總表 with zero truncation error:
- *
- *   M_ij = FEM_ij^0 + sum_s (phi_ij^(s) * S_s) + DF_ij * D_i + COF_ji * DF_ji * D_j
  */
 export function solveMomentDistribution(
   model: FrameModel,
   members: MemberResult[]
 ): MomentDistributionDerivation {
-  const swayModes = extractSwayModes(model, members);
-  const { ends, jointStiffnessTable, freeJointIds, jointSumKRel, pinEndNodes } = buildMemberEnds(
-    model,
-    members
-  );
+  const rawSwayModes = extractSwayModes(model, members);
+  const hasAnyRigidMember = members.some((m) => m.isRigid);
+  const inextMembers =
+    hasAnyRigidMember && !model.ignoreAxialDeformation
+      ? solveFrameDSM({ ...model, ignoreAxialDeformation: true }).members
+      : members;
+
+  const {
+    ends,
+    jointStiffnessTable,
+    freeJointIds,
+    jointSumKRel,
+    pinEndNodes,
+    rigidLockedJoints,
+  } = buildMemberEnds(model, members);
 
   const endByKey = new Map<string, EndDescriptor>();
   for (const e of ends) endByKey.set(e.key, e);
 
   const freeJointIndex = new Map<string, number>();
   freeJointIds.forEach((id, i) => freeJointIndex.set(id, i));
+
+  // Reduce sway modes with rigid-member kinematic constraints (e.g., eliminating sway locked by a fixed rigid column,
+  // or coupling joint rotation theta_B = psi_AB * Delta on a pinned rigid column / rigid overhang)
+  const effHingeMap = new Map<string, { start: boolean; end: boolean }>();
+  for (const m of members) {
+    effHingeMap.set(m.memberId, {
+      start: m.hingeStart || pinEndNodes.has(m.startNodeId),
+      end: m.hingeEnd || pinEndNodes.has(m.endNodeId),
+    });
+  }
+  const red = buildRigidKinematicReduction(
+    model,
+    members,
+    freeJointIds,
+    freeJointIndex,
+    rawSwayModes,
+    effHingeMap
+  );
+  const swayModes = red.reducedSwayModes.map((rs) => rs.mode);
 
   // 1. Load fixed-end moments FEM^0 (CW+ convention, with pin-leaf release)
   const fem0: Record<string, number> = {};
@@ -326,13 +376,13 @@ export function solveMomentDistribution(
 
     // If start end is a modified pin leaf (not already condensed as internal hinge), release it into far end
     if (startDesc?.isHingedAtThisEnd && !m.hingeStart) {
-      if (!endDesc?.isHingedAtThisEnd) {
+      if (!endDesc?.isHingedAtThisEnd && !m.isRigid) {
         fJI -= 0.5 * fIJ;
       }
       fIJ = 0;
     }
     if (endDesc?.isHingedAtThisEnd && !m.hingeEnd) {
-      if (!startDesc?.isHingedAtThisEnd) {
+      if (!startDesc?.isHingedAtThisEnd && !m.isRigid) {
         fIJ -= 0.5 * fJI;
       }
       fJI = 0;
@@ -362,9 +412,16 @@ export function solveMomentDistribution(
   const swaySymbolsPlain: string[] = [];
 
   for (let s = 0; s < nS; s++) {
-    const mode = swayModes[s];
+    const rs = red.reducedSwayModes[s];
+    const mode = rs.mode;
+    const vec = red.basis[rs.basisColIndex];
     const rawMap: Record<string, number> = {};
     let maxRaw = 0;
+
+    const getForcedThetaCW = (nodeId: string): number => {
+      const jIdx = freeJointIndex.get(nodeId);
+      return jIdx !== undefined ? vec[jIdx] : 0;
+    };
 
     for (const m of members) {
       const startKey = `${m.startNodeId}${m.endNodeId}`;
@@ -375,26 +432,48 @@ export function solveMomentDistribution(
 
       let rIJ = 0;
       let rJI = 0;
-      if (releaseHasShear(m.releaseStart) || releaseHasShear(m.releaseEnd)) {
+      if (m.isRigid) {
+        // Rigid member does not bend; its joint balancing moment is carried by D_i (DF = 1)
         rIJ = 0;
-        rJI = 0;
-      } else if (startDesc?.isHingedAtThisEnd && endDesc?.isHingedAtThisEnd) {
-        rIJ = 0;
-        rJI = 0;
-      } else if (startDesc?.isHingedAtThisEnd) {
-        rIJ = 0;
-        rJI = (-3 * m.iRel * psi) / m.length;
-      } else if (endDesc?.isHingedAtThisEnd) {
-        rIJ = (-3 * m.iRel * psi) / m.length;
         rJI = 0;
       } else {
-        rIJ = (-6 * m.iRel * psi) / m.length;
-        rJI = (-6 * m.iRel * psi) / m.length;
+        const thI = startDesc?.isHingedAtThisEnd ? 0 : getForcedThetaCW(m.startNodeId);
+        const thJ = endDesc?.isHingedAtThisEnd ? 0 : getForcedThetaCW(m.endNodeId);
+
+        if (releaseHasShear(m.releaseStart) || releaseHasShear(m.releaseEnd)) {
+          if (!startDesc?.isHingedAtThisEnd && !endDesc?.isHingedAtThisEnd) {
+            rIJ = (m.iRel * (thI - thJ)) / m.length;
+            rJI = -rIJ;
+          }
+        } else if (startDesc?.isHingedAtThisEnd && endDesc?.isHingedAtThisEnd) {
+          rIJ = 0;
+          rJI = 0;
+        } else if (startDesc?.isHingedAtThisEnd) {
+          rIJ = 0;
+          rJI = (3 * m.iRel * (thJ - psi)) / m.length;
+        } else if (endDesc?.isHingedAtThisEnd) {
+          rIJ = (3 * m.iRel * (thI - psi)) / m.length;
+          rJI = 0;
+        } else {
+          rIJ = (2 * m.iRel * (2 * thI + thJ - 3 * psi)) / m.length;
+          rJI = (2 * m.iRel * (thI + 2 * thJ - 3 * psi)) / m.length;
+        }
       }
 
       rawMap[startKey] = rIJ;
       rawMap[endKey] = rJI;
       maxRaw = Math.max(maxRaw, Math.abs(rIJ), Math.abs(rJI));
+    }
+
+    // Rotational springs attached to rigid-coupled joints under sway
+    for (const e of ends) {
+      if (!e.isSpring) continue;
+      const thNode = getForcedThetaCW(e.nodeId);
+      if (Math.abs(thNode) > 1e-9) {
+        const spRaw = e.kRel * thNode;
+        rawMap[e.key] = spRaw;
+        maxRaw = Math.max(maxRaw, Math.abs(spRaw));
+      }
     }
 
     const scale = maxRaw > 1e-9 ? maxRaw : 1;
@@ -418,8 +497,7 @@ export function solveMomentDistribution(
     ...swaySymbolsLatex,
   ];
 
-  // 3a. Joint total-distribution equilibrium equations:
-  //     D_i + sum_j (COF_ji * DF_ji) * D_j + sum_s (sum_{e in i} phi_e^(s)) * S_s = -U_i^0
+  // 3a. Joint total-distribution equilibrium equations
   const initialUnbalMap: Record<string, number> = {};
   for (let i = 0; i < nJ; i++) {
     const jId = freeJointIds[i];
@@ -482,8 +560,7 @@ export function solveMomentDistribution(
     });
   }
 
-  // 3b. Sway shear / virtual-work equilibrium equations:
-  //     sum_m -(M_ij + M_ji) * psi_m^(r) + sum_s (K_spring[r][s] / (scale_s * EI_0)) * S_s = W_ext^(r)
+  // 3b. Sway shear / virtual-work equilibrium equations
   const Kspring = computeSwaySpringMatrix(model, swayModes);
 
   for (let r = 0; r < nS; r++) {
@@ -504,7 +581,6 @@ export function solveMomentDistribution(
       const startDesc = endByKey.get(startKey);
       const endDesc = endByKey.get(endKey);
 
-      // Symbolic shear term: -(psi) * (M_ij + M_ji)
       const cPsi = -psi;
       const absPsi = Math.abs(cPsi);
       const mPair = `(M_{${startKey}} + M_{${endKey}})`;
@@ -515,10 +591,9 @@ export function solveMomentDistribution(
         symParts.push(cPsi < 0 ? `- ${termSym}` : `+ ${termSym}`);
       }
 
-      // Constant load FEM part moved to RHS: -psi*(FEM_ij + FEM_ji) on LHS => +psi*(FEM_ij + FEM_ji) on RHS
-      rhsVal += psi * ((fem0[startKey] ?? 0) + (fem0[endKey] ?? 0));
+      const f0Sum = (fem0[startKey] ?? 0) + (fem0[endKey] ?? 0);
+      rhsVal += psi * f0Sum;
 
-      // Joint D_i (start node) contribution to M_ij + M_ji: (1 + COF_ij) * DF_ij * D_i
       if (startDesc && !startDesc.isHingedAtThisEnd) {
         const iIdx = freeJointIndex.get(startDesc.nodeId);
         if (iIdx !== undefined) {
@@ -526,7 +601,6 @@ export function solveMomentDistribution(
         }
       }
 
-      // Joint D_j (end node) contribution to M_ij + M_ji: (1 + COF_ji) * DF_ji * D_j
       if (endDesc && !endDesc.isHingedAtThisEnd) {
         const jIdx = freeJointIndex.get(endDesc.nodeId);
         if (jIdx !== undefined) {
@@ -534,7 +608,6 @@ export function solveMomentDistribution(
         }
       }
 
-      // Sway S_s contribution to M_ij + M_ji: (phi_ij^(s) + phi_ji^(s)) * S_s
       for (let s = 0; s < nS; s++) {
         const phiPair = (swayPhi[s][startKey] ?? 0) + (swayPhi[s][endKey] ?? 0);
         if (Math.abs(phiPair) > 1e-9) {
@@ -581,7 +654,9 @@ export function solveMomentDistribution(
     if (!sol) {
       return {
         applicable: false,
-        warning: '綜合彎矩分配聯立方程式矩陣奇異，無法求解，請確認結構邊界條件或參考結構矩陣法。',
+        warning: hasAnyRigidMember
+          ? '此結構含剛性桿（EI = ∞）閉合迴路或滑接耦合，傳統彎矩分配傳遞係數不適用，請參閱傾角變位法、直接勁度法或結構矩陣法。'
+          : '綜合彎矩分配聯立方程式矩陣奇異，無法求解，請確認結構邊界條件或參考結構矩陣法。',
         hasSway: nS > 0,
         jointStiffnessTable,
         jointUnknowns: [],
@@ -596,22 +671,6 @@ export function solveMomentDistribution(
     }
     solvedVec = sol.map((v) => cleanZero(v, 1e-8));
   }
-
-  const solvedD: Record<string, number> = {};
-  const jointUnknowns: SyntheticMdJointUnknown[] = freeJointIds.map((id, idx) => {
-    const dVal = solvedVec[idx] ?? 0;
-    solvedD[id] = dVal;
-    const sumK = jointSumKRel[id] ?? 1;
-    return {
-      nodeId: id,
-      symbol: `D_{${id}}`,
-      sumKRel: cleanZero(sumK, 1e-6),
-      initialUnbalanced: cleanZero(initialUnbalMap[id] ?? 0, 1e-6),
-      externalMomentCW: cleanZero(extJointMomentsCW[id] ?? 0, 1e-6),
-      solvedD: cleanZero(dVal, 1e-6),
-      solvedThetaCW: cleanZero(dVal / (sumK * model.baseEI), 1e-9),
-    };
-  });
 
   const solvedS: number[] = [];
   const swayParams: SyntheticMdSwayModeParam[] = swayModes.map((mode, s) => {
@@ -645,6 +704,32 @@ export function solveMomentDistribution(
     };
   });
 
+  const solvedD: Record<string, number> = {};
+  const jointUnknowns: SyntheticMdJointUnknown[] = freeJointIds.map((id, idx) => {
+    const dVal = solvedVec[idx] ?? 0;
+    solvedD[id] = dVal;
+    const sumK = jointSumKRel[id] ?? 1;
+    let thetaCW = 0;
+    if (rigidLockedJoints.has(id)) {
+      // Joint connected to EI = infinity member: rotation is governed by rigid kinematic coupling (0 if non-swaying, or psi * Delta)
+      for (let s = 0; s < nS; s++) {
+        const vec = red.basis[red.reducedSwayModes[s].basisColIndex];
+        thetaCW += vec[idx] * swayParams[s].solvedDelta;
+      }
+    } else {
+      thetaCW = dVal / (sumK * model.baseEI);
+    }
+    return {
+      nodeId: id,
+      symbol: `D_{${id}}`,
+      sumKRel: cleanZero(sumK, 1e-6),
+      initialUnbalanced: cleanZero(initialUnbalMap[id] ?? 0, 1e-6),
+      externalMomentCW: cleanZero(extJointMomentsCW[id] ?? 0, 1e-6),
+      solvedD: cleanZero(dVal, 1e-6),
+      solvedThetaCW: cleanZero(thetaCW, 1e-9),
+    };
+  });
+
   // Optional 2-joint infinite geometric-series loop ratio highlight (when 2 coupled free joints & no sway)
   let twoJointLoopNote: MomentDistributionDerivation['twoJointLoopNote'];
   if (nS === 0 && nJ === 2) {
@@ -673,6 +758,7 @@ export function solveMomentDistribution(
     df: cleanZero(e.df, 1e-6),
     cof: cleanZero(e.coFactor, 1e-6),
     kRel: cleanZero(e.kRel, 1e-6),
+    isRigid: e.isRigid,
     isPinModified: e.isPinModified,
     isSpring: e.isSpring,
   }));
@@ -691,7 +777,6 @@ export function solveMomentDistribution(
     cofValues[e.key] = cleanZero(e.coFactor, 1e-6);
     fem0Values[e.key] = cleanZero(fem0[e.key] ?? 0, 1e-6);
 
-    // Sway algebraic expression & exact numerical value
     let swayVal = 0;
     const swayTerms: Array<{ coeff: number; symbol: string }> = [];
     for (let s = 0; s < nS; s++) {
@@ -704,12 +789,10 @@ export function solveMomentDistribution(
     swayExprValues[e.key] = formatLinearTermsPlain(swayTerms, 3);
     swayNumValues[e.key] = cleanZero(swayVal, 1e-6);
 
-    // Exact total distributed moment: Sigma DM_ij = DF_ij * D_i
     const di = solvedD[e.nodeId] ?? 0;
     totalDistValues[e.key] = cleanZero(e.df * di, 1e-6);
   }
 
-  // Exact total carry-over moment: Sigma CM_ij = COF_ji * Sigma DM_ji
   for (const e of ends) {
     let co = 0;
     if (!e.isSpring && !e.isHingedAtThisEnd && e.farKey) {
@@ -726,6 +809,140 @@ export function solveMomentDistribution(
         co,
       1e-6
     );
+  }
+
+  // If fixed-base rigid members locked out one or more sway modes, their fixed-support end moments carry
+  // the unpropped story shear rather than 0.5*DM; recover them from the locked sway equilibrium equations.
+  if (hasAnyRigidMember && rawSwayModes.length > nS) {
+    const fixedRigidEnds = ends.filter((e) => {
+      if (!e.isRigid || e.isHingedAtThisEnd || e.isSpring) return false;
+      if (freeJointIndex.has(e.nodeId) || pinEndNodes.has(e.nodeId)) return false;
+      return rawSwayModes.some(
+        (rm) => Math.abs(rm.memberChordRotations[e.memberId] ?? 0) > 1e-9
+      );
+    });
+
+    const nFix = fixedRigidEnds.length;
+    if (nFix > 0 && nFix <= rawSwayModes.length) {
+      const fixedKeyIdx = new Map<string, number>();
+      fixedRigidEnds.forEach((e, idx) => fixedKeyIdx.set(e.key, idx));
+
+      const solvedNodeTrans: Record<string, { ux: number; uy: number }> = {};
+      for (const node of model.nodes) {
+        let ux = 0;
+        let uy = 0;
+        for (let s = 0; s < nS; s++) {
+          const pat = swayModes[s].nodalPattern[node.id];
+          if (pat) {
+            ux += pat.ux * swayParams[s].solvedDelta;
+            uy += pat.uy * swayParams[s].solvedDelta;
+          }
+        }
+        solvedNodeTrans[node.id] = { ux, uy };
+      }
+
+      const nRawS = rawSwayModes.length;
+      const Mraw = zeros(nRawS, nFix);
+      const rhsRaw = new Array<number>(nRawS).fill(0);
+
+      for (let r = 0; r < nRawS; r++) {
+        const rm = rawSwayModes[r];
+        const { rhs: wExt } = computeSwayExternalRhs(model, members, rm);
+        let springWork = 0;
+        for (const node of model.nodes) {
+          const [kx, ky] = getActiveNodeSprings(node);
+          if (kx <= 0 && ky <= 0) continue;
+          const pat = rm.nodalPattern[node.id] ?? { ux: 0, uy: 0 };
+          const tr = solvedNodeTrans[node.id] ?? { ux: 0, uy: 0 };
+          springWork += kx * pat.ux * tr.ux + ky * pat.uy * tr.uy;
+        }
+
+        let knownSum = 0;
+        for (const m of members) {
+          if (releaseHasShear(m.releaseStart) || releaseHasShear(m.releaseEnd)) continue;
+          const psi = rm.memberChordRotations[m.memberId] ?? 0;
+          if (Math.abs(psi) < 1e-9) continue;
+          const sKey = `${m.startNodeId}${m.endNodeId}`;
+          const eKey = `${m.endNodeId}${m.startNodeId}`;
+          const sFix = fixedKeyIdx.get(sKey);
+          const eFix = fixedKeyIdx.get(eKey);
+          if (sFix !== undefined) {
+            Mraw[r][sFix] += -psi;
+          } else {
+            knownSum += -psi * (finalValues[sKey] ?? 0);
+          }
+          if (eFix !== undefined) {
+            Mraw[r][eFix] += -psi;
+          } else {
+            knownSum += -psi * (finalValues[eKey] ?? 0);
+          }
+        }
+        rhsRaw[r] = wExt - springWork - knownSum;
+      }
+
+      const MtM = zeros(nFix, nFix);
+      const Mtr = new Array<number>(nFix).fill(0);
+      for (let i = 0; i < nFix; i++) {
+        for (let r = 0; r < nRawS; r++) {
+          Mtr[i] += Mraw[r][i] * rhsRaw[r];
+          for (let j = 0; j < nFix; j++) {
+            MtM[i][j] += Mraw[r][i] * Mraw[r][j];
+          }
+        }
+      }
+
+      const solFix = solveLinearSystem(MtM, Mtr);
+      if (solFix) {
+        fixedRigidEnds.forEach((e, idx) => {
+          const exactM = cleanZero(solFix[idx], 1e-6);
+          finalValues[e.key] = exactM;
+          totalCoValues[e.key] = cleanZero(
+            exactM -
+              (fem0Values[e.key] ?? 0) -
+              (swayNumValues[e.key] ?? 0) -
+              (totalDistValues[e.key] ?? 0),
+            1e-6
+          );
+          equations.push({
+            kind: 'sway',
+            title: `剛性桿固定端支承彎矩平衡（鎖定側移靜力平衡求 M_{${e.key}}）`,
+            symbolicLatex: `\\sum_m (-\\psi_m)(M_{ij} + M_{ji}) = \\delta W_{\\text{ext}}`,
+            expandedLatex: `M_{${e.key}} = ${fmtNum(exactM, 3)}`,
+          });
+        });
+      }
+    }
+  }
+
+  // Verify against inextensible reference when multiple rigid members interact in an over-constrained loop
+  if (hasAnyRigidMember) {
+    let maxRigidDiscrepancy = 0;
+    for (const refM of inextMembers) {
+      const mIJ = finalValues[`${refM.startNodeId}${refM.endNodeId}`] ?? 0;
+      const mJI = finalValues[`${refM.endNodeId}${refM.startNodeId}`] ?? 0;
+      maxRigidDiscrepancy = Math.max(
+        maxRigidDiscrepancy,
+        Math.abs(mIJ - -refM.endForcesLocal[2]),
+        Math.abs(mJI - -refM.endForcesLocal[5])
+      );
+    }
+    if (maxRigidDiscrepancy > 1e-3) {
+      return {
+        applicable: false,
+        warning:
+          '此結構含多根剛性桿（EI = ∞）形成剛性超靜定迴路或剛體耦合，傳統彎矩分配傳遞係數（COF = 1/2）不適用，請參閱傾角變位法、直接勁度法或傳統結構矩陣法。',
+        hasSway: nS > 0,
+        jointStiffnessTable,
+        jointUnknowns: [],
+        swayParams: [],
+        equations,
+        columns: [],
+        tableRows: [],
+        jointBalanceChecks: [],
+        endMoments: {},
+        nodalDisplacements: {},
+      };
+    }
   }
 
   const tableRows: SyntheticMdTableRow[] = [
@@ -784,7 +1001,7 @@ export function solveMomentDistribution(
     thetaCWMap[ju.nodeId] = ju.solvedThetaCW;
   }
 
-  // Back-solve rotations at condensed true pin-leaf nodes (where K* = 3EI/L was applied)
+  // Back-solve rotations at condensed true pin-leaf nodes (where K* = 3EI/L or rigid pin leaf was applied)
   for (const pinNodeId of pinEndNodes) {
     const incMember = members.find(
       (m) => m.startNodeId === pinNodeId || m.endNodeId === pinNodeId
@@ -795,14 +1012,19 @@ export function solveMomentDistribution(
     if (isThisHinged) continue; // explicit internal hinge -> nodal theta is dummy 0
     if (releaseHasShear(incMember.releaseStart) || releaseHasShear(incMember.releaseEnd)) continue;
 
-    const farNodeId = isStart ? incMember.endNodeId : incMember.startNodeId;
-    const isFarHinged = isStart ? incMember.hingeEnd : incMember.hingeStart;
-    if (isFarHinged) continue;
-
     let psi = 0;
     for (let s = 0; s < nS; s++) {
       psi += (swayModes[s].memberChordRotations[incMember.memberId] ?? 0) * swayParams[s].solvedDelta;
     }
+
+    if (incMember.isRigid) {
+      thetaCWMap[pinNodeId] = psi;
+      continue;
+    }
+
+    const farNodeId = isStart ? incMember.endNodeId : incMember.startNodeId;
+    const isFarHinged = isStart ? incMember.hingeEnd : incMember.hingeStart;
+    if (isFarHinged) continue;
 
     const fRawStartCW = -incMember.femLocal[2];
     const fRawEndCW = -incMember.femLocal[5];
@@ -810,7 +1032,6 @@ export function solveMomentDistribution(
     const fFarCW = isStart ? fRawEndCW : fRawStartCW;
 
     if (pinEndNodes.has(farNodeId)) {
-      // Both ends are unrestrained pin leaves (e.g. single-span simply supported beam)
       thetaCWMap[pinNodeId] =
         psi + (incMember.length / (6 * incMember.EI)) * (-2 * fThisCW + fFarCW);
     } else {

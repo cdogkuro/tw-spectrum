@@ -72,6 +72,8 @@ export interface FrameMember {
   releaseStart?: MemberEndRelease;
   /** Member-end internal release at end end (overrides hingeEnd when provided) */
   releaseEnd?: MemberEndRelease;
+  /** Whether the member is flexurally rigid (EI = infinity, 剛性桿) */
+  isRigid?: boolean;
 }
 
 export interface NodalLoad {
@@ -165,6 +167,7 @@ export interface MemberResult {
   sin: number;
   iRel: number;
   aRel: number;
+  isRigid: boolean;
   EI: number;
   EA: number;
   hingeStart: boolean;
@@ -285,6 +288,7 @@ export interface MatrixStiffnessDerivation {
     angleDeg: number;
     cos: number;
     sin: number;
+    isRigid?: boolean;
     dofMap: string[];
     kLocal: number[][];
     kGlobal: number[][];
@@ -316,6 +320,7 @@ export interface DirectStiffnessUnitMemberEffect {
   endNodeId: string;
   length: number;
   iRel: number;
+  isRigid?: boolean;
   /** CW+ end moment / EI_0 at start end due to D_j = 1 */
   mijEI: number;
   /** CW+ end moment / EI_0 at end end due to D_j = 1 */
@@ -393,6 +398,7 @@ export interface DirectStiffnessDerivation {
     memberId: string;
     startNodeId: string;
     endNodeId: string;
+    isRigid?: boolean;
     femIJ: number;
     femJI: number;
     /** Unit-displacement moment coefficients (per EI_0*D_j) for each DOF j */
@@ -425,6 +431,7 @@ export interface SlopeDeflectionMemberEq {
   endNodeId: string;
   length: number;
   iRel: number;
+  isRigid?: boolean;
   hingeMode: 'both_fixed' | 'start_hinged' | 'end_hinged' | 'both_hinged' | 'shear_released';
   femIJ: number;
   femJI: number;
@@ -464,6 +471,7 @@ export interface SyntheticMdColumn {
   df: number;
   cof: number;
   kRel: number;
+  isRigid?: boolean;
   isPinModified: boolean;
   isSpring?: boolean;
 }
@@ -512,11 +520,13 @@ export interface MomentDistributionDerivation {
     nodeId: string;
     support: SupportType;
     sumKRel: number;
+    hasRigidMember?: boolean;
     members: Array<{
       memberId: string;
       farNodeId: string;
       length: number;
       iRel: number;
+      isRigid?: boolean;
       stiffnessFactor: number;
       stiffnessFormula: string;
       df: number;
@@ -574,6 +584,7 @@ export interface MemberIntegralDetail {
   endNodeId: string;
   length: number;
   iRel: number;
+  isRigid?: boolean;
   mAPolyLatex: string;
   mBPolyLatex: string;
   integralEI: number;
@@ -593,6 +604,7 @@ export interface ForceEnergyMemberFunctions {
   endNodeId: string;
   length: number;
   iRel: number;
+  isRigid?: boolean;
   m0Poly: PolySegment[];
   m0Latex: string;
   miPolys: PolySegment[][];

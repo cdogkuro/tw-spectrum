@@ -129,11 +129,86 @@ export function solveLinearSystem(A: number[][], b: number[], tol = 1e-11): numb
 }
 
 /**
- * Compute a basis for the nullspace of matrix C (m x n) via RREF.
- * Used to find exact independent inextensible sway modes of a 2D plane frame.
+ * Solve linear system A x = b using row-equilibrated Gaussian elimination with partial pivoting.
+ * Safely handles mixed-scale KKT / saddle-point systems (e.g., EA >> EI and rigid-member constraints).
  */
-export function computeNullspaceBasis(C: number[][], numCols: number, tol = 1e-9): number[][] {
-  if (numCols === 0) return [];
+export function solveLinearSystemEquilibrated(
+  A: number[][],
+  b: number[],
+  tol = 1e-12
+): number[] | null {
+  const n = b.length;
+  if (n === 0) return [];
+  const M = A.map((row, i) => [...row, b[i]]);
+
+  // Row equilibration: normalize each row by its infinity norm over A
+  for (let i = 0; i < n; i++) {
+    let rowMax = 0;
+    for (let j = 0; j < n; j++) {
+      const a = Math.abs(M[i][j]);
+      if (a > rowMax) rowMax = a;
+    }
+    if (rowMax === 0 || !Number.isFinite(rowMax)) return null;
+    for (let j = 0; j <= n; j++) {
+      M[i][j] /= rowMax;
+    }
+  }
+
+  for (let col = 0; col < n; col++) {
+    let pivotRow = col;
+    let pivotMax = Math.abs(M[col][col]);
+    for (let row = col + 1; row < n; row++) {
+      const val = Math.abs(M[row][col]);
+      if (val > pivotMax) {
+        pivotMax = val;
+        pivotRow = row;
+      }
+    }
+    if (pivotMax <= tol) {
+      return null;
+    }
+    if (pivotRow !== col) {
+      const tmp = M[col];
+      M[col] = M[pivotRow];
+      M[pivotRow] = tmp;
+    }
+    const pivot = M[col][col];
+    for (let row = col + 1; row < n; row++) {
+      const factor = M[row][col] / pivot;
+      if (factor === 0) continue;
+      M[row][col] = 0;
+      for (let k = col + 1; k <= n; k++) {
+        M[row][k] -= factor * M[col][k];
+      }
+    }
+  }
+
+  const x = new Array<number>(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let sum = M[i][n];
+    for (let j = i + 1; j < n; j++) {
+      sum -= M[i][j] * x[j];
+    }
+    if (Math.abs(M[i][i]) <= tol) return null;
+    x[i] = sum / M[i][i];
+    if (!Number.isFinite(x[i])) return null;
+  }
+  return x;
+}
+
+/**
+ * Compute a basis for the nullspace of matrix C (m x n) via RREF, along with free & pivot column indices.
+ */
+export function computeNullspaceWithFreeCols(
+  C: number[][],
+  numCols: number,
+  tol = 1e-9
+): {
+  basis: number[][];
+  freeCols: number[];
+  pivotCols: number[];
+} {
+  if (numCols === 0) return { basis: [], freeCols: [], pivotCols: [] };
   const m = C.length;
   const M = C.map((row) => [...row]);
 
@@ -192,7 +267,15 @@ export function computeNullspaceBasis(C: number[][], numCols: number, tol = 1e-9
     }
     basis.push(vec);
   }
-  return basis;
+  return { basis, freeCols, pivotCols };
+}
+
+/**
+ * Compute a basis for the nullspace of matrix C (m x n) via RREF.
+ * Used to find exact independent inextensible sway modes of a 2D plane frame.
+ */
+export function computeNullspaceBasis(C: number[][], numCols: number, tol = 1e-9): number[][] {
+  return computeNullspaceWithFreeCols(C, numCols, tol).basis;
 }
 
 // ============================================================

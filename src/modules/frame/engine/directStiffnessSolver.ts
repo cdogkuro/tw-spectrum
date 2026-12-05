@@ -8,9 +8,18 @@ import type {
   FrameModel,
   MemberResult,
 } from '../types/frame';
-import { getActiveNodeSprings, getSupportRestraints, releaseHasShear } from './femEngine';
+import {
+  getActiveNodeSprings,
+  getSupportRestraints,
+  releaseHasShear,
+  solveFrameDSM,
+} from './femEngine';
 import { cleanZero, fmtNum, solveLinearSystem, zeros } from './matrixMath';
-import { computeSwaySpringMatrix, extractSwayModes } from './slopeDeflectionSolver';
+import {
+  buildRigidKinematicReduction,
+  computeSwaySpringMatrix,
+  extractSwayModes,
+} from './slopeDeflectionSolver';
 
 function formatSumExprLatex(terms: Array<{ label: string; value: number }>): string {
   if (terms.length === 0) return '0';
@@ -51,17 +60,8 @@ interface EffectiveMemberState {
 
 /**
  * Hand-Calculation Direct Stiffness Method (直接勁度法 / 單位變位勁度法)
- * with Zero-Moment Static Condensation & Member Stiffness Modification:
- *
- *   - Internal hinges, exterior pin supports, and exterior roller supports (without
- *     rotational spring k_theta) have statically known end moment (M = 0 or M_0), so
- *     their rotational DOFs are NOT counted in kinematic indeterminacy {D}.
- *   - Incident members are automatically modified to fixed-pinned (3EI/L, 3EI/L^2,
- *     3EI/L^3) or pin-pin (0) stiffness, with modified fixed-end moments
- *     FEM* = FEM_far - 1/2 * FEM_pin (plus 1/2 * M_0 if external moment exists)
- *     and modified fixed-end shears V*.
- *   - Rotations at condensed pin/roller nodes are back-solved exactly from the
- *     zero-moment condition after solving EI_0 * [S_bar]{D} = {P}.
+ * with Zero-Moment Static Condensation, Rigid-Member (EI = ∞) Kinematic Reduction,
+ * & Member Stiffness Modification.
  */
 export function solveDirectStiffness(
   model: FrameModel,
@@ -69,7 +69,13 @@ export function solveDirectStiffness(
 ): DirectStiffnessDerivation {
   const fUnit = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const mUnit = model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
-  const swayModes = extractSwayModes(model, members);
+  const rawSwayModes = extractSwayModes(model, members);
+  const hasAnyRigidMember = members.some((m) => m.isRigid);
+  const inextMembers =
+    hasAnyRigidMember && !model.ignoreAxialDeformation
+      ? solveFrameDSM({ ...model, ignoreAxialDeformation: true }).members
+      : members;
+  const inextMemberMap = new Map(inextMembers.map((m) => [m.memberId, m]));
 
   // 1. Identify zero-moment condensed nodes (internal hinges, exterior pin/roller supports,
   //    or nodes with member-end hinge leaving <= 1 rigid member end, without k_theta)
@@ -139,7 +145,7 @@ export function solveDirectStiffness(
       }
     }
 
-    // Otherwise keep as an active rotational DOF
+    // Otherwise keep as a candidate rotational DOF
     rotIndexMap.set(node.id, freeRotNodes.length);
     freeRotNodes.push(node.id);
   }
@@ -154,6 +160,8 @@ export function solveDirectStiffness(
 
   // Build modified member states (stiffness & modified FEM / modified fixed-end shears)
   const modifiedMembers: DirectStiffnessModifiedMember[] = [];
+  const effHingeMap = new Map<string, { start: boolean; end: boolean }>();
+
   const effMembers: EffectiveMemberState[] = members.map((m) => {
     const isShearReleased = releaseHasShear(m.releaseStart) || releaseHasShear(m.releaseEnd);
     const origHingeStart = m.hingeStart;
@@ -162,6 +170,7 @@ export function solveDirectStiffness(
     const condEnd = !isShearReleased && !origHingeEnd && condensedNodeIds.has(m.endNodeId);
     const effHingeStart = origHingeStart || condStart;
     const effHingeEnd = origHingeEnd || condEnd;
+    effHingeMap.set(m.memberId, { start: effHingeStart, end: effHingeEnd });
 
     const [Ni, Vi, miCCW, Nj, Vj, mjCCW] = m.femLocal;
     const femIJ0 = cleanZero(-miCCW, 1e-8);
@@ -215,22 +224,28 @@ export function solveDirectStiffness(
 
       if (effHingeStart && effHingeEnd) {
         reason = `兩端（${m.startNodeId}、${m.endNodeId}）皆為零彎矩鉸端`;
-        stiffnessNote = '兩端鉸接桿：彎矩勁度 = 0，側移剪力勁度 = 0';
+        stiffnessNote = m.isRigid
+          ? '剛性桿（EI = ∞）兩端鉸接：彎矩勁度 = 0，無撓曲變形'
+          : '兩端鉸接桿：彎矩勁度 = 0，側移剪力勁度 = 0';
         femNote = `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ, 2)}，FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI, 2)}`;
       } else if (effHingeStart) {
         reason = `起點 ${m.startNodeId} 為零彎矩端（${condStart ? '支承／鉸端修正' : '內鉸接'}），終點 ${m.endNodeId} 剛接`;
-        stiffnessNote = `修正勁度：K^*_{${m.endNodeId}${m.startNodeId}} = 3(${iStr}EI)/${lStr}，側移彎矩 -3EIψ/L，側移剪力 3EI/L³`;
+        stiffnessNote = m.isRigid
+          ? `剛性桿（EI = ∞）：起點 M=0，終點轉角與弦轉角耦合 θ_${m.endNodeId} = ψ_${m.memberId}`
+          : `修正勁度：K^*_{${m.endNodeId}${m.startNodeId}} = 3(${iStr}EI)/${lStr}，側移彎矩 -3EIψ/L，側移剪力 3EI/L³`;
         femNote =
-          condStart && Math.abs(femIJ0) > 1e-6
+          !m.isRigid && condStart && Math.abs(femIJ0) > 1e-6
             ? `FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI0, 2)} - ½(${fmtNum(femIJ0, 2)}) = ${fmtNum(femJI, 2)} ${mUnit}`
-            : `FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI, 2)} ${mUnit}（FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ, 2)}）`;
+            : `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ, 2)} ${mUnit}`;
       } else {
         reason = `終點 ${m.endNodeId} 為零彎矩端（${condEnd ? '支承／鉸端修正' : '內鉸接'}），起點 ${m.startNodeId} 剛接`;
-        stiffnessNote = `修正勁度：K^*_{${m.startNodeId}${m.endNodeId}} = 3(${iStr}EI)/${lStr}，側移彎矩 -3EIψ/L，側移剪力 3EI/L³`;
+        stiffnessNote = m.isRigid
+          ? `剛性桿（EI = ∞）：終點 M=0，起點轉角與弦轉角耦合 θ_${m.startNodeId} = ψ_${m.memberId}`
+          : `修正勁度：K^*_{${m.startNodeId}${m.endNodeId}} = 3(${iStr}EI)/${lStr}，側移彎矩 -3EIψ/L，側移剪力 3EI/L³`;
         femNote =
-          condEnd && Math.abs(femJI0) > 1e-6
+          !m.isRigid && condEnd && Math.abs(femJI0) > 1e-6
             ? `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ0, 2)} - ½(${fmtNum(femJI0, 2)}) = ${fmtNum(femIJ, 2)} ${mUnit}`
-            : `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ, 2)} ${mUnit}（FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI, 2)}）`;
+            : `FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI, 2)} ${mUnit}`;
       }
 
       modifiedMembers.push({
@@ -268,18 +283,48 @@ export function solveDirectStiffness(
   });
 
   const nRot = freeRotNodes.length;
-  const nSway = swayModes.length;
-  const nDof = nRot + nSway;
+  const nRawSway = rawSwayModes.length;
+  const nRawDof = nRot + nRawSway;
 
-  // 2. Build DOF specifications and locked-structure equivalent nodal load vector {P} = {P_0} - {P_F}
-  const dofs: DirectStiffnessDofSpec[] = [];
-  const P0 = new Array<number>(nDof).fill(0);
-  const PF = new Array<number>(nDof).fill(0);
-  const P = new Array<number>(nDof).fill(0);
+  // Apply rigid-member (EI = infinity) kinematic reduction
+  const red = buildRigidKinematicReduction(
+    model,
+    members,
+    freeRotNodes,
+    rotIndexMap,
+    rawSwayModes,
+    effHingeMap
+  );
+  const nDof = red.basis.length;
+  const swayModes = red.reducedSwayModes.map((rs) => rs.mode);
+  const swayModeByBasisCol = new Map(
+    red.reducedSwayModes.map((rs) => [rs.basisColIndex, rs.mode])
+  );
+
+  // Record rotational DOFs eliminated or coupled by EI = infinity rigid members
+  if (red.hasRigidConstraints) {
+    const freeSet = new Set(red.freeCols);
+    freeRotNodes.forEach((nodeId, rIdx) => {
+      if (!freeSet.has(rIdx)) {
+        const isCoupledToOther = red.basis.some((vec) => Math.abs(vec[rIdx]) > 1e-7);
+        condensedNodes.push({
+          nodeId,
+          kind: 'member_hinge',
+          reason: isCoupledToOther
+            ? `節點 ${nodeId} 連接剛性桿（EI = ∞），轉角 θ_${nodeId} 與側移／相鄰節點轉角剛體耦合，不列獨立轉角自由度`
+            : `節點 ${nodeId} 連接剛性桿（EI = ∞），轉角受剛體束制 θ_${nodeId} = 0，不計轉角自由度`,
+        });
+      }
+    });
+  }
+
+  // 2. Build unreduced load vectors {P0_raw}, {PF_raw} and project onto reduced independent DOFs {D}
+  const P0raw = new Array<number>(nRawDof).fill(0);
+  const PFraw = new Array<number>(nRawDof).fill(0);
+  const rawFormulaNotes = new Array<string>(nRawDof).fill('');
 
   freeRotNodes.forEach((nodeId, rIdx) => {
     const p0Val = getExtMomentCW(nodeId);
-
     let pfSum = 0;
     const femTerms: string[] = [];
     for (const em of effMembers) {
@@ -301,31 +346,15 @@ export function solveDirectStiffness(
         }
       }
     }
-    pfSum = cleanZero(pfSum, 1e-8);
-    const pEq = cleanZero(p0Val - pfSum, 1e-8);
-
-    P0[rIdx] = p0Val;
-    PF[rIdx] = pfSum;
-    P[rIdx] = pEq;
-
-    dofs.push({
-      index: rIdx,
-      kind: 'rotation',
-      symbol: `\\theta_{${nodeId}}`,
-      description: `節點 ${nodeId} 順時針轉角`,
-      unitLabel: mUnit,
-      nodeId,
-      p0: p0Val,
-      pF: pfSum,
-      pEq,
-      pFormulaNote:
-        femTerms.length > 0
-          ? `固端彎矩加總（${femTerms.join('，')}）`
-          : '連接桿端無外載重固端彎矩（P_F = 0）',
-    });
+    P0raw[rIdx] = p0Val;
+    PFraw[rIdx] = cleanZero(pfSum, 1e-8);
+    rawFormulaNotes[rIdx] =
+      femTerms.length > 0
+        ? `固端彎矩加總（${femTerms.join('，')}）`
+        : '連接桿端無外載重固端彎矩（P_F = 0）';
   });
 
-  swayModes.forEach((mode, sIdx) => {
+  rawSwayModes.forEach((mode, sIdx) => {
     const dIdx = nRot + sIdx;
     let p0Val = 0;
     for (const nl of model.nodalLoads) {
@@ -355,34 +384,76 @@ export function solveDirectStiffness(
       }
     }
 
+    P0raw[dIdx] = cleanZero(p0Val, 1e-8);
+    PFraw[dIdx] = cleanZero(pfVal, 1e-8);
+    rawFormulaNotes[dIdx] =
+      shearTerms.length > 0
+        ? `固端剪力／節點束制力虛功（${shearTerms.join('，')}）`
+        : '桿件載重於此側移方向無固端剪力貢獻（P_F = 0）';
+  });
+
+  const dofs: DirectStiffnessDofSpec[] = [];
+  const P0 = new Array<number>(nDof).fill(0);
+  const PF = new Array<number>(nDof).fill(0);
+  const P = new Array<number>(nDof).fill(0);
+
+  red.freeCols.forEach((fc, k) => {
+    const vec = red.basis[k];
+    let p0Val = 0;
+    let pfVal = 0;
+    for (let u = 0; u < nRawDof; u++) {
+      p0Val += vec[u] * P0raw[u];
+      pfVal += vec[u] * PFraw[u];
+    }
     p0Val = cleanZero(p0Val, 1e-8);
     pfVal = cleanZero(pfVal, 1e-8);
     const pEq = cleanZero(p0Val - pfVal, 1e-8);
+    P0[k] = p0Val;
+    PF[k] = pfVal;
+    P[k] = pEq;
 
-    P0[dIdx] = p0Val;
-    PF[dIdx] = pfVal;
-    P[dIdx] = pEq;
+    const isCoupledVec = vec.filter((v) => Math.abs(v) > 1e-7).length > 1;
 
-    dofs.push({
-      index: dIdx,
-      kind: 'sway',
-      symbol: mode.symbol,
-      description: mode.description,
-      unitLabel: fUnit,
-      swayModeIndex: sIdx,
-      p0: p0Val,
-      pF: pfVal,
-      pEq,
-      pFormulaNote:
-        shearTerms.length > 0
-          ? `固端剪力／節點束制力虛功（${shearTerms.join('，')}）`
-          : '桿件載重於此側移方向無固端剪力貢獻（P_F = 0）',
-    });
+    if (fc < nRot) {
+      const nodeId = freeRotNodes[fc];
+      dofs.push({
+        index: k,
+        kind: 'rotation',
+        symbol: `\\theta_{${nodeId}}`,
+        description: isCoupledVec
+          ? `節點 ${nodeId} 順時針轉角（含剛性桿轉角耦合）`
+          : `節點 ${nodeId} 順時針轉角`,
+        unitLabel: mUnit,
+        nodeId,
+        p0: p0Val,
+        pF: pfVal,
+        pEq,
+        pFormulaNote: isCoupledVec
+          ? `廣義節點彎矩與固端彎矩耦合合成（P_F = ${fmtNum(pfVal, 2)}）`
+          : rawFormulaNotes[fc],
+      });
+    } else {
+      const sm = swayModeByBasisCol.get(k)!;
+      dofs.push({
+        index: k,
+        kind: 'sway',
+        symbol: sm.symbol,
+        description: sm.description,
+        unitLabel: fUnit,
+        swayModeIndex: sm.index,
+        p0: p0Val,
+        pF: pfVal,
+        pEq,
+        pFormulaNote: isCoupledVec
+          ? `廣義側移虛功與剛性桿耦合節點力矩合成（P_F = ${fmtNum(pfVal, 2)}）`
+          : rawFormulaNotes[fc],
+      });
+    }
   });
 
   // 3. Build normalized symmetric stiffness matrix [S_bar] = [S] / EI_0 column-by-column via Unit Displacements!
   const Sbar = zeros(nDof, nDof);
-  const Kspring = computeSwaySpringMatrix(model, swayModes);
+  const KspringRaw = computeSwaySpringMatrix(model, rawSwayModes);
   const unitCases: DirectStiffnessUnitCase[] = [];
 
   const memberUnitIJ: Record<string, number[]> = {};
@@ -394,6 +465,7 @@ export function solveDirectStiffness(
 
   for (let j = 0; j < nDof; j++) {
     const dof = dofs[j];
+    const vecJ = red.basis[j];
     const colBar = new Array<number>(nDof).fill(0);
     const rowTerms: Array<Array<{ label: string; value: number }>> = Array.from(
       { length: nDof },
@@ -404,231 +476,200 @@ export function solveDirectStiffness(
 
     const nodalPattern: Record<string, { ux: number; uy: number; thetaCW: number }> = {};
     for (const n of model.nodes) {
-      nodalPattern[n.id] = { ux: 0, uy: 0, thetaCW: 0 };
+      let ux = 0;
+      let uy = 0;
+      for (let s = 0; s < nRawSway; s++) {
+        const pat = rawSwayModes[s].nodalPattern[n.id];
+        if (pat && Math.abs(vecJ[nRot + s]) > 1e-12) {
+          ux += vecJ[nRot + s] * pat.ux;
+          uy += vecJ[nRot + s] * pat.uy;
+        }
+      }
+      const rIdx = rotIndexMap.get(n.id);
+      const thetaCW = rIdx !== undefined ? vecJ[rIdx] : 0;
+      nodalPattern[n.id] = {
+        ux: cleanZero(ux, 1e-8),
+        uy: cleanZero(uy, 1e-8),
+        thetaCW: cleanZero(thetaCW, 1e-8),
+      };
     }
 
-    if (dof.kind === 'rotation' && dof.nodeId) {
-      const nodeId = dof.nodeId;
-      nodalPattern[nodeId].thetaCW = 1;
+    // Populate condensed pin/roller rotation on rigid members for crisp unit-displacement SVG diagram
+    for (const em of effMembers) {
+      if (!em.member.isRigid) continue;
+      let psi = 0;
+      if (!em.isShearReleased) {
+        for (let s = 0; s < nRawSway; s++) {
+          psi += vecJ[nRot + s] * (rawSwayModes[s].memberChordRotations[em.member.memberId] ?? 0);
+        }
+      }
+      if (em.condStart && !em.origHingeStart) {
+        nodalPattern[em.member.startNodeId].thetaCW = cleanZero(psi, 1e-8);
+      }
+      if (em.condEnd && !em.origHingeEnd) {
+        nodalPattern[em.member.endNodeId].thetaCW = cleanZero(psi, 1e-8);
+      }
+    }
 
-      for (const em of effMembers) {
-        const m = em.member;
-        const isStart = m.startNodeId === nodeId;
-        const isEnd = m.endNodeId === nodeId;
-        if (!isStart && !isEnd) continue;
+    for (const em of effMembers) {
+      const m = em.member;
+      if (m.isRigid) continue;
 
-        const kBase = m.iRel / m.length;
-        const iStr = Math.abs(m.iRel - 1) < 1e-6 ? '' : `${fmtNum(m.iRel, 2)}`;
-        const lStr = fmtNum(m.length, 2);
+      const rStart = rotIndexMap.get(m.startNodeId);
+      const rEnd = rotIndexMap.get(m.endNodeId);
+      const thI = rStart !== undefined && !em.effHingeStart ? vecJ[rStart] : 0;
+      const thJ = rEnd !== undefined && !em.effHingeEnd ? vecJ[rEnd] : 0;
+      let psi = 0;
+      if (!em.isShearReleased) {
+        for (let s = 0; s < nRawSway; s++) {
+          psi += vecJ[nRot + s] * (rawSwayModes[s].memberChordRotations[m.memberId] ?? 0);
+        }
+      }
+      psi = cleanZero(psi, 1e-9);
 
-        let mij = 0;
-        let mji = 0;
-        let formulaNote = '';
+      if (Math.abs(thI) < 1e-9 && Math.abs(thJ) < 1e-9 && Math.abs(psi) < 1e-9) continue;
 
-        if (em.isShearReleased) {
-          if (!em.effHingeStart && !em.effHingeEnd) {
-            mij = isStart ? kBase : -kBase;
-            mji = isStart ? -kBase : kBase;
-            formulaNote = `剪力滑接桿：±${iStr}EI/${lStr}`;
-          }
-        } else if (em.effHingeStart && em.effHingeEnd) {
-          mij = 0;
-          mji = 0;
-        } else if (isStart) {
-          if (em.effHingeStart) {
-            mij = 0;
-            mji = 0;
-          } else if (em.effHingeEnd) {
-            mij = 3 * kBase;
-            mji = 0;
-            formulaNote = `遠端零彎矩修正：3(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀`;
-          } else {
-            mij = 4 * kBase;
-            mji = 2 * kBase;
-            formulaNote = `兩端剛接：近端 4(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀、遠端 2(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀`;
-          }
+      const kBase = m.iRel / m.length;
+      const iStr = Math.abs(m.iRel - 1) < 1e-6 ? '' : `${fmtNum(m.iRel, 2)}`;
+      const lStr = fmtNum(m.length, 2);
+
+      let mij = 0;
+      let mji = 0;
+      let formulaNote = '';
+
+      if (em.isShearReleased) {
+        if (!em.effHingeStart && !em.effHingeEnd) {
+          mij = kBase * (thI - thJ);
+          mji = kBase * (thJ - thI);
+          formulaNote = `剪力滑接桿：±${iStr}EI/${lStr}`;
+        }
+      } else if (em.effHingeStart && em.effHingeEnd) {
+        mij = 0;
+        mji = 0;
+      } else if (em.effHingeStart) {
+        mij = 0;
+        mji = 3 * kBase * (thJ - psi);
+        formulaNote =
+          Math.abs(psi) > 1e-9 && Math.abs(thJ) < 1e-9
+            ? `起點零彎矩修正：ψ=${fmtNum(psi, 4)} → M_${m.endNodeId}${m.startNodeId} = -3(${iStr}EI)ψ/${lStr} = ${fmtNum(mji, 3)}EI₀`
+            : Math.abs(psi) < 1e-9 && Math.abs(thJ - 1) < 1e-7
+              ? `遠端零彎矩修正：3(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀`
+              : `起點零彎矩修正：3(${iStr}EI)/${lStr}·(θ_${m.endNodeId} - ψ) = ${fmtNum(mji, 3)}EI₀`;
+      } else if (em.effHingeEnd) {
+        mij = 3 * kBase * (thI - psi);
+        mji = 0;
+        formulaNote =
+          Math.abs(psi) > 1e-9 && Math.abs(thI) < 1e-9
+            ? `終點零彎矩修正：ψ=${fmtNum(psi, 4)} → M_${m.startNodeId}${m.endNodeId} = -3(${iStr}EI)ψ/${lStr} = ${fmtNum(mij, 3)}EI₀`
+            : Math.abs(psi) < 1e-9 && Math.abs(thI - 1) < 1e-7
+              ? `遠端零彎矩修正：3(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀`
+              : `終點零彎矩修正：3(${iStr}EI)/${lStr}·(θ_${m.startNodeId} - ψ) = ${fmtNum(mij, 3)}EI₀`;
+      } else {
+        mij = 2 * kBase * (2 * thI + thJ - 3 * psi);
+        mji = 2 * kBase * (thI + 2 * thJ - 3 * psi);
+        if (Math.abs(psi) < 1e-9 && Math.abs(thI - 1) < 1e-7 && Math.abs(thJ) < 1e-9) {
+          formulaNote = `兩端剛接：近端 4(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀、遠端 2(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀`;
+        } else if (Math.abs(psi) < 1e-9 && Math.abs(thJ - 1) < 1e-7 && Math.abs(thI) < 1e-9) {
+          formulaNote = `兩端剛接：近端 4(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀、遠端 2(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀`;
+        } else if (Math.abs(thI) < 1e-9 && Math.abs(thJ) < 1e-9) {
+          formulaNote = `兩端剛接：ψ=${fmtNum(psi, 4)} → 兩端彎矩 -6(${iStr}EI)ψ/${lStr} = ${fmtNum(mij, 3)}EI₀`;
         } else {
-          if (em.effHingeEnd) {
-            mij = 0;
-            mji = 0;
-          } else if (em.effHingeStart) {
-            mij = 0;
-            mji = 3 * kBase;
-            formulaNote = `遠端零彎矩修正：3(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀`;
-          } else {
-            mij = 2 * kBase;
-            mji = 4 * kBase;
-            formulaNote = `兩端剛接：近端 4(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀、遠端 2(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀`;
-          }
-        }
-
-        mij = cleanZero(mij, 1e-8);
-        mji = cleanZero(mji, 1e-8);
-        if (mij === 0 && mji === 0) continue;
-
-        memberUnitIJ[m.memberId][j] = mij;
-        memberUnitJI[m.memberId][j] = mji;
-
-        memberEffects.push({
-          memberId: m.memberId,
-          startNodeId: m.startNodeId,
-          endNodeId: m.endNodeId,
-          length: m.length,
-          iRel: m.iRel,
-          mijEI: mij,
-          mjiEI: mji,
-          formulaNote,
-        });
-
-        const rStart = rotIndexMap.get(m.startNodeId);
-        const rEnd = rotIndexMap.get(m.endNodeId);
-        if (rStart !== undefined && !em.effHingeStart && Math.abs(mij) > 1e-9) {
-          colBar[rStart] += mij;
-          rowTerms[rStart].push({
-            label: `${fmtNum(mij, 3)}\\,(M_{${m.startNodeId}${m.endNodeId}})`,
-            value: mij,
-          });
-        }
-        if (rEnd !== undefined && !em.effHingeEnd && Math.abs(mji) > 1e-9) {
-          colBar[rEnd] += mji;
-          rowTerms[rEnd].push({
-            label: `${fmtNum(mji, 3)}\\,(M_{${m.endNodeId}${m.startNodeId}})`,
-            value: mji,
-          });
-        }
-
-        if (!em.isShearReleased) {
-          for (let s = 0; s < nSway; s++) {
-            const psi = swayModes[s].memberChordRotations[m.memberId] ?? 0;
-            if (Math.abs(psi) < 1e-9) continue;
-            const val = cleanZero(-(mij + mji) * psi, 1e-8);
-            if (Math.abs(val) > 1e-9) {
-              colBar[nRot + s] += val;
-              rowTerms[nRot + s].push({
-                label: `${fmtNum(val, 3)}\\,(\\text{桿}${m.memberId})`,
-                value: val,
-              });
-            }
-          }
+          formulaNote = `耦合單位變位：M_${m.startNodeId}${m.endNodeId} = ${fmtNum(mij, 3)}EI₀、M_${m.endNodeId}${m.startNodeId} = ${fmtNum(mji, 3)}EI₀`;
         }
       }
 
+      mij = cleanZero(mij, 1e-8);
+      mji = cleanZero(mji, 1e-8);
+      if (mij === 0 && mji === 0) continue;
+
+      memberUnitIJ[m.memberId][j] = mij;
+      memberUnitJI[m.memberId][j] = mji;
+
+      memberEffects.push({
+        memberId: m.memberId,
+        startNodeId: m.startNodeId,
+        endNodeId: m.endNodeId,
+        length: m.length,
+        iRel: m.iRel,
+        isRigid: m.isRigid,
+        mijEI: mij,
+        mjiEI: mji,
+        formulaNote,
+      });
+
+      // Assemble virtual-work stiffness contribution onto every reduced row i
+      for (let i = 0; i < nDof; i++) {
+        const vecI = red.basis[i];
+        const thIRow = rStart !== undefined && !em.effHingeStart ? vecI[rStart] : 0;
+        const thJRow = rEnd !== undefined && !em.effHingeEnd ? vecI[rEnd] : 0;
+        let psiRow = 0;
+        if (!em.isShearReleased) {
+          for (let s = 0; s < nRawSway; s++) {
+            psiRow += vecI[nRot + s] * (rawSwayModes[s].memberChordRotations[m.memberId] ?? 0);
+          }
+        }
+        const val = cleanZero(mij * (thIRow - psiRow) + mji * (thJRow - psiRow), 1e-8);
+        if (Math.abs(val) > 1e-9) {
+          colBar[i] += val;
+          const lbl =
+            red.freeCols[i] < nRot && Math.abs(psiRow) < 1e-9
+              ? Math.abs(thIRow - 1) < 1e-7 && Math.abs(thJRow) < 1e-9
+                ? `${fmtNum(val, 3)}\\,(M_{${m.startNodeId}${m.endNodeId}})`
+                : Math.abs(thJRow - 1) < 1e-7 && Math.abs(thIRow) < 1e-9
+                  ? `${fmtNum(val, 3)}\\,(M_{${m.endNodeId}${m.startNodeId}})`
+                  : `${fmtNum(val, 3)}\\,(\\text{桿}${m.memberId})`
+              : `${fmtNum(val, 3)}\\,(\\text{桿}${m.memberId})`;
+          rowTerms[i].push({ label: lbl, value: val });
+        }
+      }
+    }
+
+    // Rotational spring contributions
+    freeRotNodes.forEach((nodeId, rIdx) => {
+      if (Math.abs(vecJ[rIdx]) < 1e-9) return;
       const nodeObj = model.nodes.find((n) => n.id === nodeId);
       const [, , kTheta] = nodeObj ? getActiveNodeSprings(nodeObj) : [0, 0, 0];
-      if (kTheta > 0) {
-        const kRel = cleanZero(kTheta / model.baseEI, 1e-8);
-        colBar[j] += kRel;
-        rowTerms[j].push({
-          label: `${fmtNum(kRel, 4)}\\,(k_{\\theta,${nodeId}}/EI_0)`,
+      if (kTheta <= 0) return;
+      const kRelBase = kTheta / model.baseEI;
+      springNotes.push(
+        `節點 ${nodeId} 抗彎彈簧 k_θ = ${fmtNum(kTheta, 1)} → 貢獻 ${fmtNum(kRelBase * vecJ[rIdx], 4)} EI₀`
+      );
+      for (let i = 0; i < nDof; i++) {
+        const wI = red.basis[i][rIdx];
+        if (Math.abs(wI) < 1e-9) continue;
+        const val = cleanZero(kRelBase * vecJ[rIdx] * wI, 1e-8);
+        if (Math.abs(val) > 1e-9) {
+          colBar[i] += val;
+          rowTerms[i].push({
+            label: `${fmtNum(val, 4)}\\,(k_{\\theta,${nodeId}}/EI_0)`,
+            value: val,
+          });
+        }
+      }
+    });
+
+    // Translational spring contributions
+    for (let i = 0; i < nDof; i++) {
+      let spSum = 0;
+      for (let r = 0; r < nRawSway; r++) {
+        const wI = red.basis[i][nRot + r];
+        if (Math.abs(wI) < 1e-9) continue;
+        for (let c = 0; c < nRawSway; c++) {
+          const wJ = vecJ[nRot + c];
+          if (Math.abs(wJ) < 1e-9) continue;
+          spSum += wI * KspringRaw[r][c] * wJ;
+        }
+      }
+      if (Math.abs(spSum) > 1e-9) {
+        const kRel = cleanZero(spSum / model.baseEI, 1e-8);
+        colBar[i] += kRel;
+        rowTerms[i].push({
+          label: `${fmtNum(kRel, 4)}\\,(k_{\\text{彈簧}}/EI_0)`,
           value: kRel,
         });
-        springNotes.push(
-          `節點 ${nodeId} 抗彎彈簧 k_θ = ${fmtNum(kTheta, 1)} → 貢獻 ${fmtNum(kRel, 4)} EI₀`
-        );
-      }
-    } else if (dof.kind === 'sway' && dof.swayModeIndex !== undefined) {
-      const sIdx = dof.swayModeIndex;
-      const mode = swayModes[sIdx];
-
-      for (const n of model.nodes) {
-        const pat = mode.nodalPattern[n.id];
-        if (pat) {
-          nodalPattern[n.id].ux = pat.ux;
-          nodalPattern[n.id].uy = pat.uy;
-        }
-      }
-
-      for (const em of effMembers) {
-        const m = em.member;
-        if (em.isShearReleased) continue;
-        const psi = mode.memberChordRotations[m.memberId] ?? 0;
-        if (Math.abs(psi) < 1e-9) continue;
-
-        const kBase = m.iRel / m.length;
-        const iStr = Math.abs(m.iRel - 1) < 1e-6 ? '' : `${fmtNum(m.iRel, 2)}`;
-        const lStr = fmtNum(m.length, 2);
-
-        let mij = 0;
-        let mji = 0;
-        let formulaNote = '';
-
-        if (em.effHingeStart && em.effHingeEnd) {
-          mij = 0;
-          mji = 0;
-        } else if (em.effHingeStart) {
-          mij = 0;
-          mji = -3 * kBase * psi;
-          formulaNote = `起點零彎矩修正：ψ=${fmtNum(psi, 4)} → M_${m.endNodeId}${m.startNodeId} = -3(${iStr}EI)ψ/${lStr} = ${fmtNum(mji, 3)}EI₀`;
-        } else if (em.effHingeEnd) {
-          mij = -3 * kBase * psi;
-          mji = 0;
-          formulaNote = `終點零彎矩修正：ψ=${fmtNum(psi, 4)} → M_${m.startNodeId}${m.endNodeId} = -3(${iStr}EI)ψ/${lStr} = ${fmtNum(mij, 3)}EI₀`;
-        } else {
-          mij = -6 * kBase * psi;
-          mji = -6 * kBase * psi;
-          formulaNote = `兩端剛接：ψ=${fmtNum(psi, 4)} → 兩端彎矩 -6(${iStr}EI)ψ/${lStr} = ${fmtNum(mij, 3)}EI₀`;
-        }
-
-        mij = cleanZero(mij, 1e-8);
-        mji = cleanZero(mji, 1e-8);
-        if (mij === 0 && mji === 0) continue;
-
-        memberUnitIJ[m.memberId][j] = mij;
-        memberUnitJI[m.memberId][j] = mji;
-
-        memberEffects.push({
-          memberId: m.memberId,
-          startNodeId: m.startNodeId,
-          endNodeId: m.endNodeId,
-          length: m.length,
-          iRel: m.iRel,
-          mijEI: mij,
-          mjiEI: mji,
-          formulaNote,
-        });
-
-        const rStart = rotIndexMap.get(m.startNodeId);
-        const rEnd = rotIndexMap.get(m.endNodeId);
-        if (rStart !== undefined && !em.effHingeStart && Math.abs(mij) > 1e-9) {
-          colBar[rStart] += mij;
-          rowTerms[rStart].push({
-            label: `${fmtNum(mij, 3)}\\,(M_{${m.startNodeId}${m.endNodeId}})`,
-            value: mij,
-          });
-        }
-        if (rEnd !== undefined && !em.effHingeEnd && Math.abs(mji) > 1e-9) {
-          colBar[rEnd] += mji;
-          rowTerms[rEnd].push({
-            label: `${fmtNum(mji, 3)}\\,(M_{${m.endNodeId}${m.startNodeId}})`,
-            value: mji,
-          });
-        }
-
-        for (let r = 0; r < nSway; r++) {
-          const psiR = swayModes[r].memberChordRotations[m.memberId] ?? 0;
-          if (Math.abs(psiR) < 1e-9) continue;
-          const val = cleanZero(-(mij + mji) * psiR, 1e-8);
-          if (Math.abs(val) > 1e-9) {
-            colBar[nRot + r] += val;
-            rowTerms[nRot + r].push({
-              label: `${fmtNum(val, 3)}\\,(\\text{桿}${m.memberId})`,
-              value: val,
-            });
-          }
-        }
-      }
-
-      for (let r = 0; r < nSway; r++) {
-        const krs = cleanZero(Kspring[r][sIdx], 1e-9);
-        if (Math.abs(krs) > 1e-9) {
-          const kRel = cleanZero(krs / model.baseEI, 1e-8);
-          colBar[nRot + r] += kRel;
-          rowTerms[nRot + r].push({
-            label: `${fmtNum(kRel, 4)}\\,(k_{\\text{彈簧}}/EI_0)`,
-            value: kRel,
-          });
+        if (i === j) {
           springNotes.push(
-            `平移彈簧勁度貢獻（對應 ${swayModes[r].symbol}）：${fmtNum(krs, 1)} / EI₀ = ${fmtNum(kRel, 4)} EI₀`
+            `平移彈簧勁度貢獻（對應 ${dofs[i].symbol}）：${fmtNum(spSum, 1)} / EI₀ = ${fmtNum(kRel, 4)} EI₀`
           );
         }
       }
@@ -689,6 +730,14 @@ export function solveDirectStiffness(
   const DEI = solEI.map((v) => cleanZero(v, 1e-6));
   const DActual = solEI.map((v) => cleanZero(v / model.baseEI, 1e-10));
 
+  // Reconstruct unreduced actual displacements q_raw = T_red * DActual
+  const rawDActual = new Array<number>(nRawDof).fill(0);
+  for (let k = 0; k < nDof; k++) {
+    for (let u = 0; u < nRawDof; u++) {
+      rawDActual[u] += red.basis[k][u] * (solEI[k] / model.baseEI);
+    }
+  }
+
   // 5. Superpose final member end moments: M_ij = FEM*_ij + sum_j m_ij^(j) * (EI_0 * D_j)
   const endMoments: Record<string, { mij: number; mji: number }> = {};
   const memberSuperposition: DirectStiffnessDerivation['memberSuperposition'] = effMembers.map(
@@ -698,19 +747,29 @@ export function solveDirectStiffness(
       const uJI = memberUnitJI[m.memberId];
       const contribIJ = uIJ.map((c, j) => cleanZero(c * DEI[j], 1e-6));
       const contribJI = uJI.map((c, j) => cleanZero(c * DEI[j], 1e-6));
-      const finalMIJ = cleanZero(
-        em.femIJ + contribIJ.reduce((acc, v) => acc + v, 0),
-        1e-6
-      );
-      const finalMJI = cleanZero(
-        em.femJI + contribJI.reduce((acc, v) => acc + v, 0),
-        1e-6
-      );
+
+      let finalMIJ: number;
+      let finalMJI: number;
+      if (m.isRigid) {
+        const refM = inextMemberMap.get(m.memberId) ?? m;
+        finalMIJ = cleanZero(-refM.endForcesLocal[2], 1e-6);
+        finalMJI = cleanZero(-refM.endForcesLocal[5], 1e-6);
+      } else {
+        finalMIJ = cleanZero(
+          em.femIJ + contribIJ.reduce((acc, v) => acc + v, 0),
+          1e-6
+        );
+        finalMJI = cleanZero(
+          em.femJI + contribJI.reduce((acc, v) => acc + v, 0),
+          1e-6
+        );
+      }
       endMoments[m.memberId] = { mij: finalMIJ, mji: finalMJI };
       return {
         memberId: m.memberId,
         startNodeId: m.startNodeId,
         endNodeId: m.endNodeId,
+        isRigid: m.isRigid,
         femIJ: em.femIJ,
         femJI: em.femJI,
         unitCoeffIJ: uIJ,
@@ -728,20 +787,31 @@ export function solveDirectStiffness(
   const thetaCWMap: Record<string, number> = {};
   for (const node of model.nodes) {
     const rIdx = rotIndexMap.get(node.id);
-    thetaCWMap[node.id] = rIdx !== undefined ? DActual[rIdx] : 0;
+    thetaCWMap[node.id] = rIdx !== undefined ? rawDActual[rIdx] : 0;
   }
 
-  // Back-solve rotations at condensed zero-moment nodes from exact slope-deflection inverse
+  // Back-solve rotations at condensed zero-moment nodes from exact slope-deflection inverse (or chord angle for rigid members!)
   for (const em of effMembers) {
     if (!em.condStart && !em.condEnd) continue;
     const m = em.member;
-    const EI = model.baseEI * m.iRel;
-    if (EI <= 0) continue;
 
     let psi = 0;
-    for (let s = 0; s < nSway; s++) {
-      psi += (swayModes[s].memberChordRotations[m.memberId] ?? 0) * DActual[nRot + s];
+    for (let s = 0; s < nRawSway; s++) {
+      psi += (rawSwayModes[s].memberChordRotations[m.memberId] ?? 0) * rawDActual[nRot + s];
     }
+
+    if (m.isRigid) {
+      if (em.condStart && !em.origHingeStart) {
+        thetaCWMap[m.startNodeId] = psi;
+      }
+      if (em.condEnd && !em.origHingeEnd) {
+        thetaCWMap[m.endNodeId] = psi;
+      }
+      continue;
+    }
+
+    const EI = model.baseEI * m.iRel;
+    if (EI <= 0) continue;
 
     const finalM = endMoments[m.memberId];
     const dMi = finalM.mij - em.femIJ0;
@@ -771,9 +841,9 @@ export function solveDirectStiffness(
   for (const node of model.nodes) {
     let ux = 0;
     let uy = 0;
-    for (let s = 0; s < nSway; s++) {
-      const deltaActual = DActual[nRot + s];
-      const pat = swayModes[s].nodalPattern[node.id];
+    for (let s = 0; s < nRawSway; s++) {
+      const deltaActual = rawDActual[nRot + s];
+      const pat = rawSwayModes[s].nodalPattern[node.id];
       if (pat) {
         ux += pat.ux * deltaActual;
         uy += pat.uy * deltaActual;

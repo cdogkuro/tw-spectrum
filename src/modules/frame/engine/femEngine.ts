@@ -16,12 +16,14 @@ import type {
 import {
   cleanZero,
   computeNullspaceBasis,
+  computeNullspaceWithFreeCols,
   evalPiecewise,
   evalPoly,
   matMul,
   matTranspose,
   matVecMul,
   solveLinearSystem,
+  solveLinearSystemEquilibrated,
   trimPoly,
   zeros,
 } from './matrixMath';
@@ -625,9 +627,15 @@ export function solveFrameDSM(
     directNodalGlobal[base + 2] += -nl.mz;
   }
 
-  // When ignoring axial deformation, use very large EA so axial shortening is negligible (~1e-8)
+  const modelHasRigidMember = model.members.some((m) => m.isRigid);
+  // When ignoring axial deformation, use large EA (~1e8*baseEI with equilibrated KKT) so axial strain is <1e-10
+  // while keeping float64 roundoff in K*D well below 1e-6.
   const effectiveBaseEA = model.ignoreAxialDeformation
-    ? Math.max(model.baseEI * 1e6, 1e10)
+    ? modelHasRigidMember
+      ? overrides
+        ? Math.max(model.baseEI * 1e8, 1e12)
+        : Math.max(model.baseEI * 2e9, 2e13)
+      : Math.max(model.baseEI * 1e6, 1e10)
     : Math.max(model.baseEA, 1);
 
   interface MemberAssemblyInfo {
@@ -638,6 +646,7 @@ export function solveFrameDSM(
     angleRad: number;
     cos: number;
     sin: number;
+    isRigid: boolean;
     EI: number;
     EA: number;
     hingeStart: boolean;
@@ -651,6 +660,9 @@ export function solveFrameDSM(
     femLocal: [number, number, number, number, number, number];
     loads: MemberLoad[];
     dofs: number[];
+    rigidConstraintStartIdx: number;
+    rigidConstraintRowsLocal: number[][];
+    rigidComplianceLocal: number[][];
   }
 
   const resolvedReleases = resolveMemberEndReleases(
@@ -659,6 +671,7 @@ export function solveFrameDSM(
     overrides?.customReleases
   );
   const assembledMembers: MemberAssemblyInfo[] = [];
+  let totalRigidConstraints = 0;
 
   for (const m of model.members) {
     const startEntry = nodeMap.get(m.startNodeId);
@@ -675,7 +688,9 @@ export function solveFrameDSM(
     const cos = dx / L;
     const sin = dy / L;
     const angleRad = Math.atan2(dy, dx);
-    const EI = Math.max(1e-6, model.baseEI * m.iRel);
+    const isRigid = Boolean(m.isRigid);
+    const iRelSafe = Math.max(1e-6, m.iRel || 1);
+    const EI = Math.max(1e-6, model.baseEI * iRelSafe);
     const EA = Math.max(1e-6, effectiveBaseEA * (model.ignoreAxialDeformation ? 1 : m.aRel));
 
     const rel = resolvedReleases.get(m.id) ?? { start: 'rigid' as MemberEndRelease, end: 'rigid' as MemberEndRelease };
@@ -683,17 +698,57 @@ export function solveFrameDSM(
     const releaseEnd = rel.end;
     const hingeStart = releaseHasMoment(releaseStart);
     const hingeEnd = releaseHasMoment(releaseEnd);
+    const isShearReleased = releaseHasShear(releaseStart) || releaseHasShear(releaseEnd);
 
     const loads = activeMemberLoads.filter((ld) => ld.memberId === m.id);
     const rawFem = computeRawFixedEndForces(loads, L, cos, sin);
-    const { kLocal, femLocal, condenseSteps } = buildLocalStiffnessAndFem(
-      EA,
-      EI,
-      L,
-      rawFem,
-      releaseStart,
-      releaseEnd
-    );
+
+    // Fixed-end force condensation ratios depend only on L and release type (independent of EI!)
+    const fullCond = buildLocalStiffnessAndFem(EA, EI, L, rawFem, releaseStart, releaseEnd);
+    const femLocal = fullCond.femLocal;
+
+    let kLocal = fullCond.kLocal;
+    let condenseSteps = fullCond.condenseSteps;
+    let rigidConstraintRowsLocal: number[][] = [];
+    let rigidComplianceLocal: number[][] = [];
+    const rigidConstraintStartIdx = totalRigidConstraints;
+
+    if (isRigid) {
+      // Assemble only axial stiffness into Kglobal; enforce EI = infinity via exact Lagrange multipliers
+      const axialOnly = buildLocalStiffnessAndFem(
+        EA,
+        0,
+        L,
+        [0, 0, 0, 0, 0, 0],
+        releaseStart,
+        releaseEnd
+      );
+      kLocal = axialOnly.kLocal;
+      condenseSteps = axialOnly.condenseSteps;
+
+      if (!isShearReleased && !hingeStart && !hingeEnd) {
+        rigidConstraintRowsLocal = [
+          [0, 1 / L, 1, 0, -1 / L, 0],
+          [0, 1 / L, 0, 0, -1 / L, 1],
+        ];
+        const fScale = L / (6 * EI);
+        rigidComplianceLocal = [
+          [2 * fScale, -fScale],
+          [-fScale, 2 * fScale],
+        ];
+      } else if (!isShearReleased && hingeStart && !hingeEnd) {
+        rigidConstraintRowsLocal = [[0, 1 / L, 0, 0, -1 / L, 1]];
+        rigidComplianceLocal = [[L / (3 * EI)]];
+      } else if (!isShearReleased && !hingeStart && hingeEnd) {
+        rigidConstraintRowsLocal = [[0, 1 / L, 1, 0, -1 / L, 0]];
+        rigidComplianceLocal = [[L / (3 * EI)]];
+      } else if (isShearReleased && !hingeStart && !hingeEnd) {
+        rigidConstraintRowsLocal = [[0, 0, 1, 0, 0, -1]];
+        rigidComplianceLocal = [[L / EI]];
+      }
+      totalRigidConstraints += rigidConstraintRowsLocal.length;
+    }
+
     const T = buildTransformationMatrix(cos, sin);
     const Tt = matTranspose(T);
     const kGlobal = matMul(matMul(Tt, kLocal), T);
@@ -724,6 +779,7 @@ export function solveFrameDSM(
       angleRad,
       cos,
       sin,
+      isRigid,
       EI,
       EA,
       hingeStart,
@@ -737,7 +793,37 @@ export function solveFrameDSM(
       femLocal,
       loads,
       dofs,
+      rigidConstraintStartIdx,
+      rigidConstraintRowsLocal,
+      rigidComplianceLocal,
     });
+  }
+
+  // Assemble global rigid-member flexural constraint matrix Cfull (totalRigidConstraints x nDof)
+  // and reference asymptotic flexibility block Ffull (used only when rigid members form an over-constrained loop)
+  const Cfull = zeros(totalRigidConstraints, nDof);
+  const Ffull = zeros(totalRigidConstraints, totalRigidConstraints);
+  const dofHasRigidConstraint = new Array<boolean>(nDof).fill(false);
+
+  if (totalRigidConstraints > 0) {
+    for (const am of assembledMembers) {
+      const mCount = am.rigidConstraintRowsLocal.length;
+      if (mCount === 0) continue;
+      const Tt = matTranspose(am.T);
+      for (let r = 0; r < mCount; r++) {
+        const pRow = am.rigidConstraintStartIdx + r;
+        const cGlob6 = matVecMul(Tt, am.rigidConstraintRowsLocal[r]);
+        for (let a = 0; a < 6; a++) {
+          if (Math.abs(cGlob6[a]) > 1e-12) {
+            Cfull[pRow][am.dofs[a]] += cGlob6[a];
+            dofHasRigidConstraint[am.dofs[a]] = true;
+          }
+        }
+        for (let c = 0; c < mCount; c++) {
+          Ffull[pRow][am.rigidConstraintStartIdx + c] = am.rigidComplianceLocal[r][c];
+        }
+      }
+    }
   }
 
   // Assemble nodal elastic springs onto Kglobal diagonal (unless ignored for determinate primary structures)
@@ -764,9 +850,10 @@ export function solveFrameDSM(
     for (let k = 0; k < 3; k++) {
       const globalIdx = idx * 3 + k;
       dofLabels.push(labels[k]);
-      // Restrain completely disconnected zero-stiffness dummy DOFs (e.g., all incident members hinged at theta, or double-released roller/slide)
+      // Restrain completely disconnected zero-stiffness dummy DOFs (excluding DOFs coupled via rigid constraints!)
       const isZeroStiffnessDummy =
         !restraints[k] &&
+        !dofHasRigidConstraint[globalIdx] &&
         Math.abs(Kglobal[globalIdx][globalIdx]) < 1e-12 &&
         Math.abs(directNodalGlobal[globalIdx] + memberEquivGlobal[globalIdx]) < 1e-9;
 
@@ -790,21 +877,124 @@ export function solveFrameDSM(
     }
   }
 
-  const Df = solveLinearSystem(Kff, Pf);
+  let Df: number[] | null = null;
+  const tildeLambda = new Array<number>(totalRigidConstraints).fill(0);
+
+  if (totalRigidConstraints === 0) {
+    Df = solveLinearSystem(Kff, Pf);
+  } else {
+    const sLambda = Math.max(model.baseEI, 1);
+    const nKkt = nFree + totalRigidConstraints;
+    const solveKkt = (eps: number): number[] | null => {
+      const M = zeros(nKkt, nKkt);
+      const rhs = new Array<number>(nKkt).fill(0);
+      for (let i = 0; i < nFree; i++) {
+        rhs[i] = Pf[i];
+        for (let j = 0; j < nFree; j++) {
+          M[i][j] = Kff[i][j];
+        }
+      }
+      for (let p = 0; p < totalRigidConstraints; p++) {
+        for (let i = 0; i < nFree; i++) {
+          const val = sLambda * Cfull[p][freeDofIndices[i]];
+          M[i][nFree + p] = val;
+          M[nFree + p][i] = val;
+        }
+        if (eps > 0) {
+          for (let q = 0; q < totalRigidConstraints; q++) {
+            M[nFree + p][nFree + q] = -eps * sLambda * sLambda * Ffull[p][q];
+          }
+        }
+      }
+      return solveLinearSystemEquilibrated(M, rhs);
+    };
+
+    // Check whether rigid flexural constraints are redundant modulo axial inextensibility when EA = infinity
+    let useInextensibleAsymptotic = false;
+    if (model.ignoreAxialDeformation) {
+      const freePosMap = new Map<number, number>();
+      freeDofIndices.forEach((gi, pos) => freePosMap.set(gi, pos));
+      const CaxFree: number[][] = [];
+      for (const am of assembledMembers) {
+        if (releaseHasAxial(am.releaseStart) || releaseHasAxial(am.releaseEnd)) continue;
+        const axGlob6 = matVecMul(matTranspose(am.T), [-1 / am.L, 0, 0, 1 / am.L, 0, 0]);
+        const row = new Array<number>(nFree).fill(0);
+        let nonZero = false;
+        for (let a = 0; a < 6; a++) {
+          const fPos = freePosMap.get(am.dofs[a]);
+          if (fPos !== undefined && Math.abs(axGlob6[a]) > 1e-12) {
+            row[fPos] += axGlob6[a];
+            nonZero = true;
+          }
+        }
+        if (nonZero) CaxFree.push(row);
+      }
+      const CflexFree = Cfull.map((r) => freeDofIndices.map((gi) => r[gi]));
+      const rankAx = computeNullspaceWithFreeCols(CaxFree, nFree, 1e-8).pivotCols.length;
+      const rankBoth = computeNullspaceWithFreeCols(
+        [...CaxFree, ...CflexFree],
+        nFree,
+        1e-8
+      ).pivotCols.length;
+      if (rankBoth < rankAx + totalRigidConstraints) {
+        useInextensibleAsymptotic = true;
+      }
+    }
+
+    let z: number[] | null = null;
+    if (useInextensibleAsymptotic) {
+      // 3-point quadratic Richardson extrapolation keeping EI_col << EI_rigid (~1e3*EI_0) << EA (~1e10*EI_0)
+      const z0 = solveKkt(4e-3);
+      const z1 = solveKkt(2e-3);
+      const z2 = solveKkt(1e-3);
+      if (z0 && z1 && z2) {
+        z = z2.map((v2, idx) => (8 * v2 - 6 * z1[idx] + z0[idx]) / 3);
+      }
+    } else {
+      // 1) Exact saddle-point KKT (eps = 0) when rigid constraints are linearly independent
+      z = solveKkt(0);
+      // 2) Asymptotic EI -> infinity limit via Richardson extrapolation when rigid members form an over-constrained loop
+      if (!z) {
+        const z1 = solveKkt(1e-6);
+        const z2 = solveKkt(1e-8);
+        if (z1 && z2) {
+          z = z2.map((v2, idx) => (100 * v2 - z1[idx]) / 99);
+        }
+      }
+    }
+    if (z) {
+      Df = z.slice(0, nFree);
+      for (let p = 0; p < totalRigidConstraints; p++) {
+        tildeLambda[p] = sLambda * z[nFree + p];
+      }
+    }
+  }
+
   if (!Df) {
     throw new Error('結構勁度矩陣奇異（不穩定或為機構），請檢查支承條件、內鉸接或節點連接。');
   }
 
   const Dfull = new Array<number>(nDof).fill(0);
   for (let i = 0; i < nFree; i++) {
-    Dfull[freeDofIndices[i]] = cleanZero(Df[i], 1e-12);
+    Dfull[freeDofIndices[i]] = Df[i];
   }
 
-  // Compute global reaction vector R = K * D - P_direct - P_equiv_member
+  // Compute global reaction vector R = K * D + C^T * tildeLambda - P_direct - P_equiv_member
   const KD = matVecMul(Kglobal, Dfull);
+  const CTlambda = new Array<number>(nDof).fill(0);
+  for (let p = 0; p < totalRigidConstraints; p++) {
+    const lam = tildeLambda[p];
+    if (lam === 0) continue;
+    for (let i = 0; i < nDof; i++) {
+      CTlambda[i] += Cfull[p][i] * lam;
+    }
+  }
   const Rfull = new Array<number>(nDof).fill(0);
   for (let i = 0; i < nDof; i++) {
-    Rfull[i] = cleanZero(KD[i] - directNodalGlobal[i] - memberEquivGlobal[i], 1e-7);
+    Rfull[i] = cleanZero(
+      KD[i] + CTlambda[i] - directNodalGlobal[i] - memberEquivGlobal[i],
+      1e-7
+    );
   }
 
   // Compute reactions for rigid supports AND restoring reactions (-k * d) for active elastic springs
@@ -850,7 +1040,16 @@ export function solveFrameDSM(
     const dGlobal = am.dofs.map((idx) => Dfull[idx]);
     const dLocal = matVecMul(am.T, dGlobal);
     const kTimesD = matVecMul(am.kLocal, dLocal);
-    const fLocalArr = kTimesD.map((v, i) => cleanZero(v + am.femLocal[i], 1e-6));
+    const cTlambdaLocal = [0, 0, 0, 0, 0, 0];
+    for (let r = 0; r < am.rigidConstraintRowsLocal.length; r++) {
+      const lam = tildeLambda[am.rigidConstraintStartIdx + r] ?? 0;
+      for (let q = 0; q < 6; q++) {
+        cTlambdaLocal[q] += am.rigidConstraintRowsLocal[r][q] * lam;
+      }
+    }
+    const fLocalArr = kTimesD.map((v, i) =>
+      cleanZero(v + am.femLocal[i] + cTlambdaLocal[i], 1e-6)
+    );
     const endForcesLocal: [number, number, number, number, number, number] = [
       fLocalArr[0],
       fLocalArr[1],
@@ -888,12 +1087,51 @@ export function solveFrameDSM(
       }
       dRec[step.dof] = -sum / step.pivot;
     }
-    const u1 = dRec[0];
-    const v1 = dRec[1];
-    const th1 = dRec[2];
-    const u2 = dRec[3];
-    const v2 = dRec[4];
-    const th2 = dRec[5];
+
+    let u1 = dRec[0];
+    let v1 = dRec[1];
+    let th1 = dRec[2];
+    let u2 = dRec[3];
+    let v2 = dRec[4];
+    let th2 = dRec[5];
+
+    let slopePoly: PolySegment[];
+    let deflectionPoly: PolySegment[];
+    const axialDispPoly = integratePiecewiseContinuous(axialPoly, am.EA, u1);
+
+    if (am.isRigid) {
+      // Rigid member (EI = infinity): zero flexural curvature v''(x) = M(x)/EI = 0 -> straight-line elastic curve!
+      const isShearRel = releaseHasShear(am.releaseStart) || releaseHasShear(am.releaseEnd);
+      if (!isShearRel) {
+        v1 = dLocal[1];
+        v2 = dLocal[4];
+        const thBar = (v2 - v1) / am.L;
+        th1 = thBar;
+        th2 = thBar;
+      } else {
+        const thBar = !am.hingeStart ? dLocal[2] : !am.hingeEnd ? dLocal[5] : 0;
+        th1 = thBar;
+        th2 = thBar;
+        if (!releaseHasShear(am.releaseStart)) {
+          v1 = dLocal[1];
+          v2 = v1 + thBar * am.L;
+        } else if (!releaseHasShear(am.releaseEnd)) {
+          v2 = dLocal[4];
+          v1 = v2 - thBar * am.L;
+        } else {
+          v1 = 0;
+          v2 = 0;
+        }
+      }
+      slopePoly = [{ x0: 0, x1: am.L, coeffs: trimPoly([th1], 1e-15) }];
+      deflectionPoly = [{ x0: 0, x1: am.L, coeffs: trimPoly([v1, th1], 1e-15) }];
+    } else {
+      // Exact analytical Euler-Bernoulli elastic curve integration:
+      // EI * v''(x) = M(x)  =>  theta(x) = v'(x) = th1 + int_0^x M(s)/EI ds
+      // v(x) = v1 + int_0^x theta(s) ds
+      slopePoly = integratePiecewiseContinuous(momentPoly, am.EI, th1);
+      deflectionPoly = integratePiecewiseContinuous(slopePoly, 1, v1);
+    }
 
     const endDisplacementsLocal: [number, number, number, number, number, number] = [
       cleanZero(u1, 1e-12),
@@ -903,14 +1141,6 @@ export function solveFrameDSM(
       cleanZero(v2, 1e-12),
       cleanZero(th2, 1e-12),
     ];
-
-    // Exact analytical Euler-Bernoulli elastic curve integration:
-    // EI * v''(x) = M(x)  =>  theta(x) = v'(x) = th1 + int_0^x M(s)/EI ds
-    // v(x) = v1 + int_0^x theta(s) ds
-    // EA * u'(x) = N(x)  =>  u(x) = u1 + int_0^x N(s)/EA ds
-    const slopePoly = integratePiecewiseContinuous(momentPoly, am.EI, th1);
-    const deflectionPoly = integratePiecewiseContinuous(slopePoly, 1, v1);
-    const axialDispPoly = integratePiecewiseContinuous(axialPoly, am.EA, u1);
 
     // Build dense sampling points (including exact load breakpoints, zero-shear extrema, and zero-slope deflection extrema)
     const sampleXs = new Set<number>();
@@ -1057,6 +1287,7 @@ export function solveFrameDSM(
       sin: am.sin,
       iRel: am.member.iRel,
       aRel: am.member.aRel,
+      isRigid: am.isRigid,
       EI: am.EI,
       EA: am.EA,
       hingeStart: am.hingeStart,
@@ -1224,16 +1455,97 @@ export function solveFrameDSM(
     ? flexuralIndeterminacy
     : totalStaticIndeterminacy;
 
-  // Count free rotational DOFs (excluding fixed supports and nodes where all incident members are hinged)
-  let freeRotationCount = 0;
+  // Count free rotational DOFs and inextensible sway modes (accounting for EI = infinity rigid member constraints!)
+  const rawFreeRotIndices: number[] = [];
+  const rotNodeToOrder = new Map<number, number>();
   model.nodes.forEach((node, idx) => {
     const restraints = overrides?.customRestraints?.get(node.id) ?? getSupportRestraints(node.support);
     if (restraints[2]) return;
     const hasRigidIncident = assembledMembers.some(
       (am) => (am.iIdx === idx && !am.hingeStart) || (am.jIdx === idx && !am.hingeEnd)
     );
-    if (hasRigidIncident) freeRotationCount++;
+    if (hasRigidIncident) {
+      rotNodeToOrder.set(idx, rawFreeRotIndices.length);
+      rawFreeRotIndices.push(idx);
+    }
   });
+
+  let freeRotationCount = rawFreeRotIndices.length;
+  let effectiveSwayModeCount = axialKin.swayModeCount;
+
+  if (totalRigidConstraints > 0) {
+    // Build inextensible sway basis vectors to evaluate chord rotations on rigid members
+    const transCols = model.nodes.length * 2;
+    const transRows: number[][] = [];
+    model.nodes.forEach((node, idx) => {
+      const r = overrides?.customRestraints?.get(node.id) ?? getSupportRestraints(node.support);
+      if (r[0]) {
+        const row = new Array<number>(transCols).fill(0);
+        row[idx * 2] = 1;
+        transRows.push(row);
+      }
+      if (r[1]) {
+        const row = new Array<number>(transCols).fill(0);
+        row[idx * 2 + 1] = 1;
+        transRows.push(row);
+      }
+    });
+    for (const am of assembledMembers) {
+      if (releaseHasAxial(am.releaseStart) || releaseHasAxial(am.releaseEnd)) continue;
+      const row = new Array<number>(transCols).fill(0);
+      row[am.iIdx * 2] = -am.cos;
+      row[am.iIdx * 2 + 1] = -am.sin;
+      row[am.jIdx * 2] = am.cos;
+      row[am.jIdx * 2 + 1] = am.sin;
+      transRows.push(row);
+    }
+    const swayBasis = computeNullspaceBasis(transRows, transCols);
+    const nR = rawFreeRotIndices.length;
+    const nS = swayBasis.length;
+    const nKin = nR + nS;
+    const rigRows: number[][] = [];
+
+    for (const am of assembledMembers) {
+      if (!am.isRigid) continue;
+      const isShearRel = releaseHasShear(am.releaseStart) || releaseHasShear(am.releaseEnd);
+      if (isShearRel) {
+        if (!am.hingeStart && !am.hingeEnd) {
+          const row = new Array<number>(nKin).fill(0);
+          const rI = rotNodeToOrder.get(am.iIdx);
+          const rJ = rotNodeToOrder.get(am.jIdx);
+          if (rI !== undefined) row[rI] += 1;
+          if (rJ !== undefined) row[rJ] -= 1;
+          if (row.some((v) => Math.abs(v) > 1e-9)) rigRows.push(row);
+        }
+      } else {
+        const psiList = swayBasis.map((vec) => {
+          const vi = -am.sin * vec[am.iIdx * 2] + am.cos * vec[am.iIdx * 2 + 1];
+          const vj = -am.sin * vec[am.jIdx * 2] + am.cos * vec[am.jIdx * 2 + 1];
+          return (vi - vj) / am.L;
+        });
+        if (!am.hingeStart) {
+          const row = new Array<number>(nKin).fill(0);
+          const rI = rotNodeToOrder.get(am.iIdx);
+          if (rI !== undefined) row[rI] += 1;
+          for (let s = 0; s < nS; s++) row[nR + s] -= psiList[s];
+          if (row.some((v) => Math.abs(v) > 1e-9)) rigRows.push(row);
+        }
+        if (!am.hingeEnd) {
+          const row = new Array<number>(nKin).fill(0);
+          const rJ = rotNodeToOrder.get(am.jIdx);
+          if (rJ !== undefined) row[rJ] += 1;
+          for (let s = 0; s < nS; s++) row[nR + s] -= psiList[s];
+          if (row.some((v) => Math.abs(v) > 1e-9)) rigRows.push(row);
+        }
+      }
+    }
+
+    if (rigRows.length > 0) {
+      const { freeCols } = computeNullspaceWithFreeCols(rigRows, nKin);
+      freeRotationCount = freeCols.filter((c) => c < nR).length;
+      effectiveSwayModeCount = freeCols.filter((c) => c >= nR).length;
+    }
+  }
 
   const staticCheck: StaticCheckSummary = {
     sumFx: cleanZero(sumFx, 1e-5),
@@ -1248,9 +1560,9 @@ export function solveFrameDSM(
     flexuralIndeterminacy,
     staticIndeterminacy,
     freeRotationCount,
-    kinematicIndeterminacyInext: freeRotationCount + axialKin.swayModeCount,
+    kinematicIndeterminacyInext: freeRotationCount + effectiveSwayModeCount,
     freeDofCount: nFree,
-    swayModeCount: axialKin.swayModeCount,
+    swayModeCount: effectiveSwayModeCount,
   };
 
   const matrixDerivation: MatrixStiffnessDerivation = {
@@ -1273,6 +1585,7 @@ export function solveFrameDSM(
       angleDeg: (am.angleRad * 180) / Math.PI,
       cos: am.cos,
       sin: am.sin,
+      isRigid: am.isRigid,
       dofMap: am.dofs.map((d) => dofLabels[d]),
       kLocal: am.kLocal,
       kGlobal: am.kGlobal,
