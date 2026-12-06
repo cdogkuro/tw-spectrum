@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Trash2, Wand2 } from 'lucide-react';
+import { ChevronDown, Plus, Trash2, Wand2 } from 'lucide-react';
 import {
   FRAME_PRESETS,
   generateContinuousBeam,
@@ -406,6 +406,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
   onLoadPreset,
 }) => {
   const [editorTab, setEditorTab] = useState<'nodes' | 'members' | 'loads'>('nodes');
+  const [presetsOpen, setPresetsOpen] = useState(false);
   const [builderMode, setBuilderMode] = useState<'none' | 'portal' | 'beam'>('none');
 
   // Portal generator state
@@ -647,42 +648,61 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* 1. Classic Exam Presets */}
+      {/* 1. Classic Exam Presets (collapsed by default) */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xs font-bold text-slate-900 dark:text-white">
-            經典結構學考題範本
-          </h2>
-          <span className="text-[11px] text-slate-500 dark:text-slate-400">一鍵載入</span>
-        </div>
+        <button
+          type="button"
+          onClick={() => setPresetsOpen((v) => !v)}
+          aria-expanded={presetsOpen}
+          className="flex w-full items-center justify-between gap-2 text-left"
+        >
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-xs font-bold text-slate-900 dark:text-white">
+              經典結構學考題範本
+            </h2>
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              {FRAME_PRESETS.length} 題
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+            <span>{presetsOpen ? '收合' : '展開載入'}</span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                presetsOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </span>
+        </button>
 
-        <div className="mt-2.5 grid grid-cols-1 gap-1.5">
-          {FRAME_PRESETS.map((preset) => {
-            const isCurrent = model.title === preset.model.title;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => onLoadPreset(preset.model, preset.name)}
-                className={`w-full rounded-lg border px-3 py-2 text-left transition-colors ${
-                  isCurrent
-                    ? 'border-blue-500 bg-blue-50/70 text-blue-950 dark:border-sky-500 dark:bg-sky-950/40 dark:text-sky-100'
-                    : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:border-blue-300 hover:bg-blue-50/40 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-300 dark:hover:border-sky-700'
-                }`}
-              >
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-xs font-semibold">{preset.name}</span>
-                  <span className="shrink-0 text-[10px] font-medium text-blue-700 dark:text-sky-400">
-                    {preset.examTag}
-                  </span>
-                </div>
-                <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  {preset.subtitle}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+        {presetsOpen && (
+          <div className="mt-2.5 grid grid-cols-1 gap-1.5">
+            {FRAME_PRESETS.map((preset) => {
+              const isCurrent = model.title === preset.model.title;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => onLoadPreset(preset.model, preset.name)}
+                  className={`w-full rounded-lg border px-3 py-2 text-left transition-colors ${
+                    isCurrent
+                      ? 'border-blue-500 bg-blue-50/70 text-blue-950 dark:border-sky-500 dark:bg-sky-950/40 dark:text-sky-100'
+                      : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:border-blue-300 hover:bg-blue-50/40 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-300 dark:hover:border-sky-700'
+                  }`}
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-semibold">{preset.name}</span>
+                    <span className="shrink-0 text-[10px] font-medium text-blue-700 dark:text-sky-400">
+                      {preset.examTag}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {preset.subtitle}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* 2. Quick Parametric Generator (Bays / Stories / Continuous Beam) */}
