@@ -114,15 +114,15 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <div className="mb-6 flex items-center gap-3 border-b border-slate-200 pb-5 dark:border-slate-800">
           <img
             src="/assets/aistudio/Structural_Beam_Analysis_App_Icon_934625fc.png"
-            alt="台灣耐震反應譜計算系統圖示"
+            alt="結構工程計算平台圖示"
             className="h-11 w-11 shrink-0 rounded-xl object-contain"
           />
           <div>
             <h1 className="text-lg font-bold tracking-tight text-slate-950 dark:text-white">
-              台灣耐震反應譜計算系統
+              結構工程計算平台
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              授權使用者專屬存取 · 建築物耐震設計規範
+              授權使用者專屬存取 · 耐震／耐風／平面剛架結構學
             </p>
           </div>
         </div>
