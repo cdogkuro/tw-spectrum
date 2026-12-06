@@ -1757,7 +1757,7 @@ function buildStandaloneDiagramSvg(
     mode === 'structure'
       ? `結構簡圖與支承（單位：${fUnit}, ${mUnit}）`
       : mode === 'moment'
-        ? `彎矩圖 BMD（單位：${mUnit}，繪於受拉側）`
+        ? `彎矩圖 BMD（單位：${mUnit}，繪於受壓側／壓力區）`
         : `剪力圖 SFD（單位：${fUnit}）`;
   parts.push(
     `<text x="16" y="24" font-family="Microsoft JhengHei, sans-serif" font-size="13" font-weight="700" fill="#1E3A8A">${cap}</text>`
@@ -1770,9 +1770,9 @@ function buildStandaloneDiagramSvg(
     for (const m of members) {
       if (m.samples.length < 2) continue;
       // Normal vector in SVG coords: local +y is (-sin, cos) in global => (-sin, -cos) in SVG
-      // For BMD tension side (positive M = bottom tension => local -y = (sin, cos) in SVG)
-      const nx = mode === 'moment' ? m.sin : -m.sin;
-      const ny = mode === 'moment' ? m.cos : -m.cos;
+      // BMD is plotted on the compression side (positive sagging M = top compression => local +y = (-sin, -cos) in SVG)
+      const nx = -m.sin;
+      const ny = -m.cos;
       const pts: string[] = [];
       const first = m.samples[0];
       const last = m.samples[m.samples.length - 1];
@@ -1910,7 +1910,7 @@ async function svgStringToPngBytes(
 async function buildDiagramAssets(result: FrameAnalysisResult): Promise<DiagramImageAsset[]> {
   const configs: Array<{ mode: 'structure' | 'moment' | 'shear'; title: string }> = [
     { mode: 'structure', title: '2.1 結構幾何與支承簡圖' },
-    { mode: 'moment', title: '2.2 彎矩圖（BMD）' },
+    { mode: 'moment', title: '2.2 彎矩圖（BMD，繪於受壓側）' },
     { mode: 'shear', title: '2.3 剪力圖（SFD）' },
   ];
   const assets: DiagramImageAsset[] = [];
