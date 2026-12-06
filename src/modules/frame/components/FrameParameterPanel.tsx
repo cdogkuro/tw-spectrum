@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2, Wand2 } from 'lucide-react';
 import {
   FRAME_PRESETS,
@@ -21,6 +21,242 @@ import type {
 import { getSupportRestraints } from '../engine/femEngine';
 import { extractSymbolicContext, parseSymbolicLoad } from '../engine/symbolicLoad';
 
+function normalizeNumericText(raw: string): string {
+  return raw
+    .replace(/[−–—－]/g, '-')
+    .replace(/[＋]/g, '+')
+    .replace(/[．。]/g, '.')
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xff10 + 0x30));
+}
+
+function isCompleteNumericDraft(trimmed: string): boolean {
+  if (!trimmed) return false;
+  if (trimmed === '-' || trimmed === '+' || trimmed === '.' || trimmed === '-.' || trimmed === '+.') {
+    return false;
+  }
+  if (trimmed.endsWith('.') || trimmed.endsWith('e') || trimmed.endsWith('E') || trimmed.endsWith('e-') || trimmed.endsWith('E-') || trimmed.endsWith('e+') || trimmed.endsWith('E+')) {
+    return false;
+  }
+  return /^[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(trimmed);
+}
+
+interface EditableIdInputProps {
+  value: string;
+  existingIds: string[];
+  onCommit: (nextId: string) => void;
+  ariaLabel: string;
+  className?: string;
+}
+
+const EditableIdInput: React.FC<EditableIdInputProps> = ({
+  value,
+  existingIds,
+  onCommit,
+  ariaLabel,
+  className = '',
+}) => {
+  const [draft, setDraft] = useState(value);
+  const isFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isFocusedRef.current) {
+      setDraft(value);
+    }
+  }, [value]);
+
+  const trimmed = draft.trim();
+  const isDuplicate = trimmed !== '' && trimmed !== value && existingIds.includes(trimmed);
+  const isEmpty = trimmed === '';
+  const hasWarning = isEmpty || isDuplicate;
+
+  return (
+    <input
+      type="text"
+      value={draft}
+      onFocus={() => {
+        isFocusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const next = raw.trim();
+        if (next && next !== value && !existingIds.includes(next)) {
+          onCommit(next);
+        }
+      }}
+      onBlur={() => {
+        isFocusedRef.current = false;
+        const next = draft.trim();
+        if (next && next !== value && !existingIds.includes(next)) {
+          onCommit(next);
+          setDraft(next);
+        } else {
+          setDraft(value);
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setDraft(value);
+          e.currentTarget.blur();
+        }
+      }}
+      aria-label={ariaLabel}
+      title={
+        isDuplicate
+          ? `編號「${trimmed}」已存在，請輸入其他編號`
+          : isEmpty
+            ? '請輸入編號（留空離開將恢復原編號）'
+            : ariaLabel
+      }
+      className={`${className} ${
+        hasWarning
+          ? '!border-amber-400 !bg-amber-50/60 dark:!border-amber-600 dark:!bg-amber-950/30'
+          : ''
+      }`}
+    />
+  );
+};
+
+interface NumericInputProps {
+  value: number | undefined;
+  onCommit: (nextVal: number | undefined) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  integer?: boolean;
+  allowEmpty?: boolean;
+  fallbackValue?: number;
+  disabled?: boolean;
+  placeholder?: string;
+  title?: string;
+  ariaLabel?: string;
+  className?: string;
+}
+
+const NumericInput: React.FC<NumericInputProps> = ({
+  value,
+  onCommit,
+  min,
+  max,
+  step,
+  integer = false,
+  allowEmpty = false,
+  fallbackValue,
+  disabled = false,
+  placeholder,
+  title,
+  ariaLabel,
+  className = '',
+}) => {
+  const formatVal = (v: number | undefined): string =>
+    v === undefined || !Number.isFinite(v) ? '' : String(v);
+
+  const [draft, setDraft] = useState<string>(() => (disabled ? '' : formatVal(value)));
+  const isFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isFocusedRef.current) {
+      setDraft(disabled ? '' : formatVal(value));
+    }
+  }, [value, disabled]);
+
+  const normalized = normalizeNumericText(draft).trim();
+  const isPartialTyped =
+    normalized === '' ||
+    normalized === '-' ||
+    normalized === '+' ||
+    normalized === '.' ||
+    normalized === '-.' ||
+    normalized === '+.' ||
+    /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d*)?$/.test(normalized);
+  const isInvalid = !disabled && draft.trim() !== '' && !isPartialTyped;
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      disabled={disabled}
+      value={disabled ? '' : draft}
+      placeholder={placeholder}
+      title={title}
+      aria-label={ariaLabel}
+      onFocus={() => {
+        isFocusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const norm = normalizeNumericText(raw).trim();
+        if (!isCompleteNumericDraft(norm)) {
+          return;
+        }
+        const parsed = Number(norm);
+        if (!Number.isFinite(parsed)) return;
+        if (integer && !Number.isInteger(parsed)) return;
+        if (min !== undefined && parsed < min) return;
+        if (max !== undefined && parsed > max) return;
+        onCommit(parsed);
+      }}
+      onBlur={() => {
+        isFocusedRef.current = false;
+        const norm = normalizeNumericText(draft).trim();
+        if (norm === '') {
+          if (allowEmpty) {
+            onCommit(undefined);
+            setDraft(fallbackValue !== undefined ? formatVal(fallbackValue) : '');
+          } else {
+            const fb =
+              fallbackValue !== undefined
+                ? fallbackValue
+                : min !== undefined && min > 0
+                  ? min
+                  : 0;
+            onCommit(fb);
+            setDraft(formatVal(fb));
+          }
+          return;
+        }
+        const parsed = Number(norm);
+        if (!Number.isFinite(parsed)) {
+          setDraft(formatVal(value));
+          return;
+        }
+        let finalVal = integer ? Math.round(parsed) : parsed;
+        if (min !== undefined) finalVal = Math.max(min, finalVal);
+        if (max !== undefined) finalVal = Math.min(max, finalVal);
+        onCommit(finalVal);
+        setDraft(formatVal(finalVal));
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setDraft(disabled ? '' : formatVal(value));
+          e.currentTarget.blur();
+        } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && step && !disabled) {
+          e.preventDefault();
+          const norm = normalizeNumericText(draft).trim();
+          const cur = Number.isFinite(Number(norm)) && norm !== '' ? Number(norm) : (value ?? 0);
+          const delta = e.key === 'ArrowUp' ? step : -step;
+          let next = Number((cur + delta).toFixed(6));
+          if (integer) next = Math.round(next);
+          if (min !== undefined) next = Math.max(min, next);
+          if (max !== undefined) next = Math.min(max, next);
+          setDraft(formatVal(next));
+          onCommit(next);
+        }
+      }}
+      className={`${className} ${
+        isInvalid
+          ? '!border-rose-400 !bg-rose-50/50 !text-rose-800 dark:!border-rose-600 dark:!bg-rose-950/30 dark:!text-rose-200'
+          : ''
+      }`}
+    />
+  );
+};
+
 interface SymbolicLoadInputProps {
   numValue: number;
   exprValue?: string;
@@ -38,41 +274,65 @@ const SymbolicLoadInput: React.FC<SymbolicLoadInputProps> = ({
   title,
   placeholder,
 }) => {
-  const displayValue = exprValue !== undefined ? exprValue : String(numValue);
-  const parsed = parseSymbolicLoad(displayValue, previewValues);
+  const committedDisplay = exprValue !== undefined ? exprValue : String(numValue);
+  const [draft, setDraft] = useState(committedDisplay);
+  const isFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isFocusedRef.current) {
+      setDraft(committedDisplay);
+    }
+  }, [committedDisplay]);
+
+  const parsed = parseSymbolicLoad(draft, previewValues);
   const isSymbolic = parsed.valid && parsed.isSymbolic;
-  const isInvalid = !parsed.valid && displayValue.trim() !== '';
+  const isInvalid = !parsed.valid && draft.trim() !== '';
 
   return (
     <input
       type="text"
       inputMode="text"
-      value={displayValue}
+      value={draft}
+      onFocus={() => {
+        isFocusedRef.current = true;
+      }}
       onChange={(e) => {
         const raw = e.target.value;
-        if (raw.trim() === '') {
-          onCommit(0, '');
+        setDraft(raw);
+        const trimmed = raw.trim();
+        if (trimmed === '') {
           return;
         }
-        const p = parseSymbolicLoad(raw, previewValues);
+        const p = parseSymbolicLoad(trimmed, previewValues);
         if (p.valid) {
-          onCommit(p.numericValue, raw);
-        } else {
-          // Keep raw draft while user is typing (e.g. "2P + " or "-")
-          onCommit(numValue, raw);
+          onCommit(p.numericValue, p.isSymbolic ? trimmed : undefined);
         }
       }}
       onBlur={() => {
-        const raw = displayValue.trim();
-        if (raw === '') {
+        isFocusedRef.current = false;
+        const trimmed = draft.trim();
+        if (trimmed === '') {
           onCommit(0, undefined);
+          setDraft('0');
           return;
         }
-        const p = parseSymbolicLoad(raw, previewValues);
+        const p = parseSymbolicLoad(trimmed, previewValues);
         if (p.valid && !p.isSymbolic) {
           onCommit(p.numericValue, undefined);
+          setDraft(String(p.numericValue));
         } else if (p.valid && p.isSymbolic) {
-          onCommit(p.numericValue, raw);
+          onCommit(p.numericValue, trimmed);
+          setDraft(trimmed);
+        } else {
+          setDraft(committedDisplay);
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setDraft(committedDisplay);
+          e.currentTarget.blur();
         }
       }}
       title={`${title}（支援數字或代數如 P、2P、w、0.5P+w）`}
@@ -221,20 +481,26 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
   const updateNode = (idx: number, patch: Partial<FrameNode>) => {
     onChange((prev) => {
       const oldId = prev.nodes[idx]?.id;
-      const nodes = prev.nodes.map((n, i) => (i === idx ? { ...n, ...patch } : n));
-      if (patch.id && oldId && patch.id !== oldId) {
-        const newId = patch.id.trim() || oldId;
-        const members = prev.members.map((m) => ({
-          ...m,
-          startNodeId: m.startNodeId === oldId ? newId : m.startNodeId,
-          endNodeId: m.endNodeId === oldId ? newId : m.endNodeId,
-        }));
-        const nodalLoads = prev.nodalLoads.map((nl) => ({
-          ...nl,
-          nodeId: nl.nodeId === oldId ? newId : nl.nodeId,
-        }));
-        return { ...prev, nodes, members, nodalLoads };
+      if (patch.id !== undefined) {
+        const newId = patch.id.trim();
+        if (!newId) return prev;
+        if (prev.nodes.some((n, i) => i !== idx && n.id === newId)) return prev;
+        const nodes = prev.nodes.map((n, i) => (i === idx ? { ...n, ...patch, id: newId } : n));
+        if (oldId && newId !== oldId) {
+          const members = prev.members.map((m) => ({
+            ...m,
+            startNodeId: m.startNodeId === oldId ? newId : m.startNodeId,
+            endNodeId: m.endNodeId === oldId ? newId : m.endNodeId,
+          }));
+          const nodalLoads = prev.nodalLoads.map((nl) => ({
+            ...nl,
+            nodeId: nl.nodeId === oldId ? newId : nl.nodeId,
+          }));
+          return { ...prev, nodes, members, nodalLoads };
+        }
+        return { ...prev, nodes };
       }
+      const nodes = prev.nodes.map((n, i) => (i === idx ? { ...n, ...patch } : n));
       return { ...prev, nodes };
     });
   };
@@ -279,14 +545,21 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
   const updateMember = (idx: number, patch: Partial<FrameMember>) => {
     onChange((prev) => {
       const oldId = prev.members[idx]?.id;
-      const members = prev.members.map((m, i) => (i === idx ? { ...m, ...patch } : m));
-      if (patch.id && oldId && patch.id !== oldId) {
-        const memberLoads = prev.memberLoads.map((ml) => ({
-          ...ml,
-          memberId: ml.memberId === oldId ? patch.id! : ml.memberId,
-        }));
-        return { ...prev, members, memberLoads };
+      if (patch.id !== undefined) {
+        const newId = patch.id.trim();
+        if (!newId) return prev;
+        if (prev.members.some((m, i) => i !== idx && m.id === newId)) return prev;
+        const members = prev.members.map((m, i) => (i === idx ? { ...m, ...patch, id: newId } : m));
+        if (oldId && newId !== oldId) {
+          const memberLoads = prev.memberLoads.map((ml) => ({
+            ...ml,
+            memberId: ml.memberId === oldId ? newId : ml.memberId,
+          }));
+          return { ...prev, members, memberLoads };
+        }
+        return { ...prev, members };
       }
+      const members = prev.members.map((m, i) => (i === idx ? { ...m, ...patch } : m));
       return { ...prev, members };
     });
   };
@@ -455,45 +728,49 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">跨數（1～4）</span>
-                <input
-                  type="number"
+                <NumericInput
                   min={1}
                   max={4}
+                  step={1}
+                  integer
                   value={bays}
-                  onChange={(e) => setBays(Number(e.target.value))}
+                  fallbackValue={1}
+                  onCommit={(v) => setBays(v ?? 1)}
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">層數（1～3）</span>
-                <input
-                  type="number"
+                <NumericInput
                   min={1}
                   max={3}
+                  step={1}
+                  integer
                   value={stories}
-                  onChange={(e) => setStories(Number(e.target.value))}
+                  fallbackValue={1}
+                  onCommit={(v) => setStories(v ?? 1)}
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">每跨跨距 L (m)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={0.5}
-                  min={1}
+                  min={0.5}
                   value={bayWidth}
-                  onChange={(e) => setBayWidth(Number(e.target.value))}
+                  fallbackValue={6}
+                  onCommit={(v) => setBayWidth(v ?? 6)}
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">每層層高 H (m)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={0.5}
-                  min={1}
+                  min={0.5}
                   value={storyHeight}
-                  onChange={(e) => setStoryHeight(Number(e.target.value))}
+                  fallbackValue={4}
+                  onCommit={(v) => setStoryHeight(v ?? 4)}
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
@@ -515,12 +792,12 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     EI = ∞（剛性柱）
                   </div>
                 ) : (
-                  <input
-                    type="number"
+                  <NumericInput
                     step={0.5}
                     min={0.1}
                     value={colIRel}
-                    onChange={(e) => setColIRel(Number(e.target.value))}
+                    fallbackValue={1}
+                    onCommit={(v) => setColIRel(v ?? 1)}
                     className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                   />
                 )}
@@ -543,33 +820,33 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     EI = ∞（剛性梁）
                   </div>
                 ) : (
-                  <input
-                    type="number"
+                  <NumericInput
                     step={0.5}
                     min={0.1}
                     value={beamIRel}
-                    onChange={(e) => setBeamIRel(Number(e.target.value))}
+                    fallbackValue={2}
+                    onCommit={(v) => setBeamIRel(v ?? 2)}
                     className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                   />
                 )}
               </div>
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">梁均佈載重 ({fUnit}/m)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={1}
                   value={beamUdl}
-                  onChange={(e) => setBeamUdl(Number(e.target.value))}
+                  fallbackValue={0}
+                  onCommit={(v) => setBeamUdl(v ?? 0)}
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">各層水平力 ({fUnit})</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={5}
                   value={lateralForce}
-                  onChange={(e) => setLateralForce(Number(e.target.value))}
+                  fallbackValue={0}
+                  onCommit={(v) => setLateralForce(v ?? 0)}
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
@@ -601,23 +878,25 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">跨數（1～4）</span>
-                <input
-                  type="number"
+                <NumericInput
                   min={1}
                   max={4}
+                  step={1}
+                  integer
                   value={spans}
-                  onChange={(e) => setSpans(Number(e.target.value))}
+                  fallbackValue={2}
+                  onCommit={(v) => setSpans(v ?? 2)}
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">每跨跨距 L (m)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={0.5}
-                  min={1}
+                  min={0.5}
                   value={spanLength}
-                  onChange={(e) => setSpanLength(Number(e.target.value))}
+                  fallbackValue={6}
+                  onCommit={(v) => setSpanLength(v ?? 6)}
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
@@ -649,19 +928,21 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
               </label>
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">均佈載重 ({fUnit}/m)</span>
-                <input
-                  type="number"
+                <NumericInput
+                  step={1}
                   value={beamGenUdl}
-                  onChange={(e) => setBeamGenUdl(Number(e.target.value))}
+                  fallbackValue={0}
+                  onCommit={(v) => setBeamGenUdl(v ?? 0)}
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">第一跨中點力 ({fUnit})</span>
-                <input
-                  type="number"
+                <NumericInput
+                  step={5}
                   value={midPointLoad}
-                  onChange={(e) => setMidPointLoad(Number(e.target.value))}
+                  fallbackValue={0}
+                  onCommit={(v) => setMidPointLoad(v ?? 0)}
                   className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </label>
@@ -704,13 +985,13 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
               基準 EI₀ ({fUnit}·m²)
             </span>
-            <input
-              type="number"
+            <NumericInput
               min={1}
               step={1000}
               value={model.baseEI}
-              onChange={(e) =>
-                onChange((prev) => ({ ...prev, baseEI: Math.max(1, Number(e.target.value) || 1) }))
+              fallbackValue={10000}
+              onCommit={(v) =>
+                onChange((prev) => ({ ...prev, baseEI: Math.max(1, v ?? 10000) }))
               }
               className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
             />
@@ -737,13 +1018,13 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
               基準軸向剛度 EA₀ ({fUnit})
               {model.ignoreAxialDeformation ? '（供軸力桿計入軸向變形）' : ''}
             </span>
-            <input
-              type="number"
+            <NumericInput
               min={1}
               step={10000}
               value={model.baseEA}
-              onChange={(e) =>
-                onChange((prev) => ({ ...prev, baseEA: Math.max(1, Number(e.target.value) || 1) }))
+              fallbackValue={1000000}
+              onCommit={(v) =>
+                onChange((prev) => ({ ...prev, baseEA: Math.max(1, v ?? 1000000) }))
               }
               className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
             />
@@ -793,37 +1074,37 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
           <div className="mt-3 space-y-2">
             {model.nodes.map((node, idx) => (
               <div
-                key={`${node.id}-${idx}`}
+                key={`node-row-${idx}`}
                 className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-2 text-xs dark:border-slate-800 dark:bg-slate-950/40"
               >
                 <div className="grid grid-cols-[46px_1fr_1fr_26px] items-center gap-1.5">
-                  <input
-                    type="text"
+                  <EditableIdInput
                     value={node.id}
-                    onChange={(e) => updateNode(idx, { id: e.target.value })}
-                    aria-label="節點代號"
+                    existingIds={model.nodes.filter((_, i) => i !== idx).map((n) => n.id)}
+                    onCommit={(nextId) => updateNode(idx, { id: nextId })}
+                    ariaLabel="節點代號"
                     className="rounded border border-slate-300 bg-white px-1.5 py-1 text-center font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-950"
                   />
                   <label className="flex items-center gap-1">
                     <span className="text-[10px] text-slate-400">X</span>
-                    <input
-                      type="number"
+                    <NumericInput
                       step={0.5}
                       value={node.x}
-                      onChange={(e) => updateNode(idx, { x: Number(e.target.value) })}
-                      aria-label="X 座標"
+                      fallbackValue={0}
+                      onCommit={(v) => updateNode(idx, { x: v ?? 0 })}
+                      ariaLabel="X 座標"
                       title="X 座標 (m)"
                       className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                     />
                   </label>
                   <label className="flex items-center gap-1">
                     <span className="text-[10px] text-slate-400">Y</span>
-                    <input
-                      type="number"
+                    <NumericInput
                       step={0.5}
                       value={node.y}
-                      onChange={(e) => updateNode(idx, { y: Number(e.target.value) })}
-                      aria-label="Y 座標"
+                      fallbackValue={0}
+                      onCommit={(v) => updateNode(idx, { y: v ?? 0 })}
+                      ariaLabel="Y 座標"
                       title="Y 座標 (m)"
                       className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                     />
@@ -1016,18 +1297,18 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                             >
                               水平彈簧 kₓ
                             </span>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={0}
                               step={100}
                               disabled={rxLocked}
-                              value={rxLocked ? '' : node.springKx ?? 0}
+                              value={rxLocked ? undefined : (node.springKx ?? 0)}
+                              fallbackValue={0}
                               placeholder={rxLocked ? '已束制' : '0'}
-                              onChange={(e) => {
-                                const v = Math.max(0, Number(e.target.value) || 0);
-                                updateNode(idx, { springKx: v > 0 ? v : undefined });
+                              onCommit={(v) => {
+                                const val = Math.max(0, v ?? 0);
+                                updateNode(idx, { springKx: val > 0 ? val : undefined });
                               }}
-                              aria-label={`節點 ${node.id} 水平軸力彈簧 kx`}
+                              ariaLabel={`節點 ${node.id} 水平軸力彈簧 kx`}
                               className={`w-full rounded border bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:bg-slate-950 dark:disabled:bg-slate-900 ${
                                 hasKx
                                   ? 'border-blue-400 text-blue-900 dark:border-sky-600 dark:text-sky-200'
@@ -1052,18 +1333,18 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                             >
                               垂直彈簧 kᵧ
                             </span>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={0}
                               step={100}
                               disabled={ryLocked}
-                              value={ryLocked ? '' : node.springKy ?? 0}
+                              value={ryLocked ? undefined : (node.springKy ?? 0)}
+                              fallbackValue={0}
                               placeholder={ryLocked ? '已束制' : '0'}
-                              onChange={(e) => {
-                                const v = Math.max(0, Number(e.target.value) || 0);
-                                updateNode(idx, { springKy: v > 0 ? v : undefined });
+                              onCommit={(v) => {
+                                const val = Math.max(0, v ?? 0);
+                                updateNode(idx, { springKy: val > 0 ? val : undefined });
                               }}
-                              aria-label={`節點 ${node.id} 垂直軸力彈簧 ky`}
+                              ariaLabel={`節點 ${node.id} 垂直軸力彈簧 ky`}
                               className={`w-full rounded border bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:bg-slate-950 dark:disabled:bg-slate-900 ${
                                 hasKy
                                   ? 'border-blue-400 text-blue-900 dark:border-sky-600 dark:text-sky-200'
@@ -1088,18 +1369,18 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                             >
                               抗彎彈簧 kθ
                             </span>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={0}
                               step={500}
                               disabled={mzLocked}
-                              value={mzLocked ? '' : node.springKtheta ?? 0}
+                              value={mzLocked ? undefined : (node.springKtheta ?? 0)}
+                              fallbackValue={0}
                               placeholder={mzLocked ? '已束制' : '0'}
-                              onChange={(e) => {
-                                const v = Math.max(0, Number(e.target.value) || 0);
-                                updateNode(idx, { springKtheta: v > 0 ? v : undefined });
+                              onCommit={(v) => {
+                                const val = Math.max(0, v ?? 0);
+                                updateNode(idx, { springKtheta: val > 0 ? val : undefined });
                               }}
-                              aria-label={`節點 ${node.id} 抗彎彈簧 ktheta`}
+                              ariaLabel={`節點 ${node.id} 抗彎彈簧 ktheta`}
                               className={`w-full rounded border bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:bg-slate-950 dark:disabled:bg-slate-900 ${
                                 hasKt
                                   ? 'border-blue-400 text-blue-900 dark:border-sky-600 dark:text-sky-200'
@@ -1133,7 +1414,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
           <div className="mt-3 space-y-2.5">
             {model.members.map((m, idx) => (
               <div
-                key={`${m.id}-${idx}`}
+                key={`member-row-${idx}`}
                 className={`space-y-1.5 rounded-lg border p-2 text-xs ${
                   m.isAxial
                     ? 'border-teal-300/80 bg-teal-50/40 dark:border-teal-800/60 dark:bg-teal-950/20'
@@ -1143,11 +1424,11 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                 }`}
               >
                 <div className="grid grid-cols-[46px_1fr_1fr_50px_38px_38px_24px] items-center gap-1">
-                  <input
-                    type="text"
+                  <EditableIdInput
                     value={m.id}
-                    onChange={(e) => updateMember(idx, { id: e.target.value })}
-                    aria-label="桿件名稱"
+                    existingIds={model.members.filter((_, i) => i !== idx).map((x) => x.id)}
+                    onCommit={(nextId) => updateMember(idx, { id: nextId })}
+                    ariaLabel="桿件名稱"
                     className="rounded border border-slate-300 bg-white px-1 py-1 text-center font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-950"
                   />
                   <select
@@ -1175,15 +1456,14 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     ))}
                   </select>
                   {m.isAxial ? (
-                    <input
-                      type="number"
+                    <NumericInput
                       step={0.5}
-                      min={0.1}
+                      min={0.01}
                       value={m.aRel}
-                      onChange={(e) =>
-                        updateMember(idx, { aRel: Math.max(0.1, Number(e.target.value) || 1) })
-                      }
+                      fallbackValue={1}
+                      onCommit={(v) => updateMember(idx, { aRel: Math.max(0.01, v ?? 1) })}
                       title="軸力桿相對面積倍數 A/A₀（計入軸向變形 EA = aRel·EA₀）"
+                      ariaLabel={`桿件 ${m.id} 相對面積倍數`}
                       className="rounded border border-teal-400 bg-white px-1 py-1 font-mono text-xs text-teal-900 dark:border-teal-700 dark:bg-slate-950 dark:text-teal-200"
                     />
                   ) : m.isRigid ? (
@@ -1194,15 +1474,14 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                       EI=∞
                     </div>
                   ) : (
-                    <input
-                      type="number"
+                    <NumericInput
                       step={0.5}
-                      min={0.1}
+                      min={0.01}
                       value={m.iRel}
-                      onChange={(e) =>
-                        updateMember(idx, { iRel: Math.max(0.1, Number(e.target.value) || 1) })
-                      }
+                      fallbackValue={1}
+                      onCommit={(v) => updateMember(idx, { iRel: Math.max(0.01, v ?? 1) })}
                       title="相對慣性矩倍數 I/I₀"
+                      ariaLabel={`桿件 ${m.id} 相對慣性矩倍數`}
                       className="rounded border border-slate-300 bg-white px-1 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                     />
                   )}
@@ -1364,21 +1643,21 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                         <span className="font-mono text-xs font-bold text-violet-800 dark:text-violet-300">
                           {sym} =
                         </span>
-                        <input
-                          type="number"
+                        <NumericInput
                           step={1}
                           value={symCtx.previewValues[sym] ?? 1}
-                          onChange={(e) => {
-                            const val = Number(e.target.value);
+                          fallbackValue={1}
+                          onCommit={(val) => {
                             onChange((prev) => ({
                               ...prev,
                               symbolicValues: {
                                 ...symCtx.previewValues,
                                 ...(prev.symbolicValues ?? {}),
-                                [sym]: Number.isFinite(val) ? val : 1,
+                                [sym]: val !== undefined && Number.isFinite(val) ? val : 1,
                               },
                             }));
                           }}
+                          ariaLabel={`代數 ${sym} 預覽數值`}
                           className="min-w-0 w-full bg-transparent font-mono text-xs text-slate-900 focus:outline-none dark:text-slate-100"
                         />
                       </label>
@@ -1671,14 +1950,16 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                         />
                       )}
                       {(ml.type === 'point' || ml.type === 'moment') && (
-                        <input
-                          type="number"
+                        <NumericInput
                           step={0.5}
                           min={0}
+                          max={memLenRounded > 0 ? memLenRounded : undefined}
                           value={ml.a ?? 2}
-                          onChange={(e) => updateMemberLoad(idx, { a: Number(e.target.value) })}
+                          fallbackValue={0}
+                          onCommit={(v) => updateMemberLoad(idx, { a: v ?? 0 })}
                           title="距桿件起點距離 a (m)"
                           placeholder="距離 a (m)"
+                          ariaLabel="距桿件起點距離 a"
                           className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                         />
                       )}
@@ -1689,23 +1970,25 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                               <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
                                 起點 a(m)
                               </span>
-                              <input
-                                type="number"
+                              <NumericInput
                                 step={0.5}
                                 min={0}
                                 max={memLenRounded > 0 ? memLenRounded : undefined}
                                 value={udlA}
-                                onChange={(e) => {
-                                  const raw = Number(e.target.value);
-                                  const clamped = Number.isFinite(raw)
-                                    ? Math.max(0, memLenRounded > 0 ? Math.min(raw, memLenRounded) : raw)
-                                    : 0;
+                                fallbackValue={0}
+                                onCommit={(v) => {
+                                  const raw = v ?? 0;
+                                  const clamped = Math.max(
+                                    0,
+                                    memLenRounded > 0 ? Math.min(raw, memLenRounded) : raw
+                                  );
                                   const nextB =
                                     ml.b !== undefined && ml.b < clamped ? clamped : ml.b;
                                   updateMemberLoad(idx, { a: clamped, b: nextB });
                                 }}
                                 title={`均佈載重起點距離 a（距桿件起點，0 ~ ${memLenRounded} m）`}
                                 placeholder="0"
+                                ariaLabel="均佈載重起點距離 a"
                                 className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                               />
                             </label>
@@ -1713,25 +1996,22 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                               <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
                                 終點 b(m)
                               </span>
-                              <input
-                                type="number"
+                              <NumericInput
                                 step={0.5}
                                 min={udlA}
                                 max={memLenRounded > 0 ? memLenRounded : undefined}
                                 value={udlB}
-                                onChange={(e) => {
-                                  const rawStr = e.target.value.trim();
-                                  if (rawStr === '') {
+                                allowEmpty
+                                fallbackValue={memLenRounded}
+                                onCommit={(v) => {
+                                  if (v === undefined) {
                                     updateMemberLoad(idx, { b: undefined });
                                     return;
                                   }
-                                  const raw = Number(rawStr);
-                                  const clamped = Number.isFinite(raw)
-                                    ? Math.max(
-                                        udlA,
-                                        memLenRounded > 0 ? Math.min(raw, memLenRounded) : raw
-                                      )
-                                    : memLenRounded;
+                                  const clamped = Math.max(
+                                    udlA,
+                                    memLenRounded > 0 ? Math.min(v, memLenRounded) : v
+                                  );
                                   updateMemberLoad(idx, {
                                     b:
                                       memLenRounded > 0 &&
@@ -1740,8 +2020,9 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                                         : clamped,
                                   });
                                 }}
-                                title={`均佈載重終點距離 b（距桿件起點，預設全跨 L = ${memLenRounded} m）`}
+                                title={`均佈載重終點距離 b（距桿件起點，留空自動恢復全跨 L = ${memLenRounded} m）`}
                                 placeholder={`${memLenRounded}`}
+                                ariaLabel="均佈載重終點距離 b"
                                 className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                               />
                             </label>
