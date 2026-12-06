@@ -15,7 +15,11 @@ import {
   WidthType,
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
-import { getUdlInterval, pickDiagramAnnotationIndices } from '../engine/femEngine';
+import {
+  getEffectiveInternalJoint,
+  getUdlInterval,
+  pickDiagramAnnotationIndices,
+} from '../engine/femEngine';
 import { cleanZero, fmtNum } from '../engine/matrixMath';
 import type {
   DirectStiffnessDerivation,
@@ -1453,7 +1457,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
           fmtNum(n.x, 2),
           fmtNum(n.y, 2),
           SUPPORT_LABELS[n.support] ?? n.support,
-          RELEASE_LABELS[n.internalJoint ?? 'rigid'],
+          RELEASE_LABELS[getEffectiveInternalJoint(n)],
           sp.length > 0 ? sp.join(', ') : '無',
         ];
       }),

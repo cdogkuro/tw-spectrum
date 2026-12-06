@@ -14,6 +14,7 @@ import type {
 } from '../types/frame';
 import { solveDirectStiffness } from './directStiffnessSolver';
 import {
+  getEffectiveInternalJoint,
   getExplicitMemberRelease,
   getSupportRestraints,
   getUdlInterval,
@@ -103,7 +104,7 @@ function detectVerticalSymmetry(model: FrameModel): SymmetryTopology | null {
 
   for (const n of model.nodes) {
     if (Math.abs(n.x - axisX) < TOL) {
-      const joint = n.internalJoint ?? 'rigid';
+      const joint = getEffectiveInternalJoint(n);
       if (joint !== 'rigid' && joint !== 'hinge') return null;
       mirrorNodeId.set(n.id, n.id);
       onAxisNodeIds.add(n.id);
@@ -117,7 +118,7 @@ function detectVerticalSymmetry(model: FrameModel): SymmetryTopology | null {
     if (!twin) return null;
     if (!sameSupportRestraints(n.support, twin.support)) return null;
     if (!sameSprings(n, twin)) return null;
-    if ((n.internalJoint ?? 'rigid') !== (twin.internalJoint ?? 'rigid')) return null;
+    if (getEffectiveInternalJoint(n) !== getEffectiveInternalJoint(twin)) return null;
 
     mirrorNodeId.set(n.id, twin.id);
     if (n.x < axisX - TOL) {
