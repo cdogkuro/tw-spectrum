@@ -285,6 +285,34 @@ export const FRAME_PRESETS: FramePresetItem[] = [
       displacementQuery: { nodeId: 'B', dof: 'uy' },
     },
   },
+  {
+    id: 'symbolic-beam-P-w',
+    name: '代數載重梁（集中力 P＋均佈載重 w）',
+    subtitle: '固定－滾支梁・線性疊加自動輸出 P, w 精確分數解析解',
+    examTag: '代數解題',
+    model: {
+      title: '代數載重範例：固定－滾支梁（集中力 P＋均佈載重 w）',
+      description: '跨度 L = 6 m 之固定－滾支梁，同時承受跨中集中載重 P 與全跨均佈載重 w，自動輸出以 P、w 與 EI₀ 表示之精確分數代數解。',
+      unitSystem: 'kN-m',
+      baseEI: 20000,
+      baseEA: 1e7,
+      ignoreAxialDeformation: true,
+      nodes: [
+        { id: 'A', x: 0, y: 0, support: 'fixed_y' },
+        { id: 'B', x: 6, y: 0, support: 'roller_x' },
+      ],
+      members: [
+        { id: 'AB', startNodeId: 'A', endNodeId: 'B', iRel: 1, aRel: 1 },
+      ],
+      nodalLoads: [],
+      memberLoads: [
+        { id: 'ml-1', memberId: 'AB', type: 'point', direction: 'global_y', w: 1, wExpr: 'P', a: 3 },
+        { id: 'ml-2', memberId: 'AB', type: 'udl', direction: 'global_y', w: 1, wExpr: 'w' },
+      ],
+      symbolicValues: { P: 1, w: 1 },
+      displacementQuery: { nodeId: 'B', dof: 'theta' },
+    },
+  },
 ];
 
 export const DEFAULT_FRAME_MODEL: FrameModel = FRAME_PRESETS[1].model;

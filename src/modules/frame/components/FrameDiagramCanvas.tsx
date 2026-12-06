@@ -7,6 +7,7 @@ import type {
   NodeResult,
 } from '../types/frame';
 import { cleanZero, fmtNum } from '../engine/matrixMath';
+import { getLoadDisplayLabel } from '../engine/symbolicLoad';
 
 export type DiagramMode = 'geometry' | 'bmd' | 'sfd' | 'afd' | 'deformed' | 'overview';
 
@@ -904,8 +905,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           ld.direction === 'global_y_proj' || ld.direction === 'global_x_proj' ? ' (投影)' : '';
         const labelTxt =
           ld.type === 'udl'
-            ? `${fmtNum(w1, 1)} ${fUnit}/m${projSuffix}`
-            : `${fmtNum(w1, 1)}→${fmtNum(w2, 1)} ${fUnit}/m${projSuffix}`;
+            ? `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}${projSuffix}`
+            : `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}→${getLoadDisplayLabel(w2, ld.w2Expr, `${fUnit}/m`)}${projSuffix}`;
 
         return (
           <g key={ld.id}>
@@ -972,7 +973,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 fontWeight={700}
                 className="font-mono"
               >
-                {fmtNum(Math.abs(ld.w), 1)} {fUnit}
+                {getLoadDisplayLabel(ld.w, ld.wExpr, fUnit, true)}
               </text>
             )}
           </g>
@@ -1023,7 +1024,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 fontWeight={700}
                 className="font-mono"
               >
-                {fmtNum(Math.abs(ld.w), 1)} {mUnit}/m {ld.w >= 0 ? '↻' : '↺'}
+                {getLoadDisplayLabel(ld.w, ld.wExpr, `${mUnit}/m`, true)} {ld.w >= 0 ? '↻' : '↺'}
               </text>
             )}
           </g>
@@ -1058,7 +1059,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               fontWeight={700}
               className="font-mono"
             >
-              {fmtNum(Math.abs(ld.w), 1)} {mUnit} {ld.w >= 0 ? '↻' : '↺'}
+              {getLoadDisplayLabel(ld.w, ld.wExpr, mUnit, true)} {ld.w >= 0 ? '↻' : '↺'}
             </text>
           )}
         </g>
@@ -1443,7 +1444,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                       fontWeight={700}
                       className="font-mono"
                     >
-                      {fmtNum(Math.abs(nl.fx), 1)} {fUnit}
+                      {getLoadDisplayLabel(nl.fx, nl.fxExpr, fUnit, true)}
                     </text>
                   )}
                 </>
@@ -1469,7 +1470,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                       fontWeight={700}
                       className="font-mono"
                     >
-                      {fmtNum(Math.abs(nl.fy), 1)} {fUnit}
+                      {getLoadDisplayLabel(nl.fy, nl.fyExpr, fUnit, true)}
                     </text>
                   )}
                 </>
@@ -1504,7 +1505,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                           fontWeight={700}
                           className="font-mono"
                         >
-                          {fmtNum(Math.abs(nl.mz), 1)} {mUnit} {nl.mz >= 0 ? '↻' : '↺'}
+                          {getLoadDisplayLabel(nl.mz, nl.mzExpr, mUnit, true)} {nl.mz >= 0 ? '↻' : '↺'}
                         </text>
                       )}
                     </g>
@@ -1788,10 +1789,28 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
   const [deformSymbolic, setDeformSymbolic] = useState(false);
   const [deformAmp, setDeformAmp] = useState(1.0);
   const [hoveredMemberId, setHoveredMemberId] = useState<string | null>(null);
+  const [symbolicCase, setSymbolicCase] = useState<string>('all');
 
-  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
-  const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
-  const hoveredMember = result.members.find((m) => m.memberId === hoveredMemberId) ?? null;
+  const sym = result.symbolic;
+  const effectiveSymbolicCase =
+    sym?.active && symbolicCase !== 'all' && sym.symbols.includes(symbolicCase)
+      ? symbolicCase
+      : 'all';
+
+  const displayResult = useMemo<FrameAnalysisResult>(() => {
+    if (!sym?.active || effectiveSymbolicCase === 'all') return result;
+    const basis = sym.basisCases.find((b) => b.symbol === effectiveSymbolicCase);
+    if (!basis) return result;
+    return {
+      ...result,
+      nodes: basis.nodes,
+      members: basis.members,
+    };
+  }, [result, sym, effectiveSymbolicCase]);
+
+  const fUnit = displayResult.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const mUnit = displayResult.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+  const hoveredMember = displayResult.members.find((m) => m.memberId === hoveredMemberId) ?? null;
 
   const tabs: Array<{ id: DiagramMode; label: string }> = [
     { id: 'geometry', label: '結構簡圖與載重' },
@@ -1879,6 +1898,51 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
         </div>
       </div>
 
+      {/* Symbolic Load Case Switcher Strip */}
+      {sym?.active && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/80 bg-violet-50/60 px-4 py-2 text-xs dark:border-violet-800/60 dark:bg-violet-950/30">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-violet-900 dark:text-violet-200">
+              代數工況預覽：
+            </span>
+            <button
+              type="button"
+              onClick={() => setSymbolicCase('all')}
+              className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                effectiveSymbolicCase === 'all'
+                  ? 'bg-violet-600 text-white'
+                  : 'border border-violet-200 bg-white text-violet-800 hover:bg-violet-100 dark:border-violet-700 dark:bg-slate-900 dark:text-violet-300'
+              }`}
+            >
+              全部疊加（
+              {sym.symbols
+                .map((s) => `${s}=${fmtNum(sym.previewValues[s] ?? 1, 2)}`)
+                .join(', ')}
+              ）
+            </button>
+            {sym.symbols.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setSymbolicCase(s)}
+                className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                  effectiveSymbolicCase === s
+                    ? 'bg-violet-600 text-white'
+                    : 'border border-violet-200 bg-white text-violet-800 hover:bg-violet-100 dark:border-violet-700 dark:bg-slate-900 dark:text-violet-300'
+                }`}
+              >
+                單位工況 {s} = 1
+              </button>
+            ))}
+          </div>
+          <span className="text-[10px] text-violet-700 dark:text-violet-300">
+            {effectiveSymbolicCase === 'all'
+              ? '內力圖依預覽值繪製；完整精確分數解見下方「代數解析解」總表'
+              : `目前僅顯示 ${effectiveSymbolicCase} = 1（其餘載重為 0）之單位基底內力與變形`}
+          </span>
+        </div>
+      )}
+
       {/* Canvas Body */}
       <div className="p-4">
         {mode === 'overview' ? (
@@ -1906,7 +1970,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
                   </button>
                 </div>
                 <SingleFrameSvg
-                  result={result}
+                  result={displayResult}
                   mode={pane.id}
                   isDark={isDark}
                   tensionSideBmd={tensionSideBmd}
@@ -1926,7 +1990,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
         ) : (
           <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
             <SingleFrameSvg
-              result={result}
+              result={displayResult}
               mode={mode}
               isDark={isDark}
               tensionSideBmd={tensionSideBmd}

@@ -1588,6 +1588,64 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
     );
   }
 
+  // Optional symbolic algebraic solution section (代數載重 P, w 解析解)
+  if (result.symbolic?.active) {
+    const sym = result.symbolic;
+    children.push(makeH1(`代數載重解析解總表（變數：${sym.symbols.join('、')}）`, true));
+    children.push(
+      makeCallout(
+        `本題採用線性疊加單位基底法求得精確分數解析解（圖示預覽值：${sym.symbols
+          .map((s) => `${s} = ${fmtNum(sym.previewValues[s] ?? 1, 2)}`)
+          .join('、')}）。`,
+        'note'
+      )
+    );
+    children.push(makeH2('1. 支承反力代數解（Rx →正 · Ry ↑正 · Mz ↺正）'));
+    children.push(
+      makeTable(
+        ['節點', '支承型式', 'Rx', 'Ry', 'Mz'],
+        sym.nodes
+          .filter((n) => {
+            const orig = result.nodes.find((x) => x.nodeId === n.nodeId);
+            return (
+              n.support !== 'free' ||
+              (orig && (orig.springKx > 0 || orig.springKy > 0 || orig.springKtheta > 0))
+            );
+          })
+          .map((n) => [
+            n.nodeId,
+            SUPPORT_LABELS[n.support] ?? n.support,
+            n.rx.text,
+            n.ry.text,
+            n.mz.text,
+          ])
+      )
+    );
+    children.push(makeH2('2. 桿端內力代數解（梁符號約定：M 下側受拉為正 · N 拉力為正）'));
+    children.push(
+      makeTable(
+        ['桿件', 'M 起端', 'M 終端', 'V 起端', 'V 終端', 'N 起端', 'N 終端'],
+        sym.members.map((m) => [
+          m.isAxial ? `${m.memberId} [軸力]` : m.isRigid ? `${m.memberId} [EI=∞]` : m.memberId,
+          m.mStart.text,
+          m.mEnd.text,
+          m.vStart.text,
+          m.vEnd.text,
+          m.nStart.text,
+          m.nEnd.text,
+        ]),
+        { compact: true }
+      )
+    );
+    children.push(makeH2('3. 節點變位代數解（以基準抗彎剛度 EI₀ 表示）'));
+    children.push(
+      makeTable(
+        ['節點', '水平位移 ux', '垂直位移 uy', '轉角 θ'],
+        sym.nodes.map((n) => [n.nodeId, n.uxEI.text, n.uyEI.text, n.thetaEI.text])
+      )
+    );
+  }
+
   // Optional symmetry section
   if (includeSymmetry && result.symmetry?.isSymmetric) {
     const sym = result.symmetry;

@@ -4,6 +4,7 @@ import { solveFrameDSM } from './femEngine';
 import { solveForceAndEnergy } from './forceAndEnergySolver';
 import { solveMomentDistribution } from './momentDistributionSolver';
 import { solveSlopeDeflection } from './slopeDeflectionSolver';
+import { extractSymbolicContext, solveSymbolicAnalysis } from './symbolicLoad';
 import { analyzeSymmetryReduction } from './symmetryEngine';
 
 export interface FrameSolveResponse {
@@ -13,17 +14,21 @@ export interface FrameSolveResponse {
 
 export function runFrameAnalysis(model: FrameModel): FrameSolveResponse {
   try {
+    // 0. Resolve any symbolic load expressions (e.g. P, 2P, w) to preview numeric values
+    const symCtx = extractSymbolicContext(model);
+    const resolvedModel = symCtx.resolvedModel;
+
     // 1. Reference Traditional Matrix Stiffness Method (Full-DOF FEM)
-    const fem = solveFrameDSM(model);
+    const fem = solveFrameDSM(resolvedModel);
 
     // 2. Hand-Calculation Direct Stiffness Method (直接勁度法 / 單位變位法)
-    const directStiffness = solveDirectStiffness(model, fem.members);
+    const directStiffness = solveDirectStiffness(resolvedModel, fem.members);
 
     // 3. Slope-Deflection Method (傾角變位法)
-    const slopeDeflection = solveSlopeDeflection(model, fem.members);
+    const slopeDeflection = solveSlopeDeflection(resolvedModel, fem.members);
 
     // 4. Moment Distribution Method (綜合彎矩分配法)
-    const momentDistribution = solveMomentDistribution(model, fem.members);
+    const momentDistribution = solveMomentDistribution(resolvedModel, fem.members);
 
     // 5. Force & Energy Methods (諧合變位法、最小功法、單位力法、卡氏第二定理)
     const dispMap = new Map<string, { ux: number; uy: number; theta: number }>();
@@ -31,7 +36,7 @@ export function runFrameAnalysis(model: FrameModel): FrameSolveResponse {
       dispMap.set(n.nodeId, { ux: n.ux, uy: n.uy, theta: n.theta });
     }
     const forceEnergy = solveForceAndEnergy(
-      model,
+      resolvedModel,
       fem.members,
       dispMap,
       fem.staticCheck.flexuralIndeterminacy,
@@ -46,15 +51,18 @@ export function runFrameAnalysis(model: FrameModel): FrameSolveResponse {
       ? forceEnergy.indeterminacy
       : fem.staticCheck.staticIndeterminacy;
     const symmetry = analyzeSymmetryReduction(
-      model,
+      resolvedModel,
       fem.members,
       fullDispDofCount,
       fullForceIndeterminacy
     );
 
+    // 7. Exact Symbolic Load Superposition (代數載重 P, w 線性疊加解析解)
+    const symbolic = solveSymbolicAnalysis(symCtx, fem.nodes, fem.members);
+
     return {
       result: {
-        model,
+        model: resolvedModel,
         nodes: fem.nodes,
         members: fem.members,
         staticCheck: fem.staticCheck,
@@ -64,6 +72,7 @@ export function runFrameAnalysis(model: FrameModel): FrameSolveResponse {
         momentDistribution,
         forceEnergy,
         symmetry,
+        symbolic,
       },
       error: null,
     };

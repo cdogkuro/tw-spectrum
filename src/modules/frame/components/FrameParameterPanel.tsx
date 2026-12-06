@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Plus, Trash2, Wand2 } from 'lucide-react';
 import {
   FRAME_PRESETS,
@@ -19,6 +19,74 @@ import type {
 } from '../types/frame';
 
 import { getSupportRestraints } from '../engine/femEngine';
+import { extractSymbolicContext, parseSymbolicLoad } from '../engine/symbolicLoad';
+
+interface SymbolicLoadInputProps {
+  numValue: number;
+  exprValue?: string;
+  previewValues?: Record<string, number>;
+  onCommit: (numVal: number, exprVal: string | undefined) => void;
+  title: string;
+  placeholder: string;
+}
+
+const SymbolicLoadInput: React.FC<SymbolicLoadInputProps> = ({
+  numValue,
+  exprValue,
+  previewValues,
+  onCommit,
+  title,
+  placeholder,
+}) => {
+  const displayValue = exprValue !== undefined ? exprValue : String(numValue);
+  const parsed = parseSymbolicLoad(displayValue, previewValues);
+  const isSymbolic = parsed.valid && parsed.isSymbolic;
+  const isInvalid = !parsed.valid && displayValue.trim() !== '';
+
+  return (
+    <input
+      type="text"
+      inputMode="text"
+      value={displayValue}
+      onChange={(e) => {
+        const raw = e.target.value;
+        if (raw.trim() === '') {
+          onCommit(0, '');
+          return;
+        }
+        const p = parseSymbolicLoad(raw, previewValues);
+        if (p.valid) {
+          onCommit(p.numericValue, raw);
+        } else {
+          // Keep raw draft while user is typing (e.g. "2P + " or "-")
+          onCommit(numValue, raw);
+        }
+      }}
+      onBlur={() => {
+        const raw = displayValue.trim();
+        if (raw === '') {
+          onCommit(0, undefined);
+          return;
+        }
+        const p = parseSymbolicLoad(raw, previewValues);
+        if (p.valid && !p.isSymbolic) {
+          onCommit(p.numericValue, undefined);
+        } else if (p.valid && p.isSymbolic) {
+          onCommit(p.numericValue, raw);
+        }
+      }}
+      title={`${title}（支援數字或代數如 P、2P、w、0.5P+w）`}
+      placeholder={placeholder}
+      className={`min-w-0 w-full rounded border px-1.5 py-1 font-mono text-xs transition-colors ${
+        isInvalid
+          ? 'border-rose-400 bg-rose-50/50 text-rose-800 dark:border-rose-600 dark:bg-rose-950/30 dark:text-rose-200'
+          : isSymbolic
+            ? 'border-violet-400 bg-violet-50/60 font-semibold text-violet-900 dark:border-violet-600 dark:bg-violet-950/30 dark:text-violet-200'
+            : 'border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950'
+      }`}
+    />
+  );
+};
 
 interface FrameParameterPanelProps {
   model: FrameModel;
@@ -103,6 +171,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
 
   const fUnit = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const mUnit = model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+  const symCtx = useMemo(() => extractSymbolicContext(model), [model]);
 
   const handleApplyPortal = () => {
     const built = generatePortalFrame({
@@ -1245,6 +1314,70 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
         {/* Loads Tab */}
         {editorTab === 'loads' && (
           <div className="mt-3 space-y-4">
+            {/* Symbolic load hint & preview values panel */}
+            <div className="rounded-lg border border-violet-200/80 bg-violet-50/50 p-2.5 text-[11px] dark:border-violet-800/60 dark:bg-violet-950/25">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-violet-900 dark:text-violet-200">
+                  代數載重模式（P, w）
+                </span>
+                {symCtx.hasSymbols && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const resetVals: Record<string, number> = {};
+                      for (const s of symCtx.symbols) resetVals[s] = 1;
+                      onChange((prev) => ({ ...prev, symbolicValues: resetVals }));
+                    }}
+                    className="rounded border border-violet-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-violet-700 hover:bg-violet-100 dark:border-violet-700 dark:bg-slate-900 dark:text-violet-300"
+                  >
+                    預覽值全設為 1
+                  </button>
+                )}
+              </div>
+              <p className="mt-0.5 text-[10px] leading-relaxed text-violet-700/90 dark:text-violet-300/85">
+                載重欄位支援數字或代數輸入（如 <code className="font-mono font-bold">P</code>、
+                <code className="font-mono font-bold">2P</code>、
+                <code className="font-mono font-bold">-w</code>、
+                <code className="font-mono font-bold">0.5P+w</code>），系統自動輸出精確分數解析解。
+              </p>
+              {symCtx.hasSymbols && (
+                <div className="mt-2 space-y-1.5 border-t border-violet-200/80 pt-2 dark:border-violet-800/50">
+                  <div className="text-[10px] font-semibold text-violet-800 dark:text-violet-300">
+                    圖示預覽數值（僅供內力圖比例繪製，不影響代數解析解）：
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {symCtx.symbols.map((sym) => (
+                      <label
+                        key={sym}
+                        className="flex items-center gap-1.5 rounded border border-violet-200 bg-white px-2 py-1 dark:border-violet-800/70 dark:bg-slate-900"
+                      >
+                        <span className="font-mono text-xs font-bold text-violet-800 dark:text-violet-300">
+                          {sym} =
+                        </span>
+                        <input
+                          type="number"
+                          step={1}
+                          value={symCtx.previewValues[sym] ?? 1}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            onChange((prev) => ({
+                              ...prev,
+                              symbolicValues: {
+                                ...symCtx.previewValues,
+                                ...(prev.symbolicValues ?? {}),
+                                [sym]: Number.isFinite(val) ? val : 1,
+                              },
+                            }));
+                          }}
+                          className="min-w-0 w-full bg-transparent font-mono text-xs text-slate-900 focus:outline-none dark:text-slate-100"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Nodal Loads */}
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -1299,39 +1432,45 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                         <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
                           Fx ({fUnit}, →)
                         </span>
-                        <input
-                          type="number"
-                          value={nl.fx}
-                          onChange={(e) => updateNodalLoad(idx, { fx: Number(e.target.value) })}
+                        <SymbolicLoadInput
+                          numValue={nl.fx}
+                          exprValue={nl.fxExpr}
+                          previewValues={symCtx.previewValues}
+                          onCommit={(numVal, exprVal) =>
+                            updateNodalLoad(idx, { fx: numVal, fxExpr: exprVal })
+                          }
                           title={`水平力 Fx (${fUnit}，向右為正)`}
-                          placeholder="0"
-                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          placeholder="0 或 P"
                         />
                       </label>
                       <label className="min-w-0 space-y-0.5">
                         <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
                           Fy ({fUnit}, ↑)
                         </span>
-                        <input
-                          type="number"
-                          value={nl.fy}
-                          onChange={(e) => updateNodalLoad(idx, { fy: Number(e.target.value) })}
+                        <SymbolicLoadInput
+                          numValue={nl.fy}
+                          exprValue={nl.fyExpr}
+                          previewValues={symCtx.previewValues}
+                          onCommit={(numVal, exprVal) =>
+                            updateNodalLoad(idx, { fy: numVal, fyExpr: exprVal })
+                          }
                           title={`垂直力 Fy (${fUnit}，向上為正)`}
-                          placeholder="0"
-                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          placeholder="0 或 -P"
                         />
                       </label>
                       <label className="min-w-0 space-y-0.5">
                         <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
                           Mz ({mUnit}, ↻+)
                         </span>
-                        <input
-                          type="number"
-                          value={nl.mz}
-                          onChange={(e) => updateNodalLoad(idx, { mz: Number(e.target.value) })}
+                        <SymbolicLoadInput
+                          numValue={nl.mz}
+                          exprValue={nl.mzExpr}
+                          previewValues={symCtx.previewValues}
+                          onCommit={(numVal, exprVal) =>
+                            updateNodalLoad(idx, { mz: numVal, mzExpr: exprVal })
+                          }
                           title={`節點彎矩 Mz (${mUnit}，順時鐘為正)`}
-                          placeholder="0"
-                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          placeholder="0 或 M"
                         />
                       </label>
                     </div>
@@ -1429,22 +1568,25 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                           <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">
                             m ({mUnit}/m, ↻+)
                           </span>
-                          <input
-                            type="number"
-                            step={1}
-                            value={ml.w}
-                            onChange={(e) => updateMemberLoad(idx, { w: Number(e.target.value) })}
+                          <SymbolicLoadInput
+                            numValue={ml.w}
+                            exprValue={ml.wExpr}
+                            previewValues={symCtx.previewValues}
+                            onCommit={(numVal, exprVal) =>
+                              updateMemberLoad(idx, { w: numVal, wExpr: exprVal })
+                            }
                             title={`均佈彎矩 m (${mUnit}/m，順時鐘為正)`}
-                            placeholder="均佈彎矩"
-                            className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                            placeholder="均佈彎矩或 m"
                           />
                         </label>
                       ) : (
-                        <input
-                          type="number"
-                          step={1}
-                          value={ml.w}
-                          onChange={(e) => updateMemberLoad(idx, { w: Number(e.target.value) })}
+                        <SymbolicLoadInput
+                          numValue={ml.w}
+                          exprValue={ml.wExpr}
+                          previewValues={symCtx.previewValues}
+                          onCommit={(numVal, exprVal) =>
+                            updateMemberLoad(idx, { w: numVal, wExpr: exprVal })
+                          }
                           title={
                             ml.type === 'udl'
                               ? `均佈載重 w (${fUnit}/m)`
@@ -1454,8 +1596,15 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                                   ? `集中彎矩 M (${mUnit}，順時鐘為正)`
                                   : `起點強度 w1 (${fUnit}/m)`
                           }
-                          placeholder={ml.type === 'moment' ? `M (${mUnit}, ↻+)` : '數值'}
-                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          placeholder={
+                            ml.type === 'udl'
+                              ? '數值或 w'
+                              : ml.type === 'point'
+                                ? '數值或 P'
+                                : ml.type === 'moment'
+                                  ? `M (${mUnit}, ↻+)`
+                                  : '起點 w1'
+                          }
                         />
                       )}
                       {(ml.type === 'point' || ml.type === 'moment') && (
@@ -1471,14 +1620,15 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                         />
                       )}
                       {ml.type === 'linear' && (
-                        <input
-                          type="number"
-                          step={1}
-                          value={ml.w2 ?? 0}
-                          onChange={(e) => updateMemberLoad(idx, { w2: Number(e.target.value) })}
+                        <SymbolicLoadInput
+                          numValue={ml.w2 ?? 0}
+                          exprValue={ml.w2Expr}
+                          previewValues={symCtx.previewValues}
+                          onCommit={(numVal, exprVal) =>
+                            updateMemberLoad(idx, { w2: numVal, w2Expr: exprVal })
+                          }
                           title={`終點強度 w2 (${fUnit}/m)`}
-                          placeholder="終點 w2"
-                          className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          placeholder="終點 w2 或 w"
                         />
                       )}
                     </div>
