@@ -8,6 +8,7 @@ import type {
 import {
   getActiveNodeSprings,
   getSupportRestraints,
+  getUdlInterval,
   releaseHasAxial,
   releaseHasShear,
   resolveMemberEndReleases,
@@ -431,9 +432,20 @@ function describeMemberFemFormula(model: FrameModel, memberId: string): string {
     Boolean(ni && nj) &&
     Math.abs((nj!.x - ni!.x)) > 1e-6 &&
     Math.abs((nj!.y - ni!.y)) > 1e-6;
+  const memLen = ni && nj ? Math.hypot(nj.x - ni.x, nj.y - ni.y) : 0;
   return loads
     .map((l) => {
       if (l.type === 'udl') {
+        const iv = memLen > 1e-6 ? getUdlInterval(l, memLen) : { a: 0, b: 0, isPartial: false };
+        if (iv.isPartial) {
+          const projTag =
+            l.direction === 'global_y_proj'
+              ? '（水平投影）'
+              : l.direction === 'global_x_proj'
+                ? '（垂直投影）'
+                : '';
+          return `部分均佈載重${projTag} w=${fmtNum(l.w, 2)} [${fmtNum(iv.a, 2)}~${fmtNum(iv.b, 2)} m]`;
+        }
         if (l.direction === 'global_y_proj') {
           return `水平投影均佈載重 w=${fmtNum(l.w, 2)}（±wLₓ²/12）`;
         }

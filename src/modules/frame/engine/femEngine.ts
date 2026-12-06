@@ -235,6 +235,20 @@ export function projectMemberLoadToLocal(
   return { qx1: p1.qx, qy1: p1.qy, qx2: p2.qx, qy2: p2.qy, m0: 0 };
 }
 
+/** Resolve clamped start/end interval [a, b] along a member of length L for a UDL */
+export function getUdlInterval(
+  load: Pick<MemberLoad, 'a' | 'b'>,
+  L: number
+): { a: number; b: number; isPartial: boolean } {
+  const safeL = Math.max(L, 0);
+  const rawA = load.a !== undefined && Number.isFinite(load.a) ? load.a : 0;
+  const rawB = load.b !== undefined && Number.isFinite(load.b) ? load.b : safeL;
+  const a = Math.max(0, Math.min(safeL, rawA));
+  const b = Math.max(a, Math.min(safeL, rawB));
+  const isPartial = a > 1e-6 || b < safeL - 1e-6;
+  return { a, b, isPartial };
+}
+
 /** Compute uncondensed fixed-end forces [Ni, Vi, Mi, Nj, Vj, Mj] in local coordinates (CCW+ moments) */
 export function computeRawFixedEndForces(
   loads: MemberLoad[],
@@ -248,12 +262,22 @@ export function computeRawFixedEndForces(
     const { qx1, qy1, qx2, qy2, m0 } = projectMemberLoadToLocal(load, cos, sin);
 
     if (load.type === 'udl') {
-      fem[0] += (-qx1 * L) / 2;
-      fem[3] += (-qx1 * L) / 2;
-      fem[1] += (-qy1 * L) / 2;
-      fem[4] += (-qy1 * L) / 2;
-      fem[2] += (-qy1 * L * L) / 12;
-      fem[5] += (qy1 * L * L) / 12;
+      const { a, b } = getUdlInterval(load, L);
+      if (b - a <= 1e-9 || L <= 1e-9) continue;
+      // Exact analytical integration of point-load FEM over x in [a, b], with u = x/L
+      const ua = a / L;
+      const ub = b / L;
+      const I0 = ub - ua;
+      const I1 = (ub * ub - ua * ua) / 2;
+      const I2 = (ub * ub * ub - ua * ua * ua) / 3;
+      const I3 = (ub * ub * ub * ub - ua * ua * ua * ua) / 4;
+      const L2 = L * L;
+      fem[0] += -qx1 * L * (I0 - I1);
+      fem[3] += -qx1 * L * I1;
+      fem[1] += -qy1 * L * (I0 - 3 * I2 + 2 * I3);
+      fem[4] += -qy1 * L * (3 * I2 - 2 * I3);
+      fem[2] += -qy1 * L2 * (I1 - 2 * I2 + I3);
+      fem[5] += qy1 * L2 * (I2 - I3);
     } else if (load.type === 'linear') {
       // Uniform part q1 + triangular part (0 -> dq)
       const dqx = qx2 - qx1;
@@ -404,11 +428,15 @@ export function buildMemberInternalPolys(
     if (ld.type === 'point' || ld.type === 'moment') {
       const a = Math.max(0, Math.min(L, ld.a ?? L / 2));
       breakSet.add(Number(a.toFixed(8)));
+    } else if (ld.type === 'udl') {
+      const { a, b } = getUdlInterval(ld, L);
+      breakSet.add(Number(a.toFixed(8)));
+      breakSet.add(Number(b.toFixed(8)));
     }
   }
   const breaks = Array.from(breakSet).sort((a, b) => a - b);
 
-  // Continuous distributed load coefficients: qx(x) = qx0 + qxSlope * x, qy(x) = qy0 + qySlope * x, mDist (CCW+/m)
+  // Full-span continuous distributed load coefficients: qx(x) = qx0 + qxSlope * x, qy(x) = qy0 + qySlope * x, mDist (CCW+/m)
   let qx0 = 0;
   let qxSlope = 0;
   let qy0 = 0;
@@ -416,10 +444,7 @@ export function buildMemberInternalPolys(
   let mDist = 0;
   for (const ld of loads) {
     const p = projectMemberLoadToLocal(ld, cos, sin);
-    if (ld.type === 'udl') {
-      qx0 += p.qx1;
-      qy0 += p.qy1;
-    } else if (ld.type === 'linear') {
+    if (ld.type === 'linear') {
       qx0 += p.qx1;
       qxSlope += (p.qx2 - p.qx1) / L;
       qy0 += p.qy1;
@@ -438,7 +463,7 @@ export function buildMemberInternalPolys(
     const x1 = breaks[i + 1];
     if (x1 - x0 <= 1e-8) continue;
 
-    // Base polynomials from start forces + continuous distributed loads
+    // Base polynomials from start forces + full-span continuous distributed loads
     // dN/dx = -qx(x) => N(x) = -Ni - qx0*x - 0.5*qxSlope*x^2
     const nC = [-Ni, -qx0, -0.5 * qxSlope];
     // dV/dx = qy(x) => V(x) = Vi + qy0*x + 0.5*qySlope*x^2
@@ -446,9 +471,31 @@ export function buildMemberInternalPolys(
     // dM/dx = V(x) - mDist => M(x) = -Mi + (Vi - mDist)*x + 0.5*qy0*x^2 + (1/6)*qySlope*x^3
     const mC = [-Mi, Vi - mDist, 0.5 * qy0, qySlope / 6];
 
-    // Add contributions from point loads and concentrated moments with a <= x0
+    // Add contributions from UDL (full or partial [a, b]), point loads, and concentrated moments
     for (const ld of loads) {
-      if (ld.type === 'point') {
+      if (ld.type === 'udl') {
+        const { a, b } = getUdlInterval(ld, L);
+        if (b - a <= 1e-8) continue;
+        const { qx1, qy1 } = projectMemberLoadToLocal(ld, cos, sin);
+        if (x0 >= a - 1e-8 && x1 <= b + 1e-8) {
+          // Inside loaded interval [a, b]:
+          // dN = -qx1*(x - a), dV = +qy1*(x - a), dM = +0.5*qy1*(x - a)^2
+          nC[0] += qx1 * a;
+          nC[1] -= qx1;
+          vC[0] -= qy1 * a;
+          vC[1] += qy1;
+          mC[0] += 0.5 * qy1 * a * a;
+          mC[1] -= qy1 * a;
+          mC[2] += 0.5 * qy1;
+        } else if (x0 >= b - 1e-8) {
+          // Past end of loaded interval (x >= b): resultant acts at (a + b)/2
+          const len = b - a;
+          nC[0] -= qx1 * len;
+          vC[0] += qy1 * len;
+          mC[0] -= 0.5 * qy1 * (b * b - a * a);
+          mC[1] += qy1 * len;
+        }
+      } else if (ld.type === 'point') {
         const a = Math.max(0, Math.min(L, ld.a ?? L / 2));
         if (a <= x0 + 1e-8) {
           const { qx1: Px, qy1: Py } = projectMemberLoadToLocal(ld, cos, sin);
@@ -1255,16 +1302,58 @@ export function solveFrameDSM(
         prevT = curT;
       }
     }
-    const sortedXs = Array.from(sampleXs).sort((a, b) => a - b);
+    const rawSortedXs = Array.from(sampleXs).sort((a, b) => a - b);
+    const sortedXs: number[] = [];
+    for (const x of rawSortedXs) {
+      if (sortedXs.length === 0 || x - sortedXs[sortedXs.length - 1] > 1e-7) {
+        sortedXs.push(x);
+      }
+    }
+
+    // Map interior segment breakpoints (where N, V, or M may jump at point loads / concentrated moments)
+    // to their adjacent polynomial segment indices [leftSegIdx, rightSegIdx]
+    const interiorBreakpoints: Array<{ x: number; leftIdx: number; rightIdx: number }> = [];
+    for (let segIdx = 0; segIdx < shearPoly.length - 1; segIdx++) {
+      const bp = shearPoly[segIdx].x1;
+      if (bp > 1e-7 && bp < am.L - 1e-7) {
+        interiorBreakpoints.push({ x: bp, leftIdx: segIdx, rightIdx: segIdx + 1 });
+      }
+    }
 
     const startNode = model.nodes[am.iIdx];
-    const samples: MemberSamplePoint[] = sortedXs.map((x) => {
+    const samples: MemberSamplePoint[] = [];
+    for (const x of sortedXs) {
       const u = cleanZero(evalPiecewise(axialDispPoly, x), 1e-12);
       const v = cleanZero(evalPiecewise(deflectionPoly, x), 1e-12);
       const theta = cleanZero(evalPiecewise(slopePoly, x), 1e-12);
       const ux = cleanZero(u * am.cos - v * am.sin, 1e-12);
       const uy = cleanZero(u * am.sin + v * am.cos, 1e-12);
-      return {
+      const gx = startNode.x + x * am.cos;
+      const gy = startNode.y + x * am.sin;
+
+      const bpMatch = interiorBreakpoints.find((bp) => Math.abs(bp.x - x) <= 1e-6);
+      if (bpMatch) {
+        const nL = cleanZero(evalPoly(axialPoly[bpMatch.leftIdx].coeffs, bpMatch.x), 1e-6);
+        const vL = cleanZero(evalPoly(shearPoly[bpMatch.leftIdx].coeffs, bpMatch.x), 1e-6);
+        const mL = cleanZero(evalPoly(momentPoly[bpMatch.leftIdx].coeffs, bpMatch.x), 1e-6);
+        const nR = cleanZero(evalPoly(axialPoly[bpMatch.rightIdx].coeffs, bpMatch.x), 1e-6);
+        const vR = cleanZero(evalPoly(shearPoly[bpMatch.rightIdx].coeffs, bpMatch.x), 1e-6);
+        const mR = cleanZero(evalPoly(momentPoly[bpMatch.rightIdx].coeffs, bpMatch.x), 1e-6);
+
+        const hasJump =
+          Math.abs(vR - vL) > 1e-6 ||
+          Math.abs(mR - mL) > 1e-6 ||
+          Math.abs(nR - nL) > 1e-6;
+
+        if (hasJump) {
+          // Emit left-limit then right-limit at identical (gx, gy) so SFD/BMD/AFD jumps are strictly perpendicular to the member
+          samples.push({ x: bpMatch.x, N: nL, V: vL, M: mL, v, u, theta, ux, uy, gx, gy });
+          samples.push({ x: bpMatch.x, N: nR, V: vR, M: mR, v, u, theta, ux, uy, gx, gy });
+          continue;
+        }
+      }
+
+      samples.push({
         x,
         N: cleanZero(evalPiecewise(axialPoly, x), 1e-6),
         V: cleanZero(evalPiecewise(shearPoly, x), 1e-6),
@@ -1274,10 +1363,10 @@ export function solveFrameDSM(
         theta,
         ux,
         uy,
-        gx: startNode.x + x * am.cos,
-        gy: startNode.y + x * am.sin,
-      };
-    });
+        gx,
+        gy,
+      });
+    }
 
     let maxPosM = { x: 0, value: samples[0]?.M ?? 0 };
     let maxNegM = { x: 0, value: samples[0]?.M ?? 0 };

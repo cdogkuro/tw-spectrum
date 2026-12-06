@@ -15,6 +15,7 @@ import {
   WidthType,
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
+import { getUdlInterval } from '../engine/femEngine';
 import { cleanZero, fmtNum } from '../engine/matrixMath';
 import type {
   DirectStiffnessDerivation,
@@ -504,6 +505,25 @@ function makeWarning(text: string): Paragraph {
         size: 19,
         bold: true,
         color: 'B45309',
+        font: FONT_ZH,
+      }),
+    ],
+  });
+}
+
+function makeCallout(text: string, variant: 'note' | 'warning' = 'note'): Paragraph {
+  if (variant === 'warning') return makeWarning(text);
+  return new Paragraph({
+    spacing: { before: 80, after: 100 },
+    shading: { type: ShadingType.CLEAR, fill: 'F5F3FF' },
+    border: {
+      left: { style: BorderStyle.SINGLE, size: 12, color: '7C3AED', space: 8 },
+    },
+    children: [
+      new TextRun({
+        text,
+        size: 19,
+        color: '4C1D95',
         font: FONT_ZH,
       }),
     ],
@@ -1468,10 +1488,14 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
       `Fx=${fmtNum(nl.fx, 2)} ${fUnit}(→+), Fy=${fmtNum(nl.fy, 2)} ${fUnit}(↑+), Mz=${fmtNum(nl.mz, 2)} ${mUnit}(↻+)`,
     ]);
   }
+  const memberLenMap = new Map(result.members.map((m) => [m.memberId, m.length]));
   for (const ml of model.memberLoads) {
     let desc = '';
     if (ml.type === 'udl') {
-      desc = `均佈載重 w=${fmtNum(ml.w, 2)} ${fUnit}/m（${LOAD_DIR_LABELS[ml.direction]}）`;
+      const mLen = memberLenMap.get(ml.memberId) ?? 0;
+      const iv = mLen > 1e-6 ? getUdlInterval(ml, mLen) : { a: 0, b: 0, isPartial: false };
+      const rangeNote = iv.isPartial ? `，區間 [${fmtNum(iv.a, 2)}~${fmtNum(iv.b, 2)} m]` : '';
+      desc = `均佈載重 w=${fmtNum(ml.w, 2)} ${fUnit}/m${rangeNote}（${LOAD_DIR_LABELS[ml.direction]}）`;
     } else if (ml.type === 'linear') {
       desc = `線性載重 w₁=${fmtNum(ml.w, 2)} → w₂=${fmtNum(ml.w2 ?? 0, 2)} ${fUnit}/m（${LOAD_DIR_LABELS[ml.direction]}）`;
     } else if (ml.type === 'point') {

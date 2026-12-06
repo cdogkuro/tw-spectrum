@@ -331,9 +331,18 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
     }));
   };
 
+  const getMemberLength = (memberId: string): number => {
+    const m = model.members.find((x) => x.id === memberId);
+    if (!m) return 0;
+    const ni = model.nodes.find((n) => n.id === m.startNodeId);
+    const nj = model.nodes.find((n) => n.id === m.endNodeId);
+    if (!ni || !nj) return 0;
+    return Math.hypot(nj.x - ni.x, nj.y - ni.y);
+  };
+
   const addMemberLoad = () => {
     onChange((prev) => {
-      const target = prev.members[0]?.id;
+      const target = prev.members.find((m) => !m.isAxial)?.id ?? prev.members[0]?.id;
       if (!target) return prev;
       const ml: MemberLoad = {
         id: `ml-${Date.now()}`,
@@ -341,7 +350,8 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
         type: 'udl',
         direction: 'global_y',
         w: 15,
-        a: 2,
+        a: 0,
+        b: undefined,
         w2: 0,
       };
       return { ...prev, memberLoads: [...prev.memberLoads, ml] };
@@ -1497,7 +1507,18 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
               {model.memberLoads.length === 0 ? (
                 <p className="text-[11px] text-slate-400">尚無桿件載重</p>
               ) : (
-                model.memberLoads.map((ml, idx) => (
+                model.memberLoads.map((ml, idx) => {
+                  const memLen = getMemberLength(ml.memberId);
+                  const memLenRounded = Number(memLen.toFixed(3));
+                  const udlA = ml.a !== undefined && Number.isFinite(ml.a) ? ml.a : 0;
+                  const udlB =
+                    ml.b !== undefined && Number.isFinite(ml.b) ? ml.b : memLenRounded;
+                  const isPartialUdl =
+                    ml.type === 'udl' &&
+                    memLen > 1e-6 &&
+                    (udlA > 1e-6 || udlB < memLen - 1e-6);
+
+                  return (
                   <div
                     key={ml.id}
                     className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-2 text-xs dark:border-slate-800 dark:bg-slate-950/40"
@@ -1505,7 +1526,25 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     <div className="grid grid-cols-[64px_1fr_24px] items-center gap-1.5">
                       <select
                         value={ml.memberId}
-                        onChange={(e) => updateMemberLoad(idx, { memberId: e.target.value })}
+                        onChange={(e) => {
+                          const nextMemId = e.target.value;
+                          const nextLen = getMemberLength(nextMemId);
+                          if (ml.type === 'udl') {
+                            const clampedA =
+                              ml.a !== undefined ? Math.min(ml.a, Number(nextLen.toFixed(3))) : 0;
+                            const nextB =
+                              ml.b !== undefined && ml.b > nextLen
+                                ? undefined
+                                : ml.b;
+                            updateMemberLoad(idx, {
+                              memberId: nextMemId,
+                              a: clampedA,
+                              b: nextB,
+                            });
+                          } else {
+                            updateMemberLoad(idx, { memberId: nextMemId });
+                          }
+                        }}
                         className="min-w-0 w-full rounded border border-slate-300 bg-white px-1 py-1 font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-950"
                       >
                         {model.members.map((m) => (
@@ -1524,7 +1563,31 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                               : nextType === 'point' && ml.direction === 'global_x_proj'
                                 ? 'global_x'
                                 : ml.direction;
-                          updateMemberLoad(idx, { type: nextType, direction: nextDir });
+                          if (nextType === 'udl') {
+                            updateMemberLoad(idx, {
+                              type: nextType,
+                              direction: nextDir,
+                              a: 0,
+                              b: undefined,
+                            });
+                          } else if (nextType === 'point' || nextType === 'moment') {
+                            const nextA =
+                              ml.type === 'udl' || ml.a === undefined || ml.a <= 0
+                                ? Number((memLen > 0 ? memLen / 2 : 2).toFixed(2))
+                                : ml.a;
+                            updateMemberLoad(idx, {
+                              type: nextType,
+                              direction: nextDir,
+                              a: nextA,
+                              b: undefined,
+                            });
+                          } else {
+                            updateMemberLoad(idx, {
+                              type: nextType,
+                              direction: nextDir,
+                              b: undefined,
+                            });
+                          }
                         }}
                         className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
                       >
@@ -1619,6 +1682,86 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                           className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                         />
                       )}
+                      {ml.type === 'udl' && (
+                        <div className="col-span-2 space-y-1">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="flex items-center gap-1 min-w-0">
+                              <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
+                                起點 a(m)
+                              </span>
+                              <input
+                                type="number"
+                                step={0.5}
+                                min={0}
+                                max={memLenRounded > 0 ? memLenRounded : undefined}
+                                value={udlA}
+                                onChange={(e) => {
+                                  const raw = Number(e.target.value);
+                                  const clamped = Number.isFinite(raw)
+                                    ? Math.max(0, memLenRounded > 0 ? Math.min(raw, memLenRounded) : raw)
+                                    : 0;
+                                  const nextB =
+                                    ml.b !== undefined && ml.b < clamped ? clamped : ml.b;
+                                  updateMemberLoad(idx, { a: clamped, b: nextB });
+                                }}
+                                title={`均佈載重起點距離 a（距桿件起點，0 ~ ${memLenRounded} m）`}
+                                placeholder="0"
+                                className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                              />
+                            </label>
+                            <label className="flex items-center gap-1 min-w-0">
+                              <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
+                                終點 b(m)
+                              </span>
+                              <input
+                                type="number"
+                                step={0.5}
+                                min={udlA}
+                                max={memLenRounded > 0 ? memLenRounded : undefined}
+                                value={udlB}
+                                onChange={(e) => {
+                                  const rawStr = e.target.value.trim();
+                                  if (rawStr === '') {
+                                    updateMemberLoad(idx, { b: undefined });
+                                    return;
+                                  }
+                                  const raw = Number(rawStr);
+                                  const clamped = Number.isFinite(raw)
+                                    ? Math.max(
+                                        udlA,
+                                        memLenRounded > 0 ? Math.min(raw, memLenRounded) : raw
+                                      )
+                                    : memLenRounded;
+                                  updateMemberLoad(idx, {
+                                    b:
+                                      memLenRounded > 0 &&
+                                      Math.abs(clamped - memLenRounded) < 1e-6
+                                        ? undefined
+                                        : clamped,
+                                  });
+                                }}
+                                title={`均佈載重終點距離 b（距桿件起點，預設全跨 L = ${memLenRounded} m）`}
+                                placeholder={`${memLenRounded}`}
+                                className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                              />
+                            </label>
+                          </div>
+                          {isPartialUdl && (
+                            <div className="flex items-center justify-between text-[10px] text-blue-700 dark:text-sky-400">
+                              <span>
+                                部分均佈區間：{udlA} ~ {udlB} m（桿長 L = {memLenRounded} m）
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateMemberLoad(idx, { a: 0, b: undefined })}
+                                className="font-semibold underline hover:text-blue-900 dark:hover:text-sky-200"
+                              >
+                                重設全跨
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       {ml.type === 'linear' && (
                         <SymbolicLoadInput
                           numValue={ml.w2 ?? 0}
@@ -1633,7 +1776,8 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                       )}
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

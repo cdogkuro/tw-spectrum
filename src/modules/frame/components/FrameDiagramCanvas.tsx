@@ -6,6 +6,7 @@ import type {
   MemberResult,
   NodeResult,
 } from '../types/frame';
+import { getUdlInterval } from '../engine/femEngine';
 import { cleanZero, fmtNum } from '../engine/matrixMath';
 import { getLoadDisplayLabel } from '../engine/symbolicLoad';
 
@@ -837,7 +838,16 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         const w1 = ld.w;
         const w2 = ld.type === 'linear' ? (ld.w2 ?? 0) : ld.w;
         const maxW = Math.max(Math.abs(w1), Math.abs(w2), 1e-6);
-        const nArrows = compact ? 5 : 7;
+        const udlIv =
+          ld.type === 'udl' && m.length > 1e-6
+            ? getUdlInterval(ld, m.length)
+            : { a: 0, b: m.length, isPartial: false };
+        if (ld.type === 'udl' && udlIv.b - udlIv.a <= 1e-6) return null;
+
+        const tStart = m.length > 1e-6 ? udlIv.a / m.length : 0;
+        const tEnd = m.length > 1e-6 ? udlIv.b / m.length : 1;
+        const baseArrows = compact ? 5 : 7;
+        const nArrows = Math.max(2, Math.round(baseArrows * Math.max(0.28, tEnd - tStart)));
         const maxArrowLen = compact ? 22 : 32;
 
         // Determine arrow direction in SVG coordinates (tip touches member)
@@ -861,14 +871,23 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         const tailPts: Array<{ x: number; y: number }> = [];
         const arrows: React.ReactNode[] = [];
 
-        const topY = Math.min(startPt.y, endPt.y);
-        const botY = Math.max(startPt.y, endPt.y);
-        const leftX = Math.min(startPt.x, endPt.x);
-        const rightX = Math.max(startPt.x, endPt.x);
+        const segStartPt = {
+          x: startPt.x + (endPt.x - startPt.x) * tStart,
+          y: startPt.y + (endPt.y - startPt.y) * tStart,
+        };
+        const segEndPt = {
+          x: startPt.x + (endPt.x - startPt.x) * tEnd,
+          y: startPt.y + (endPt.y - startPt.y) * tEnd,
+        };
+        const topY = Math.min(segStartPt.y, segEndPt.y);
+        const botY = Math.max(segStartPt.y, segEndPt.y);
+        const leftX = Math.min(segStartPt.x, segEndPt.x);
+        const rightX = Math.max(segStartPt.x, segEndPt.x);
 
         for (let i = 0; i <= nArrows; i++) {
-          const t = i / nArrows;
-          const wVal = w1 + (w2 - w1) * t;
+          const frac = i / nArrows;
+          const t = tStart + (tEnd - tStart) * frac;
+          const wVal = w1 + (w2 - w1) * frac;
           const px = startPt.x + (endPt.x - startPt.x) * t;
           const py = startPt.y + (endPt.y - startPt.y) * t;
           const len = (Math.abs(wVal) / maxW) * maxArrowLen;
@@ -903,9 +922,13 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         const labelPt = tailPts[midIdx];
         const projSuffix =
           ld.direction === 'global_y_proj' || ld.direction === 'global_x_proj' ? ' (投影)' : '';
+        const rangeSuffix =
+          ld.type === 'udl' && udlIv.isPartial
+            ? ` [${fmtNum(udlIv.a, 1)}~${fmtNum(udlIv.b, 1)}m]`
+            : '';
         const labelTxt =
           ld.type === 'udl'
-            ? `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}${projSuffix}`
+            ? `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}${projSuffix}${rangeSuffix}`
             : `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}→${getLoadDisplayLabel(w2, ld.w2Expr, `${fUnit}/m`)}${projSuffix}`;
 
         return (

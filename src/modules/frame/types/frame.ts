@@ -109,8 +109,10 @@ export interface MemberLoad {
   direction: LoadDirection;
   /** Intensity w (udl, uniform_moment CW+ per m) or magnitude P (point) or moment M (moment, CW positive) */
   w: number;
-  /** Distance from start node along member (for point / moment loads) */
+  /** Distance from start node along member (position for point/moment loads, or start distance for udl, default 0) */
   a?: number;
+  /** End distance from start node along member (for partial-span udl, default L) */
+  b?: number;
   /** End intensity w2 (for linear/trapezoidal load; start intensity is w) */
   w2?: number;
   /** Optional algebraic expression for w (e.g. "w", "2w", "P", "1.5P") */

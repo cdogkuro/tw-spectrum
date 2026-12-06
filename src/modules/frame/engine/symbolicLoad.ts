@@ -603,6 +603,7 @@ function buildBasisModel(model: FrameModel, targetSymbol: string | null): FrameM
         direction: ml.direction,
         w,
         a: ml.a,
+        b: ml.b,
         w2,
       });
     }

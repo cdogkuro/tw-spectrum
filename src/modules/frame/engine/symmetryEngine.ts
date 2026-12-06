@@ -16,6 +16,7 @@ import { solveDirectStiffness } from './directStiffnessSolver';
 import {
   getExplicitMemberRelease,
   getSupportRestraints,
+  getUdlInterval,
   releaseHasAxial,
   solveFrameDSM,
 } from './femEngine';
@@ -669,7 +670,7 @@ function buildHalfModelsAndLoads(
     const otherRight: MemberLoad[] = [];
 
     for (const ml of leftLoads) {
-      if (ml.type === 'udl') {
+      if (ml.type === 'udl' && !getUdlInterval(ml, len).isPartial) {
         leftUdls.set(ml.direction, (leftUdls.get(ml.direction) ?? 0) + ml.w);
       } else if (ml.type === 'uniform_moment') {
         leftUm += ml.w;
@@ -678,7 +679,7 @@ function buildHalfModelsAndLoads(
       }
     }
     for (const ml of rightLoads) {
-      if (ml.type === 'udl') {
+      if (ml.type === 'udl' && !getUdlInterval(ml, len).isPartial) {
         rightUdls.set(ml.direction, (rightUdls.get(ml.direction) ?? 0) + ml.w);
       } else if (ml.type === 'uniform_moment') {
         rightUm += ml.w;
@@ -766,12 +767,25 @@ function buildHalfModelsAndLoads(
     // Other member loads on right member -> mirror onto left member
     for (const ml of otherRight) {
       const s = memberLoadReflectionSign(ml, pair.left, pair.right, topo.nodeMap);
-      const mappedA =
-        ml.a !== undefined
-          ? pair.sameTopologicalDir
-            ? ml.a
-            : Math.max(0, Math.min(len, len - ml.a))
-          : undefined;
+      let mappedA: number | undefined;
+      let mappedB: number | undefined;
+      if (ml.type === 'udl') {
+        const iv = getUdlInterval(ml, len);
+        if (pair.sameTopologicalDir) {
+          mappedA = iv.a;
+          mappedB = iv.b;
+        } else {
+          mappedA = Math.max(0, Math.min(len, len - iv.b));
+          mappedB = Math.max(0, Math.min(len, len - iv.a));
+        }
+      } else {
+        mappedA =
+          ml.a !== undefined
+            ? pair.sameTopologicalDir
+              ? ml.a
+              : Math.max(0, Math.min(len, len - ml.a))
+            : undefined;
+      }
       const wStart = ml.type === 'linear' && !pair.sameTopologicalDir ? (ml.w2 ?? 0) : ml.w;
       const wEnd =
         ml.type === 'linear'
@@ -785,6 +799,7 @@ function buildHalfModelsAndLoads(
         id: `sym-ml-${mlSeq++}`,
         memberId: leftId,
         a: mappedA,
+        b: mappedB,
         w: 0.5 * s * wStart,
         w2: wEnd !== undefined ? 0.5 * s * wEnd : undefined,
       });
@@ -793,6 +808,7 @@ function buildHalfModelsAndLoads(
         id: `anti-ml-${mlSeq++}`,
         memberId: leftId,
         a: mappedA,
+        b: mappedB,
         w: -0.5 * s * wStart,
         w2: wEnd !== undefined ? -0.5 * s * wEnd : undefined,
       });
@@ -811,12 +827,19 @@ function buildHalfModelsAndLoads(
       let w = ml.w;
       let w2 = ml.w2;
       let a = ml.a;
+      let b = ml.b;
       if (!cm.storedLeftToRight) {
         if (dir === 'local_perp') {
           w = -w;
           if (w2 !== undefined) w2 = -w2;
         }
-        if (a !== undefined) a = L - a;
+        if (ml.type === 'udl') {
+          const iv = getUdlInterval(ml, L);
+          a = L - iv.b;
+          b = L - iv.a;
+        } else if (a !== undefined) {
+          a = L - a;
+        }
         if (ml.type === 'linear') {
           const tmp = w;
           w = w2 ?? 0;
@@ -834,25 +857,79 @@ function buildHalfModelsAndLoads(
           : 1;
 
       if (ml.type === 'udl') {
-        if (s === 1) {
-          pushIfNonZero(symMemberLoads, {
-            id: `sym-ml-${mlSeq++}`,
-            memberId: cm.halfMemberId,
-            type: 'udl',
-            direction: dir,
-            w,
-          });
-          decompositionNotes.push(
-            `跨中橫梁 ${cm.member.id} 均佈載重 ${fmtNum(w, 2)} ${fUnit}/m 為純對稱，半梁 ${cm.halfMemberId}（長 ${fmtNum(Lh, 2)} m）承受全值`
-          );
+        const iv = getUdlInterval({ a, b }, L);
+        if (!iv.isPartial) {
+          if (s === 1) {
+            pushIfNonZero(symMemberLoads, {
+              id: `sym-ml-${mlSeq++}`,
+              memberId: cm.halfMemberId,
+              type: 'udl',
+              direction: dir,
+              w,
+            });
+            decompositionNotes.push(
+              `跨中橫梁 ${cm.member.id} 均佈載重 ${fmtNum(w, 2)} ${fUnit}/m 為純對稱，半梁 ${cm.halfMemberId}（長 ${fmtNum(Lh, 2)} m）承受全值`
+            );
+          } else {
+            pushIfNonZero(antiMemberLoads, {
+              id: `anti-ml-${mlSeq++}`,
+              memberId: cm.halfMemberId,
+              type: 'udl',
+              direction: dir,
+              w,
+            });
+          }
         } else {
-          pushIfNonZero(antiMemberLoads, {
-            id: `anti-ml-${mlSeq++}`,
-            memberId: cm.halfMemberId,
-            type: 'udl',
-            direction: dir,
-            w,
-          });
+          // Partial UDL [iv.a, iv.b] split at midpoint Lh into left piece & mirrored right piece
+          const leftA = iv.a;
+          const leftB = Math.min(iv.b, Lh);
+          if (leftB - leftA > 1e-6) {
+            pushIfNonZero(symMemberLoads, {
+              id: `sym-ml-${mlSeq++}`,
+              memberId: cm.halfMemberId,
+              type: 'udl',
+              direction: dir,
+              w: 0.5 * w,
+              a: leftA,
+              b: leftB,
+            });
+            pushIfNonZero(antiMemberLoads, {
+              id: `anti-ml-${mlSeq++}`,
+              memberId: cm.halfMemberId,
+              type: 'udl',
+              direction: dir,
+              w: 0.5 * w,
+              a: leftA,
+              b: leftB,
+            });
+          }
+          const rightA = Math.max(iv.a, Lh);
+          const rightB = iv.b;
+          if (rightB - rightA > 1e-6) {
+            const mirA = Math.max(0, L - rightB);
+            const mirB = Math.min(Lh, L - rightA);
+            pushIfNonZero(symMemberLoads, {
+              id: `sym-ml-${mlSeq++}`,
+              memberId: cm.halfMemberId,
+              type: 'udl',
+              direction: dir,
+              w: 0.5 * s * w,
+              a: mirA,
+              b: mirB,
+            });
+            pushIfNonZero(antiMemberLoads, {
+              id: `anti-ml-${mlSeq++}`,
+              memberId: cm.halfMemberId,
+              type: 'udl',
+              direction: dir,
+              w: -0.5 * s * w,
+              a: mirA,
+              b: mirB,
+            });
+          }
+          decompositionNotes.push(
+            `跨中橫梁 ${cm.member.id} 部分均佈載重 ${fmtNum(w, 2)} ${fUnit}/m [${fmtNum(iv.a, 2)}~${fmtNum(iv.b, 2)} m] 依對稱軸折半分解為對稱＋反對稱工況`
+          );
         }
       } else if (ml.type === 'uniform_moment') {
         // Uniform distributed moment across the full span is purely antisymmetric (s = -1)
