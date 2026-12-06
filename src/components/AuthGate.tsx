@@ -2,11 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
-  Lock,
   LogOut,
   Send,
   ShieldAlert,
-  ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
@@ -114,9 +112,11 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         {/* Brand Header */}
         <div className="mb-6 flex items-center gap-3 border-b border-slate-200 pb-5 dark:border-slate-800">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white dark:bg-sky-600">
-            {user ? <Lock className="h-5 w-5" /> : <ShieldCheck className="h-5 w-5" />}
-          </div>
+          <img
+            src="/assets/aistudio/Structural_Beam_Analysis_App_Icon_934625fc.png"
+            alt="台灣耐震反應譜計算系統圖示"
+            className="h-11 w-11 shrink-0 rounded-xl object-contain"
+          />
           <div>
             <h1 className="text-lg font-bold tracking-tight text-slate-950 dark:text-white">
               台灣耐震反應譜計算系統

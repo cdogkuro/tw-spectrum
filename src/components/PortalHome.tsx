@@ -192,6 +192,11 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
         <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:gap-8 sm:px-6">
           {/* Zone 1: Platform Brand Wordmark */}
           <div className="flex min-w-0 items-center gap-2.5">
+            <img
+              src="/assets/aistudio/Structural_Beam_Analysis_App_Icon_934625fc.png"
+              alt="結構工程計算平台圖示"
+              className="h-7 w-7 shrink-0 rounded-lg object-contain"
+            />
             <span className="truncate text-sm font-bold tracking-tight text-slate-950 sm:text-base dark:text-white whitespace-nowrap">
               結構工程計算平台
             </span>
