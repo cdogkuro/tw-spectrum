@@ -1322,6 +1322,7 @@ export function solveFrameDSM(
 
     const startNode = model.nodes[am.iIdx];
     const samples: MemberSamplePoint[] = [];
+    const emittedBreakpoints = new Set<number>();
     for (const x of sortedXs) {
       const u = cleanZero(evalPiecewise(axialDispPoly, x), 1e-12);
       const v = cleanZero(evalPiecewise(deflectionPoly, x), 1e-12);
@@ -1333,6 +1334,9 @@ export function solveFrameDSM(
 
       const bpMatch = interiorBreakpoints.find((bp) => Math.abs(bp.x - x) <= 1e-6);
       if (bpMatch) {
+        if (emittedBreakpoints.has(bpMatch.leftIdx)) {
+          continue;
+        }
         const nL = cleanZero(evalPoly(axialPoly[bpMatch.leftIdx].coeffs, bpMatch.x), 1e-6);
         const vL = cleanZero(evalPoly(shearPoly[bpMatch.leftIdx].coeffs, bpMatch.x), 1e-6);
         const mL = cleanZero(evalPoly(momentPoly[bpMatch.leftIdx].coeffs, bpMatch.x), 1e-6);
@@ -1346,6 +1350,7 @@ export function solveFrameDSM(
           Math.abs(nR - nL) > 1e-6;
 
         if (hasJump) {
+          emittedBreakpoints.add(bpMatch.leftIdx);
           // Emit left-limit then right-limit at identical (gx, gy) so SFD/BMD/AFD jumps are strictly perpendicular to the member
           samples.push({ x: bpMatch.x, N: nL, V: vL, M: mL, v, u, theta, ux, uy, gx, gy });
           samples.push({ x: bpMatch.x, N: nR, V: vR, M: mR, v, u, theta, ux, uy, gx, gy });
@@ -1732,3 +1737,195 @@ export function solveFrameDSM(
     globalDisplacements: Dfull,
   };
 }
+
+export interface DiagramAnnotationPick {
+  index: number;
+  side: 'left' | 'center' | 'right';
+  isExtremum: boolean;
+}
+
+/**
+ * Selects all meaningful annotation sample indices along a member's BMD (M), SFD (V), or AFD (N):
+ * - Start and end values (when non-zero)
+ * - Every interior local maximum and local minimum (including sharp point-load peaks,
+ *   quadratic/cubic zero-shear vertices, and midpoints of constant-value plateaus)
+ * - Both sides of genuine jump discontinuities (e.g., concentrated moment jumps in BMD,
+ *   or sloped-shear jumps in SFD) while collapsing consecutive duplicate-x continuous samples
+ *   so point-load kinks in BMD are never missed.
+ */
+export function pickDiagramAnnotationIndices(
+  samples: MemberSamplePoint[],
+  length: number,
+  kind: 'M' | 'V' | 'N'
+): DiagramAnnotationPick[] {
+  const n = samples.length;
+  if (n === 0) return [];
+
+  const getVal = (sp: MemberSamplePoint) =>
+    kind === 'M' ? sp.M : kind === 'V' ? sp.V : sp.N;
+
+  let maxAbs = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Math.abs(getVal(samples[i]));
+    if (a > maxAbs) maxAbs = a;
+  }
+  if (maxAbs < 1e-4) return [];
+
+  const xTol = Math.max(1e-7, length * 1e-6);
+  const flatTol = Math.max(1e-5, maxAbs * 1e-5);
+  const noiseTol = Math.max(1e-5, maxAbs * 1e-6);
+  const tieTol = Math.max(1e-9, maxAbs * 1e-9);
+  const endXMargin = Math.max(1e-4, length * 0.015);
+
+  // 1. Split samples into continuous pieces across genuine jumps and collapse duplicate-x continuous points
+  interface LogicalPt {
+    index: number;
+    x: number;
+    val: number;
+  }
+  const pieces: LogicalPt[][] = [];
+  let curPiece: LogicalPt[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const pt: LogicalPt = { index: i, x: samples[i].x, val: getVal(samples[i]) };
+    if (curPiece.length === 0) {
+      curPiece.push(pt);
+      continue;
+    }
+    const prev = curPiece[curPiece.length - 1];
+    if (Math.abs(pt.x - prev.x) <= xTol) {
+      if (Math.abs(pt.val - prev.val) > flatTol) {
+        // Genuine jump discontinuity (e.g., concentrated moment on BMD or point load on SFD)
+        pieces.push(curPiece);
+        curPiece = [pt];
+      } else {
+        // Continuous duplicate-x point (e.g., BMD at a concentrated point load where V jumps)
+        if (Math.abs(pt.val) > Math.abs(prev.val)) {
+          curPiece[curPiece.length - 1] = pt;
+        }
+      }
+    } else {
+      curPiece.push(pt);
+    }
+  }
+  if (curPiece.length > 0) pieces.push(curPiece);
+
+  const pickMap = new Map<number, DiagramAnnotationPick>();
+  const addPick = (index: number, side: 'left' | 'center' | 'right', isExtremum: boolean) => {
+    if (Math.abs(getVal(samples[index])) < 1e-4) return;
+    const existing = pickMap.get(index);
+    if (!existing) {
+      pickMap.set(index, { index, side, isExtremum });
+    } else {
+      pickMap.set(index, {
+        index,
+        side: existing.side !== 'center' ? existing.side : side,
+        isExtremum: existing.isExtremum || isExtremum,
+      });
+    }
+  };
+
+  // 2. Endpoints
+  const startVal = getVal(samples[0]);
+  const endVal = getVal(samples[n - 1]);
+  addPick(0, 'center', false);
+  if (n > 1) addPick(n - 1, 'center', false);
+
+  const isPieceConstant = (piece: LogicalPt[]): boolean => {
+    if (piece.length <= 1) return true;
+    let pMin = piece[0].val;
+    let pMax = piece[0].val;
+    for (let k = 1; k < piece.length; k++) {
+      if (piece[k].val < pMin) pMin = piece[k].val;
+      if (piece[k].val > pMax) pMax = piece[k].val;
+    }
+    return pMax - pMin <= flatTol;
+  };
+
+  // 3. Jump discontinuities between adjacent continuous pieces
+  for (let p = 0; p < pieces.length - 1; p++) {
+    const leftPiece = pieces[p];
+    const rightPiece = pieces[p + 1];
+    const leftEnd = leftPiece[leftPiece.length - 1];
+    const rightStart = rightPiece[0];
+
+    if (kind === 'M') {
+      // Concentrated moment creates distinct left/right moment extrema at the jump
+      addPick(leftEnd.index, 'left', true);
+      addPick(rightStart.index, 'right', true);
+    } else {
+      // For SFD/AFD: label sloped jump boundaries; constant interior plateaus get one centered label below
+      if (!isPieceConstant(leftPiece)) {
+        addPick(leftEnd.index, 'left', true);
+      }
+      if (!isPieceConstant(rightPiece)) {
+        addPick(rightStart.index, 'right', true);
+      }
+    }
+  }
+
+  // For SFD/AFD: label midpoint of any completely constant interior piece (e.g. shear step between two point loads)
+  if (kind !== 'M' && pieces.length > 2) {
+    for (let p = 1; p < pieces.length - 1; p++) {
+      const piece = pieces[p];
+      if (isPieceConstant(piece)) {
+        const midPt = piece[Math.floor(piece.length / 2)];
+        addPick(midPt.index, 'center', false);
+      }
+    }
+  }
+
+  // 4. Local maxima, local minima, sharp kinks, and flat plateaus inside each continuous piece
+  for (const piece of pieces) {
+    const m = piece.length;
+    if (m < 3) continue;
+
+    let i = 0;
+    while (i < m) {
+      let j = i;
+      while (j + 1 < m && Math.abs(piece[j + 1].val - piece[i].val) <= flatTol) {
+        j++;
+      }
+
+      if (i > 0 && j < m - 1) {
+        const vPrev = piece[i - 1].val;
+        const vNext = piece[j + 1].val;
+
+        let vMax = -Infinity;
+        let vMin = Infinity;
+        for (let k = i; k <= j; k++) {
+          if (piece[k].val > vMax) vMax = piece[k].val;
+          if (piece[k].val < vMin) vMin = piece[k].val;
+        }
+
+        const isLocalMax = vMax - vPrev > noiseTol && vMax - vNext > noiseTol;
+        const isLocalMin = vPrev - vMin > noiseTol && vNext - vMin > noiseTol;
+
+        if (isLocalMax || isLocalMin) {
+          const targetVal = isLocalMax ? vMax : vMin;
+          const tied: LogicalPt[] = [];
+          for (let k = i; k <= j; k++) {
+            if (Math.abs(piece[k].val - targetVal) <= tieTol) {
+              tied.push(piece[k]);
+            }
+          }
+          const chosen = tied[Math.floor(tied.length / 2)] ?? piece[Math.floor((i + j) / 2)];
+
+          const nearStartSameVal =
+            chosen.x < endXMargin && Math.abs(chosen.val - startVal) <= flatTol;
+          const nearEndSameVal =
+            length - chosen.x < endXMargin && Math.abs(chosen.val - endVal) <= flatTol;
+
+          if (!nearStartSameVal && !nearEndSameVal) {
+            addPick(chosen.index, 'center', true);
+          }
+        }
+      }
+
+      i = j + 1;
+    }
+  }
+
+  return Array.from(pickMap.values()).sort((a, b) => a.index - b.index);
+}
+

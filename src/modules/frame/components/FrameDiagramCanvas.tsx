@@ -6,7 +6,7 @@ import type {
   MemberResult,
   NodeResult,
 } from '../types/frame';
-import { getUdlInterval } from '../engine/femEngine';
+import { getUdlInterval, pickDiagramAnnotationIndices } from '../engine/femEngine';
 import { cleanZero, fmtNum } from '../engine/matrixMath';
 import { getLoadDisplayLabel } from '../engine/symbolicLoad';
 
@@ -698,14 +698,28 @@ const InternalJointSymbol: React.FC<{
 
   if (kind === 'roller') {
     // Internal roller (releases N & M, transfers transverse shear V):
-    // Two parallel plates perpendicular to member with two small roller balls between them
+    // Rolling direction is parallel to the member axis — single roller circle between
+    // two parallel tangent rails along the member axis (left enters bottom tangent, right exits top tangent).
     return (
       <g transform={tf}>
-        <rect x={-6.5} y={-8} width={13} height={16} fill={bg} />
-        <line x1={-5.8} y1={-8.5} x2={-5.8} y2={8.5} stroke={stroke} strokeWidth={1.8} />
-        <line x1={5.8} y1={-8.5} x2={5.8} y2={8.5} stroke={stroke} strokeWidth={1.8} />
-        <circle cx={0} cy={-3.8} r={2.8} fill={bg} stroke={stroke} strokeWidth={1.5} />
-        <circle cx={0} cy={3.8} r={2.8} fill={bg} stroke={stroke} strokeWidth={1.5} />
+        <rect x={-10.2} y={-7.8} width={20.4} height={15.6} fill={bg} />
+        <path
+          d="M -10.5 0 L -10.5 5.8 L 4.2 5.8"
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.9}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M 10.5 0 L 10.5 -5.8 L -4.2 -5.8"
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.9}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx={0} cy={0} r={4.8} fill={bg} stroke={stroke} strokeWidth={1.8} />
       </g>
     );
   }
@@ -822,6 +836,48 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
       maxDisp: maxDisp || 1,
     };
   }, [result.members]);
+
+  // Nodes where a non-rigid internal joint symbol should be drawn directly on the node point
+  // (either explicitly set on the node, or any non-rigid release shared by collinear members on the same axis)
+  const nodeCenteredJoint = useMemo(() => {
+    const priority: Record<MemberEndRelease, number> = {
+      rigid: 0,
+      hinge: 1,
+      slide_axial: 2,
+      slide_shear: 3,
+      roller: 4,
+    };
+    const map = new Map<string, { kind: MemberEndRelease; angleDeg: number }>();
+    for (const n of result.nodes) {
+      const incidents = result.members.filter(
+        (m) => m.startNodeId === n.nodeId || m.endNodeId === n.nodeId
+      );
+      const angleDeg = incidents[0] ? (incidents[0].angleRad * 180) / Math.PI : 0;
+      if (n.internalJoint !== 'rigid') {
+        map.set(n.nodeId, { kind: n.internalJoint, angleDeg });
+        continue;
+      }
+      if (incidents.length >= 2) {
+        const ref = incidents[0];
+        const allCollinear = incidents.every(
+          (m) => Math.abs(m.cos * ref.sin - m.sin * ref.cos) < 1e-3
+        );
+        if (allCollinear) {
+          let bestRel: MemberEndRelease = 'rigid';
+          for (const m of incidents) {
+            const rel = m.startNodeId === n.nodeId ? m.releaseStart : m.releaseEnd;
+            if (priority[rel] > priority[bestRel]) {
+              bestRel = rel;
+            }
+          }
+          if (bestRel !== 'rigid') {
+            map.set(n.nodeId, { kind: bestRel, angleDeg });
+          }
+        }
+      }
+    }
+    return map;
+  }, [result.nodes, result.members]);
 
   const diagMaxPx = compact ? 34 : 56;
   const uid = `arrow-${mode}-${compact ? 'c' : 'f'}`;
@@ -1205,19 +1261,11 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           ? colors.afdTension
           : colors.afdComp;
 
-    // Key annotation points: start, end, and interior extremum
-    const keyIndices = new Set<number>([0, curvePts.length - 1]);
-    let peakIdx = 0;
-    let peakAbs = 0;
-    curvePts.forEach((pt, idx) => {
-      if (Math.abs(pt.val) > peakAbs) {
-        peakAbs = Math.abs(pt.val);
-        peakIdx = idx;
-      }
-    });
-    if (peakIdx > 2 && peakIdx < curvePts.length - 3) {
-      keyIndices.add(peakIdx);
-    }
+    // Key annotation points: endpoints, all interior local extrema/plateaus, and jump discontinuities
+    const txSvgX = m.cos;
+    const txSvgY = -m.sin;
+    const diagramKind = isBmd ? 'M' : isSfd ? 'V' : 'N';
+    const annotationPicks = pickDiagramAnnotationIndices(m.samples, m.length, diagramKind);
 
     return (
       <g key={`diag-${m.memberId}`}>
@@ -1230,22 +1278,33 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           strokeLinejoin="round"
         />
         {!compact &&
-          Array.from(keyIndices).map((idx) => {
+          annotationPicks.map(({ index: idx, side, isExtremum }) => {
             const pt = curvePts[idx];
-            if (Math.abs(pt.val) < 1e-4) return null;
+            if (!pt || Math.abs(pt.val) < 1e-4) return null;
             const sign = pt.val * dirMult >= 0 ? 1 : -1;
-            const lx = pt.x + nySvgX * sign * 11;
-            const ly = pt.y + nySvgY * sign * 11;
+            const tangentShift = side === 'left' ? -12 : side === 'right' ? 12 : 0;
+            const normalDist = isExtremum ? 13 : 11;
+            const lx = pt.x + nySvgX * sign * normalDist + txSvgX * tangentShift;
+            const ly = pt.y + nySvgY * sign * normalDist + txSvgY * tangentShift;
             return (
               <g key={idx}>
-                <circle cx={pt.x} cy={pt.y} r={2.5} fill={strokeColor} />
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={isExtremum ? 3 : 2.5}
+                  fill={strokeColor}
+                />
                 <text
                   x={lx}
                   y={ly + 3}
                   textAnchor="middle"
                   fill={colors.text}
+                  stroke={colors.bg}
+                  strokeWidth={3}
+                  strokeLinejoin="round"
+                  paintOrder="stroke"
                   fontSize={10.5}
-                  fontWeight={600}
+                  fontWeight={isExtremum ? 700 : 600}
                   className="font-mono"
                 >
                   {fmtNum(pt.val, 2)}
@@ -1367,24 +1426,33 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               strokeDasharray={mode === 'deformed' ? '5 4' : undefined}
               strokeLinecap="round"
             />
-            {/* Member-end internal releases (only drawn offset when the connected node itself isn't already a node-level internal joint) */}
+            {/* Member-end internal releases (drawn flush against the joint when the node isn't already drawing a centered joint symbol) */}
             {(() => {
-              const startNode = result.nodes.find((n) => n.nodeId === m.startNodeId);
-              const endNode = result.nodes.find((n) => n.nodeId === m.endNodeId);
               const segLenPx = Math.hypot(e.x - s.x, e.y - s.y);
-              const offFrac = segLenPx > 1e-3 ? Math.min(0.18, (compact ? 10 : 14) / segLenPx) : 0.08;
+              const symScale = compact ? 0.8 : 1;
+              const getFlushOffsetPx = (rel: MemberEndRelease): number => {
+                if (rel === 'hinge') return 6.0 * symScale;
+                if (rel === 'slide_shear') return 7.5 * symScale;
+                if (rel === 'slide_axial') return 8.2 * symScale;
+                if (rel === 'roller') return 10.8 * symScale;
+                return 0;
+              };
+              const getOffFrac = (rel: MemberEndRelease) =>
+                segLenPx > 1e-3 ? Math.min(0.25, getFlushOffsetPx(rel) / segLenPx) : 0.05;
               const angleDeg = (m.angleRad * 180) / Math.PI;
               const showStartRel =
-                m.releaseStart !== 'rigid' && (startNode?.internalJoint ?? 'rigid') === 'rigid';
+                m.releaseStart !== 'rigid' && !nodeCenteredJoint.has(m.startNodeId);
               const showEndRel =
-                m.releaseEnd !== 'rigid' && (endNode?.internalJoint ?? 'rigid') === 'rigid';
+                m.releaseEnd !== 'rigid' && !nodeCenteredJoint.has(m.endNodeId);
+              const startFrac = getOffFrac(m.releaseStart);
+              const endFrac = getOffFrac(m.releaseEnd);
               return (
                 <>
                   {showStartRel && (
                     <InternalJointSymbol
                       kind={m.releaseStart}
-                      x={s.x + (e.x - s.x) * offFrac}
-                      y={s.y + (e.y - s.y) * offFrac}
+                      x={s.x + (e.x - s.x) * startFrac}
+                      y={s.y + (e.y - s.y) * startFrac}
                       angleDeg={angleDeg}
                       stroke={colors.member}
                       bg={colors.bg}
@@ -1394,8 +1462,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                   {showEndRel && (
                     <InternalJointSymbol
                       kind={m.releaseEnd}
-                      x={e.x - (e.x - s.x) * offFrac}
-                      y={e.y - (e.y - s.y) * offFrac}
+                      x={e.x - (e.x - s.x) * endFrac}
+                      y={e.y - (e.y - s.y) * endFrac}
                       angleDeg={angleDeg}
                       stroke={colors.member}
                       bg={colors.bg}
@@ -1686,17 +1754,21 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               groundFill={colors.supportFill}
               compact={compact}
             />
-            {n.internalJoint !== 'rigid' && (
-              <InternalJointSymbol
-                kind={n.internalJoint}
-                x={pt.x}
-                y={pt.y}
-                angleDeg={angleDeg}
-                stroke={colors.member}
-                bg={colors.bg}
-                compact={compact}
-              />
-            )}
+            {(() => {
+              const centered = nodeCenteredJoint.get(n.nodeId);
+              if (!centered) return null;
+              return (
+                <InternalJointSymbol
+                  kind={centered.kind}
+                  x={pt.x}
+                  y={pt.y}
+                  angleDeg={centered.angleDeg}
+                  stroke={colors.member}
+                  bg={colors.bg}
+                  compact={compact}
+                />
+              );
+            })()}
             <text
               x={pt.x - 10}
               y={pt.y - 10}
@@ -1772,7 +1844,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                     opacity={0.7}
                   />
                 )}
-                {n.internalJoint === 'hinge' && (
+                {(n.internalJoint === 'hinge' ||
+                  nodeCenteredJoint.get(n.nodeId)?.kind === 'hinge') && (
                   <circle
                     cx={defX}
                     cy={defY}

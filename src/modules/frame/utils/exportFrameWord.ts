@@ -15,7 +15,7 @@ import {
   WidthType,
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
-import { getUdlInterval } from '../engine/femEngine';
+import { getUdlInterval, pickDiagramAnnotationIndices } from '../engine/femEngine';
 import { cleanZero, fmtNum } from '../engine/matrixMath';
 import type {
   DirectStiffnessDerivation,
@@ -1885,24 +1885,119 @@ function buildStandaloneDiagramSvg(
       pts.push(`${toX(last.gx).toFixed(1)},${toY(last.gy).toFixed(1)}`);
       parts.push(`<polygon points="${pts.join(' ')}" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`);
 
-      // Key value labels (start, end, extremum)
-      const picks = [first, last];
-      let ext = first;
-      for (const s of m.samples) {
-        const v = Math.abs(mode === 'moment' ? s.M : s.V);
-        const ve = Math.abs(mode === 'moment' ? ext.M : ext.V);
-        if (v > ve) ext = s;
-      }
-      if (ext !== first && ext !== last) picks.push(ext);
-      for (const p of picks) {
+      // Key value labels: endpoints, all interior local extrema/plateaus, and jump discontinuities
+      const tx = m.cos;
+      const ty = -m.sin;
+      const annotationPicks = pickDiagramAnnotationIndices(
+        m.samples,
+        m.length,
+        mode === 'moment' ? 'M' : 'V'
+      );
+      for (const { index: idx, side, isExtremum } of annotationPicks) {
+        const p = m.samples[idx];
+        if (!p) continue;
         const val = mode === 'moment' ? p.M : p.V;
         if (Math.abs(val) < 1e-3) continue;
-        const off = (val / maxVal) * diagPx + (val >= 0 ? 12 : -12);
-        const lx = toX(p.gx) + nx * off;
-        const ly = toY(p.gy) + ny * off;
+        const curveOff = (val / maxVal) * diagPx;
+        const cx = toX(p.gx) + nx * curveOff;
+        const cy = toY(p.gy) + ny * curveOff;
+        const normalPad = (val >= 0 ? 1 : -1) * (isExtremum ? 13 : 11);
+        const tangentShift = side === 'left' ? -12 : side === 'right' ? 12 : 0;
+        const lx = cx + nx * normalPad + tx * tangentShift;
+        const ly = cy + ny * normalPad + ty * tangentShift;
         parts.push(
-          `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="${stroke}">${fmtNum(val, 2)}</text>`
+          `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isExtremum ? '2.8' : '2.3'}" fill="${stroke}"/>`
         );
+        parts.push(
+          `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="${stroke}" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round" paint-order="stroke">${fmtNum(val, 2)}</text>`
+        );
+      }
+    }
+  }
+
+  // Helper to render any non-rigid internal joint symbol in Word SVG
+  const renderInternalJointSvg = (
+    kind: MemberEndRelease,
+    cx: number,
+    cy: number,
+    angleDeg: number
+  ): string => {
+    if (kind === 'rigid') return '';
+    if (kind === 'hinge') {
+      return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.6" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.9"/>`;
+    }
+    const tf = `translate(${cx.toFixed(1)}, ${cy.toFixed(1)}) rotate(${(-angleDeg).toFixed(2)})`;
+    if (kind === 'roller') {
+      return (
+        `<g transform="${tf}">` +
+        `<rect x="-10.2" y="-7.8" width="20.4" height="15.6" fill="#FFFFFF"/>` +
+        `<path d="M -10.5 0 L -10.5 5.8 L 4.2 5.8" fill="none" stroke="#0F172A" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `<path d="M 10.5 0 L 10.5 -5.8 L -4.2 -5.8" fill="none" stroke="#0F172A" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `<circle cx="0" cy="0" r="4.8" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>` +
+        `</g>`
+      );
+    }
+    if (kind === 'slide_shear') {
+      return (
+        `<g transform="${tf}">` +
+        `<rect x="-7" y="-8" width="14" height="16" fill="#FFFFFF"/>` +
+        `<line x1="-6" y1="-8" x2="-6" y2="8" stroke="#0F172A" stroke-width="1.8"/>` +
+        `<line x1="6" y1="-8" x2="6" y2="8" stroke="#0F172A" stroke-width="1.8"/>` +
+        `<line x1="-6" y1="-4.2" x2="6" y2="-4.2" stroke="#0F172A" stroke-width="1.6"/>` +
+        `<line x1="-6" y1="4.2" x2="6" y2="4.2" stroke="#0F172A" stroke-width="1.6"/>` +
+        `<circle cx="-6" cy="-4.2" r="1.8" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.2"/>` +
+        `<circle cx="6" cy="-4.2" r="1.8" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.2"/>` +
+        `<circle cx="6" cy="4.2" r="1.8" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.2"/>` +
+        `<circle cx="-6" cy="4.2" r="1.8" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.2"/>` +
+        `</g>`
+      );
+    }
+    // slide_axial
+    return (
+      `<g transform="${tf}">` +
+      `<rect x="-7.5" y="-7" width="15" height="14" fill="#FFFFFF"/>` +
+      `<line x1="-7.5" y1="-5.5" x2="7.5" y2="-5.5" stroke="#0F172A" stroke-width="1.8"/>` +
+      `<line x1="-7.5" y1="5.5" x2="7.5" y2="5.5" stroke="#0F172A" stroke-width="1.8"/>` +
+      `<circle cx="-3.2" cy="0" r="2.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>` +
+      `<circle cx="3.2" cy="0" r="2.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>` +
+      `</g>`
+    );
+  };
+
+  // Determine nodes that draw their non-rigid internal joint directly on the node
+  // (explicit node internalJoint, or any non-rigid release shared by collinear members on the same axis)
+  const releasePriority: Record<MemberEndRelease, number> = {
+    rigid: 0,
+    hinge: 1,
+    slide_axial: 2,
+    slide_shear: 3,
+    roller: 4,
+  };
+  const nodeCenteredJoint = new Map<string, { kind: MemberEndRelease; angleDeg: number }>();
+  for (const n of nodes) {
+    const incidents = members.filter((m) => m.startNodeId === n.id || m.endNodeId === n.id);
+    const angleDeg = incidents[0] ? (incidents[0].angleRad * 180) / Math.PI : 0;
+    const nodeJoint: MemberEndRelease = n.internalJoint ?? 'rigid';
+    if (nodeJoint !== 'rigid') {
+      nodeCenteredJoint.set(n.id, { kind: nodeJoint, angleDeg });
+      continue;
+    }
+    if (incidents.length >= 2) {
+      const ref = incidents[0];
+      const allCollinear = incidents.every(
+        (m) => Math.abs(m.cos * ref.sin - m.sin * ref.cos) < 1e-3
+      );
+      if (allCollinear) {
+        let bestRel: MemberEndRelease = 'rigid';
+        for (const m of incidents) {
+          const rel = m.startNodeId === n.id ? m.releaseStart : m.releaseEnd;
+          if (releasePriority[rel] > releasePriority[bestRel]) {
+            bestRel = rel;
+          }
+        }
+        if (bestRel !== 'rigid') {
+          nodeCenteredJoint.set(n.id, { kind: bestRel, angleDeg });
+        }
       }
     }
   }
@@ -1927,17 +2022,7 @@ function buildStandaloneDiagramSvg(
         `<text x="${mx.toFixed(1)}" y="${(my - 8).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="600" fill="#334155">${m.memberId} (L=${fmtNum(m.length, 1)}m, ${m.isAxial ? `軸力桿 ${fmtNum(m.aRel, 1)}A` : m.isRigid ? 'EI=∞ 剛性' : `${fmtNum(m.iRel, 1)}I`})</text>`
       );
     }
-    // Hinge circles at released ends
-    if (m.hingeStart) {
-      const hx = x1 + (x2 - x1) * 0.08;
-      const hy = y1 + (y2 - y1) * 0.08;
-      parts.push(`<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="4.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>`);
-    }
-    if (m.hingeEnd) {
-      const hx = x2 - (x2 - x1) * 0.08;
-      const hy = y2 - (y2 - y1) * 0.08;
-      parts.push(`<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="4.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>`);
-    }
+    // Member-end releases are collected and rendered after nodes so they sit flush against joints without being obscured
   }
 
   // Draw supports and nodes
@@ -1957,11 +2042,60 @@ function buildStandaloneDiagramSvg(
         `<circle cx="${(x + 5).toFixed(1)}" cy="${(y + 15.5).toFixed(1)}" r="2.8" fill="#FFFFFF" stroke="#334155" stroke-width="1.2"/>`
       );
     }
-    const isHingeNode = n.internalJoint === 'hinge' || n.internalJoint === 'roller';
-    parts.push(
-      `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" fill="${isHingeNode ? '#FFFFFF' : '#1D4ED8'}" stroke="#0F172A" stroke-width="1.5"/>`,
-      `<text x="${(x + 10).toFixed(1)}" y="${(y - 8).toFixed(1)}" font-family="Microsoft JhengHei, sans-serif" font-size="12" font-weight="700" fill="#0F172A">${n.id}</text>`
-    );
+    const centered = nodeCenteredJoint.get(n.id);
+    if (centered) {
+      parts.push(
+        renderInternalJointSvg(centered.kind, x, y, centered.angleDeg),
+        `<text x="${(x - 10).toFixed(1)}" y="${(y - 10).toFixed(1)}" text-anchor="end" font-family="Microsoft JhengHei, sans-serif" font-size="12" font-weight="700" fill="#0F172A">${n.id}</text>`
+      );
+    } else {
+      parts.push(
+        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="#1D4ED8" stroke="#0F172A" stroke-width="1.4"/>`,
+        `<text x="${(x + 10).toFixed(1)}" y="${(y - 8).toFixed(1)}" font-family="Microsoft JhengHei, sans-serif" font-size="12" font-weight="700" fill="#0F172A">${n.id}</text>`
+      );
+    }
+  }
+
+  // Draw flush member-end releases for non-centered nodes
+  const getWordFlushOffsetPx = (rel: MemberEndRelease): number => {
+    if (rel === 'hinge') return 6.0;
+    if (rel === 'slide_shear') return 7.5;
+    if (rel === 'slide_axial') return 8.2;
+    if (rel === 'roller') return 10.8;
+    return 0;
+  };
+  for (const m of members) {
+    const ni = nodeMap.get(m.startNodeId);
+    const nj = nodeMap.get(m.endNodeId);
+    if (!ni || !nj) continue;
+    const x1 = toX(ni.x);
+    const y1 = toY(ni.y);
+    const x2 = toX(nj.x);
+    const y2 = toY(nj.y);
+    const segLenPx = Math.hypot(x2 - x1, y2 - y1);
+    const angleDeg = (m.angleRad * 180) / Math.PI;
+    if (m.releaseStart !== 'rigid' && !nodeCenteredJoint.has(m.startNodeId)) {
+      const offFrac = segLenPx > 1e-3 ? Math.min(0.25, getWordFlushOffsetPx(m.releaseStart) / segLenPx) : 0.05;
+      parts.push(
+        renderInternalJointSvg(
+          m.releaseStart,
+          x1 + (x2 - x1) * offFrac,
+          y1 + (y2 - y1) * offFrac,
+          angleDeg
+        )
+      );
+    }
+    if (m.releaseEnd !== 'rigid' && !nodeCenteredJoint.has(m.endNodeId)) {
+      const offFrac = segLenPx > 1e-3 ? Math.min(0.25, getWordFlushOffsetPx(m.releaseEnd) / segLenPx) : 0.05;
+      parts.push(
+        renderInternalJointSvg(
+          m.releaseEnd,
+          x2 - (x2 - x1) * offFrac,
+          y2 - (y2 - y1) * offFrac,
+          angleDeg
+        )
+      );
+    }
   }
 
   parts.push('</svg>');
