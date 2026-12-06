@@ -712,6 +712,11 @@ export function solveFrameDSM(
     const isShearReleased = releaseHasShear(releaseStart) || releaseHasShear(releaseEnd);
 
     const loads = activeMemberLoads.filter((ld) => ld.memberId === m.id);
+    if (isAxial && loads.length > 0) {
+      throw new Error(
+        `桿件 ${m.id} 為軸力桿（二力桿），無法施加桿件載重，請移除該桿件的桿件載重或改施加於節點外力。`
+      );
+    }
     const rawFem = computeRawFixedEndForces(loads, L, cos, sin);
 
     // Fixed-end force condensation ratios depend only on L and release type (independent of EI!)
