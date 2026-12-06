@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { FrameAnalysisResult, SupportType } from '../types/frame';
 import { cleanZero, evalPiecewise, fmtNum } from '../engine/matrixMath';
+import { MathInline } from './MathFormula';
 
 interface FrameSummaryTablesViewProps {
   result: FrameAnalysisResult;
@@ -161,6 +162,198 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
           </div>
         </div>
       </div>
+
+      {/* Symbolic Algebraic Solution Panel (代數載重 P, w 解析解總表) */}
+      {result.symbolic?.active && (
+        <section className="overflow-hidden rounded-xl border border-violet-300/80 bg-white shadow-xs dark:border-violet-800/70 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/80 bg-violet-50/70 px-4 py-3 dark:border-violet-800/60 dark:bg-violet-950/35">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded-md bg-violet-600 px-2 py-0.5 text-[11px] font-bold text-white">
+                代數解析解
+              </span>
+              <h3 className="text-xs font-bold text-violet-950 dark:text-violet-100">
+                線性疊加精確分數解（變數：{result.symbolic.symbols.join('、')}）
+              </h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-violet-800 dark:text-violet-300">
+              <span>
+                圖示預覽值：
+                {result.symbolic.symbols
+                  .map((s) => `${s}=${fmtNum(result.symbolic!.previewValues[s] ?? 1, 2)}`)
+                  .join('、')}
+              </span>
+              {result.symbolic.queryDispEI && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-violet-300 bg-white px-2 py-0.5 font-medium text-violet-900 dark:border-violet-700 dark:bg-slate-900 dark:text-violet-200">
+                  <span>
+                    查詢{' '}
+                    {result.symbolic.queryDispEI.dof === 'ux'
+                      ? `uₓ(${result.symbolic.queryDispEI.nodeId})`
+                      : result.symbolic.queryDispEI.dof === 'uy'
+                        ? `uᵧ(${result.symbolic.queryDispEI.nodeId})`
+                        : `θ(${result.symbolic.queryDispEI.nodeId})`}{' '}
+                    =
+                  </span>
+                  <MathInline tex={result.symbolic.queryDispEI.expr.latex} />
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-4 p-4">
+            {/* 1. Symbolic Support Reactions */}
+            <div>
+              <h4 className="mb-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                1. 支承反力代數解（Rx →正 · Ry ↑正 · Mz ↺正）
+              </h4>
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">節點</th>
+                      <th className="px-3 py-2 font-medium">支承</th>
+                      <th className="px-3 py-2 font-medium">水平反力 Rx</th>
+                      <th className="px-3 py-2 font-medium">垂直反力 Ry</th>
+                      <th className="px-3 py-2 font-medium">反力彎矩 Mz</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {result.symbolic.nodes
+                      .filter((n) => {
+                        const orig = result.nodes.find((x) => x.nodeId === n.nodeId);
+                        return (
+                          n.support !== 'free' ||
+                          (orig && (orig.springKx > 0 || orig.springKy > 0 || orig.springKtheta > 0))
+                        );
+                      })
+                      .map((n) => (
+                        <tr key={n.nodeId} className="hover:bg-violet-50/30 dark:hover:bg-violet-950/20">
+                          <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white">
+                            {n.nodeId}
+                          </td>
+                          <td className="px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                            {SUPPORT_LABEL[n.support]}
+                          </td>
+                          <td className="px-3 py-2 text-slate-900 dark:text-slate-100">
+                            <MathInline tex={n.rx.latex} />
+                          </td>
+                          <td className="px-3 py-2 text-slate-900 dark:text-slate-100">
+                            <MathInline tex={n.ry.latex} />
+                          </td>
+                          <td className="px-3 py-2 text-slate-900 dark:text-slate-100">
+                            <MathInline tex={n.mz.latex} />
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* 2. Symbolic Member End Forces */}
+            <div>
+              <h4 className="mb-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                2. 桿端內力代數解（梁符號約定：M 使下側受拉為正 · N 拉力為正）
+              </h4>
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">桿件</th>
+                      <th className="px-3 py-2 font-medium">M 起端</th>
+                      <th className="px-3 py-2 font-medium">M 終端</th>
+                      <th className="px-3 py-2 font-medium">V 起端</th>
+                      <th className="px-3 py-2 font-medium">V 終端</th>
+                      <th className="px-3 py-2 font-medium">N 起端</th>
+                      <th className="px-3 py-2 font-medium">N 終端</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {result.symbolic.members.map((m) => (
+                      <tr key={m.memberId} className="hover:bg-violet-50/30 dark:hover:bg-violet-950/20">
+                        <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white">
+                          {m.memberId}
+                          {m.isAxial && (
+                            <span className="ml-1 rounded bg-teal-100 px-1 py-0.5 text-[9px] font-semibold text-teal-800 dark:bg-teal-900/50 dark:text-teal-200">
+                              軸力
+                            </span>
+                          )}
+                          {m.isRigid && (
+                            <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-semibold text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
+                              剛性
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-blue-700 dark:text-sky-300">
+                          <MathInline tex={m.mStart.latex} />
+                        </td>
+                        <td className="px-3 py-2 text-blue-700 dark:text-sky-300">
+                          <MathInline tex={m.mEnd.latex} />
+                        </td>
+                        <td className="px-3 py-2 text-slate-900 dark:text-slate-100">
+                          <MathInline tex={m.vStart.latex} />
+                        </td>
+                        <td className="px-3 py-2 text-slate-900 dark:text-slate-100">
+                          <MathInline tex={m.vEnd.latex} />
+                        </td>
+                        <td className="px-3 py-2 text-teal-700 dark:text-teal-300">
+                          <MathInline tex={m.nStart.latex} />
+                        </td>
+                        <td className="px-3 py-2 text-teal-700 dark:text-teal-300">
+                          <MathInline tex={m.nEnd.latex} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* 3. Symbolic Nodal Displacements (/EI_0) */}
+            <div>
+              <h4 className="mb-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                3. 節點變位代數解（以基準抗彎剛度 EI₀ 表示；uₓ→正 · uᵧ↑正 · θ ↺正）
+              </h4>
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">節點</th>
+                      <th className="px-3 py-2 font-medium">水平位移 uₓ</th>
+                      <th className="px-3 py-2 font-medium">垂直位移 uᵧ</th>
+                      <th className="px-3 py-2 font-medium">轉角 θ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {result.symbolic.nodes.map((n) => (
+                      <tr key={n.nodeId} className="hover:bg-violet-50/30 dark:hover:bg-violet-950/20">
+                        <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white">
+                          {n.nodeId}
+                        </td>
+                        <td className="px-3 py-2 text-emerald-700 dark:text-emerald-300">
+                          <MathInline tex={n.uxEI.latex} />
+                        </td>
+                        <td className="px-3 py-2 text-emerald-700 dark:text-emerald-300">
+                          <MathInline tex={n.uyEI.latex} />
+                        </td>
+                        <td className="px-3 py-2 text-indigo-700 dark:text-indigo-300">
+                          <MathInline tex={n.thetaEI.latex} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {(!result.model.ignoreAxialDeformation ||
+                result.members.some((m) => m.isAxial)) && (
+                <p className="mt-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                  註：模型含軸向變形（或軸力桿），上述係數依目前設定之剛度比 EI₀/EA₀ ={' '}
+                  {fmtNum(result.model.baseEI / Math.max(result.model.baseEA, 1), 4)} m² 計算。
+                </p>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Nodal Displacements & Rotations Table (Full Width for Clear Reading) */}
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">

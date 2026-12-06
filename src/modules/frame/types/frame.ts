@@ -87,6 +87,12 @@ export interface NodalLoad {
   fy: number;
   /** Global Z external moment (CW positive) */
   mz: number;
+  /** Optional algebraic expression for fx (e.g. "P", "-2P", "0.5P + 10") */
+  fxExpr?: string;
+  /** Optional algebraic expression for fy (e.g. "-P", "-2P") */
+  fyExpr?: string;
+  /** Optional algebraic expression for mz (e.g. "M", "2M") */
+  mzExpr?: string;
 }
 
 export interface MemberLoad {
@@ -107,6 +113,10 @@ export interface MemberLoad {
   a?: number;
   /** End intensity w2 (for linear/trapezoidal load; start intensity is w) */
   w2?: number;
+  /** Optional algebraic expression for w (e.g. "w", "2w", "P", "1.5P") */
+  wExpr?: string;
+  /** Optional algebraic expression for w2 (e.g. "2w", "w") */
+  w2Expr?: string;
 }
 
 export interface DisplacementQuery {
@@ -129,6 +139,8 @@ export interface FrameModel {
   nodalLoads: NodalLoad[];
   memberLoads: MemberLoad[];
   displacementQuery: DisplacementQuery;
+  /** Optional preview numeric values for symbolic load variables (default: 1 for each symbol) */
+  symbolicValues?: Record<string, number>;
 }
 
 /** Polynomial c[0] + c[1]*x + c[2]*x^2 + c[3]*x^3 over local x in [x0, x1] */
@@ -740,6 +752,79 @@ export interface FrameSymmetryAnalysis {
   maxSuperpositionError: number;
 }
 
+export interface SymbolicLinearExpr {
+  /** Constant numeric term (from non-symbolic loads, if any) */
+  constant: number;
+  /** Map of symbol name -> exact numerical coefficient */
+  coeffs: Record<string, number>;
+  /** Human-readable algebraic formula (e.g. "3/8 P + 2 w") */
+  text: string;
+  /** KaTeX/LaTeX algebraic formula (e.g. "\\frac{3}{8}P + 2w") */
+  latex: string;
+  /** Preview numeric value evaluated at model.symbolicValues */
+  numeric: number;
+}
+
+export interface SymbolicNodeResult {
+  nodeId: string;
+  support: SupportType;
+  rx: SymbolicLinearExpr;
+  ry: SymbolicLinearExpr;
+  mz: SymbolicLinearExpr;
+  /** Displacement scaled by EI_0: actual ux = uxEI / EI_0 */
+  uxEI: SymbolicLinearExpr;
+  /** Displacement scaled by EI_0: actual uy = uyEI / EI_0 */
+  uyEI: SymbolicLinearExpr;
+  /** Rotation scaled by EI_0: actual theta = thetaEI / EI_0 */
+  thetaEI: SymbolicLinearExpr;
+}
+
+export interface SymbolicMemberResult {
+  memberId: string;
+  startNodeId: string;
+  endNodeId: string;
+  isAxial: boolean;
+  isRigid: boolean;
+  mStart: SymbolicLinearExpr;
+  mEnd: SymbolicLinearExpr;
+  vStart: SymbolicLinearExpr;
+  vEnd: SymbolicLinearExpr;
+  nStart: SymbolicLinearExpr;
+  nEnd: SymbolicLinearExpr;
+}
+
+export interface SymbolicBasisSummary {
+  symbol: string;
+  previewValue: number;
+  /** Full FEM result for unit load (symbol = 1, all other loads = 0) */
+  nodes: NodeResult[];
+  members: MemberResult[];
+}
+
+export interface SymbolicAnalysisResult {
+  active: boolean;
+  /** Ordered unique symbolic variables detected across loads (e.g. ['P', 'w']) */
+  symbols: string[];
+  /** Whether any constant numeric load is present alongside symbolic loads */
+  hasConstantPart: boolean;
+  /** Preview numeric values used for diagrams and 8-method derivations */
+  previewValues: Record<string, number>;
+  /** Per-node symbolic reactions and EI_0-scaled displacements */
+  nodes: SymbolicNodeResult[];
+  /** Per-member symbolic end forces (M, V, N) */
+  members: SymbolicMemberResult[];
+  /** Symbolic expression for the requested displacement query (scaled by EI_0) */
+  queryDispEI?: {
+    nodeId: string;
+    dof: QueryDof;
+    expr: SymbolicLinearExpr;
+  };
+  /** Unit-load basis results for per-symbol diagram preview */
+  basisCases: SymbolicBasisSummary[];
+  /** Maximum discrepancy between symbolic superposition at previewValues and direct FEM */
+  maxSuperpositionError: number;
+}
+
 export interface FrameAnalysisResult {
   model: FrameModel;
   nodes: NodeResult[];
@@ -751,6 +836,7 @@ export interface FrameAnalysisResult {
   momentDistribution: MomentDistributionDerivation;
   forceEnergy: ForceEnergyDerivation;
   symmetry?: FrameSymmetryAnalysis;
+  symbolic?: SymbolicAnalysisResult;
 }
 
 export interface SavedFrameRecord {
