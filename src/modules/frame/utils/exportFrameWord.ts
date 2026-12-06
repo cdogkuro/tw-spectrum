@@ -1395,7 +1395,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
   } = options;
   const { model, staticCheck } = result;
   const { fUnit, mUnit } = getUnits(result);
-  const titleName = (documentTitle || model.title || '平面剛架結構學解答').trim();
+  const titleName = (documentTitle || model.title || '平面結構學解答').trim();
   const today = new Date().toLocaleDateString('zh-TW', {
     year: 'numeric',
     month: '2-digit',
@@ -1407,7 +1407,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
     .join('、');
 
   const children: Array<Paragraph | Table> = [
-    makeTitle(`平面剛架結構學詳解報告書 — ${titleName}`),
+    makeTitle(`平面結構學詳解報告書 — ${titleName}`),
     makeSubtitle(
       `匯出日期：${today} ｜ 系統版本：${APP_VERSION} ｜ 單位制：${model.unitSystem} ｜ 包含解法：${selectedLabels || '僅總表'}`
     ),
@@ -1770,7 +1770,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
       alignment: AlignmentType.RIGHT,
       children: [
         new TextRun({
-          text: `— 平面剛架結構學解題系統（${APP_VERSION}）自動產生 —`,
+          text: `— 平面結構學解題系統（${APP_VERSION}）自動產生 —`,
           size: 16,
           color: '64748B',
           font: FONT_ZH,
@@ -1783,9 +1783,9 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
   void PageBreak;
 
   return new Document({
-    creator: '平面剛架結構學解題系統',
+    creator: '結構工程計算平台 — 平面結構學解題系統',
     title: titleName,
-    description: `平面剛架結構學詳解報告書（${selectedLabels}）`,
+    description: `平面結構學詳解報告書（${selectedLabels}）`,
     sections: [
       {
         properties: {

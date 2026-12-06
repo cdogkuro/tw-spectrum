@@ -59,8 +59,8 @@ export const PLATFORM_MODULES: PlatformModuleMeta[] = [
   {
     id: 'frame',
     code: '03',
-    name: '平面剛架結構學解題系統',
-    shortName: '平面剛架結構學',
+    name: '平面結構學解題系統',
+    shortName: '平面結構學解題系統',
     codeStandard: '結構學（位移法・力法・能量法考題詳解）',
     folderPath: 'src/modules/frame/',
     description:

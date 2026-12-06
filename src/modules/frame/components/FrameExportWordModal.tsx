@@ -48,7 +48,7 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
       setIncludeSummary(true);
       setIncludeDiagrams(true);
       setIncludeSymmetry(Boolean(result.symmetry?.isSymmetric));
-      setDocTitle(defaultTitle || result.model.title || '平面剛架結構學解答');
+      setDocTitle(defaultTitle || result.model.title || '平面結構學解答');
       setErrorMsg(null);
     }
   }, [isOpen, activeMethod, defaultTitle, result.model.title, result.symmetry?.isSymmetric]);

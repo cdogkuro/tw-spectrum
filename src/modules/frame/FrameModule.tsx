@@ -306,7 +306,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
               /
             </span>
             <span className="min-w-0 truncate text-sm font-bold tracking-tight text-slate-950 sm:text-base dark:text-white">
-              平面剛架結構學解題系統
+              平面結構學解題系統
             </span>
             <button
               type="button"
@@ -645,7 +645,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
           onClose={() => setExportWordModalOpen(false)}
           result={result}
           activeMethod={activeSolutionMethod}
-          defaultTitle={activeRecordName || model.title || '平面剛架結構學解答'}
+          defaultTitle={activeRecordName || model.title || '平面結構學解答'}
           onExportSuccess={(fileName) => showToast(`已匯出 Word 解答檔「${fileName}」`)}
         />
       )}

@@ -29,7 +29,7 @@ export default defineConfig(() => {
           id: '/',
           name: '結構工程計算平台',
           short_name: '結構工程計算平台',
-          description: '離線可用的結構工程計算平台，整合台灣耐震反應譜、建築物耐風設計與平面剛架結構學分析工具。',
+          description: '離線可用的結構工程計算平台，整合台灣耐震反應譜、建築物耐風設計與平面結構學解題系統。',
           lang: 'zh-Hant',
           theme_color: '#0f172a',
           background_color: '#0f172a',

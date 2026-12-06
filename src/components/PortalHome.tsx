@@ -135,7 +135,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
       ? savedFrameRecords.map((rec) => ({
           id: rec.id,
           moduleId: 'frame' as ModuleId,
-          moduleLabel: '03 · 平面剛架結構學',
+          moduleLabel: '03 · 平面結構學解題系統',
           name: rec.name,
           siteLabel: `${rec.summary.nodeCount} 節點 · ${rec.summary.memberCount} 桿件 · r=${rec.summary.indeterminacy}`,
           metricLabel: `Mmax ${rec.summary.maxMoment.toFixed(2)} ${rec.summary.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m'}`,

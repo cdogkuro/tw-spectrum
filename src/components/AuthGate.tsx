@@ -122,7 +122,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
               結構工程計算平台
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              授權使用者專屬存取 · 耐震／耐風／平面剛架結構學
+              授權使用者專屬存取 · 耐震／耐風／平面結構學解題系統
             </p>
           </div>
         </div>

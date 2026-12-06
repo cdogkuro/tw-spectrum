@@ -51,7 +51,7 @@ import {
 } from '../firebase';
 
 const VERSION_CACHE_KEY = 'tw_spectrum_version_info_cache_v1';
-const MANUAL_CACHE_KEY = 'tw_spectrum_user_manual_cache_v1';
+const MANUAL_CACHE_KEY = 'tw_spectrum_user_manual_cache_v2';
 const MODULE_VISIBILITY_CACHE_KEY = 'tw_spectrum_module_visibility_cache_v1';
 
 function loadCached<T extends object>(key: string, fallback: T): T {

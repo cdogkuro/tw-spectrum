@@ -869,7 +869,7 @@ export async function exportDocxCalculationBook(
   );
 
   const doc = new Document({
-    creator: '台灣耐震反應譜計算系統',
+    creator: '結構工程計算平台 — 耐震反應譜模組',
     title: titleName,
     description: '建築物耐震設計反應譜及設計地震力計算報告書',
     sections: [{ children }],
