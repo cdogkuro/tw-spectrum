@@ -10,6 +10,7 @@ import type {
 } from '../types/frame';
 import {
   getActiveNodeSprings,
+  getEffectiveInternalJoint,
   getSupportRestraints,
   releaseHasShear,
   solveFrameDSM,
@@ -101,11 +102,12 @@ export function solveDirectStiffness(
     // Case A: All incident members are already hinged at this node (internal hinge / member hinges)
     if (rigidIncident.length === 0) {
       if (allIncident.length > 0) {
+        const effJoint = getEffectiveInternalJoint(node);
         condensedNodes.push({
           nodeId: node.id,
-          kind: node.internalJoint === 'hinge' ? 'internal_hinge' : 'member_hinge',
+          kind: effJoint === 'hinge' ? 'internal_hinge' : 'member_hinge',
           reason:
-            node.internalJoint === 'hinge'
+            effJoint === 'hinge'
               ? `節點 ${node.id} 為內鉸接（M = 0），不計轉角自由度`
               : `節點 ${node.id} 所連桿端均為鉸接（M = 0），不計轉角自由度`,
         });

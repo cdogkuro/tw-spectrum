@@ -1145,10 +1145,13 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                                     ? 'spring_x'
                                     : 'spring_theta';
 
+                  const isFreeNode = uiSupportValue === 'free';
+
                   const handleSupportSelect = (val: string) => {
                     if (val === 'spring_y') {
                       updateNode(idx, {
                         support: 'free',
+                        internalJoint: 'rigid',
                         springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
                         springKx: undefined,
                         springKtheta: undefined,
@@ -1156,6 +1159,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     } else if (val === 'spring_x') {
                       updateNode(idx, {
                         support: 'free',
+                        internalJoint: 'rigid',
                         springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
                         springKy: undefined,
                         springKtheta: undefined,
@@ -1163,6 +1167,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     } else if (val === 'spring_theta') {
                       updateNode(idx, {
                         support: 'free',
+                        internalJoint: 'rigid',
                         springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
                         springKx: undefined,
                         springKy: undefined,
@@ -1170,6 +1175,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     } else if (val === 'spring_y_theta') {
                       updateNode(idx, {
                         support: 'free',
+                        internalJoint: 'rigid',
                         springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
                         springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
                         springKx: undefined,
@@ -1177,6 +1183,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     } else if (val === 'spring_x_theta') {
                       updateNode(idx, {
                         support: 'free',
+                        internalJoint: 'rigid',
                         springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
                         springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
                         springKy: undefined,
@@ -1184,6 +1191,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     } else if (val === 'spring_xy') {
                       updateNode(idx, {
                         support: 'free',
+                        internalJoint: 'rigid',
                         springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
                         springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
                         springKtheta: undefined,
@@ -1191,6 +1199,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     } else if (val === 'spring_all') {
                       updateNode(idx, {
                         support: 'free',
+                        internalJoint: 'rigid',
                         springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
                         springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
                         springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
@@ -1200,6 +1209,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                       const [nRx, nRy, nMz] = getSupportRestraints(nextSupport);
                       updateNode(idx, {
                         support: nextSupport,
+                        ...(nextSupport !== 'free' ? { internalJoint: 'rigid' as NodeInternalJoint } : {}),
                         springKx:
                           nextSupport === 'free'
                             ? undefined
@@ -1256,25 +1266,37 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                             </optgroup>
                           </select>
                         </label>
-                        <label className="flex items-center gap-1">
+                        <label
+                          className="flex items-center gap-1"
+                          title={
+                            isFreeNode
+                              ? '設定自由節點之內部接頭形式'
+                              : '僅自由節點開放設定內節點，其他支承形式固定為剛接'
+                          }
+                        >
                           <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
                             內節點
                           </span>
                           <select
-                            value={node.internalJoint ?? 'rigid'}
+                            value={isFreeNode ? (node.internalJoint ?? 'rigid') : 'rigid'}
+                            disabled={!isFreeNode}
                             onChange={(e) =>
                               updateNode(idx, {
                                 internalJoint: e.target.value as NodeInternalJoint,
                               })
                             }
                             aria-label={`節點 ${node.id} 內節點形式`}
-                            className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                            className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-900 dark:disabled:text-slate-500"
                           >
-                            {INTERNAL_JOINT_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
+                            {isFreeNode ? (
+                              INTERNAL_JOINT_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))
+                            ) : (
+                              <option value="rigid">剛接（支承固定）</option>
+                            )}
                           </select>
                         </label>
                       </div>
@@ -1306,7 +1328,10 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                               placeholder={rxLocked ? '已束制' : '0'}
                               onCommit={(v) => {
                                 const val = Math.max(0, v ?? 0);
-                                updateNode(idx, { springKx: val > 0 ? val : undefined });
+                                updateNode(idx, {
+                                  springKx: val > 0 ? val : undefined,
+                                  ...(val > 0 ? { internalJoint: 'rigid' as NodeInternalJoint } : {}),
+                                });
                               }}
                               ariaLabel={`節點 ${node.id} 水平軸力彈簧 kx`}
                               className={`w-full rounded border bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:bg-slate-950 dark:disabled:bg-slate-900 ${
@@ -1342,7 +1367,10 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                               placeholder={ryLocked ? '已束制' : '0'}
                               onCommit={(v) => {
                                 const val = Math.max(0, v ?? 0);
-                                updateNode(idx, { springKy: val > 0 ? val : undefined });
+                                updateNode(idx, {
+                                  springKy: val > 0 ? val : undefined,
+                                  ...(val > 0 ? { internalJoint: 'rigid' as NodeInternalJoint } : {}),
+                                });
                               }}
                               ariaLabel={`節點 ${node.id} 垂直軸力彈簧 ky`}
                               className={`w-full rounded border bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:bg-slate-950 dark:disabled:bg-slate-900 ${
@@ -1378,7 +1406,10 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                               placeholder={mzLocked ? '已束制' : '0'}
                               onCommit={(v) => {
                                 const val = Math.max(0, v ?? 0);
-                                updateNode(idx, { springKtheta: val > 0 ? val : undefined });
+                                updateNode(idx, {
+                                  springKtheta: val > 0 ? val : undefined,
+                                  ...(val > 0 ? { internalJoint: 'rigid' as NodeInternalJoint } : {}),
+                                });
                               }}
                               ariaLabel={`節點 ${node.id} 抗彎彈簧 ktheta`}
                               className={`w-full rounded border bg-white px-1.5 py-0.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-400 dark:bg-slate-950 dark:disabled:bg-slate-900 ${

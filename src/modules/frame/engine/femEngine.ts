@@ -97,6 +97,14 @@ export function getExplicitMemberRelease(
   return m.hingeEnd ? 'hinge' : 'rigid';
 }
 
+export function getEffectiveInternalJoint(node: FrameNode): NodeInternalJoint {
+  const [kx, ky, kt] = getActiveNodeSprings(node);
+  if (node.support !== 'free' || kx > 0 || ky > 0 || kt > 0) {
+    return 'rigid';
+  }
+  return node.internalJoint ?? 'rigid';
+}
+
 function upgradeReleaseWithHinge(rel: MemberEndRelease): MemberEndRelease {
   if (rel === 'rigid') return 'hinge';
   if (rel === 'slide_axial') return 'roller';
@@ -137,9 +145,9 @@ export function resolveMemberEndReleases(
     result.set(m.id, { start, end });
   }
 
-  // Apply node-level internalJoint settings
+  // Apply node-level internalJoint settings (only free nodes without springs allow non-rigid internal joints)
   for (const node of model.nodes) {
-    const joint: NodeInternalJoint = node.internalJoint ?? 'rigid';
+    const joint: NodeInternalJoint = getEffectiveInternalJoint(node);
     if (joint === 'rigid') continue;
 
     const incident: Array<{ memberId: string; isStart: boolean }> = [];
@@ -1086,7 +1094,7 @@ export function solveFrameDSM(
       x: node.x,
       y: node.y,
       support: node.support,
-      internalJoint: node.internalJoint ?? 'rigid',
+      internalJoint: getEffectiveInternalJoint(node),
       springKx: springs[0],
       springKy: springs[1],
       springKtheta: springs[2],
