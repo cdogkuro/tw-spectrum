@@ -279,6 +279,11 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                         EI=∞
                       </span>
                     )}
+                    {m.isAxial && (
+                      <span className="ml-1.5 rounded bg-teal-100 px-1 py-0.5 font-sans text-[10px] font-semibold text-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
+                        軸力桿
+                      </span>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
                     {fmtNum(m.thetaStart, 6)}
@@ -342,7 +347,8 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                 >
                   {result.members.map((m) => (
                     <option key={m.memberId} value={m.memberId}>
-                      桿件 {m.memberId}（L = {fmtNum(m.length, 2)} m{m.isRigid ? '，EI=∞ 剛性' : ''}）
+                      桿件 {m.memberId}（L = {fmtNum(m.length, 2)} m
+                      {m.isAxial ? `，軸力桿 ${fmtNum(m.aRel, 2)}A` : m.isRigid ? '，EI=∞ 剛性' : ''}）
                     </option>
                   ))}
                 </select>
@@ -593,7 +599,11 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                       {fmtNum(m.length, 2)}
                     </td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums">
-                      {m.isRigid ? (
+                      {m.isAxial ? (
+                        <span className="font-semibold text-teal-700 dark:text-teal-400">
+                          軸力 ({fmtNum(m.aRel, 2)}A)
+                        </span>
+                      ) : m.isRigid ? (
                         <span className="font-semibold text-amber-700 dark:text-amber-400">
                           ∞ (剛性)
                         </span>

@@ -74,6 +74,8 @@ export interface FrameMember {
   releaseEnd?: MemberEndRelease;
   /** Whether the member is flexurally rigid (EI = infinity, 剛性桿) */
   isRigid?: boolean;
+  /** Whether the member is an axial-force / truss bar (軸力桿，雙端鉸接且必考慮軸向變形 EA) */
+  isAxial?: boolean;
 }
 
 export interface NodalLoad {
@@ -168,6 +170,7 @@ export interface MemberResult {
   iRel: number;
   aRel: number;
   isRigid: boolean;
+  isAxial: boolean;
   EI: number;
   EA: number;
   hingeStart: boolean;
@@ -289,6 +292,8 @@ export interface MatrixStiffnessDerivation {
     cos: number;
     sin: number;
     isRigid?: boolean;
+    isAxial?: boolean;
+    aRel?: number;
     dofMap: string[];
     kLocal: number[][];
     kGlobal: number[][];
@@ -321,6 +326,7 @@ export interface DirectStiffnessUnitMemberEffect {
   length: number;
   iRel: number;
   isRigid?: boolean;
+  isAxial?: boolean;
   /** CW+ end moment / EI_0 at start end due to D_j = 1 */
   mijEI: number;
   /** CW+ end moment / EI_0 at end end due to D_j = 1 */
@@ -399,6 +405,7 @@ export interface DirectStiffnessDerivation {
     startNodeId: string;
     endNodeId: string;
     isRigid?: boolean;
+    isAxial?: boolean;
     femIJ: number;
     femJI: number;
     /** Unit-displacement moment coefficients (per EI_0*D_j) for each DOF j */
@@ -431,7 +438,9 @@ export interface SlopeDeflectionMemberEq {
   endNodeId: string;
   length: number;
   iRel: number;
+  aRel?: number;
   isRigid?: boolean;
+  isAxial?: boolean;
   hingeMode: 'both_fixed' | 'start_hinged' | 'end_hinged' | 'both_hinged' | 'shear_released';
   femIJ: number;
   femJI: number;
@@ -472,6 +481,7 @@ export interface SyntheticMdColumn {
   cof: number;
   kRel: number;
   isRigid?: boolean;
+  isAxial?: boolean;
   isPinModified: boolean;
   isSpring?: boolean;
 }
@@ -527,6 +537,7 @@ export interface MomentDistributionDerivation {
       length: number;
       iRel: number;
       isRigid?: boolean;
+      isAxial?: boolean;
       stiffnessFactor: number;
       stiffnessFormula: string;
       df: number;
@@ -570,11 +581,12 @@ export interface RedundantSpec {
     | 'spring_ky'
     | 'spring_ktheta'
     | 'member_hinge_start'
-    | 'member_hinge_end';
+    | 'member_hinge_end'
+    | 'member_axial';
   targetId: string;
   unit: string;
   solvedValue: number;
-  /** Elastic spring stiffness k if this redundant is a released spring */
+  /** Elastic spring stiffness k if this redundant is a released spring or released axial bar (EA/L) */
   springStiffness?: number;
 }
 
@@ -584,7 +596,9 @@ export interface MemberIntegralDetail {
   endNodeId: string;
   length: number;
   iRel: number;
+  aRel?: number;
   isRigid?: boolean;
+  isAxial?: boolean;
   mAPolyLatex: string;
   mBPolyLatex: string;
   integralEI: number;
@@ -604,7 +618,9 @@ export interface ForceEnergyMemberFunctions {
   endNodeId: string;
   length: number;
   iRel: number;
+  aRel?: number;
   isRigid?: boolean;
+  isAxial?: boolean;
   m0Poly: PolySegment[];
   m0Latex: string;
   miPolys: PolySegment[][];

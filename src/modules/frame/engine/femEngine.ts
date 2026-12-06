@@ -125,6 +125,10 @@ export function resolveMemberEndReleases(
     }
     let start = getExplicitMemberRelease(m, 'start');
     let end = getExplicitMemberRelease(m, 'end');
+    if (m.isAxial) {
+      start = upgradeReleaseWithHinge(start);
+      end = upgradeReleaseWithHinge(end);
+    }
     const customH = customHinges?.get(m.id);
     if (customH) {
       if (customH.start) start = upgradeReleaseWithHinge(start);
@@ -546,8 +550,9 @@ export function analyzeAxialKinematics(
   });
 
   // Member axial inextensibility: (uxj - uxi)*cos + (uyj - uyi)*sin = 0
-  // Skip members that have an axial release (internal roller or axial slide) at either end!
+  // Skip members with axial release OR axial-force members (which always deform axially with finite EA)!
   for (const m of model.members) {
+    if (m.isAxial) continue;
     const rel = relMap.get(m.id);
     if (rel && (releaseHasAxial(rel.start) || releaseHasAxial(rel.end))) {
       continue;
@@ -627,7 +632,7 @@ export function solveFrameDSM(
     directNodalGlobal[base + 2] += -nl.mz;
   }
 
-  const modelHasRigidMember = model.members.some((m) => m.isRigid);
+  const modelHasRigidMember = model.members.some((m) => m.isRigid && !m.isAxial);
   // When ignoring axial deformation, use large EA (~1e8*baseEI with equilibrated KKT) so axial strain is <1e-10
   // while keeping float64 roundoff in K*D well below 1e-6.
   const effectiveBaseEA = model.ignoreAxialDeformation
@@ -647,6 +652,7 @@ export function solveFrameDSM(
     cos: number;
     sin: number;
     isRigid: boolean;
+    isAxial: boolean;
     EI: number;
     EA: number;
     hingeStart: boolean;
@@ -688,10 +694,15 @@ export function solveFrameDSM(
     const cos = dx / L;
     const sin = dy / L;
     const angleRad = Math.atan2(dy, dx);
-    const isRigid = Boolean(m.isRigid);
+    const isAxial = Boolean(m.isAxial);
+    const isRigid = !isAxial && Boolean(m.isRigid);
     const iRelSafe = Math.max(1e-6, m.iRel || 1);
+    const aRelSafe = Math.max(1e-6, m.aRel || 1);
     const EI = Math.max(1e-6, model.baseEI * iRelSafe);
-    const EA = Math.max(1e-6, effectiveBaseEA * (model.ignoreAxialDeformation ? 1 : m.aRel));
+    // Axial-force members ALWAYS consider finite axial deformation EA = baseEA * aRel even if model.ignoreAxialDeformation is true!
+    const EA = isAxial
+      ? Math.max(1e-6, Math.max(model.baseEA, 1) * aRelSafe)
+      : Math.max(1e-6, effectiveBaseEA * (model.ignoreAxialDeformation ? 1 : aRelSafe));
 
     const rel = resolvedReleases.get(m.id) ?? { start: 'rigid' as MemberEndRelease, end: 'rigid' as MemberEndRelease };
     const releaseStart = rel.start;
@@ -713,7 +724,19 @@ export function solveFrameDSM(
     let rigidComplianceLocal: number[][] = [];
     const rigidConstraintStartIdx = totalRigidConstraints;
 
-    if (isRigid) {
+    if (isAxial) {
+      // Pure two-force axial bar: only axial stiffness EA/L (zero flexural stiffness)
+      const axialOnly = buildLocalStiffnessAndFem(
+        EA,
+        0,
+        L,
+        [0, 0, 0, 0, 0, 0],
+        releaseStart,
+        releaseEnd
+      );
+      kLocal = axialOnly.kLocal;
+      condenseSteps = axialOnly.condenseSteps;
+    } else if (isRigid) {
       // Assemble only axial stiffness into Kglobal; enforce EI = infinity via exact Lagrange multipliers
       const axialOnly = buildLocalStiffnessAndFem(
         EA,
@@ -780,6 +803,7 @@ export function solveFrameDSM(
       cos,
       sin,
       isRigid,
+      isAxial,
       EI,
       EA,
       hingeStart,
@@ -916,7 +940,7 @@ export function solveFrameDSM(
       freeDofIndices.forEach((gi, pos) => freePosMap.set(gi, pos));
       const CaxFree: number[][] = [];
       for (const am of assembledMembers) {
-        if (releaseHasAxial(am.releaseStart) || releaseHasAxial(am.releaseEnd)) continue;
+        if (am.isAxial || releaseHasAxial(am.releaseStart) || releaseHasAxial(am.releaseEnd)) continue;
         const axGlob6 = matVecMul(matTranspose(am.T), [-1 / am.L, 0, 0, 1 / am.L, 0, 0]);
         const row = new Array<number>(nFree).fill(0);
         let nonZero = false;
@@ -1099,7 +1123,16 @@ export function solveFrameDSM(
     let deflectionPoly: PolySegment[];
     const axialDispPoly = integratePiecewiseContinuous(axialPoly, am.EA, u1);
 
-    if (am.isRigid) {
+    if (am.isAxial) {
+      // Two-force axial member: straight-line transverse chord displacement, exact axial elongation u(x)
+      v1 = dLocal[1];
+      v2 = dLocal[4];
+      const thBar = (v2 - v1) / am.L;
+      th1 = thBar;
+      th2 = thBar;
+      slopePoly = [{ x0: 0, x1: am.L, coeffs: trimPoly([th1], 1e-15) }];
+      deflectionPoly = [{ x0: 0, x1: am.L, coeffs: trimPoly([v1, th1], 1e-15) }];
+    } else if (am.isRigid) {
       // Rigid member (EI = infinity): zero flexural curvature v''(x) = M(x)/EI = 0 -> straight-line elastic curve!
       const isShearRel = releaseHasShear(am.releaseStart) || releaseHasShear(am.releaseEnd);
       if (!isShearRel) {
@@ -1288,6 +1321,7 @@ export function solveFrameDSM(
       iRel: am.member.iRel,
       aRel: am.member.aRel,
       isRigid: am.isRigid,
+      isAxial: am.isAxial,
       EI: am.EI,
       EA: am.EA,
       hingeStart: am.hingeStart,
@@ -1491,7 +1525,7 @@ export function solveFrameDSM(
       }
     });
     for (const am of assembledMembers) {
-      if (releaseHasAxial(am.releaseStart) || releaseHasAxial(am.releaseEnd)) continue;
+      if (am.isAxial || releaseHasAxial(am.releaseStart) || releaseHasAxial(am.releaseEnd)) continue;
       const row = new Array<number>(transCols).fill(0);
       row[am.iIdx * 2] = -am.cos;
       row[am.iIdx * 2 + 1] = -am.sin;
@@ -1586,6 +1620,8 @@ export function solveFrameDSM(
       cos: am.cos,
       sin: am.sin,
       isRigid: am.isRigid,
+      isAxial: am.isAxial,
+      aRel: am.member.aRel,
       dofMap: am.dofs.map((d) => dofLabels[d]),
       kLocal: am.kLocal,
       kGlobal: am.kGlobal,

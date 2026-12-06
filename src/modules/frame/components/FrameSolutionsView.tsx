@@ -1303,7 +1303,12 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                     <div key={me.memberId} className="space-y-1 border-b border-slate-200/60 pb-2 last:border-b-0 last:pb-0 dark:border-slate-800">
                       <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                         桿件 {me.memberId}（L = {fmtNum(me.length, 2)} m,{' '}
-                        {me.isRigid ? 'EI = ∞ 剛性桿' : `${fmtNum(me.iRel, 2)}I`}）
+                        {me.isAxial
+                          ? `軸力桿 ${fmtNum(me.aRel ?? 1, 2)}A · 計軸向變形 EA`
+                          : me.isRigid
+                            ? 'EI = ∞ 剛性桿'
+                            : `${fmtNum(me.iRel, 2)}I`}
+                        ）
                       </div>
                       <MathBlock tex={me.eqIJLatex} />
                       <MathBlock tex={me.eqJILatex} />
@@ -1978,6 +1983,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                                 (剛性)
                               </span>
                             )}
+                            {ms.isAxial && (
+                              <span className="ml-1 font-sans text-[10px] font-normal text-teal-700 dark:text-teal-400">
+                                (軸力)
+                              </span>
+                            )}
                           </td>
                           <td className="px-3 py-1.5 text-right font-mono tabular-nums">
                             {fmtNum(ms.femIJ, 3)}
@@ -2005,6 +2015,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                             {ms.isRigid && (
                               <span className="ml-1 font-sans text-[10px] font-normal text-amber-700 dark:text-amber-400">
                                 (剛性)
+                              </span>
+                            )}
+                            {ms.isAxial && (
+                              <span className="ml-1 font-sans text-[10px] font-normal text-teal-700 dark:text-teal-400">
+                                (軸力)
                               </span>
                             )}
                           </td>
@@ -2080,6 +2095,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                         {ms.isRigid && (
                           <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                             EI = ∞（剛性桿）
+                          </span>
+                        )}
+                        {ms.isAxial && (
+                          <span className="rounded bg-teal-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
+                            軸力桿（{fmtNum(ms.aRel ?? 1, 2)}A · 計 EA）
                           </span>
                         )}
                         <span className="font-mono text-slate-600 dark:text-slate-300">
@@ -2282,7 +2302,12 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                         <tr key={mf.memberId}>
                           <td className="px-3 py-2 font-mono font-bold whitespace-nowrap">
                             {mf.memberId} ({fmtNum(mf.length, 1)}m,{' '}
-                            {mf.isRigid ? 'EI=∞ 剛性' : `${fmtNum(mf.iRel, 2)}I`})
+                            {mf.isAxial
+                              ? `軸力桿 ${fmtNum(mf.aRel ?? 1, 2)}A`
+                              : mf.isRigid
+                                ? 'EI=∞ 剛性'
+                                : `${fmtNum(mf.iRel, 2)}I`}
+                            )
                           </td>
                           <td className="px-3 py-2">
                             <MathInline tex={mf.m0Latex} />
@@ -2304,8 +2329,9 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                   <StepCard stepNum={3} title="解析積分計算基本結構變位 Δᵢ₀ 與柔度係數 δᵢⱼ">
                     <MathBlock
                       tex={
+                        result.members.some((m) => m.isAxial) ||
                         result.nodes.some((n) => n.springKx > 0 || n.springKy > 0 || n.springKtheta > 0)
-                          ? '\\Delta_{i0} = \\sum \\int_0^L \\frac{m_i M_0}{EI}\\,dx + \\sum \\frac{R_{s,i} R_{s,0}}{k_s},\\qquad \\delta_{ij} = \\sum \\int_0^L \\frac{m_i m_j}{EI}\\,dx + \\sum \\frac{R_{s,i} R_{s,j}}{k_s}'
+                          ? '\\Delta_{i0} = \\sum \\int_0^L \\frac{m_i M_0}{EI}\\,dx + \\sum \\frac{n_i N_0 L}{EA} + \\sum \\frac{R_{s,i} R_{s,0}}{k_s},\\qquad \\delta_{ij} = \\sum \\int_0^L \\frac{m_i m_j}{EI}\\,dx + \\sum \\frac{n_i n_j L}{EA} + \\sum \\frac{R_{s,i} R_{s,j}}{k_s}'
                           : '\\Delta_{i0} = \\sum \\int_0^L \\frac{m_i(x)\\,M_0(x)}{EI}\\,dx,\\qquad \\delta_{ij} = \\sum \\int_0^L \\frac{m_i(x)\\,m_j(x)}{EI}\\,dx'
                       }
                     />
@@ -2325,7 +2351,12 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                           <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                             {fe.delta0Details[i].map((d) => (
                               <span key={d.memberId} className="font-mono">
-                                桿 {d.memberId}：{d.isRigid ? '0 (EI=∞)' : `${fmtNum(d.integralEI, 3)}/EI₀`}
+                                桿 {d.memberId}：
+                                {d.isRigid
+                                  ? '0 (EI=∞)'
+                                  : d.isAxial
+                                    ? `${fmtNum(d.integralEI, 3)}/EI₀ (軸向 NL/EA)`
+                                    : `${fmtNum(d.integralEI, 3)}/EI₀`}
                               </span>
                             ))}
                           </div>
@@ -2429,9 +2460,15 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
               <StepCard stepNum={1} title="總彎曲應變能 U 與最小功定理原理">
                 <p>
                   依據最小功定理（卡氏第二定理於不動支承贅力之特例），靜不定結構之真實贅力{' '}
-                  <MathInline tex="X_1, \dots, X_r" /> 使系統總彎曲應變能 <MathInline tex="U" /> 達極小值：
+                  <MathInline tex="X_1, \dots, X_r" /> 使系統總應變能 <MathInline tex="U" /> 達極小值：
                 </p>
-                <MathBlock tex="U = \sum_{\text{all members}} \int_0^L \frac{\left[M(x)\right]^2}{2EI}\,dx, \qquad \frac{\partial U}{\partial X_i} = \sum \int_0^L \frac{M(x)}{EI}\,\frac{\partial M(x)}{\partial X_i}\,dx = 0" />
+                <MathBlock
+                  tex={
+                    result.members.some((m) => m.isAxial)
+                      ? 'U = \\sum \\int_0^L \\frac{[M(x)]^2}{2EI}\\,dx + \\sum \\frac{N^2 L}{2EA}, \\qquad \\frac{\\partial U}{\\partial X_i} = 0'
+                      : 'U = \\sum_{\\text{all members}} \\int_0^L \\frac{\\left[M(x)\\right]^2}{2EI}\\,dx, \\qquad \\frac{\\partial U}{\\partial X_i} = \\sum \\int_0^L \\frac{M(x)}{EI}\\,\\frac{\\partial M(x)}{\\partial X_i}\\,dx = 0'
+                  }
+                />
                 <p>{fe.primaryStructureNote}</p>
                 {fe.axialRedundantNotes.length > 0 && (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -2440,16 +2477,16 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                 )}
               </StepCard>
 
-              <StepCard stepNum={2} title="各桿件符號彎矩函數 M(x) 與偏導數 ∂M/∂Xᵢ">
+              <StepCard stepNum={2} title="各桿件符號彎矩／軸力函數與偏導數 ∂/∂Xᵢ">
                 <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
                       <tr>
                         <th className="px-3 py-2 font-medium">桿件</th>
-                        <th className="px-3 py-2 font-medium">總彎矩表示式 M(x)</th>
+                        <th className="px-3 py-2 font-medium">總內力表示式 M(x) / N</th>
                         {fe.redundants.map((red) => (
                           <th key={red.symbol} className="px-3 py-2 font-medium">
-                            <MathInline tex={`\\frac{\\partial M}{\\partial ${red.symbol}}`} />
+                            <MathInline tex={`\\frac{\\partial}{\\partial ${red.symbol}}`} />
                           </th>
                         ))}
                       </tr>
@@ -2458,7 +2495,13 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       {fe.memberFunctions.map((mf) => (
                         <tr key={mf.memberId}>
                           <td className="px-3 py-2 font-mono font-bold whitespace-nowrap">
-                            {mf.memberId} ({mf.isRigid ? 'EI=∞ 剛性' : `${fmtNum(mf.iRel, 2)}I`})
+                            {mf.memberId} (
+                            {mf.isAxial
+                              ? `軸力桿 ${fmtNum(mf.aRel ?? 1, 2)}A`
+                              : mf.isRigid
+                                ? 'EI=∞ 剛性'
+                                : `${fmtNum(mf.iRel, 2)}I`}
+                            )
                           </td>
                           <td className="px-3 py-2">
                             <MathInline tex={mf.symbolicTotalMLatex} />
@@ -2502,11 +2545,12 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                 </StepCard>
               )}
 
-              <StepCard stepNum={fe.isStaticallyDeterminate ? 3 : 4} title="系統最小總彎曲應變能 U 與最終桿端彎矩">
+              <StepCard stepNum={fe.isStaticallyDeterminate ? 3 : 4} title="系統最小總應變能 U 與最終桿端彎矩">
                 <MathBlock
                   tex={
+                    result.members.some((m) => m.isAxial) ||
                     result.nodes.some((n) => n.springKx > 0 || n.springKy > 0 || n.springKtheta > 0)
-                      ? `U_{\\min} = \\sum \\int_0^L \\frac{M(x)^2}{2EI}\\,dx + \\sum \\frac{R_s^2}{2k_s} = \\frac{${fmtNum(fe.strainEnergyEI, 3)}}{EI_0} = ${fmtNum(fe.strainEnergyActual, 5)}\\;\\text{${mUnit}}`
+                      ? `U_{\\min} = \\sum \\int_0^L \\frac{M(x)^2}{2EI}\\,dx + \\sum \\frac{N^2 L}{2EA} + \\sum \\frac{R_s^2}{2k_s} = \\frac{${fmtNum(fe.strainEnergyEI, 3)}}{EI_0} = ${fmtNum(fe.strainEnergyActual, 5)}\\;\\text{${mUnit}}`
                       : `U_{\\min} = \\sum \\int_0^L \\frac{M(x)^2}{2EI}\\,dx = \\frac{${fmtNum(fe.strainEnergyEI, 3)}}{EI_0} = ${fmtNum(fe.strainEnergyActual, 5)}\\;\\text{${mUnit}}`
                   }
                 />
@@ -2544,7 +2588,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                 title="各節點位移與轉角彙總（點擊右側按鈕可切換卡氏第二定理推導）"
               >
                 <p>
-                  依據卡氏第二定理，於欲求變位處施加虛擬廣義力 <MathInline tex="Q" /> 並對彎曲應變能偏微{' '}
+                  依據卡氏第二定理，於欲求變位處施加虛擬廣義力 <MathInline tex="Q" /> 並對應變能偏微{' '}
                   <MathInline tex="\Delta_q = \left.\frac{\partial U}{\partial Q}\right|_{Q=0}" /> 即可得下表各節點位移與轉角：
                 </p>
                 <NodalDisplacementSummaryTable
@@ -2578,7 +2622,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
 
           {fe.applicable && (
             <>
-              <StepCard stepNum={1} title="建立實功系統 M(x) 與單位虛力系統 m(x)">
+              <StepCard stepNum={1} title="建立實功系統與單位虛力系統">
                 <p>
                   求解目標：<MathInline tex={fe.query.dofLabel} />。
                 </p>
@@ -2587,23 +2631,29 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                   {!fe.isStaticallyDeterminate && (
                     <span>
                       {' '}
-                      （依據靜不定結構位移計算之<strong>降階定理</strong>，實功系統取真實最終彎矩 <MathInline tex="M(x)" />，單位虛力系統 <MathInline tex="m(x)" /> 可直接施加於任一穩定之靜定基本結構上計算，積分結果完全精確！）
+                      （依據靜不定結構位移計算之<strong>降階定理</strong>，實功系統取真實最終內力，單位虛力系統可直接施加於任一穩定之靜定基本結構上計算，積分結果完全精確！）
                     </span>
                   )}
                 </p>
-                <MathBlock tex="1 \cdot \Delta = \sum_{\text{all members}} \int_0^L \frac{M(x)\,m(x)}{EI}\,dx" />
+                <MathBlock
+                  tex={
+                    result.members.some((m) => m.isAxial)
+                      ? '1 \\cdot \\Delta = \\sum \\int_0^L \\frac{M(x)\\,m(x)}{EI}\\,dx + \\sum \\frac{N\\,n\\,L}{EA}'
+                      : '1 \\cdot \\Delta = \\sum_{\\text{all members}} \\int_0^L \\frac{M(x)\\,m(x)}{EI}\\,dx'
+                  }
+                />
               </StepCard>
 
-              <StepCard stepNum={2} title="各桿件彎矩函數與逐桿積分表">
+              <StepCard stepNum={2} title="各桿件彎矩／軸力函數與逐桿積分表">
                 <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
                       <tr>
-                        <th className="px-3 py-2 font-medium">桿件 (L, I)</th>
-                        <th className="px-3 py-2 font-medium">實功彎矩 M(x)</th>
-                        <th className="px-3 py-2 font-medium">單位虛力彎矩 m(x)</th>
+                        <th className="px-3 py-2 font-medium">桿件 (L, I / A)</th>
+                        <th className="px-3 py-2 font-medium">實功內力 M(x) / N</th>
+                        <th className="px-3 py-2 font-medium">單位虛力 m(x) / n</th>
                         <th className="px-3 py-2 text-right font-medium">
-                          ∫ Mm/(I_rel) dx
+                          逐桿虛功貢獻 (×EI₀)
                         </th>
                       </tr>
                     </thead>
@@ -2612,7 +2662,12 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                         <tr key={d.memberId}>
                           <td className="px-3 py-2 font-mono font-bold whitespace-nowrap">
                             {d.memberId} ({fmtNum(d.length, 1)}m,{' '}
-                            {d.isRigid ? 'EI=∞ 剛性' : `${fmtNum(d.iRel, 2)}I`})
+                            {d.isAxial
+                              ? `軸力桿 ${fmtNum(d.aRel ?? 1, 2)}A`
+                              : d.isRigid
+                                ? 'EI=∞ 剛性'
+                                : `${fmtNum(d.iRel, 2)}I`}
+                            )
                           </td>
                           <td className="px-3 py-2">
                             <MathInline tex={d.mAPolyLatex} />
@@ -2621,7 +2676,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                             <MathInline tex={d.mBPolyLatex} />
                           </td>
                           <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400">
-                            {d.isRigid ? '0（EI=∞）' : `${fmtNum(d.integralEI, 3)} / EI₀`}
+                            {d.isRigid
+                              ? '0（EI=∞）'
+                              : d.isAxial
+                                ? `${fmtNum(d.integralEI, 3)} / EI₀ (NL/EA)`
+                                : `${fmtNum(d.integralEI, 3)} / EI₀`}
                           </td>
                         </tr>
                       ))}
@@ -2685,26 +2744,32 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
               <StepCard stepNum={1} title="引入虛擬廣義力 Q 與卡氏第二定理推導">
                 <p>
                   為求解 <MathInline tex={fe.query.dofLabel} />，於該自由度引入廣義力{' '}
-                  <MathInline tex="Q" />，使各桿件總彎矩成為 <MathInline tex="M(x, Q) = M(x) + Q \cdot m_Q(x)" />。由卡氏第二定理，應變能對廣義力 <MathInline tex="Q" /> 之偏導數即為該方向位移：
+                  <MathInline tex="Q" />，由卡氏第二定理，應變能對廣義力 <MathInline tex="Q" /> 之偏導數即為該方向位移：
                 </p>
-                <MathBlock tex="U(Q) = \sum \int_0^L \frac{\left[M(x, Q)\right]^2}{2EI}\,dx \;\Rightarrow\; \Delta_q = \left.\frac{\partial U}{\partial Q}\right|_{Q=0} = \sum \int_0^L \frac{M(x)}{EI}\left(\frac{\partial M}{\partial Q}\right)dx" />
+                <MathBlock
+                  tex={
+                    result.members.some((m) => m.isAxial)
+                      ? '\\Delta_q = \\left.\\frac{\\partial U}{\\partial Q}\\right|_{Q=0} = \\sum \\int_0^L \\frac{M(x)}{EI}\\frac{\\partial M}{\\partial Q}\\,dx + \\sum \\frac{N L}{EA}\\frac{\\partial N}{\\partial Q}'
+                      : 'U(Q) = \\sum \\int_0^L \\frac{\\left[M(x, Q)\\right]^2}{2EI}\\,dx \\;\\Rightarrow\\; \\Delta_q = \\left.\\frac{\\partial U}{\\partial Q}\\right|_{Q=0} = \\sum \\int_0^L \\frac{M(x)}{EI}\\left(\\frac{\\partial M}{\\partial Q}\\right)dx'
+                  }
+                />
                 {!fe.isStaticallyDeterminate && (
                   <p className="text-slate-600 dark:text-slate-400">
-                    （因靜不定贅力已滿足 <MathInline tex="\frac{\partial U}{\partial X_i} = 0" />，故對 <MathInline tex="Q" /> 偏微時僅須保留靜定基本結構上之顯性偏導數 <MathInline tex="\frac{\partial M}{\partial Q} = m_Q(x)" />，鏈鎖律中 <MathInline tex="\frac{\partial U}{\partial X_i}\frac{\partial X_i}{\partial Q} = 0" /> 自動消去！）
+                    （因靜不定贅力已滿足 <MathInline tex="\frac{\partial U}{\partial X_i} = 0" />，故對 <MathInline tex="Q" /> 偏微時僅須保留靜定基本結構上之顯性偏導數，鏈鎖律中 <MathInline tex="\frac{\partial U}{\partial X_i}\frac{\partial X_i}{\partial Q} = 0" /> 自動消去！）
                   </p>
                 )}
               </StepCard>
 
-              <StepCard stepNum={2} title="各桿件彎矩 M(x)、偏導數 ∂M/∂Q 與分段積分計算">
+              <StepCard stepNum={2} title="各桿件內力、偏導數 ∂/∂Q 與分段積分計算">
                 <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
                       <tr>
                         <th className="px-3 py-2 font-medium">桿件</th>
-                        <th className="px-3 py-2 font-medium">M(x)（令 Q = 0）</th>
-                        <th className="px-3 py-2 font-medium">偏導數 ∂M/∂Q</th>
+                        <th className="px-3 py-2 font-medium">內力 M(x) / N（令 Q = 0）</th>
+                        <th className="px-3 py-2 font-medium">偏導數 ∂M/∂Q 或 ∂N/∂Q</th>
                         <th className="px-3 py-2 text-right font-medium">
-                          ∫ (M/I_rel)(∂M/∂Q) dx
+                          逐桿偏微積分 (×EI₀)
                         </th>
                       </tr>
                     </thead>
@@ -2712,7 +2777,13 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       {fe.query.memberDetails.map((d) => (
                         <tr key={d.memberId}>
                           <td className="px-3 py-2 font-mono font-bold whitespace-nowrap">
-                            {d.memberId} ({d.isRigid ? 'EI=∞ 剛性' : `${fmtNum(d.iRel, 2)}I`})
+                            {d.memberId} (
+                            {d.isAxial
+                              ? `軸力桿 ${fmtNum(d.aRel ?? 1, 2)}A`
+                              : d.isRigid
+                                ? 'EI=∞ 剛性'
+                                : `${fmtNum(d.iRel, 2)}I`}
+                            )
                           </td>
                           <td className="px-3 py-2">
                             <MathInline tex={d.mAPolyLatex} />
@@ -2721,7 +2792,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                             <MathInline tex={d.mBPolyLatex} />
                           </td>
                           <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400">
-                            {d.isRigid ? '0（EI=∞）' : `${fmtNum(d.integralEI, 3)} / EI₀`}
+                            {d.isRigid
+                              ? '0（EI=∞）'
+                              : d.isAxial
+                                ? `${fmtNum(d.integralEI, 3)} / EI₀ (NL/EA)`
+                                : `${fmtNum(d.integralEI, 3)} / EI₀`}
                           </td>
                         </tr>
                       ))}

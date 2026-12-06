@@ -32,6 +32,7 @@ interface EndDescriptor {
   length: number;
   iRel: number;
   isRigid: boolean;
+  isAxial?: boolean;
   kRel: number; // relative K / EI_0 (4*I/L, 3*I/L, 1*I/L, or k_theta/EI_0)
   coFactor: number; // 0.5, -1, or 0
   df: number;
@@ -146,6 +147,7 @@ function buildMemberEnds(
       length: m.length,
       iRel: m.iRel,
       isRigid: startIsRigid,
+      isAxial: m.isAxial,
       kRel: kStart,
       coFactor: coStart,
       df: 0,
@@ -163,6 +165,7 @@ function buildMemberEnds(
       length: m.length,
       iRel: m.iRel,
       isRigid: endIsRigid,
+      isAxial: m.isAxial,
       kRel: kEnd,
       coFactor: coEnd,
       df: 0,
@@ -245,18 +248,21 @@ function buildMemberEnds(
         length: e.length,
         iRel: e.iRel,
         isRigid: e.isRigid,
+        isAxial: e.isAxial,
         stiffnessFactor: cleanZero(e.kRel, 1e-6),
         stiffnessFormula: e.isSpring
           ? `kθ / EI₀ = ${fmtNum(e.springKtheta ?? 0, 1)} / ${fmtNum(model.baseEI, 0)}（抗彎彈簧）`
-          : e.isHingedAtThisEnd
-            ? '0（鉸端）'
-            : e.isRigid
-              ? '∞（剛性桿 EI = ∞）'
-              : e.coFactor === -1
-                ? `1(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}（滑接）`
-                : e.isPinModified
-                  ? `3(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`
-                  : `4(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`,
+          : e.isAxial
+            ? '0（軸力桿，計軸向變形 EA）'
+            : e.isHingedAtThisEnd
+              ? '0（鉸端）'
+              : e.isRigid
+                ? '∞（剛性桿 EI = ∞）'
+                : e.coFactor === -1
+                  ? `1(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}（滑接）`
+                  : e.isPinModified
+                    ? `3(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`
+                    : `4(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`,
         df: cleanZero(e.df, 1e-6),
         cof: cleanZero(e.coFactor, 1e-6),
         isPinModified: e.isPinModified,

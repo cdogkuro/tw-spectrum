@@ -41,6 +41,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
         label: `M_${m.startNodeId}${m.endNodeId}`,
         memberId: m.memberId,
         isRigid: m.isRigid,
+        isAxial: m.isAxial,
         dsm: dsmIJ,
         ds: dsEnd?.mij,
         sd: sdEnd?.mij,
@@ -52,6 +53,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
         label: `M_${m.endNodeId}${m.startNodeId}`,
         memberId: m.memberId,
         isRigid: m.isRigid,
+        isAxial: m.isAxial,
         dsm: dsmJI,
         ds: dsEnd?.mji,
         sd: sdEnd?.mji,
@@ -116,6 +118,11 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
                     {r.isRigid && (
                       <span className="ml-1.5 rounded bg-amber-100 px-1 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                         EI=∞
+                      </span>
+                    )}
+                    {r.isAxial && (
+                      <span className="ml-1.5 rounded bg-teal-100 px-1 py-0.5 font-sans text-[10px] font-semibold text-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
+                        軸力桿
                       </span>
                     )}
                   </td>

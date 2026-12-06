@@ -10,6 +10,7 @@ import {
   getSupportRestraints,
   releaseHasAxial,
   releaseHasShear,
+  resolveMemberEndReleases,
   solveFrameDSM,
 } from './femEngine';
 import {
@@ -47,9 +48,9 @@ export function extractSwayModes(model: FrameModel, members: MemberResult[]): Sw
     }
   });
 
-  // Axial inextensibility for each member (skip members with axial release such as internal roller or axial slide)
+  // Axial inextensibility for each member (skip members with axial release OR axial-force members which deform axially!)
   for (const m of members) {
-    if (releaseHasAxial(m.releaseStart) || releaseHasAxial(m.releaseEnd)) continue;
+    if (m.isAxial || releaseHasAxial(m.releaseStart) || releaseHasAxial(m.releaseEnd)) continue;
     const ni = nodeIdx.get(m.startNodeId);
     const nj = nodeIdx.get(m.endNodeId);
     if (ni === undefined || nj === undefined) continue;
@@ -313,7 +314,8 @@ export function buildRigidKinematicReduction(
 }
 
 /**
- * Compute symmetric sway-space stiffness matrix K_spring[r][c] contributed by active translational springs (kx, ky).
+ * Compute symmetric sway-space stiffness matrix K_spring[r][c] contributed by active translational springs (kx, ky)
+ * AND axial-force members (k_axial = EA/L along member axis, which always deform axially).
  */
 export function computeSwaySpringMatrix(
   model: FrameModel,
@@ -336,6 +338,42 @@ export function computeSwaySpringMatrix(
       }
     }
   }
+
+  // Axial-force members (two-force bars with finite EA = baseEA * aRel):
+  // Virtual work: sum_m (EA_m / L_m) * dL_m^(r) * dL_m^(c)
+  const relMap = resolveMemberEndReleases(model);
+  const nodeById = new Map(model.nodes.map((n) => [n.id, n]));
+  for (const m of model.members) {
+    if (!m.isAxial) continue;
+    const rel = relMap.get(m.id);
+    if (rel && (releaseHasAxial(rel.start) || releaseHasAxial(rel.end))) continue;
+    const ni = nodeById.get(m.startNodeId);
+    const nj = nodeById.get(m.endNodeId);
+    if (!ni || !nj) continue;
+    const L = Math.hypot(nj.x - ni.x, nj.y - ni.y);
+    if (L < 1e-9) continue;
+    const cos = (nj.x - ni.x) / L;
+    const sin = (nj.y - ni.y) / L;
+    const EA = Math.max(1e-6, Math.max(model.baseEA, 1) * Math.max(1e-6, m.aRel || 1));
+    const kAx = EA / L;
+
+    const dL = swayModes.map((mode) => {
+      const pi = mode.nodalPattern[m.startNodeId] ?? { ux: 0, uy: 0 };
+      const pj = mode.nodalPattern[m.endNodeId] ?? { ux: 0, uy: 0 };
+      return cos * (pj.ux - pi.ux) + sin * (pj.uy - pi.uy);
+    });
+
+    for (let r = 0; r < ns; r++) {
+      if (Math.abs(dL[r]) < 1e-12) continue;
+      for (let c = r; c < ns; c++) {
+        if (Math.abs(dL[c]) < 1e-12) continue;
+        const val = kAx * dL[r] * dL[c];
+        Ksp[r][c] += val;
+        if (c !== r) Ksp[c][r] += val;
+      }
+    }
+  }
+
   return Ksp;
 }
 
@@ -866,29 +904,33 @@ export function solveSlopeDeflection(
     }
     endMoments[me.member.memberId] = { mij: valIJ, mji: valJI };
 
-    const eqIJLatex = me.member.isRigid
-      ? me.hingeMode === 'start_hinged' || me.hingeMode === 'both_hinged'
-        ? `M_{${me.member.startNodeId}${me.member.endNodeId}} = 0\\;(\\text{剛性桿鉸端})`
-        : `M_{${me.member.startNodeId}${me.member.endNodeId}}\\;(\\text{剛性桿 } EI=\\infty\\text{，無彎曲變形，由節點／靜力平衡得 } ${fmtNum(valIJ, 3)})`
-      : me.hingeMode === 'start_hinged' || me.hingeMode === 'both_hinged'
-        ? `M_{${me.member.startNodeId}${me.member.endNodeId}} = 0\\;(\\text{鉸端})`
-        : `M_{${me.member.startNodeId}${me.member.endNodeId}} = ${formatLinearCombinationLatex(
-            me.mij.constTerm,
-            me.mij.coeffs,
-            unknownSymbols
-          )}`;
+    const eqIJLatex = me.member.isAxial
+      ? `M_{${me.member.startNodeId}${me.member.endNodeId}} = 0\\;(\\text{軸力桿，計軸向變形 } EA = ${fmtNum(me.member.EA, 0)})`
+      : me.member.isRigid
+        ? me.hingeMode === 'start_hinged' || me.hingeMode === 'both_hinged'
+          ? `M_{${me.member.startNodeId}${me.member.endNodeId}} = 0\\;(\\text{剛性桿鉸端})`
+          : `M_{${me.member.startNodeId}${me.member.endNodeId}}\\;(\\text{剛性桿 } EI=\\infty\\text{，無彎曲變形，由節點／靜力平衡得 } ${fmtNum(valIJ, 3)})`
+        : me.hingeMode === 'start_hinged' || me.hingeMode === 'both_hinged'
+          ? `M_{${me.member.startNodeId}${me.member.endNodeId}} = 0\\;(\\text{鉸端})`
+          : `M_{${me.member.startNodeId}${me.member.endNodeId}} = ${formatLinearCombinationLatex(
+              me.mij.constTerm,
+              me.mij.coeffs,
+              unknownSymbols
+            )}`;
 
-    const eqJILatex = me.member.isRigid
-      ? me.hingeMode === 'end_hinged' || me.hingeMode === 'both_hinged'
-        ? `M_{${me.member.endNodeId}${me.member.startNodeId}} = 0\\;(\\text{剛性桿鉸端})`
-        : `M_{${me.member.endNodeId}${me.member.startNodeId}}\\;(\\text{剛性桿 } EI=\\infty\\text{，無彎曲變形，由節點／靜力平衡得 } ${fmtNum(valJI, 3)})`
-      : me.hingeMode === 'end_hinged' || me.hingeMode === 'both_hinged'
-        ? `M_{${me.member.endNodeId}${me.member.startNodeId}} = 0\\;(\\text{鉸端})`
-        : `M_{${me.member.endNodeId}${me.member.startNodeId}} = ${formatLinearCombinationLatex(
-            me.mji.constTerm,
-            me.mji.coeffs,
-            unknownSymbols
-          )}`;
+    const eqJILatex = me.member.isAxial
+      ? `M_{${me.member.endNodeId}${me.member.startNodeId}} = 0\\;(\\text{軸力桿，僅傳遞軸力 } N = ${fmtNum(me.member.maxAbsN.value, 3)})`
+      : me.member.isRigid
+        ? me.hingeMode === 'end_hinged' || me.hingeMode === 'both_hinged'
+          ? `M_{${me.member.endNodeId}${me.member.startNodeId}} = 0\\;(\\text{剛性桿鉸端})`
+          : `M_{${me.member.endNodeId}${me.member.startNodeId}}\\;(\\text{剛性桿 } EI=\\infty\\text{，無彎曲變形，由節點／靜力平衡得 } ${fmtNum(valJI, 3)})`
+        : me.hingeMode === 'end_hinged' || me.hingeMode === 'both_hinged'
+          ? `M_{${me.member.endNodeId}${me.member.startNodeId}} = 0\\;(\\text{鉸端})`
+          : `M_{${me.member.endNodeId}${me.member.startNodeId}} = ${formatLinearCombinationLatex(
+              me.mji.constTerm,
+              me.mji.coeffs,
+              unknownSymbols
+            )}`;
 
     return {
       memberId: me.member.memberId,
@@ -896,7 +938,9 @@ export function solveSlopeDeflection(
       endNodeId: me.member.endNodeId,
       length: me.member.length,
       iRel: me.member.iRel,
+      aRel: me.member.aRel,
       isRigid: me.member.isRigid,
+      isAxial: me.member.isAxial,
       hingeMode: me.hingeMode,
       femIJ: cleanZero(me.mij.constTerm, 1e-6),
       femJI: cleanZero(me.mji.constTerm, 1e-6),

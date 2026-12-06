@@ -189,8 +189,9 @@ function detectVerticalSymmetry(model: FrameModel): SymmetryTopology | null {
     const twin = model.members.find((cand) => {
       if (cand.id === m.id || pairedMemberIds.has(cand.id)) return false;
       if (Boolean(cand.isRigid) !== Boolean(m.isRigid)) return false;
+      if (Boolean(cand.isAxial) !== Boolean(m.isAxial)) return false;
       if (
-        (!m.isRigid && Math.abs(cand.iRel - m.iRel) > 1e-5) ||
+        (!m.isRigid && !m.isAxial && Math.abs(cand.iRel - m.iRel) > 1e-5) ||
         Math.abs(cand.aRel - m.aRel) > 1e-5
       ) {
         return false;
@@ -245,6 +246,7 @@ function detectVerticalSymmetry(model: FrameModel): SymmetryTopology | null {
     while (changed) {
       changed = false;
       for (const col of centerColumns) {
+        if (col.isAxial) continue;
         const relS = getExplicitMemberRelease(col, 'start');
         const relE = getExplicitMemberRelease(col, 'end');
         if (releaseHasAxial(relS) || releaseHasAxial(relE)) continue;
@@ -506,8 +508,9 @@ function buildHalfModelsAndLoads(
       iRel: cm.member.iRel,
       aRel: cm.member.aRel,
       isRigid: cm.member.isRigid,
+      isAxial: cm.member.isAxial,
       releaseStart: leftRel,
-      releaseEnd: 'slide_shear',
+      releaseEnd: cm.member.isAxial ? 'hinge' : 'slide_shear',
     });
     symForceMembers.push({
       id: cm.halfMemberId,
@@ -516,6 +519,7 @@ function buildHalfModelsAndLoads(
       iRel: cm.member.iRel,
       aRel: cm.member.aRel,
       isRigid: cm.member.isRigid,
+      isAxial: cm.member.isAxial,
       releaseStart: leftRel,
       releaseEnd: 'rigid',
     });
@@ -526,6 +530,7 @@ function buildHalfModelsAndLoads(
       iRel: cm.member.iRel,
       aRel: cm.member.aRel,
       isRigid: cm.member.isRigid,
+      isAxial: cm.member.isAxial,
       releaseStart: leftRel,
       releaseEnd: 'rigid',
     });

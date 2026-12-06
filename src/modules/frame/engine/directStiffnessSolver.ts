@@ -648,7 +648,8 @@ export function solveDirectStiffness(
       }
     });
 
-    // Translational spring contributions
+    // Translational spring & axial-force member (EA/L) contributions
+    const hasAxialMembers = members.some((m) => m.isAxial);
     for (let i = 0; i < nDof; i++) {
       let spSum = 0;
       for (let r = 0; r < nRawSway; r++) {
@@ -663,13 +664,14 @@ export function solveDirectStiffness(
       if (Math.abs(spSum) > 1e-9) {
         const kRel = cleanZero(spSum / model.baseEI, 1e-8);
         colBar[i] += kRel;
+        const kTag = hasAxialMembers ? 'k_{\\text{軸力桿/彈簧}}' : 'k_{\\text{彈簧}}';
         rowTerms[i].push({
-          label: `${fmtNum(kRel, 4)}\\,(k_{\\text{彈簧}}/EI_0)`,
+          label: `${fmtNum(kRel, 4)}\\,(${kTag}/EI_0)`,
           value: kRel,
         });
         if (i === j) {
           springNotes.push(
-            `平移彈簧勁度貢獻（對應 ${dofs[i].symbol}）：${fmtNum(spSum, 1)} / EI₀ = ${fmtNum(kRel, 4)} EI₀`
+            `${hasAxialMembers ? '軸力桿 (EA/L)／彈簧' : '平移彈簧'}勁度貢獻（對應 ${dofs[i].symbol}）：${fmtNum(spSum, 1)} / EI₀ = ${fmtNum(kRel, 4)} EI₀`
           );
         }
       }
@@ -770,6 +772,7 @@ export function solveDirectStiffness(
         startNodeId: m.startNodeId,
         endNodeId: m.endNodeId,
         isRigid: m.isRigid,
+        isAxial: m.isAxial,
         femIJ: em.femIJ,
         femJI: em.femJI,
         unitCoeffIJ: uIJ,
