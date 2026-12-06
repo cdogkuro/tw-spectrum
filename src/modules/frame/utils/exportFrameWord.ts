@@ -653,7 +653,7 @@ function appendSlopeDeflectionSection(
         eq.memberId,
         `${eq.startNodeId}→${eq.endNodeId}`,
         fmtNum(eq.length, 2),
-        eq.isRigid ? '∞ (剛性)' : fmtNum(eq.iRel, 2),
+        eq.isAxial ? `軸力 (${fmtNum(eq.aRel ?? 1, 2)}A)` : eq.isRigid ? '∞ (剛性)' : fmtNum(eq.iRel, 2),
         fmtNum(eq.femIJ, 3),
         fmtNum(eq.femJI, 3),
         eq.femFormulaNote,
@@ -667,7 +667,11 @@ function appendSlopeDeflectionSection(
     children.push(
       makeBody(
         `桿件 ${eq.memberId}（${eq.startNodeId}→${eq.endNodeId}，L=${fmtNum(eq.length, 2)} m，${
-          eq.isRigid ? 'EI=∞ 剛性桿' : `I=${fmtNum(eq.iRel, 2)}I₀`
+          eq.isAxial
+            ? `軸力桿 ${fmtNum(eq.aRel ?? 1, 2)}A · 計 EA`
+            : eq.isRigid
+              ? 'EI=∞ 剛性桿'
+              : `I=${fmtNum(eq.iRel, 2)}I₀`
         }）：`,
         { bold: true }
       ),
@@ -999,7 +1003,7 @@ function appendMatrixStiffnessSection(
     makeTable(
       ['桿件', '節點', 'L (m)', '傾角 α (°)', 'cosα', 'sinα', `Mi (${mUnit}, CCW+)`, `Mj (${mUnit}, CCW+)`],
       ms.memberSummaries.map((m) => [
-        m.isRigid ? `${m.memberId} [EI=∞]` : m.memberId,
+        m.isAxial ? `${m.memberId} [軸力桿]` : m.isRigid ? `${m.memberId} [EI=∞]` : m.memberId,
         `${m.startNodeId}→${m.endNodeId}`,
         fmtNum(m.length, 2),
         fmtNum(m.angleDeg, 1),
@@ -1108,7 +1112,13 @@ function appendForceMethodCore(
       makeTable(
         fnHeaders,
         fe.memberFunctions.map((mf) => [
-          `${mf.memberId} (${fmtNum(mf.length, 2)}m, ${mf.isRigid ? 'EI=∞' : `${fmtNum(mf.iRel, 2)}I₀`})`,
+          `${mf.memberId} (${fmtNum(mf.length, 2)}m, ${
+            mf.isAxial
+              ? `軸力 ${fmtNum(mf.aRel ?? 1, 2)}A`
+              : mf.isRigid
+                ? 'EI=∞'
+                : `${fmtNum(mf.iRel, 2)}I₀`
+          })`,
           latexToReadableText(mf.m0Latex),
           ...mf.miLatex.map((ml) => latexToReadableText(ml)),
           latexToReadableText(mf.finalMLatex),
@@ -1148,11 +1158,15 @@ function appendForceMethodCore(
           );
           children.push(
             makeTable(
-              ['桿件', 'L (m)', 'I/I₀', 'M₀(x)', `m_${i + 1}(x)`, '積分值 (×EI₀)'],
+              ['桿件', 'L (m)', 'I/I₀ 或 A/A₀', 'M₀(x) / N₀', `m_${i + 1}(x) / n_${i + 1}`, '積分值 (×EI₀)'],
               details.map((d) => [
                 d.memberId,
                 fmtNum(d.length, 2),
-                d.isRigid ? '∞ (剛性)' : fmtNum(d.iRel, 2),
+                d.isAxial
+                  ? `軸力 (${fmtNum(d.aRel ?? 1, 2)}A)`
+                  : d.isRigid
+                    ? '∞ (剛性)'
+                    : fmtNum(d.iRel, 2),
                 latexToReadableText(d.mAPolyLatex),
                 latexToReadableText(d.mBPolyLatex),
                 d.isRigid ? '0 (EI=∞)' : fmtNum(d.integralEI, 4),
@@ -1238,15 +1252,19 @@ function appendForceMethodCore(
         [
           '桿件',
           'L (m)',
-          'I/I₀',
-          '實彎矩 M(x)',
-          mode === 'unit_load' ? '虛力彎矩 m̄(x)' : '偏導數 ∂M/∂Q',
+          'I/I₀ 或 A/A₀',
+          '實內力 M(x) / N',
+          mode === 'unit_load' ? '虛力 m̄(x) / n' : '偏導數 ∂/∂Q',
           '積分值 (×EI₀)',
         ],
         q.memberDetails.map((d) => [
           d.memberId,
           fmtNum(d.length, 2),
-          d.isRigid ? '∞ (剛性)' : fmtNum(d.iRel, 2),
+          d.isAxial
+            ? `軸力 (${fmtNum(d.aRel ?? 1, 2)}A)`
+            : d.isRigid
+              ? '∞ (剛性)'
+              : fmtNum(d.iRel, 2),
           latexToReadableText(d.mAPolyLatex),
           latexToReadableText(d.mBPolyLatex),
           d.isRigid ? '0 (EI=∞)' : fmtNum(d.integralEI, 4),
@@ -1432,7 +1450,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
         `${m.startNodeId} → ${m.endNodeId}`,
         fmtNum(m.length, 3),
         fmtNum((m.angleRad * 180) / Math.PI, 1),
-        m.isRigid ? '∞ (剛性桿)' : fmtNum(m.iRel, 2),
+        m.isAxial ? `軸力桿 (${fmtNum(m.aRel, 2)}A · 計EA)` : m.isRigid ? '∞ (剛性桿)' : fmtNum(m.iRel, 2),
         RELEASE_LABELS[m.releaseStart],
         RELEASE_LABELS[m.releaseEnd],
       ]),
@@ -1824,7 +1842,7 @@ function buildStandaloneDiagramSvg(
       const mx = (x1 + x2) / 2;
       const my = (y1 + y2) / 2;
       parts.push(
-        `<text x="${mx.toFixed(1)}" y="${(my - 8).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="600" fill="#334155">${m.memberId} (L=${fmtNum(m.length, 1)}m, ${m.isRigid ? 'EI=∞ 剛性' : `${fmtNum(m.iRel, 1)}I`})</text>`
+        `<text x="${mx.toFixed(1)}" y="${(my - 8).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="600" fill="#334155">${m.memberId} (L=${fmtNum(m.length, 1)}m, ${m.isAxial ? `軸力桿 ${fmtNum(m.aRel, 1)}A` : m.isRigid ? 'EI=∞ 剛性' : `${fmtNum(m.iRel, 1)}I`})</text>`
       );
     }
     // Hinge circles at released ends

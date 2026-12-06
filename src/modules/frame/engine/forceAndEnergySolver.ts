@@ -201,9 +201,29 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
   }
 
   // Priority 4: Member end internal moment hinges (prefer flexible members over rigid EI=infinity members)
+  // and axial-force member cuts (member_axial) for indeterminate trusses / braced frames
   const resolvedRel = resolveMemberEndReleases(model);
+  const nodeById = new Map(model.nodes.map((n) => [n.id, n]));
   for (const m of model.members) {
     const rel = resolvedRel.get(m.id);
+    if (m.isAxial) {
+      if (!rel || (!releaseHasAxial(rel.start) && !releaseHasAxial(rel.end))) {
+        const ns = nodeById.get(m.startNodeId);
+        const ne = nodeById.get(m.endNodeId);
+        const L = ns && ne ? Math.hypot(ne.x - ns.x, ne.y - ns.y) : 1;
+        const EA = Math.max(1e-6, Math.max(model.baseEA, 1) * Math.max(1e-6, m.aRel || 1));
+        list.push({
+          kind: 'member_axial',
+          targetId: m.id,
+          label: `N_{${m.id}}`,
+          description: `剖切軸力桿 ${m.id}（釋放軸力，計軸向柔度 L/EA）`,
+          unit: fU,
+          priority: 4,
+          springStiffness: L > 1e-9 ? EA / L : undefined,
+        });
+      }
+      continue;
+    }
     const prio = m.isRigid ? 5 : 4;
     if (!rel || !releaseHasMoment(rel.start)) {
       list.push({
@@ -304,12 +324,29 @@ function solveUnitRedundantOnPrimary(
       ignoreSprings: true,
     });
   }
-  // Internal moment hinge at start or end of member:
-  // Apply +1 CCW (w = -1 CW+) moment on member just inside the hinge, and -1 CCW (mz = +1 CW+) moment on the joint node!
   const mem = model.members.find((m) => m.id === release.targetId)!;
   const startNode = model.nodes.find((n) => n.id === mem.startNodeId)!;
   const endNode = model.nodes.find((n) => n.id === mem.endNodeId)!;
   const L = Math.hypot(endNode.x - startNode.x, endNode.y - startNode.y);
+
+  if (release.kind === 'member_axial') {
+    const cos = (endNode.x - startNode.x) / L;
+    const sin = (endNode.y - startNode.y) / L;
+    // Unit tension X_k = +1 pulls startNode toward endNode (+cos, +sin) and endNode toward startNode (-cos, -sin)
+    return solveFrameDSM(model, {
+      customRestraints: restraints,
+      customReleases: releases,
+      overrideNodalLoads: [
+        { nodeId: mem.startNodeId, fx: cos, fy: sin, mz: 0 },
+        { nodeId: mem.endNodeId, fx: -cos, fy: -sin, mz: 0 },
+      ],
+      overrideMemberLoads: [],
+      ignoreSprings: true,
+    });
+  }
+
+  // Internal moment hinge at start or end of member:
+  // Apply +1 CCW (w = -1 CW+) moment on member just inside the hinge, and -1 CCW (mz = +1 CW+) moment on the joint node!
   const epsDist = Math.min(1e-5, L * 1e-5);
 
   if (release.kind === 'member_hinge_start') {
@@ -338,13 +375,46 @@ function buildIntegralDetails(
   members: MemberResult[],
   polysA: PolySegment[][],
   polysB: PolySegment[][],
-  baseEI: number
+  baseEI: number,
+  axialPolysA?: PolySegment[][],
+  axialPolysB?: PolySegment[][]
 ): { totalEI: number; details: MemberIntegralDetail[] } {
   let totalEI = 0;
   const details: MemberIntegralDetail[] = [];
 
   for (let i = 0; i < members.length; i++) {
     const m = members[i];
+    if (m.isAxial && axialPolysA && axialPolysB) {
+      // Axial-force member: M(x) = 0, exact axial virtual work = (EI_0 / EA) * int_0^L N_A(x) * N_B(x) dx
+      const segA = axialPolysA[i];
+      const segB = axialPolysB[i];
+      const resAx = integratePiecewiseProduct(segA, segB);
+      const valEI = cleanZero((resAx.total * baseEI) / m.EA, 1e-7);
+      totalEI += valEI;
+      details.push({
+        memberId: m.memberId,
+        startNodeId: m.startNodeId,
+        endNodeId: m.endNodeId,
+        length: m.length,
+        iRel: m.iRel,
+        aRel: m.aRel,
+        isRigid: false,
+        isAxial: true,
+        mAPolyLatex: `N = ${formatPiecewiseLatex(segA, 3)}`,
+        mBPolyLatex: `n = ${formatPiecewiseLatex(segB, 3)}`,
+        integralEI: valEI,
+        integralActual: cleanZero(valEI / baseEI, 1e-10),
+        segmentDetails: resAx.segments.map((s) => ({
+          x0: s.x0,
+          x1: s.x1,
+          mALatex: formatPolyLatex(s.coeffsA, 'x', 3),
+          mBLatex: formatPolyLatex(s.coeffsB, 'x', 3),
+          valueEI: cleanZero((s.value * baseEI) / m.EA, 1e-7),
+        })),
+      });
+      continue;
+    }
+
     const segA = polysA[i];
     const segB = polysB[i];
     const res = integratePiecewiseProduct(segA, segB);
@@ -358,6 +428,7 @@ function buildIntegralDetails(
       length: m.length,
       iRel: m.iRel,
       isRigid: m.isRigid,
+      isAxial: false,
       mAPolyLatex: formatPiecewiseLatex(segA, 2),
       mBPolyLatex: formatPiecewiseLatex(segB, 2),
       integralEI: valEI,
@@ -594,6 +665,7 @@ export function solveForceAndEnergy(
 
       for (const m of orderedMembers) {
         if (axialRedundantNotes.length >= axialIndeterminacy) break;
+        if (m.isAxial) continue;
         const curRel = releases.get(m.id)!;
         if (releaseHasAxial(curRel.start) || releaseHasAxial(curRel.end)) continue;
 
@@ -636,13 +708,18 @@ export function solveForceAndEnergy(
     }
   }
 
-  // Phase 2: Select r_flex flexural redundants to form a stable statically determinate primary structure
+  // Phase 2: Select r_flex redundants (bending + springs + axial-force bars) to form a stable primary structure
   const chosenReleases: CandidateRelease[] = [];
   let sawRigidOnlyRedundant = false;
 
   const hasUnitComplianceWork = (unitRes: FemCoreOutput, hasSpringSelf: boolean): boolean => {
     if (hasSpringSelf) return true;
     if (maxFlexibleBendingMoment(unitRes.members) > PURE_AXIAL_M_TOL) return true;
+    for (const um of unitRes.members) {
+      if (um.isAxial && Math.abs(um.maxAbsN.value) > PURE_AXIAL_M_TOL) {
+        return true;
+      }
+    }
     for (const sp of activeSprings) {
       const rNode = restraints.get(sp.nodeId);
       if (rNode && rNode[sp.dofIdx]) {
@@ -683,6 +760,24 @@ export function solveForceAndEnergy(
           }
         }
         restraints.set(cand.targetId, cur);
+      } else if (cand.kind === 'member_axial') {
+        const curRel = releases.get(cand.targetId)!;
+        const nextRel = { start: addAxialRelease(curRel.start), end: curRel.end };
+        releases.set(cand.targetId, nextRel);
+        if (isPrimaryStable(forceModel, restraints, releases)) {
+          try {
+            const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, releases, cand);
+            const hasAxialSelf = cand.springStiffness !== undefined && cand.springStiffness > 0;
+            if (hasUnitComplianceWork(unitRes, hasAxialSelf)) {
+              chosenReleases.push(cand);
+              usedCandidateKeys.add(candKey(cand));
+              continue;
+            }
+          } catch {
+            // revert below
+          }
+        }
+        releases.set(cand.targetId, curRel);
       } else {
         const curRel = releases.get(cand.targetId)!;
         const nextRel =
@@ -716,7 +811,7 @@ export function solveForceAndEnergy(
         );
       }
       return emptyFailure(
-        `此結構彎曲靜不定度為 ${flexuralIndeterminacy} 次，自動釋放支承與內鉸接仍不足以形成靜定基本結構（可能含多層閉合框架需剖切桿件），建議使用位移法（傾角變位法、彎矩分配法或結構矩陣法）。`
+        `此結構靜不定度為 ${flexuralIndeterminacy} 次，自動釋放支承、內鉸接與軸力桿仍不足以形成靜定基本結構（可能含多層閉合框架需剖切桿件），建議使用位移法（傾角變位法、彎矩分配法或結構矩陣法）。`
       );
     }
   }
@@ -727,14 +822,14 @@ export function solveForceAndEnergy(
     return Boolean(rNode && rNode[sp.dofIdx]);
   });
 
-  // Step 2: Solve primary structure under external loads -> M_0(x) and retained spring reactions R_{s,0}
+  // Step 2: Solve primary structure under external loads -> M_0(x), N_0(x) and retained spring reactions R_{s,0}
   const primary0 = solveFrameDSM(forceModel, {
     customRestraints: restraints,
     customReleases: releases,
     ignoreSprings: true,
   });
 
-  // Step 3: Solve primary structure under each unit redundant X_i = 1 -> m_i(x) and retained spring reactions R_{s,i}
+  // Step 3: Solve primary structure under each unit redundant X_i = 1 -> m_i(x), n_i(x) and retained spring reactions R_{s,i}
   const unitResultsList: FemCoreOutput[] = chosenReleases.map((rel) =>
     solveUnitRedundantOnPrimary(forceModel, restraints, releases, rel)
   );
@@ -756,11 +851,14 @@ export function solveForceAndEnergy(
     ignoreSprings: true,
   });
 
-  // Step 5: Compute exact analytical flexibility matrix delta_ij and primary displacements Delta_i0 (bending + spring compliance)
+  // Step 5: Compute exact analytical flexibility matrix delta_ij and primary displacements Delta_i0 (bending + axial bars + springs)
   const r = chosenReleases.length;
   const m0Polys = primary0.members.map((m) => m.momentPoly);
+  const n0Polys = primary0.members.map((m) => m.axialPoly);
   const miPolysList = unitMembersList.map((ms) => ms.map((m) => m.momentPoly));
+  const niPolysList = unitMembersList.map((ms) => ms.map((m) => m.axialPoly));
   const mQueryPolys = primaryQuery.members.map((m) => m.momentPoly);
+  const nQueryPolys = primaryQuery.members.map((m) => m.axialPoly);
 
   const deltaMatrixEI = zeros(r, r);
   const delta0VectorEI = new Array<number>(r).fill(0);
@@ -770,7 +868,14 @@ export function solveForceAndEnergy(
   );
 
   for (let i = 0; i < r; i++) {
-    const d0 = buildIntegralDetails(dsmMembers, miPolysList[i], m0Polys, model.baseEI);
+    const d0 = buildIntegralDetails(
+      dsmMembers,
+      miPolysList[i],
+      m0Polys,
+      model.baseEI,
+      niPolysList[i],
+      n0Polys
+    );
     let d0TotalEI = d0.totalEI;
     const d0Det = [...d0.details];
 
@@ -799,7 +904,14 @@ export function solveForceAndEnergy(
     delta0Details.push(d0Det);
 
     for (let j = i; j < r; j++) {
-      const dij = buildIntegralDetails(dsmMembers, miPolysList[i], miPolysList[j], model.baseEI);
+      const dij = buildIntegralDetails(
+        dsmMembers,
+        miPolysList[i],
+        miPolysList[j],
+        model.baseEI,
+        niPolysList[i],
+        niPolysList[j]
+      );
       let dijTotalEI = dij.totalEI;
       const dijDet = [...dij.details];
 
@@ -825,19 +937,25 @@ export function solveForceAndEnergy(
         }
       }
 
-      // Released spring diagonal compliance: +(1 / k_i) * EI_0 when i === j
+      // Released spring or released axial-bar diagonal compliance: +(1 / k_i) * EI_0 when i === j
       if (i === j && chosenReleases[i].springStiffness && chosenReleases[i].springStiffness! > 0) {
         const ks = chosenReleases[i].springStiffness!;
         const spSelfEI = cleanZero(model.baseEI / ks, 1e-7);
+        const isCutBar = chosenReleases[i].kind === 'member_axial';
         dijTotalEI += spSelfEI;
         dijDet.push({
-          memberId: `彈簧柔度 1/k(${chosenReleases[i].targetId})`,
+          memberId: isCutBar
+            ? `軸力桿自身柔度 L/EA (${chosenReleases[i].targetId})`
+            : `彈簧柔度 1/k(${chosenReleases[i].targetId})`,
           startNodeId: chosenReleases[i].targetId,
           endNodeId: chosenReleases[i].targetId,
           length: 0,
           iRel: 1,
+          isAxial: isCutBar,
           mAPolyLatex: '1',
-          mBPolyLatex: `1/k = 1/${fmtNum(ks, 1)}`,
+          mBPolyLatex: isCutBar
+            ? `L/EA = 1/${fmtNum(ks, 1)}`
+            : `1/k = 1/${fmtNum(ks, 1)}`,
           integralEI: spSelfEI,
           integralActual: cleanZero(1 / ks, 1e-10),
           segmentDetails: [],
@@ -878,20 +996,25 @@ export function solveForceAndEnergy(
     springStiffness: rel.springStiffness,
   }));
 
-  // Step 6: Superpose exact final bending moment polynomials M(x) = M_0(x) + sum X_i m_i(x)
+  // Step 6: Superpose exact final bending moment M(x) and axial force N(x) polynomials
   const finalMPolys: PolySegment[][] = [];
+  const finalNPolys: PolySegment[][] = [];
   const endMoments: Record<string, { mij: number; mji: number }> = {};
 
   for (let mIdx = 0; mIdx < dsmMembers.length; mIdx++) {
     const m = dsmMembers[mIdx];
-    const items: Array<{ weight: number; segs: PolySegment[] }> = [
+    const itemsM: Array<{ weight: number; segs: PolySegment[] }> = [
       { weight: 1, segs: m0Polys[mIdx] },
     ];
+    const itemsN: Array<{ weight: number; segs: PolySegment[] }> = [
+      { weight: 1, segs: n0Polys[mIdx] },
+    ];
     for (let i = 0; i < r; i++) {
-      items.push({ weight: solvedX[i], segs: miPolysList[i][mIdx] });
+      itemsM.push({ weight: solvedX[i], segs: miPolysList[i][mIdx] });
+      itemsN.push({ weight: solvedX[i], segs: niPolysList[i][mIdx] });
     }
-    const combined = combinePiecewise(items);
-    finalMPolys.push(combined);
+    finalMPolys.push(combinePiecewise(itemsM));
+    finalNPolys.push(combinePiecewise(itemsN));
 
     const m0EndI = -primary0.members[mIdx].endForcesLocal[2];
     const m0EndJ = -primary0.members[mIdx].endForcesLocal[5];
@@ -899,8 +1022,6 @@ export function solveForceAndEnergy(
     let mji = m0EndJ;
     for (let i = 0; i < r; i++) {
       const rel = chosenReleases[i];
-      // Released internal member-hinge end has endForcesLocal = 0 in primary structure;
-      // unit redundant applies +1 CCW on that member end (= -1 CW+), so contribution to CW+ end moment is -X_i
       if (rel.kind === 'member_hinge_start' && rel.targetId === m.memberId) {
         mij += -solvedX[i];
       } else {
@@ -918,10 +1039,17 @@ export function solveForceAndEnergy(
     };
   }
 
-  // Step 7: Total strain energy U = sum int M(x)^2 / (2 EI) dx + sum R_s^2 / (2 k_s)
-  const energyRes = buildIntegralDetails(dsmMembers, finalMPolys, finalMPolys, model.baseEI);
+  // Step 7: Total strain energy U = sum int M(x)^2/(2EI)dx + sum int N_ax(x)^2/(2EA)dx + sum R_s^2/(2k_s)
+  const energyRes = buildIntegralDetails(
+    dsmMembers,
+    finalMPolys,
+    finalMPolys,
+    model.baseEI,
+    finalNPolys,
+    finalNPolys
+  );
   let springEnergyEI = 0;
-  // Released springs strain energy
+  // Released springs & released axial bars strain energy
   for (let i = 0; i < r; i++) {
     const ks = chosenReleases[i].springStiffness;
     if (ks && ks > 0) {
@@ -939,8 +1067,15 @@ export function solveForceAndEnergy(
   const strainEnergyEI = cleanZero(0.5 * energyRes.totalEI + springEnergyEI, 1e-6);
   const strainEnergyActual = cleanZero(strainEnergyEI / model.baseEI, 1e-9);
 
-  // Step 8: Compute displacement query using Unit Load Method / Castigliano's 2nd Theorem (bending + retained springs)
-  const queryRes = buildIntegralDetails(dsmMembers, finalMPolys, mQueryPolys, model.baseEI);
+  // Step 8: Compute displacement query using Unit Load Method / Castigliano's 2nd Theorem (bending + axial bars + retained springs)
+  const queryRes = buildIntegralDetails(
+    dsmMembers,
+    finalMPolys,
+    mQueryPolys,
+    model.baseEI,
+    finalNPolys,
+    nQueryPolys
+  );
   let queryTotalEI = queryRes.totalEI;
   const queryDetails = [...queryRes.details];
 
@@ -973,27 +1108,68 @@ export function solveForceAndEnergy(
   const dsmCheckActual =
     queryDof === 'ux' ? dsmDisp.ux : queryDof === 'uy' ? dsmDisp.uy : dsmDisp.theta;
 
-  const memberFunctions: ForceEnergyMemberFunctions[] = dsmMembers.map((m, idx) => ({
-    memberId: m.memberId,
-    startNodeId: m.startNodeId,
-    endNodeId: m.endNodeId,
-    length: m.length,
-    iRel: m.iRel,
-    isRigid: m.isRigid,
-    m0Poly: m0Polys[idx],
-    m0Latex: formatPiecewiseLatex(m0Polys[idx], 2),
-    miPolys: miPolysList.map((list) => list[idx]),
-    miLatex: miPolysList.map((list) => formatPiecewiseLatex(list[idx], 2)),
-    finalMPoly: finalMPolys[idx],
-    finalMLatex: formatPiecewiseLatex(finalMPolys[idx], 2),
-    symbolicTotalMLatex: buildSymbolicTotalMomentLatex(
-      m0Polys[idx],
-      miPolysList.map((list) => list[idx]),
-      redundants
-    ),
-    mQueryPoly: mQueryPolys[idx],
-    mQueryLatex: formatPiecewiseLatex(mQueryPolys[idx], 2),
-  }));
+  const memberFunctions: ForceEnergyMemberFunctions[] = dsmMembers.map((m, idx) => {
+    if (m.isAxial) {
+      const cutRedIdx = chosenReleases.findIndex(
+        (rel) => rel.kind === 'member_axial' && rel.targetId === m.memberId
+      );
+      const miAxLatex = miPolysList.map((_, i) =>
+        cutRedIdx === i ? '1' : formatPiecewiseLatex(niPolysList[i][idx], 3)
+      );
+      const n0Str = formatPiecewiseLatex(n0Polys[idx], 3);
+      const finalNStr = formatPiecewiseLatex(m.axialPoly, 3);
+      const symN =
+        cutRedIdx >= 0
+          ? `N = ${redundants[cutRedIdx].symbol}`
+          : `N = ${buildSymbolicTotalMomentLatex(
+              n0Polys[idx],
+              niPolysList.map((list) => list[idx]),
+              redundants
+            )}`;
+      return {
+        memberId: m.memberId,
+        startNodeId: m.startNodeId,
+        endNodeId: m.endNodeId,
+        length: m.length,
+        iRel: m.iRel,
+        aRel: m.aRel,
+        isRigid: false,
+        isAxial: true,
+        m0Poly: n0Polys[idx],
+        m0Latex: `N_0 = ${n0Str}`,
+        miPolys: niPolysList.map((list) => list[idx]),
+        miLatex: miAxLatex.map((s, i) => `n_{${i + 1}} = ${s}`),
+        finalMPoly: m.axialPoly,
+        finalMLatex: `N = ${finalNStr}`,
+        symbolicTotalMLatex: symN,
+        mQueryPoly: nQueryPolys[idx],
+        mQueryLatex: `n_Q = ${formatPiecewiseLatex(nQueryPolys[idx], 3)}`,
+      };
+    }
+    return {
+      memberId: m.memberId,
+      startNodeId: m.startNodeId,
+      endNodeId: m.endNodeId,
+      length: m.length,
+      iRel: m.iRel,
+      aRel: m.aRel,
+      isRigid: m.isRigid,
+      isAxial: false,
+      m0Poly: m0Polys[idx],
+      m0Latex: formatPiecewiseLatex(m0Polys[idx], 2),
+      miPolys: miPolysList.map((list) => list[idx]),
+      miLatex: miPolysList.map((list) => formatPiecewiseLatex(list[idx], 2)),
+      finalMPoly: finalMPolys[idx],
+      finalMLatex: formatPiecewiseLatex(finalMPolys[idx], 2),
+      symbolicTotalMLatex: buildSymbolicTotalMomentLatex(
+        m0Polys[idx],
+        miPolysList.map((list) => list[idx]),
+        redundants
+      ),
+      mQueryPoly: mQueryPolys[idx],
+      mQueryLatex: formatPiecewiseLatex(mQueryPolys[idx], 2),
+    };
+  });
 
   const primaryStructureNote =
     r === 0

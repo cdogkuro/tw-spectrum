@@ -648,19 +648,20 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
             className="mt-0.5 rounded border-slate-300 text-blue-600"
           />
           <span>
-            忽略軸向變形（EA → ∞，標準考題假設，確保 7 種解法數值完全一致）
+            梁柱忽略軸向變形（EA → ∞，標準考題假設；設為「軸力桿」者仍恆計入軸向變形）
           </span>
         </label>
 
-        {!model.ignoreAxialDeformation && (
+        {(!model.ignoreAxialDeformation || model.members.some((m) => m.isAxial)) && (
           <label className="mt-2 block text-xs">
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
               基準軸向剛度 EA₀ ({fUnit})
+              {model.ignoreAxialDeformation ? '（供軸力桿計入軸向變形）' : ''}
             </span>
             <input
               type="number"
               min={1}
-              step={100000}
+              step={10000}
               value={model.baseEA}
               onChange={(e) =>
                 onChange((prev) => ({ ...prev, baseEA: Math.max(1, Number(e.target.value) || 1) }))
@@ -1055,18 +1056,20 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
               <div
                 key={`${m.id}-${idx}`}
                 className={`space-y-1.5 rounded-lg border p-2 text-xs ${
-                  m.isRigid
-                    ? 'border-amber-300/80 bg-amber-50/40 dark:border-amber-800/60 dark:bg-amber-950/20'
-                    : 'border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/40'
+                  m.isAxial
+                    ? 'border-teal-300/80 bg-teal-50/40 dark:border-teal-800/60 dark:bg-teal-950/20'
+                    : m.isRigid
+                      ? 'border-amber-300/80 bg-amber-50/40 dark:border-amber-800/60 dark:bg-amber-950/20'
+                      : 'border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/40'
                 }`}
               >
-                <div className="grid grid-cols-[50px_1fr_1fr_54px_48px_26px] items-center gap-1.5">
+                <div className="grid grid-cols-[46px_1fr_1fr_50px_38px_38px_24px] items-center gap-1">
                   <input
                     type="text"
                     value={m.id}
                     onChange={(e) => updateMember(idx, { id: e.target.value })}
                     aria-label="桿件名稱"
-                    className="rounded border border-slate-300 bg-white px-1.5 py-1 text-center font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-950"
+                    className="rounded border border-slate-300 bg-white px-1 py-1 text-center font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-950"
                   />
                   <select
                     value={m.startNodeId}
@@ -1092,10 +1095,22 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                       </option>
                     ))}
                   </select>
-                  {m.isRigid ? (
+                  {m.isAxial ? (
+                    <input
+                      type="number"
+                      step={0.5}
+                      min={0.1}
+                      value={m.aRel}
+                      onChange={(e) =>
+                        updateMember(idx, { aRel: Math.max(0.1, Number(e.target.value) || 1) })
+                      }
+                      title="軸力桿相對面積倍數 A/A₀（計入軸向變形 EA = aRel·EA₀）"
+                      className="rounded border border-teal-400 bg-white px-1 py-1 font-mono text-xs text-teal-900 dark:border-teal-700 dark:bg-slate-950 dark:text-teal-200"
+                    />
+                  ) : m.isRigid ? (
                     <div
                       title="剛性桿：抗彎剛度 EI = ∞（不發生彎曲變形）"
-                      className="flex h-[26px] items-center justify-center rounded border border-amber-300 bg-amber-100/80 font-mono text-[11px] font-bold text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                      className="flex h-[26px] items-center justify-center rounded border border-amber-300 bg-amber-100/80 font-mono text-[10px] font-bold text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
                     >
                       EI=∞
                     </div>
@@ -1109,12 +1124,14 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                         updateMember(idx, { iRel: Math.max(0.1, Number(e.target.value) || 1) })
                       }
                       title="相對慣性矩倍數 I/I₀"
-                      className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded border border-slate-300 bg-white px-1 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                     />
                   )}
                   <button
                     type="button"
-                    onClick={() => updateMember(idx, { isRigid: !m.isRigid })}
+                    onClick={() =>
+                      updateMember(idx, { isRigid: !m.isRigid, isAxial: false })
+                    }
                     title={
                       m.isRigid
                         ? '點擊恢復一般彈性桿件（有限 EI）'
@@ -1130,62 +1147,89 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                   </button>
                   <button
                     type="button"
+                    onClick={() =>
+                      updateMember(idx, { isAxial: !m.isAxial, isRigid: false })
+                    }
+                    title={
+                      m.isAxial
+                        ? '點擊恢復一般梁柱桿件'
+                        : '點擊設為軸力桿件（二力桿，雙端鉸接且計入軸向變形 EA）'
+                    }
+                    className={`flex h-[26px] items-center justify-center rounded border px-1 text-[10px] font-semibold transition-colors ${
+                      m.isAxial
+                        ? 'border-teal-600 bg-teal-600 text-white hover:bg-teal-700 dark:border-teal-600 dark:bg-teal-600'
+                        : 'border-slate-300 bg-white text-slate-600 hover:border-teal-400 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-teal-600 dark:hover:text-teal-300'
+                    }`}
+                  >
+                    軸力
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => deleteMember(m.id)}
                     disabled={model.members.length <= 1}
                     aria-label={`刪除桿件 ${m.id}`}
-                    className="flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30"
+                    className="flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <label className="flex items-center gap-1">
-                    <span className="shrink-0 font-mono text-[10px]">{m.startNodeId}端</span>
-                    <select
-                      value={m.releaseStart ?? (m.hingeStart ? 'hinge' : 'rigid')}
-                      onChange={(e) => {
-                        const rel = e.target.value as MemberEndRelease;
-                        updateMember(idx, {
-                          releaseStart: rel,
-                          hingeStart: rel === 'hinge' || rel === 'roller',
-                        });
-                      }}
-                      aria-label={`桿件 ${m.id} ${m.startNodeId} 端內節點釋放`}
-                      className="w-full rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-                    >
-                      {INTERNAL_JOINT_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.shortLabel}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="flex items-center gap-1">
-                    <span className="shrink-0 font-mono text-[10px]">{m.endNodeId}端</span>
-                    <select
-                      value={m.releaseEnd ?? (m.hingeEnd ? 'hinge' : 'rigid')}
-                      onChange={(e) => {
-                        const rel = e.target.value as MemberEndRelease;
-                        updateMember(idx, {
-                          releaseEnd: rel,
-                          hingeEnd: rel === 'hinge' || rel === 'roller',
-                        });
-                      }}
-                      aria-label={`桿件 ${m.id} ${m.endNodeId} 端內節點釋放`}
-                      className="w-full rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-                    >
-                      {INTERNAL_JOINT_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.shortLabel}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
+                {m.isAxial ? (
+                  <div className="flex items-center justify-between rounded bg-teal-100/60 px-2 py-1 text-[10px] font-medium text-teal-900 dark:bg-teal-950/40 dark:text-teal-200">
+                    <span>軸力桿（二力桿・雙端鉸接 M = 0）</span>
+                    <span className="font-mono">
+                      EA = {m.aRel}·EA₀（必計軸向變形）
+                    </span>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    <label className="flex items-center gap-1">
+                      <span className="shrink-0 font-mono text-[10px]">{m.startNodeId}端</span>
+                      <select
+                        value={m.releaseStart ?? (m.hingeStart ? 'hinge' : 'rigid')}
+                        onChange={(e) => {
+                          const rel = e.target.value as MemberEndRelease;
+                          updateMember(idx, {
+                            releaseStart: rel,
+                            hingeStart: rel === 'hinge' || rel === 'roller',
+                          });
+                        }}
+                        aria-label={`桿件 ${m.id} ${m.startNodeId} 端內節點釋放`}
+                        className="w-full rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                      >
+                        {INTERNAL_JOINT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.shortLabel}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-1">
+                      <span className="shrink-0 font-mono text-[10px]">{m.endNodeId}端</span>
+                      <select
+                        value={m.releaseEnd ?? (m.hingeEnd ? 'hinge' : 'rigid')}
+                        onChange={(e) => {
+                          const rel = e.target.value as MemberEndRelease;
+                          updateMember(idx, {
+                            releaseEnd: rel,
+                            hingeEnd: rel === 'hinge' || rel === 'roller',
+                          });
+                        }}
+                        aria-label={`桿件 ${m.id} ${m.endNodeId} 端內節點釋放`}
+                        className="w-full rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                      >
+                        {INTERNAL_JOINT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.shortLabel}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
               </div>
             ))}
             <div className="flex items-center justify-between pt-1 text-[10px] text-slate-400">
-              <span>點選「剛性」可設桿件為剛性桿（EI = ∞，不發生彎曲變形）</span>
+              <span>「剛性」設 EI=∞；「軸力」設二力桿（可填 A/A₀ 並計入軸向變形）</span>
               <button
                 type="button"
                 onClick={addMember}

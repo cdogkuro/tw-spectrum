@@ -255,6 +255,36 @@ export const FRAME_PRESETS: FramePresetItem[] = [
       displacementQuery: { nodeId: 'B', dof: 'ux' },
     },
   },
+  {
+    id: 'beam-with-tie-rod',
+    name: '懸臂梁＋斜拉軸力桿（計軸向變形）',
+    subtitle: '梁柱彎曲＋軸力桿軸向伸長（EA）・1次靜不定複合結構',
+    examTag: '軸力桿題',
+    model: {
+      title: '懸臂梁＋斜拉軸力桿（計軸向變形 EA）',
+      description: '水平梁 AB 長 6 m（EI = 20,000 kN·m²），A 為垂直牆面固定端；斜拉軸力桿 BC 連接 B(6,0) 與上方鉸支承 C(0,4)，考慮軸向變形（EA = 80,000 kN），梁受均佈載重 12 kN/m 與 B 點集中力 30 kN。',
+      unitSystem: 'kN-m',
+      baseEI: 20000,
+      baseEA: 80000,
+      ignoreAxialDeformation: true,
+      nodes: [
+        { id: 'A', x: 0, y: 0, support: 'fixed_y' },
+        { id: 'B', x: 6, y: 0, support: 'free' },
+        { id: 'C', x: 0, y: 4, support: 'pin' },
+      ],
+      members: [
+        { id: 'AB', startNodeId: 'A', endNodeId: 'B', iRel: 1, aRel: 1 },
+        { id: 'BC', startNodeId: 'B', endNodeId: 'C', iRel: 1, aRel: 1, isAxial: true },
+      ],
+      nodalLoads: [
+        { id: 'nl-1', nodeId: 'B', fx: 0, fy: -30, mz: 0 },
+      ],
+      memberLoads: [
+        { id: 'ml-1', memberId: 'AB', type: 'udl', direction: 'global_y', w: 12 },
+      ],
+      displacementQuery: { nodeId: 'B', dof: 'uy' },
+    },
+  },
 ];
 
 export const DEFAULT_FRAME_MODEL: FrameModel = FRAME_PRESETS[1].model;

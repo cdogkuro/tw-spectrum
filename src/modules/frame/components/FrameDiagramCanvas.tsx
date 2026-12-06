@@ -1391,7 +1391,13 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 fontWeight={600}
                 className="font-mono"
               >
-                {m.memberId} ({m.isRigid ? 'EI=∞ 剛性' : `${fmtNum(m.iRel, 2)}I`}, {fmtNum(m.length, 2)}m)
+                {m.memberId} (
+                {m.isAxial
+                  ? `軸力桿 ${fmtNum(m.aRel, 2)}A`
+                  : m.isRigid
+                    ? 'EI=∞ 剛性'
+                    : `${fmtNum(m.iRel, 2)}I`}
+                , {fmtNum(m.length, 2)}m)
               </text>
             )}
           </g>
@@ -1942,7 +1948,12 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-slate-800 dark:text-slate-200">
               <span className="font-sans font-semibold text-blue-700 dark:text-sky-400">
                 桿件 {hoveredMember.memberId}（L = {fmtNum(hoveredMember.length, 2)} m，
-                {hoveredMember.isRigid ? 'EI = ∞ 剛性桿' : `${fmtNum(hoveredMember.iRel, 2)}I`}）
+                {hoveredMember.isAxial
+                  ? `軸力桿 ${fmtNum(hoveredMember.aRel, 2)}A · EA=${fmtNum(hoveredMember.EA, 0)}`
+                  : hoveredMember.isRigid
+                    ? 'EI = ∞ 剛性桿'
+                    : `${fmtNum(hoveredMember.iRel, 2)}I`}
+                ）
               </span>
               <span>
                 M_{hoveredMember.startNodeId}
