@@ -93,7 +93,7 @@ export const FRAME_EXPORT_METHODS: FrameExportMethodMeta[] = [
   },
   {
     id: 'truss_joints',
-    label: '結點法',
+    label: '節點法',
     group: '桁架專法',
     shortDesc: '桁架零力桿辨識、逐點 ΣFx=0 / ΣFy=0 平衡求解與軸力總表',
   },
@@ -1344,7 +1344,7 @@ function appendTrussMethodSection(
   const truss = result.truss;
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const titleMap = {
-    truss_joints: '結點法（Method of Joints）',
+    truss_joints: '節點法（Method of Joints）',
     truss_sections: '剖面法（Method of Sections）',
     truss_loop: '迴路法（Loop / Circuit Method）',
   };
@@ -1371,7 +1371,7 @@ function appendTrussMethodSection(
 
   if (method === 'truss_joints') {
     if (!truss.joints.applicable) {
-      children.push(makeBody(truss.joints.reason ?? '結點法無法獨立求解此靜不定桁架。'));
+      children.push(makeBody(truss.joints.reason ?? '節點法無法獨立求解此靜不定桁架。'));
     } else {
       children.push(makeH2('逐點平衡求解步驟'));
       for (const st of truss.joints.steps) {
@@ -2335,7 +2335,7 @@ export async function exportFrameWordReport(options: FrameWordExportOptions): Pr
     options.selectedMethods.length === 1
       ? `_${FRAME_EXPORT_METHODS.find((m) => m.id === options.selectedMethods[0])?.label ?? ''}`
       : options.selectedMethods.length === FRAME_EXPORT_METHODS.length
-        ? '_全8法詳解'
+        ? '_全11法詳解'
         : options.selectedMethods.length > 1
           ? `_${options.selectedMethods.length}種解法`
           : '_分析總表';

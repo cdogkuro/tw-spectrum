@@ -68,16 +68,106 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
     ? Math.abs(fe.query.valueActual - fe.query.dsmCheckActual)
     : 0;
 
+  const truss = result.truss;
+  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+
+  const trussRows = truss.applicable
+    ? truss.memberSummary.map((ms) => {
+        const jointVal = truss.joints.steps
+          .flatMap((s) => s.solved)
+          .find((sv) => sv.memberId === ms.memberId)?.force;
+        const sectionVal = truss.sections.cuts
+          .flatMap((c) => c.equations)
+          .find((eq) => eq.targetMemberId === ms.memberId)?.solvedForce;
+        const loopVal = truss.loop.indeterminate
+          ? truss.loop.indeterminate.finalForces[ms.memberId]
+          : undefined;
+        let maxD = 0;
+        for (const v of [jointVal, sectionVal, loopVal]) {
+          if (v !== undefined) maxD = Math.max(maxD, Math.abs(ms.force - v));
+        }
+        return {
+          memberId: ms.memberId,
+          dsm: ms.force,
+          joint: jointVal,
+          section: sectionVal,
+          loop: loopVal,
+          diff: maxD,
+        };
+      })
+    : [];
+  const maxTrussDiff = trussRows.reduce((acc, r) => Math.max(acc, r.diff), 0);
+
   return (
     <div className="space-y-5">
+      {truss.applicable && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-950 dark:text-white">
+                桁架專用解法（節點法／剖面法／迴路法）軸力交叉檢核表
+              </h2>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                並列比對傳統結構矩陣法與桁架專法（節點法、剖面法、靜不定迴路柔度法）所得之桿件軸力（拉力 + / 壓力 -）。
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <span>
+                最大軸力偏差：{fmtNum(maxTrussDiff, 4)} {fUnit}
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-4 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                <tr>
+                  <th className="px-3 py-2.5 font-medium">桁架桿件</th>
+                  <th className="px-3 py-2.5 text-right font-medium">傳統矩陣法 ({fUnit})</th>
+                  <th className="px-3 py-2.5 text-right font-medium">節點法 ({fUnit})</th>
+                  <th className="px-3 py-2.5 text-right font-medium">剖面法 ({fUnit})</th>
+                  <th className="px-3 py-2.5 text-right font-medium">迴路柔度法 ({fUnit})</th>
+                  <th className="px-3 py-2.5 text-right font-medium">最大偏差</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {trussRows.map((r) => (
+                  <tr key={r.memberId}>
+                    <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white">
+                      {r.memberId}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {fmtNum(r.dsm, 3)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {r.joint !== undefined ? fmtNum(r.joint, 3) : '—'}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {r.section !== undefined ? fmtNum(r.section, 3) : '—'}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {r.loop !== undefined ? fmtNum(r.loop, 3) : '—'}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {fmtNum(r.diff, 4)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="text-base font-bold text-slate-950 dark:text-white">
-              八大結構學解法數值交叉檢核表
+              結構學多法數值交叉檢核表（共 11 法）
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              並列比對傳統結構矩陣法、直接勁度法、傾角變位法、綜合彎矩分配法，以及力法／能量法（諧合變位法、最小功法、單位力法、卡氏第二定理）所得之桿端彎矩（順時針 CW 為正）。
+              並列比對傳統結構矩陣法、直接勁度法、傾角變位法、綜合彎矩分配法，以及力法／能量法（諧合變位法、最小功法、單位力法、卡氏第二定理）所得之桿端彎矩（順時針 CW 為正）；純桁架另附上方節點法／剖面法／迴路法軸力核對。
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">

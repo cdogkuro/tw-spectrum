@@ -941,7 +941,7 @@ export interface TrussDerivation {
   }>;
   /** Automatically identified zero-force members */
   zeroForceMembers: TrussZeroForceInfo[];
-  /** Method of Joints (結點法) */
+  /** Method of Joints (節點法) */
   joints: {
     applicable: boolean;
     reason?: string;

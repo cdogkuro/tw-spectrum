@@ -340,7 +340,7 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
     </StepCard>
   );
 
-  // ==================== 1. METHOD OF JOINTS (結點法) ====================
+  // ==================== 1. METHOD OF JOINTS (節點法) ====================
   if (method === 'truss_joints') {
     const jData = truss.joints;
     return (
@@ -351,14 +351,14 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
             <div className="flex items-start gap-2.5">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <div>
-                <p className="font-bold">結點法無法獨立解出此靜不定桁架</p>
+                <p className="font-bold">節點法無法獨立解出此靜不定桁架</p>
                 <p className="mt-1">{jData.reason}</p>
               </div>
             </div>
           </div>
         ) : (
           <>
-            <StepCard stepNum={2} title="結點法逐點平衡求解（假設桿件皆受拉力 N > 0，背離節點）">
+            <StepCard stepNum={2} title="節點法逐點平衡求解（假設桿件皆受拉力 N > 0，背離節點）">
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 依「未知桿數 ≤ 2」原則依序挑選節點，建立 <MathInline tex="\sum F_x = 0" /> 與{' '}
                 <MathInline tex="\sum F_y = 0" /> 平衡方程求解：
