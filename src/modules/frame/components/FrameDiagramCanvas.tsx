@@ -2259,11 +2259,11 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 y={my + labelOffY}
                 textAnchor="middle"
                 fill={colors.mutedText}
-                fontSize={result.truss.applicable ? 10.5 : 11}
+                fontSize={result.truss?.applicable ? 10.5 : 11}
                 fontWeight={600}
                 className="font-mono"
               >
-                {result.truss.applicable
+                {result.truss?.applicable
                   ? Math.abs(m.aRel - 1) > 1e-4
                     ? `${m.memberId} (${fmtNum(m.aRel, 2)}A)`
                     : m.memberId
@@ -2283,7 +2283,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
       {/* Truss engineering dimension lines: panel spans below supports & truss height on far left */}
       {mode === 'geometry' &&
         !compact &&
-        result.truss.applicable &&
+        result.truss?.applicable &&
         result.nodes.length >= 2 &&
         (() => {
           const ys = result.nodes.map((n) => n.y);
@@ -3632,7 +3632,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
       <div className="p-4">
         {effectiveMode === 'overview' && result ? (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {(result.truss.applicable
+            {(result.truss?.applicable
               ? ([
                   { id: 'geometry', title: '桁架簡圖與外載重' },
                   { id: 'afd', title: `軸力圖 AFD（${fUnit}）` },

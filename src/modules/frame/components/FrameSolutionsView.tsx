@@ -97,7 +97,7 @@ const CATEGORY_ALLOWED_METHODS: Record<StructureCategory, Set<FrameSolutionMetho
 };
 
 function detectStructureCategory(res: FrameAnalysisResult): StructureCategory {
-  if (res.truss.applicable) return 'truss';
+  if (res.truss?.applicable) return 'truss';
   if (res.members.some((m) => m.isAxial)) return 'composite';
   return 'beam_frame';
 }
