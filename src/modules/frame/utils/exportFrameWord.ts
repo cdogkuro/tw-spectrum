@@ -1409,17 +1409,273 @@ function appendTrussMethodSection(
     return;
   }
 
+  // Dedicated 4-step pipeline for Generalized Castigliano (matches TrussCastiglianoSection.tsx exactly!)
+  if (method === 'truss_castigliano') {
+    const cfg = castiglianoConfig ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG;
+    const gc = solveTrussGeneralizedCastigliano(
+      result.model,
+      result.nodes,
+      result.members,
+      cfg.preference,
+      cfg.customIds,
+      cfg.effects
+    );
+
+    if (!gc.applicable) {
+      children.push(makeWarning(gc.reason ?? '廣義卡氏第二定理無法求解目前贅力設定。'));
+      return;
+    }
+
+    if (gc.indeterminacy > 3) {
+      children.push(
+        makeWarning(
+          `本桁架為 ${gc.indeterminacy} 度靜不定（超過 3 度靜不定考試手算上限），已省略詳細逐桿展開與柔度矩陣計算步驟，以下直接呈現最終支承反力與桿件軸力總表。`
+        )
+      );
+    } else {
+      const prefLabel =
+        cfg.preference === 'external_first'
+          ? '外幾何贅力優先（支承反力）'
+          : cfg.preference === 'internal_first'
+            ? '內幾何贅力優先（桿件軸力）'
+            : '自訂幾何贅力';
+
+      // Step 01: Indeterminacy & Redundant Selection (NO premature reaction equilibrium!)
+      children.push(
+        makeH2(`步驟 01：靜不定度判別與幾何贅力選取（s = ${gc.indeterminacy}）`),
+        makeFormula(
+          `s = m + r - 2j = ${result.members.length} + ${truss.reactionCount} - 2(${result.nodes.length}) = ${gc.indeterminacy}`,
+          '靜不定度'
+        ),
+        makeBody(
+          `註：本桁架為 ${gc.indeterminacy} 度靜不定結構，在未知幾何贅力尚未求出前，無法僅憑整體靜力平衡求得全部支承反力或桿件內力；須先解除 ${gc.indeterminacy} 個獨立幾何贅力形成靜定基本桁架。`
+        ),
+        makeBody(`贅力選取策略：${prefLabel}（共 ${gc.redundants.length} 個獨立幾何贅力）：`, {
+          bold: true,
+        }),
+        ...gc.redundants.map((r) =>
+          makeBody(`  • ${r.symbol}：${r.candidate.label}`, { indent: 180 })
+        )
+      );
+      appendStepImage(children, stepImages?.['truss_gc_primary']);
+
+      // Step 02: Primary N0, Unit Forces n_{e,k}, Non-load Deformations & Step Diagrams
+      children.push(
+        makeH2('步驟 02：基本靜定桁架軸力 N₀、單位贅力內力 nₑ,ₖ 與非外力變形明細'),
+        makeBody(
+          `依線性疊加原理 N_e = N_{e,0} + Σ n_{e,k}·X_k，故 ∂N_e/∂X_k = n_{e,k}；各桿總軸向變形量 ΔL_e = N_e L_e / (E_e A_e) + αΔT_e L_e + e_{0,e}。`
+        )
+      );
+      appendStepImage(children, stepImages?.['truss_gc_n0']);
+      gc.redundants.forEach((_, idx) => {
+        appendStepImage(children, stepImages?.[`truss_gc_unit_${idx}`]);
+      });
+      children.push(
+        makeTable(
+          [
+            '桿件',
+            'L (m)',
+            `N₀ (${fUnit})`,
+            ...gc.redundants.map((r) => `n(${r.symbol})`),
+            'αΔTL (mm)',
+            'e₀ (mm)',
+          ],
+          gc.memberRows.map((row) => [
+            row.memberId,
+            fmtNum(row.length, 2),
+            fmtNum(row.n0, 2),
+            ...row.unitForces.map((u) => fmtNum(u, 3)),
+            fmtNum(row.tempStrainLen * 1000, 3),
+            fmtNum(row.errorLen * 1000, 3),
+          ]),
+          { compact: true }
+        )
+      );
+
+      // Step 03: Generalized Castigliano Compatibility Equations & Solving Redundants X
+      children.push(
+        makeH2('步驟 03：廣義卡氏第二定理諧合方程與贅力求解'),
+        makeFormula(
+          '\\frac{\\partial U^*}{\\partial X_i} = \\sum_{e=1}^{m}\\left(\\frac{N_e L_e}{E_e A_e} + \\alpha \\Delta T_e L_e + e_{0,e}\\right) n_{e,i} = \\sum_{p}\\left(r_{px,i}\\Delta_{px} + r_{py,i}\\Delta_{py}\\right)',
+          '廣義卡二定理'
+        ),
+        makeFormula(
+          '\\sum_{j=1}^{s} f_{ij} X_j = \\delta_i^{\\text{sup}} - \\delta_{i0}^{\\text{load}} - \\delta_{i0}^{\\text{temp}} - \\delta_{i0}^{\\text{err}}',
+          '諧合矩陣方程'
+        ),
+        makeTable(
+          [
+            '贅力',
+            '外力項 δ_load (mm)',
+            '溫差項 δ_temp (mm)',
+            '誤差項 δ_err (mm)',
+            '支承變位 δ_sup (mm)',
+            '右式淨位移 RHS (mm)',
+          ],
+          gc.redundants.map((r, i) => [
+            r.symbol,
+            fmtNum(gc.deltaLoad[i] * 1000, 4),
+            fmtNum(gc.deltaTemp[i] * 1000, 4),
+            fmtNum(gc.deltaError[i] * 1000, 4),
+            fmtNum(gc.deltaSupport[i] * 1000, 4),
+            fmtNum(gc.rhs[i] * 1000, 4),
+          ]),
+          { compact: true }
+        ),
+        makeBody('逐桿代入展開計算式（供逐項訂正核對）：', { bold: true })
+      );
+
+      gc.redundants.forEach((ri, i) => {
+        children.push(makeBody(`• 第 ${i + 1} 個贅力 ${ri.symbol}（${ri.candidate.label}）：`, { bold: true }));
+        const fiiTerms = gc.memberRows
+          .filter((row) => Math.abs(row.unitForces[i]) > 1e-5)
+          .map(
+            (row) =>
+              `\\frac{(${fmtNum(row.unitForces[i], 3)})^2(${fmtNum(row.length, 2)})}{${fmtNum(row.EA, 0)}}`
+          );
+        const loadTerms = gc.memberRows
+          .filter((row) => Math.abs(row.n0 * row.unitForces[i]) > 1e-5)
+          .map(
+            (row) =>
+              `\\frac{(${fmtNum(row.n0, 2)})(${fmtNum(row.unitForces[i], 3)})(${fmtNum(row.length, 2)})}{${fmtNum(row.EA, 0)}}`
+          );
+        const tempTerms = gc.memberRows
+          .filter((row) => Math.abs(row.tempStrainLen * row.unitForces[i]) > 1e-9)
+          .map(
+            (row) =>
+              `(${fmtNum(row.tempStrainLen * 1000, 3)})(${fmtNum(row.unitForces[i], 3)})`
+          );
+        const errTerms = gc.memberRows
+          .filter((row) => Math.abs(row.errorLen * row.unitForces[i]) > 1e-9)
+          .map(
+            (row) =>
+              `(${fmtNum(row.errorLen * 1000, 3)})(${fmtNum(row.unitForces[i], 3)})`
+          );
+        if (fiiTerms.length > 0) {
+          children.push(
+            makeFormula(
+              `f_{${i + 1}${i + 1}} = ${fiiTerms.join(' + ')} = ${fmtNum(gc.flexMatrix[i][i], 7)}\\;\\text{m/${fUnit}}`,
+              `f_${i + 1}${i + 1}`
+            )
+          );
+        }
+        if (loadTerms.length > 0) {
+          children.push(
+            makeFormula(
+              `\\delta_{${i + 1},0}^{\\text{load}} = ${loadTerms.join(' + ')} = ${fmtNum(gc.deltaLoad[i] * 1000, 4)}\\;\\text{mm}`,
+              `δ_${i + 1},0(load)`
+            )
+          );
+        }
+        if (tempTerms.length > 0) {
+          children.push(
+            makeFormula(
+              `\\delta_{${i + 1},0}^{\\text{temp}} = ${tempTerms.join(' + ')} = ${fmtNum(gc.deltaTemp[i] * 1000, 4)}\\;\\text{mm}`,
+              `δ_${i + 1},0(temp)`
+            )
+          );
+        }
+        if (errTerms.length > 0) {
+          children.push(
+            makeFormula(
+              `\\delta_{${i + 1},0}^{\\text{err}} = ${errTerms.join(' + ')} = ${fmtNum(gc.deltaError[i] * 1000, 4)}\\;\\text{mm}`,
+              `δ_${i + 1},0(err)`
+            )
+          );
+        }
+      });
+
+      children.push(
+        makeBody('柔度矩陣聯立方程 [f]{X} = {RHS}（單位：m/力 與 m）：', { bold: true }),
+        makeMatrixTable(
+          gc.redundants.map((r) => `式 ${r.index + 1} (${r.symbol})`),
+          gc.redundants.map((r) => r.symbol),
+          gc.flexMatrix,
+          'RHS (m)',
+          gc.rhs,
+          6
+        )
+      );
+      gc.redundants.forEach((r) => {
+        children.push(
+          makeFormula(`${r.symbol} = ${fmtNum(r.solvedValue, 3)}\\;\\text{${fUnit}}`, `解得 ${r.symbol}`)
+        );
+      });
+    }
+
+    // Step 04 (or Step 01 when >3): Final Reactions, Equilibrium Check & Member Axial Forces
+    children.push(
+      makeH2(
+        gc.indeterminacy <= 3
+          ? '步驟 04：最終支承反力、桿件軸力疊加與靜力平衡檢核'
+          : '最終支承反力、桿件軸力與靜力平衡檢核'
+      ),
+      makeBody(
+        `整體靜力平衡檢核：ΣFx = ${fmtNum(gc.equilibriumResidual.sumFx, 5)}、ΣFy = ${fmtNum(gc.equilibriumResidual.sumFy, 5)}、ΣMz = ${fmtNum(gc.equilibriumResidual.sumMz, 5)}。`
+      ),
+      makeBody('最終支承反力表（向右 +X、向上 +Y）：', { bold: true }),
+      makeTable(
+        ['支承節點', `Rx (${fUnit})`, `Ry (${fUnit})`],
+        gc.finalReactions.map((fr) => [fr.nodeId, fmtNum(fr.rx, 3), fmtNum(fr.ry, 3)]),
+        { compact: true }
+      ),
+      makeBody('最終桿件軸力與總變形量總表（拉力 + / 壓力 -）：', { bold: true }),
+      makeTable(
+        gc.indeterminacy <= 3
+          ? ['桿件', `N₀ (${fUnit})`, '疊加計算式 N₀ + Σn·X', `最終軸力 N (${fUnit}, 拉+)`, '性質', '總變形量 ΔL (mm)']
+          : ['桿件', '端點', '長度 L (m)', `最終軸力 N (${fUnit}, 拉+)`, '性質', '總變形量 ΔL (mm)'],
+        gc.memberRows.map((row) => {
+          const stateLabel =
+            row.state === 'T' ? '拉力 (T)' : row.state === 'C' ? '壓力 (C)' : '零力 (0)';
+          if (gc.indeterminacy <= 3) {
+            const terms = [fmtNum(row.n0, 2)];
+            row.unitForces.forEach((u, idx) => {
+              if (Math.abs(u) > 1e-4) {
+                terms.push(`(${fmtNum(u, 3)})(${fmtNum(gc.solvedX[idx], 2)})`);
+              }
+            });
+            return [
+              row.memberId,
+              fmtNum(row.n0, 3),
+              terms.join(' + '),
+              fmtNum(row.finalForce, 3),
+              stateLabel,
+              fmtNum(row.totalElongation * 1000, 4),
+            ];
+          }
+          return [
+            row.memberId,
+            `${row.startNodeId}→${row.endNodeId}`,
+            fmtNum(row.length, 3),
+            fmtNum(row.finalForce, 3),
+            stateLabel,
+            fmtNum(row.totalElongation * 1000, 4),
+          ];
+        }),
+        { compact: true }
+      )
+    );
+    return;
+  }
+
+  // Non-Castigliano truss methods (truss_joints, truss_sections, truss_loop)
   children.push(
     makeBody(
       `靜定度檢核：m + r - 2j = ${truss.memberCount} + ${truss.reactionCount} - 2(${truss.nodeCount}) = ${truss.indeterminacy}（${truss.indeterminacy === 0 ? '靜定桁架' : `${truss.indeterminacy} 次靜不定桁架`}）。`
     )
   );
 
-  if (truss.reactionEqsLatex && truss.reactionEqsLatex.length > 0) {
+  if (truss.reactionCount <= 3 && truss.reactionEqsLatex && truss.reactionEqsLatex.length > 0) {
     children.push(makeH2('步驟 01：整體靜力平衡求支承反力'));
     for (const eq of truss.reactionEqsLatex) {
       children.push(makeFormula(eq, '整體平衡'));
     }
+  } else if (truss.reactionCount > 3) {
+    children.push(
+      makeBody(
+        `註：本桁架具 r = ${truss.reactionCount} 個支承反力（外靜不定），須先透過靜不定迴路柔度法求解冗力後，方可求得全部支承反力。`
+      )
+    );
   }
 
   if (truss.zeroForceMembers.length > 0) {
@@ -1429,16 +1685,6 @@ function appendTrussMethodSection(
       )
     );
   }
-
-  let gcSummaryRows: Array<{
-    memberId: string;
-    startNodeId: string;
-    endNodeId: string;
-    length: number;
-    force: number;
-    state: 'T' | 'C' | '0';
-    elongation: number;
-  }> | null = null;
 
   if (method === 'truss_joints') {
     if (!truss.joints.applicable) {
@@ -1488,99 +1734,6 @@ function appendTrussMethodSection(
         }
       }
     }
-  } else if (method === 'truss_castigliano') {
-    const cfg = castiglianoConfig ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG;
-    const gc = solveTrussGeneralizedCastigliano(
-      result.model,
-      result.nodes,
-      result.members,
-      cfg.preference,
-      cfg.customIds,
-      cfg.effects
-    );
-
-    if (!gc.applicable) {
-      children.push(makeWarning(gc.reason ?? '廣義卡氏第二定理無法求解目前贅力設定。'));
-    } else {
-      gcSummaryRows = gc.memberRows.map((row) => ({
-        memberId: row.memberId,
-        startNodeId: row.startNodeId,
-        endNodeId: row.endNodeId,
-        length: row.length,
-        force: row.finalForce,
-        state: row.state,
-        elongation: row.totalElongation,
-      }));
-
-      if (gc.indeterminacy > 3) {
-        children.push(
-          makeWarning(
-            `本桁架為 ${gc.indeterminacy} 度靜不定（超過 3 度靜不定考試手算上限），已省略詳細逐桿疊加與柔度方程推導步驟，僅於下方呈現最終桿件軸力與伸長量總表。`
-          )
-        );
-      } else {
-        const prefLabel =
-          cfg.preference === 'external_first'
-            ? '外幾何贅力優先（支承反力）'
-            : cfg.preference === 'internal_first'
-              ? '內幾何贅力優先（桿件軸力）'
-              : '自訂幾何贅力';
-        children.push(
-          makeBody(`贅力選取策略：${prefLabel}（共 ${gc.redundants.length} 個獨立幾何贅力）：`, { bold: true }),
-          ...gc.redundants.map((r) => makeBody(`  • ${r.symbol}：${r.candidate.label}`, { indent: 180 })),
-          makeFormula(
-            '\\frac{\\partial U^*}{\\partial X_i} = \\sum_e \\left(\\frac{N_e L_e}{E_e A_e} + \\alpha \\Delta T_e L_e + e_{0,e}\\right) n_{e,i} = \\sum_p (r_{px,i}\\Delta_{px} + r_{py,i}\\Delta_{py})',
-            '廣義卡二諧合方程'
-          )
-        );
-        children.push(
-          makeH2(`步驟 02：基本靜定系統 N₀、各取贅力解析圖與逐桿疊加明細（依所選贅力）`)
-        );
-        appendStepImage(children, stepImages?.['truss_gc_n0']);
-        gc.redundants.forEach((r, idx) => {
-          appendStepImage(children, stepImages?.[`truss_gc_unit_${idx}`]);
-          children.push(
-            makeFormula(`${r.symbol} = ${fmtNum(r.solvedValue, 3)}\\;\\text{${fUnit}}`, r.candidate.label)
-          );
-        });
-
-        children.push(
-          makeTable(
-            ['贅力', '外力項 δ_load (mm)', '溫差項 δ_temp (mm)', '誤差項 δ_err (mm)', '支承變位 δ_sup (mm)', '右式 RHS (mm)'],
-            gc.redundants.map((r, i) => [
-              r.symbol,
-              fmtNum(gc.deltaLoad[i] * 1000, 4),
-              fmtNum(gc.deltaTemp[i] * 1000, 4),
-              fmtNum(gc.deltaError[i] * 1000, 4),
-              fmtNum(gc.deltaSupport[i] * 1000, 4),
-              fmtNum(gc.rhs[i] * 1000, 4),
-            ]),
-            { compact: true }
-          )
-        );
-
-        children.push(
-          makeTable(
-            ['桿件', `N₀ (${fUnit})`, '疊加計算式 N₀ + Σn·X', `最終 N (${fUnit}, 拉+)`],
-            gc.memberRows.map((row) => {
-              const terms = [fmtNum(row.n0, 2)];
-              row.unitForces.forEach((u, idx) => {
-                if (Math.abs(u) > 1e-4) {
-                  terms.push(`(${fmtNum(u, 3)})(${fmtNum(gc.solvedX[idx], 2)})`);
-                }
-              });
-              return [
-                row.memberId,
-                fmtNum(row.n0, 2),
-                terms.join(' + '),
-                fmtNum(row.finalForce, 3),
-              ];
-            }),
-            { compact: true }
-          )
-        );
-      }
-    }
   } else {
     const indet = truss.loop.indeterminate;
     if (indet && truss.indeterminacy > 3) {
@@ -1590,7 +1743,11 @@ function appendTrussMethodSection(
         )
       );
     } else if (indet) {
-      children.push(makeH2(`步驟 02：靜不定桁架迴路柔度法（${indet.redundants.length} 個獨立迴路冗力）`));
+      children.push(
+        makeH2(
+          `${truss.reactionCount <= 3 ? '步驟 02' : '步驟 01'}：靜不定桁架迴路柔度法（${indet.redundants.length} 個獨立迴路冗力）`
+        )
+      );
       appendStepImage(children, stepImages?.['truss_sub_n0']);
       indet.redundants.forEach((r, idx) => {
         appendStepImage(children, stepImages?.[`truss_sub_unit_${idx}`]);
@@ -1633,12 +1790,11 @@ function appendTrussMethodSection(
     }
   }
 
-  const summaryRows = gcSummaryRows ?? truss.memberSummary;
   children.push(makeH2('全桁架桿件軸力與伸長量總表（拉力 + / 壓力 -）'));
   children.push(
     makeTable(
       ['桿件', '端點', '長度 L (m)', `軸力 N (${fUnit}, 拉+)`, '性質', '伸長量 ΔL (mm)'],
-      summaryRows.map((ms) => [
+      truss.memberSummary.map((ms) => [
         ms.memberId,
         `${ms.startNodeId}→${ms.endNodeId}`,
         fmtNum(ms.length, 3),
@@ -3395,6 +3551,100 @@ async function buildStepDiagramAssets(
           .filter((r) => r.candidate.kind === 'internal_bar')
           .map((r) => r.candidate.targetId)
       );
+      // Step 01 primary truss & selected redundants config diagram
+      {
+        const nodes = result.nodes;
+        const members = result.members;
+        const xs = nodes.map((n) => n.x);
+        const ys = nodes.map((n) => n.y);
+        const minX = Math.min(...xs);
+        const maxX = Math.max(...xs);
+        const minY = Math.min(...ys);
+        const maxY = Math.max(...ys);
+        const spanX = Math.max(1e-3, maxX - minX);
+        const spanY = Math.max(1e-3, maxY - minY);
+        const W = 540;
+        const H = 195;
+        const padX = 62;
+        const padY = 34;
+        const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+        const offX = (W - spanX * scale) / 2;
+        const offY = (H - spanY * scale) / 2;
+        const toX = (x: number) => offX + (x - minX) * scale;
+        const toY = (y: number) => offY + (maxY - y) * scale;
+        const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+        const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
+        const cutMap = new Map<string, string>();
+        for (const r of gc.redundants) {
+          if (r.candidate.kind === 'internal_bar') cutMap.set(r.candidate.targetId, r.symbol);
+        }
+        const p: string[] = [
+          `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+          `<rect width="${W}" height="${H}" fill="#FFFFFF"/>`,
+          `<defs><marker id="gcpri" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#C026D3"/></marker></defs>`,
+        ];
+        for (const m of members) {
+          const n1 = nodeMap.get(m.startNodeId);
+          const n2 = nodeMap.get(m.endNodeId);
+          if (!n1 || !n2) continue;
+          const sym = cutMap.get(m.memberId);
+          const x1 = toX(n1.x);
+          const y1 = toY(n1.y);
+          const x2 = toX(n2.x);
+          const y2 = toY(n2.y);
+          p.push(
+            `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${sym ? '#C026D3' : '#475569'}" stroke-width="${sym ? 2.6 : 1.8}"${sym ? ' stroke-dasharray="6 4"' : ''}/>`
+          );
+          if (sym) {
+            const mx = 0.5 * (x1 + x2);
+            const my = 0.5 * (y1 + y2);
+            p.push(
+              `<rect x="${(mx - 22).toFixed(1)}" y="${(my - 8).toFixed(1)}" width="44" height="16" rx="4" fill="#FFFFFF" stroke="#C026D3" stroke-width="1.1"/>`,
+              `<text x="${mx.toFixed(1)}" y="${(my + 3.5).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="#C026D3">${escapeXml(sym)}</text>`
+            );
+          }
+        }
+        for (const r of gc.redundants) {
+          if (r.candidate.kind === 'internal_bar') continue;
+          const nd = nodeMap.get(r.candidate.targetId);
+          if (!nd) continue;
+          const cx = toX(nd.x);
+          const cy = toY(nd.y);
+          if (r.candidate.kind === 'support_rx') {
+            const onRight = cx >= cxAvg;
+            const x1 = onRight ? cx + 8 : cx - 38;
+            const x2 = onRight ? cx + 38 : cx - 8;
+            p.push(
+              `<line x1="${x1.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#C026D3" stroke-width="2.4" marker-end="url(#gcpri)"/>`,
+              `<text x="${(onRight ? cx + 42 : cx - 42).toFixed(1)}" y="${(cy + 3.5).toFixed(1)}" text-anchor="${onRight ? 'start' : 'end'}" font-family="Consolas,monospace" font-size="10" font-weight="800" fill="#C026D3">${escapeXml(r.symbol)}</text>`
+            );
+          } else {
+            p.push(
+              `<line x1="${cx.toFixed(1)}" y1="${(cy + 36).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${(cy + 8).toFixed(1)}" stroke="#C026D3" stroke-width="2.4" marker-end="url(#gcpri)"/>`,
+              `<text x="${cx.toFixed(1)}" y="${(cy + 47).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="10" font-weight="800" fill="#C026D3">${escapeXml(r.symbol)}</text>`
+            );
+          }
+        }
+        for (const n of nodes) {
+          const cx = toX(n.x);
+          const cy = toY(n.y);
+          p.push(
+            `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.2" fill="#FFFFFF" stroke="#334155" stroke-width="1.5"/>`,
+            `<text x="${(cx - 6).toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="end" font-family="Consolas,monospace" font-size="9" font-weight="700" fill="#1E293B">${escapeXml(n.nodeId)}</text>`
+          );
+        }
+        p.push(`</svg>`);
+        const priData = await svgStringToPngBytes(p.join(''), 720, 260);
+        if (priData && priData.length > 0) {
+          images['truss_gc_primary'] = {
+            title: '圖 1.1：基本靜定桁架與所選幾何贅力配置圖',
+            data: priData,
+            width: 460,
+            height: 166,
+          };
+        }
+      }
+
       const n0Forces = Object.fromEntries(gc.memberRows.map((row) => [row.memberId, row.n0]));
       const n0Svg = buildTrussSubSystemSvgString(result, {
         forcesByMember: n0Forces,
@@ -3404,7 +3654,7 @@ async function buildStepDiagramAssets(
       const n0Data = await svgStringToPngBytes(n0Svg, 720, 274);
       if (n0Data && n0Data.length > 0) {
         images['truss_gc_n0'] = {
-          title: `圖：基本靜定桁架（外載重作用，依所選贅力）— N₀ 軸力解析圖（單位：${fUnit}）`,
+          title: `圖 2.0：基本靜定桁架（外載重作用，解除全部贅力）— N₀ 軸力解析圖（單位：${fUnit}）`,
           data: n0Data,
           width: 460,
           height: 175,
@@ -3424,7 +3674,7 @@ async function buildStepDiagramAssets(
         const uData = await svgStringToPngBytes(uSvg, 720, 274);
         if (uData && uData.length > 0) {
           images[`truss_gc_unit_${idx}`] = {
-            title: `圖：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— nₑ,${idx + 1} 解析圖（${r.candidate.label}）`,
+            title: `圖 2.${idx + 1}：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— nₑ,${idx + 1} 解析圖（${r.candidate.label}）`,
             data: uData,
             width: 460,
             height: 175,

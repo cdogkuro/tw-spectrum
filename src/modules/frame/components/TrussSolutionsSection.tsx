@@ -560,7 +560,9 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
 
       <div>
         <p className="mb-1.5 font-semibold text-slate-800 dark:text-slate-200">
-          支承反力平衡計算式與結果（符號慣例：向右 +X、向上 +Y、逆時針 +M）
+          {truss.reactionCount > 3
+            ? `最終支承反力（r = ${truss.reactionCount} > 3 為外靜不定，須先求解靜不定贅力後才可決定全部反力；符號慣例：向右 +X、向上 +Y）`
+            : '支承反力平衡計算式與結果（符號慣例：向右 +X、向上 +Y、逆時針 +M）'}
         </p>
         {truss.reactionEqsLatex && truss.reactionEqsLatex.length > 0 && (
           <div className="mb-2.5 space-y-1 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
