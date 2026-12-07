@@ -1267,10 +1267,10 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         const w2 = ld.type === 'linear' ? (ld.w2 ?? 0) : ld.w;
         const maxW = Math.max(Math.abs(w1), Math.abs(w2), 1e-6);
         const udlIv =
-          ld.type === 'udl' && m.length > 1e-6
+          m.length > 1e-6
             ? getUdlInterval(ld, m.length)
             : { a: 0, b: m.length, isPartial: false };
-        if (ld.type === 'udl' && udlIv.b - udlIv.a <= 1e-6) return null;
+        if (udlIv.b - udlIv.a <= 1e-6) return null;
 
         const tStart = m.length > 1e-6 ? udlIv.a / m.length : 0;
         const tEnd = m.length > 1e-6 ? udlIv.b / m.length : 1;
@@ -1350,14 +1350,13 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         const labelPt = tailPts[midIdx];
         const projSuffix =
           ld.direction === 'global_y_proj' || ld.direction === 'global_x_proj' ? ' (投影)' : '';
-        const rangeSuffix =
-          ld.type === 'udl' && udlIv.isPartial
-            ? ` [${fmtNum(udlIv.a, 1)}~${fmtNum(udlIv.b, 1)}m]`
-            : '';
+        const rangeSuffix = udlIv.isPartial
+          ? ` [${fmtNum(udlIv.a, 1)}~${fmtNum(udlIv.b, 1)}m]`
+          : '';
         const labelTxt =
           ld.type === 'udl'
             ? `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}${projSuffix}${rangeSuffix}`
-            : `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}→${getLoadDisplayLabel(w2, ld.w2Expr, `${fUnit}/m`)}${projSuffix}`;
+            : `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}→${getLoadDisplayLabel(w2, ld.w2Expr, `${fUnit}/m`)}${projSuffix}${rangeSuffix}`;
 
         const isLoadFocused = isEditableGeometry && selection?.focusLoadId === ld.id;
         const loadStroke = isLoadFocused ? (isDark ? '#A78BFA' : '#7C3AED') : colors.load;
@@ -1402,8 +1401,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 {labelTxt}
               </text>
             )}
-            {/* Draggable start (a) & end (b) endpoint handles for UDL in edit mode */}
-            {ld.type === 'udl' && canClickLoad && tailPts.length >= 2 && (
+            {/* Draggable start (a) & end (b) endpoint handles for UDL & linear loads in edit mode */}
+            {canClickLoad && tailPts.length >= 2 && (
               <>
                 {(
                   [

@@ -287,15 +287,37 @@ export function computeRawFixedEndForces(
       fem[2] += -qy1 * L2 * (I1 - 2 * I2 + I3);
       fem[5] += qy1 * L2 * (I2 - I3);
     } else if (load.type === 'linear') {
-      // Uniform part q1 + triangular part (0 -> dq)
-      const dqx = qx2 - qx1;
-      const dqy = qy2 - qy1;
-      fem[0] += (-qx1 * L) / 2 - (dqx * L) / 6;
-      fem[3] += (-qx1 * L) / 2 - (dqx * L) / 3;
-      fem[1] += (-qy1 * L) / 2 - (3 * dqy * L) / 20;
-      fem[4] += (-qy1 * L) / 2 - (7 * dqy * L) / 20;
-      fem[2] += (-qy1 * L * L) / 12 - (dqy * L * L) / 30;
-      fem[5] += (qy1 * L * L) / 12 + (dqy * L * L) / 20;
+      const { a, b } = getUdlInterval(load, L);
+      if (b - a <= 1e-9 || L <= 1e-9) continue;
+      // Exact analytical integration of linear load q(u) = alpha + beta*u over u in [a/L, b/L]
+      const ua = a / L;
+      const ub = b / L;
+      const du = ub - ua;
+      const I0 = ub - ua;
+      const I1 = (ub * ub - ua * ua) / 2;
+      const I2 = (ub * ub * ub - ua * ua * ua) / 3;
+      const I3 = (ub * ub * ub * ub - ua * ua * ua * ua) / 4;
+      const I4 = (ub * ub * ub * ub * ub - ua * ua * ua * ua * ua) / 5;
+
+      const bx = (qx2 - qx1) / du;
+      const ax = qx1 - bx * ua;
+      const Jx0 = ax * I0 + bx * I1;
+      const Jx1 = ax * I1 + bx * I2;
+
+      const by = (qy2 - qy1) / du;
+      const ay = qy1 - by * ua;
+      const Jy0 = ay * I0 + by * I1;
+      const Jy1 = ay * I1 + by * I2;
+      const Jy2 = ay * I2 + by * I3;
+      const Jy3 = ay * I3 + by * I4;
+
+      const L2 = L * L;
+      fem[0] += -L * (Jx0 - Jx1);
+      fem[3] += -L * Jx1;
+      fem[1] += -L * (Jy0 - 3 * Jy2 + 2 * Jy3);
+      fem[4] += -L * (3 * Jy2 - 2 * Jy3);
+      fem[2] += -L2 * (Jy1 - 2 * Jy2 + Jy3);
+      fem[5] += L2 * (Jy2 - Jy3);
     } else if (load.type === 'point') {
       const a = Math.max(0, Math.min(L, load.a ?? L / 2));
       const b = L - a;
@@ -447,28 +469,13 @@ export function buildMemberInternalPolys(
     if (ld.type === 'point' || ld.type === 'moment') {
       const a = Math.max(0, Math.min(L, ld.a ?? L / 2));
       breakSet.add(Number(a.toFixed(8)));
-    } else if (ld.type === 'udl' || ld.type === 'uniform_moment') {
+    } else if (ld.type === 'udl' || ld.type === 'linear' || ld.type === 'uniform_moment') {
       const { a, b } = getUdlInterval(ld, L);
       breakSet.add(Number(a.toFixed(8)));
       breakSet.add(Number(b.toFixed(8)));
     }
   }
   const breaks = Array.from(breakSet).sort((a, b) => a - b);
-
-  // Full-span continuous distributed load coefficients: qx(x) = qx0 + qxSlope * x, qy(x) = qy0 + qySlope * x
-  let qx0 = 0;
-  let qxSlope = 0;
-  let qy0 = 0;
-  let qySlope = 0;
-  for (const ld of loads) {
-    const p = projectMemberLoadToLocal(ld, cos, sin);
-    if (ld.type === 'linear') {
-      qx0 += p.qx1;
-      qxSlope += (p.qx2 - p.qx1) / L;
-      qy0 += p.qy1;
-      qySlope += (p.qy2 - p.qy1) / L;
-    }
-  }
 
   const axialPoly: PolySegment[] = [];
   const shearPoly: PolySegment[] = [];
@@ -479,15 +486,12 @@ export function buildMemberInternalPolys(
     const x1 = breaks[i + 1];
     if (x1 - x0 <= 1e-8) continue;
 
-    // Base polynomials from start forces + full-span continuous distributed loads
-    // dN/dx = -qx(x) => N(x) = -Ni - qx0*x - 0.5*qxSlope*x^2
-    const nC = [-Ni, -qx0, -0.5 * qxSlope];
-    // dV/dx = qy(x) => V(x) = Vi + qy0*x + 0.5*qySlope*x^2
-    const vC = [Vi, qy0, 0.5 * qySlope];
-    // dM/dx = V(x) => M(x) = -Mi + Vi*x + 0.5*qy0*x^2 + (1/6)*qySlope*x^3
-    const mC = [-Mi, Vi, 0.5 * qy0, qySlope / 6];
+    // Base polynomials from start end-forces
+    const nC = [-Ni, 0, 0];
+    const vC = [Vi, 0, 0];
+    const mC = [-Mi, Vi, 0, 0];
 
-    // Add contributions from UDL (full or partial [a, b]), uniform_moment ([a, b]), point loads, and concentrated moments
+    // Add contributions from UDL ([a, b]), linear ([a, b]), uniform_moment ([a, b]), point loads, and concentrated moments
     for (const ld of loads) {
       if (ld.type === 'udl') {
         const { a, b } = getUdlInterval(ld, L);
@@ -510,6 +514,39 @@ export function buildMemberInternalPolys(
           vC[0] += qy1 * len;
           mC[0] -= 0.5 * qy1 * (b * b - a * a);
           mC[1] += qy1 * len;
+        }
+      } else if (ld.type === 'linear') {
+        const { a, b } = getUdlInterval(ld, L);
+        const d = b - a;
+        if (d <= 1e-8) continue;
+        const { qx1, qy1, qx2, qy2 } = projectMemberLoadToLocal(ld, cos, sin);
+        const sx = (qx2 - qx1) / d;
+        const sy = (qy2 - qy1) / d;
+        if (x0 >= a - 1e-8 && x1 <= b + 1e-8) {
+          // Inside [a, b], xi = x - a:
+          // dN = -qx1*xi - 0.5*sx*xi^2
+          // dV = +qy1*xi + 0.5*sy*xi^2
+          // dM = +0.5*qy1*xi^2 + (1/6)*sy*xi^3
+          nC[0] += qx1 * a - 0.5 * sx * a * a;
+          nC[1] += -qx1 + sx * a;
+          nC[2] += -0.5 * sx;
+          vC[0] += -qy1 * a + 0.5 * sy * a * a;
+          vC[1] += qy1 - sy * a;
+          vC[2] += 0.5 * sy;
+          mC[0] += 0.5 * qy1 * a * a - (sy / 6) * a * a * a;
+          mC[1] += -qy1 * a + 0.5 * sy * a * a;
+          mC[2] += 0.5 * qy1 - 0.5 * sy * a;
+          mC[3] += sy / 6;
+        } else if (x0 >= b - 1e-8) {
+          // Past b: uniform q1*d at (a+b)/2 + triangular 0.5*(q2-q1)*d at (a+2b)/3
+          const rx = 0.5 * (qx1 + qx2) * d;
+          const ry = 0.5 * (qy1 + qy2) * d;
+          const ryXbar =
+            qy1 * d * 0.5 * (a + b) + 0.5 * (qy2 - qy1) * d * ((a + 2 * b) / 3);
+          nC[0] -= rx;
+          vC[0] += ry;
+          mC[0] -= ryXbar;
+          mC[1] += ry;
         }
       } else if (ld.type === 'uniform_moment') {
         const { a, b } = getUdlInterval(ld, L);
@@ -1503,26 +1540,29 @@ export function solveFrameDSM(
     for (const ld of am.loads) {
       const p = projectMemberLoadToLocal(ld, am.cos, am.sin);
       if (ld.type === 'udl') {
-        const fx = (p.qx1 * am.cos - p.qy1 * am.sin) * am.L;
-        const fy = (p.qx1 * am.sin + p.qy1 * am.cos) * am.L;
-        const cx = startNode.x + 0.5 * am.L * am.cos;
-        const cy = startNode.y + 0.5 * am.L * am.sin;
+        const { a, b } = getUdlInterval(ld, am.L);
+        const d = b - a;
+        const fx = (p.qx1 * am.cos - p.qy1 * am.sin) * d;
+        const fy = (p.qx1 * am.sin + p.qy1 * am.cos) * d;
+        const xMid = 0.5 * (a + b);
+        const cx = startNode.x + xMid * am.cos;
+        const cy = startNode.y + xMid * am.sin;
         sumFx += fx;
         sumFy += fy;
         sumMz += cx * fy - cy * fx;
       } else if (ld.type === 'linear') {
-        const qxAvg = 0.5 * (p.qx1 + p.qx2);
-        const qyAvg = 0.5 * (p.qy1 + p.qy2);
-        const fx1 = (p.qx1 * am.cos - p.qy1 * am.sin) * am.L;
-        const fy1 = (p.qx1 * am.sin + p.qy1 * am.cos) * am.L;
-        const fx2 = ((p.qx2 - p.qx1) * am.cos - (p.qy2 - p.qy1) * am.sin) * 0.5 * am.L;
-        const fy2 = ((p.qx2 - p.qx1) * am.sin + (p.qy2 - p.qy1) * am.cos) * 0.5 * am.L;
-        const cx1 = startNode.x + 0.5 * am.L * am.cos;
-        const cy1 = startNode.y + 0.5 * am.L * am.sin;
-        const cx2 = startNode.x + (2 / 3) * am.L * am.cos;
-        const cy2 = startNode.y + (2 / 3) * am.L * am.sin;
-        void qxAvg;
-        void qyAvg;
+        const { a, b } = getUdlInterval(ld, am.L);
+        const d = b - a;
+        const fx1 = (p.qx1 * am.cos - p.qy1 * am.sin) * d;
+        const fy1 = (p.qx1 * am.sin + p.qy1 * am.cos) * d;
+        const fx2 = ((p.qx2 - p.qx1) * am.cos - (p.qy2 - p.qy1) * am.sin) * 0.5 * d;
+        const fy2 = ((p.qx2 - p.qx1) * am.sin + (p.qy2 - p.qy1) * am.cos) * 0.5 * d;
+        const x1c = 0.5 * (a + b);
+        const x2c = (a + 2 * b) / 3;
+        const cx1 = startNode.x + x1c * am.cos;
+        const cy1 = startNode.y + x1c * am.sin;
+        const cx2 = startNode.x + x2c * am.cos;
+        const cy2 = startNode.y + x2c * am.sin;
         sumFx += fx1 + fx2;
         sumFy += fy1 + fy2;
         sumMz += cx1 * fy1 - cy1 * fx1 + (cx2 * fy2 - cy2 * fx2);

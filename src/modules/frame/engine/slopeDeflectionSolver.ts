@@ -474,7 +474,9 @@ function describeMemberFemFormula(model: FrameModel, memberId: string): string {
           : l.direction === 'global_x_proj'
             ? '（垂直投影）'
             : '';
-      return `線性載重${projTag} w₁=${fmtNum(l.w, 2)}→w₂=${fmtNum(l.w2 ?? 0, 2)}`;
+      const iv = memLen > 1e-6 ? getUdlInterval(l, memLen) : { a: 0, b: 0, isPartial: false };
+      const rangeTag = iv.isPartial ? `（區間 [${fmtNum(iv.a, 2)}~${fmtNum(iv.b, 2)}m]）` : '';
+      return `${iv.isPartial ? '局部' : ''}線性載重${projTag} w₁=${fmtNum(l.w, 2)}→w₂=${fmtNum(l.w2 ?? 0, 2)}${rangeTag}`;
     })
     .join('；');
 }

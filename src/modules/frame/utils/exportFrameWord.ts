@@ -1501,7 +1501,10 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
       const rangeNote = iv.isPartial ? `，區間 [${fmtNum(iv.a, 2)}~${fmtNum(iv.b, 2)} m]` : '';
       desc = `均佈載重 w=${fmtNum(ml.w, 2)} ${fUnit}/m${rangeNote}（${LOAD_DIR_LABELS[ml.direction]}）`;
     } else if (ml.type === 'linear') {
-      desc = `線性載重 w₁=${fmtNum(ml.w, 2)} → w₂=${fmtNum(ml.w2 ?? 0, 2)} ${fUnit}/m（${LOAD_DIR_LABELS[ml.direction]}）`;
+      const mLen = memberLenMap.get(ml.memberId) ?? 0;
+      const iv = mLen > 1e-6 ? getUdlInterval(ml, mLen) : { a: 0, b: 0, isPartial: false };
+      const rangeNote = iv.isPartial ? `，區間 [${fmtNum(iv.a, 2)}~${fmtNum(iv.b, 2)} m]` : '';
+      desc = `線性載重 w₁=${fmtNum(ml.w, 2)} → w₂=${fmtNum(ml.w2 ?? 0, 2)} ${fUnit}/m${rangeNote}（${LOAD_DIR_LABELS[ml.direction]}）`;
     } else if (ml.type === 'point') {
       desc = `集中力 P=${fmtNum(ml.w, 2)} ${fUnit} 於 a=${fmtNum(ml.a ?? 0, 2)} m（${LOAD_DIR_LABELS[ml.direction]}）`;
     } else if (ml.type === 'moment') {
