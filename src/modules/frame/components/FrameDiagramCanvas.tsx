@@ -2259,22 +2259,186 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 y={my + labelOffY}
                 textAnchor="middle"
                 fill={colors.mutedText}
-                fontSize={11}
+                fontSize={result.truss.applicable ? 10.5 : 11}
                 fontWeight={600}
                 className="font-mono"
               >
-                {m.memberId} (
-                {m.isAxial
-                  ? `軸力桿 ${fmtNum(m.aRel, 2)}A`
-                  : m.isRigid
-                    ? 'EI=∞ 剛性'
-                    : `${fmtNum(m.iRel, 2)}I`}
-                , {fmtNum(m.length, 2)}m)
+                {result.truss.applicable
+                  ? Math.abs(m.aRel - 1) > 1e-4
+                    ? `${m.memberId} (${fmtNum(m.aRel, 2)}A)`
+                    : m.memberId
+                  : `${m.memberId} (${
+                      m.isAxial
+                        ? `軸力桿 ${fmtNum(m.aRel, 2)}A`
+                        : m.isRigid
+                          ? 'EI=∞ 剛性'
+                          : `${fmtNum(m.iRel, 2)}I`
+                    }, ${fmtNum(m.length, 2)}m)`}
               </text>
             )}
           </g>
         );
       })}
+
+      {/* Truss engineering dimension lines: panel spans below supports & truss height on far left */}
+      {mode === 'geometry' &&
+        !compact &&
+        result.truss.applicable &&
+        result.nodes.length >= 2 &&
+        (() => {
+          const ys = result.nodes.map((n) => n.y);
+          const xs = result.nodes.map((n) => n.x);
+          const minY = Math.min(...ys);
+          const maxY = Math.max(...ys);
+          const minX = Math.min(...xs);
+          const maxX = Math.max(...xs);
+          const H = maxY - minY;
+
+          // Unique sorted x coordinates of bottom-chord nodes (fallback to all nodes if < 2)
+          const bottomNodes = result.nodes.filter((n) => Math.abs(n.y - minY) < 1e-3);
+          const rawXs = (bottomNodes.length >= 2 ? bottomNodes : result.nodes)
+            .map((n) => n.x)
+            .sort((a, b) => a - b);
+          const spanXs: number[] = [];
+          for (const xv of rawXs) {
+            if (spanXs.length === 0 || xv - spanXs[spanXs.length - 1] > 1e-3) {
+              spanXs.push(xv);
+            }
+          }
+
+          const bottomSvgY = vp.toSvg(minX, minY).y;
+          const topSvgY = vp.toSvg(minX, maxY).y;
+          const leftSvgX = vp.toSvg(minX, minY).x;
+          const rightSvgX = vp.toSvg(maxX, minY).x;
+          const dimStroke = isDark ? '#64748B' : '#64748B';
+          const dimText = isDark ? '#CBD5E1' : '#334155';
+          const dimY = bottomSvgY + 46;
+          const dimX = leftSvgX - 42;
+
+          return (
+            <g pointerEvents="none">
+              {/* Horizontal panel span dimensions below supports */}
+              {spanXs.length >= 2 && (
+                <>
+                  <line
+                    x1={vp.toSvg(spanXs[0], minY).x}
+                    y1={dimY}
+                    x2={vp.toSvg(spanXs[spanXs.length - 1], minY).x}
+                    y2={dimY}
+                    stroke={dimStroke}
+                    strokeWidth={1.1}
+                  />
+                  {spanXs.map((xv, idx) => {
+                    const sx = vp.toSvg(xv, minY).x;
+                    return (
+                      <g key={`span-ext-${idx}`}>
+                        <line
+                          x1={sx}
+                          y1={bottomSvgY + 22}
+                          x2={sx}
+                          y2={dimY + 5}
+                          stroke={dimStroke}
+                          strokeWidth={0.9}
+                          strokeDasharray="2 2"
+                          opacity={0.75}
+                        />
+                        <line
+                          x1={sx - 3.5}
+                          y1={dimY + 3.5}
+                          x2={sx + 3.5}
+                          y2={dimY - 3.5}
+                          stroke={dimStroke}
+                          strokeWidth={1.4}
+                        />
+                      </g>
+                    );
+                  })}
+                  {spanXs.slice(0, -1).map((xv, idx) => {
+                    const nextX = spanXs[idx + 1];
+                    const segLen = nextX - xv;
+                    const sx1 = vp.toSvg(xv, minY).x;
+                    const sx2 = vp.toSvg(nextX, minY).x;
+                    return (
+                      <text
+                        key={`span-lbl-${idx}`}
+                        x={(sx1 + sx2) / 2}
+                        y={dimY + 14}
+                        textAnchor="middle"
+                        fill={dimText}
+                        fontSize={10.5}
+                        fontWeight={600}
+                        className="font-mono"
+                      >
+                        {fmtNum(segLen, 2)} m
+                      </text>
+                    );
+                  })}
+                  {spanXs.length >= 3 && (
+                    <text
+                      x={(leftSvgX + rightSvgX) / 2}
+                      y={dimY + 28}
+                      textAnchor="middle"
+                      fill={dimText}
+                      fontSize={10}
+                      fontWeight={700}
+                      className="font-mono"
+                      opacity={0.8}
+                    >
+                      總跨度 {fmtNum(maxX - minX, 2)} m
+                    </text>
+                  )}
+                </>
+              )}
+
+              {/* Vertical truss height dimension on the far left */}
+              {H > 1e-3 && (
+                <>
+                  <line
+                    x1={dimX}
+                    y1={topSvgY}
+                    x2={dimX}
+                    y2={bottomSvgY}
+                    stroke={dimStroke}
+                    strokeWidth={1.1}
+                  />
+                  {[topSvgY, bottomSvgY].map((sy, idx) => (
+                    <g key={`h-ext-${idx}`}>
+                      <line
+                        x1={dimX - 5}
+                        y1={sy}
+                        x2={leftSvgX - 18}
+                        y2={sy}
+                        stroke={dimStroke}
+                        strokeWidth={0.9}
+                        strokeDasharray="2 2"
+                        opacity={0.75}
+                      />
+                      <line
+                        x1={dimX - 3.5}
+                        y1={sy + 3.5}
+                        x2={dimX + 3.5}
+                        y2={sy - 3.5}
+                        stroke={dimStroke}
+                        strokeWidth={1.4}
+                      />
+                    </g>
+                  ))}
+                  <text
+                    x={dimX - 8}
+                    y={(topSvgY + bottomSvgY) / 2 + 4}
+                    textAnchor="end"
+                    fill={dimText}
+                    fontSize={10.5}
+                    fontWeight={700}
+                    className="font-mono"
+                  >
+                    {fmtNum(H, 2)} m
+                  </text>
+                </>
+              )}
+            </g>
+          );
+        })()}
 
       {/* Member Loads (geometry mode — each individual load has its own click target) */}
       {mode === 'geometry' &&

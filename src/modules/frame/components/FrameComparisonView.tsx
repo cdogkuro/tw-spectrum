@@ -210,7 +210,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
                         EI=∞
                       </span>
                     )}
-                    {r.isAxial && (
+                    {r.isAxial && !truss.applicable && (
                       <span className="ml-1.5 rounded bg-teal-100 px-1 py-0.5 font-sans text-[10px] font-semibold text-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
                         軸力桿
                       </span>

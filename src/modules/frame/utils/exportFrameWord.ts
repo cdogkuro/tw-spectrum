@@ -1045,7 +1045,11 @@ function appendMatrixStiffnessSection(
     makeTable(
       ['桿件', '節點', 'L (m)', '傾角 α (°)', 'cosα', 'sinα', `Mi (${mUnit}, CCW+)`, `Mj (${mUnit}, CCW+)`],
       ms.memberSummaries.map((m) => [
-        m.isAxial ? `${m.memberId} [軸力桿]` : m.isRigid ? `${m.memberId} [EI=∞]` : m.memberId,
+        m.isAxial && !result.truss.applicable
+          ? `${m.memberId} [軸力桿]`
+          : m.isRigid
+            ? `${m.memberId} [EI=∞]`
+            : m.memberId,
         `${m.startNodeId}→${m.endNodeId}`,
         fmtNum(m.length, 2),
         fmtNum(m.angleDeg, 1),
@@ -1594,13 +1598,21 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
   children.push(makeH2('1.2 桿件幾何與端點釋放'));
   children.push(
     makeTable(
-      ['桿件', '起點 → 終點', '長度 L (m)', '傾角 (°)', '相對慣性矩 I/I₀', '起端釋放', '終端釋放'],
+      result.truss.applicable
+        ? ['桿件', '起點 → 終點', '長度 L (m)', '傾角 (°)', '相對面積 A/A₀', '起端釋放', '終端釋放']
+        : ['桿件', '起點 → 終點', '長度 L (m)', '傾角 (°)', '相對慣性矩 I/I₀', '起端釋放', '終端釋放'],
       result.members.map((m) => [
         m.memberId,
         `${m.startNodeId} → ${m.endNodeId}`,
         fmtNum(m.length, 3),
         fmtNum((m.angleRad * 180) / Math.PI, 1),
-        m.isAxial ? `軸力桿 (${fmtNum(m.aRel, 2)}A · 計EA)` : m.isRigid ? '∞ (剛性桿)' : fmtNum(m.iRel, 2),
+        result.truss.applicable
+          ? `${fmtNum(m.aRel, 2)}A`
+          : m.isAxial
+            ? `軸力桿 (${fmtNum(m.aRel, 2)}A · 計EA)`
+            : m.isRigid
+              ? '∞ (剛性桿)'
+              : fmtNum(m.iRel, 2),
         RELEASE_LABELS[m.releaseStart],
         RELEASE_LABELS[m.releaseEnd],
       ]),
@@ -2206,11 +2218,83 @@ function buildStandaloneDiagramSvg(
     if (mode === 'structure') {
       const mx = (x1 + x2) / 2;
       const my = (y1 + y2) / 2;
+      const barTxt = result.truss.applicable
+        ? Math.abs(m.aRel - 1) > 1e-4
+          ? `${m.memberId} (${fmtNum(m.aRel, 1)}A)`
+          : m.memberId
+        : `${m.memberId} (L=${fmtNum(m.length, 1)}m, ${
+            m.isAxial
+              ? `軸力桿 ${fmtNum(m.aRel, 1)}A`
+              : m.isRigid
+                ? 'EI=∞ 剛性'
+                : `${fmtNum(m.iRel, 1)}I`
+          })`;
       parts.push(
-        `<text x="${mx.toFixed(1)}" y="${(my - 8).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="600" fill="#334155">${m.memberId} (L=${fmtNum(m.length, 1)}m, ${m.isAxial ? `軸力桿 ${fmtNum(m.aRel, 1)}A` : m.isRigid ? 'EI=∞ 剛性' : `${fmtNum(m.iRel, 1)}I`})</text>`
+        `<text x="${mx.toFixed(1)}" y="${(my - 7).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="${result.truss.applicable ? '10.5' : '11'}" font-weight="600" fill="#334155">${barTxt}</text>`
       );
     }
     // Member-end releases are collected and rendered after nodes so they sit flush against joints without being obscured
+  }
+
+  // Truss dimension lines in structure mode: panel spans below supports & truss height on far left
+  if (mode === 'structure' && result.truss.applicable && nodes.length >= 2) {
+    const tMinY = Math.min(...nodes.map((n) => n.y));
+    const tMaxY = Math.max(...nodes.map((n) => n.y));
+    const tMinX = Math.min(...nodes.map((n) => n.x));
+    const tMaxX = Math.max(...nodes.map((n) => n.x));
+    const tH = tMaxY - tMinY;
+
+    const botNodes = nodes.filter((n) => Math.abs(n.y - tMinY) < 1e-3);
+    const sortedXs = (botNodes.length >= 2 ? botNodes : nodes)
+      .map((n) => n.x)
+      .sort((a, b) => a - b);
+    const spanXs: number[] = [];
+    for (const xv of sortedXs) {
+      if (spanXs.length === 0 || xv - spanXs[spanXs.length - 1] > 1e-3) spanXs.push(xv);
+    }
+
+    const botSvgY = toY(tMinY);
+    const topSvgY = toY(tMaxY);
+    const leftSvgX = toX(tMinX);
+    const rightSvgX = toX(tMaxX);
+    const dimY = botSvgY + 42;
+    const dimX = leftSvgX - 42;
+
+    if (spanXs.length >= 2) {
+      parts.push(
+        `<line x1="${toX(spanXs[0]).toFixed(1)}" y1="${dimY.toFixed(1)}" x2="${toX(spanXs[spanXs.length - 1]).toFixed(1)}" y2="${dimY.toFixed(1)}" stroke="#64748B" stroke-width="1.2"/>`
+      );
+      for (const xv of spanXs) {
+        const sx = toX(xv);
+        parts.push(
+          `<line x1="${sx.toFixed(1)}" y1="${(botSvgY + 20).toFixed(1)}" x2="${sx.toFixed(1)}" y2="${(dimY + 5).toFixed(1)}" stroke="#94A3B8" stroke-width="0.9" stroke-dasharray="2 2"/>`,
+          `<line x1="${(sx - 3.5).toFixed(1)}" y1="${(dimY + 3.5).toFixed(1)}" x2="${(sx + 3.5).toFixed(1)}" y2="${(dimY - 3.5).toFixed(1)}" stroke="#475569" stroke-width="1.4"/>`
+        );
+      }
+      for (let i = 0; i < spanXs.length - 1; i++) {
+        const sx1 = toX(spanXs[i]);
+        const sx2 = toX(spanXs[i + 1]);
+        parts.push(
+          `<text x="${((sx1 + sx2) / 2).toFixed(1)}" y="${(dimY + 15).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="600" fill="#334155">${fmtNum(spanXs[i + 1] - spanXs[i], 2)} m</text>`
+        );
+      }
+      if (spanXs.length >= 3) {
+        parts.push(
+          `<text x="${((leftSvgX + rightSvgX) / 2).toFixed(1)}" y="${(dimY + 29).toFixed(1)}" text-anchor="middle" font-family="Microsoft JhengHei, sans-serif" font-size="10.5" font-weight="700" fill="#475569">總跨度 ${fmtNum(tMaxX - tMinX, 2)} m</text>`
+        );
+      }
+    }
+
+    if (tH > 1e-3) {
+      parts.push(
+        `<line x1="${dimX.toFixed(1)}" y1="${topSvgY.toFixed(1)}" x2="${dimX.toFixed(1)}" y2="${botSvgY.toFixed(1)}" stroke="#64748B" stroke-width="1.2"/>`,
+        `<line x1="${(dimX - 5).toFixed(1)}" y1="${topSvgY.toFixed(1)}" x2="${(leftSvgX - 18).toFixed(1)}" y2="${topSvgY.toFixed(1)}" stroke="#94A3B8" stroke-width="0.9" stroke-dasharray="2 2"/>`,
+        `<line x1="${(dimX - 5).toFixed(1)}" y1="${botSvgY.toFixed(1)}" x2="${(leftSvgX - 18).toFixed(1)}" y2="${botSvgY.toFixed(1)}" stroke="#94A3B8" stroke-width="0.9" stroke-dasharray="2 2"/>`,
+        `<line x1="${(dimX - 3.5).toFixed(1)}" y1="${(topSvgY + 3.5).toFixed(1)}" x2="${(dimX + 3.5).toFixed(1)}" y2="${(topSvgY - 3.5).toFixed(1)}" stroke="#475569" stroke-width="1.4"/>`,
+        `<line x1="${(dimX - 3.5).toFixed(1)}" y1="${(botSvgY + 3.5).toFixed(1)}" x2="${(dimX + 3.5).toFixed(1)}" y2="${(botSvgY - 3.5).toFixed(1)}" stroke="#475569" stroke-width="1.4"/>`,
+        `<text x="${(dimX - 8).toFixed(1)}" y="${((topSvgY + botSvgY) / 2 + 4).toFixed(1)}" text-anchor="end" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#334155">${fmtNum(tH, 2)} m</text>`
+      );
+    }
   }
 
   // Draw supports and nodes
