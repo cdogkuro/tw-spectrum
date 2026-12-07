@@ -957,7 +957,7 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
                     title="終點強度 w2"
                     placeholder="w2"
                   />
-                ) : ml.type === 'udl' ? (
+                ) : ml.type === 'udl' || ml.type === 'uniform_moment' ? (
                   <div className="col-span-2 flex items-center gap-1 sm:col-span-1">
                     <input
                       type="number"

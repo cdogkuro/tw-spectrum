@@ -4,10 +4,14 @@ import {
   ArrowDownToLine,
   Check,
   GitCommitHorizontal,
+  Hand,
   MousePointer2,
   Pencil,
   PlusCircle,
+  RotateCcw,
   Weight,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   FrameAnalysisResult,
@@ -59,7 +63,9 @@ function computeViewport(
   nodes: NodeResult[],
   width: number,
   height: number,
-  padding = 88
+  padding = 88,
+  panOffset: { dx: number; dy: number } = { dx: 0, dy: 0 },
+  zoom = 1
 ): ViewportTransform {
   let minX = Infinity;
   let maxX = -Infinity;
@@ -81,12 +87,12 @@ function computeViewport(
   const spanY = Math.max(maxY - minY, spanX * 0.25);
   const availW = Math.max(width - padding * 2, 100);
   const availH = Math.max(height - padding * 2, 80);
-  const scale = Math.min(availW / spanX, availH / spanY);
+  const scale = Math.min(availW / spanX, availH / spanY) * Math.max(0.25, zoom);
 
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  const offsetX = width / 2 - cx * scale;
-  const offsetY = height / 2 + cy * scale;
+  const offsetX = width / 2 - cx * scale + panOffset.dx;
+  const offsetY = height / 2 + cy * scale + panOffset.dy;
 
   return {
     width,
@@ -931,6 +937,10 @@ interface SingleDiagramProps {
   onAddNodalLoadAt?: (nodeId: string) => void;
   onAddMemberLoadAt?: (memberId: string, distA: number) => void;
   onUpdateUdlRange?: (loadId: string, a: number | undefined, b: number | undefined) => void;
+  panOffset?: { dx: number; dy: number };
+  zoom?: number;
+  panMode?: boolean;
+  onPanChange?: (next: { dx: number; dy: number }) => void;
 }
 
 const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
@@ -960,8 +970,13 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
   onAddNodalLoadAt,
   onAddMemberLoadAt,
   onUpdateUdlRange,
+  panOffset = { dx: 0, dy: 0 },
+  zoom = 1,
+  panMode = false,
+  onPanChange,
 }) => {
-  const isEditableGeometry = interactive && mode === 'geometry' && !compact;
+  const isEditableGeometry = interactive && mode === 'geometry' && !compact && !panMode;
+  const canPanCanvas = Boolean(onPanChange && !compact);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(null);
   const [dragState, setDragState] = useState<{
@@ -979,13 +994,21 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
     curA: number;
     curB: number;
   } | null>(null);
+  const [panDragState, setPanDragState] = useState<{
+    startClientX: number;
+    startClientY: number;
+    startDx: number;
+    startDy: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressNextBgClickRef = useRef(false);
 
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
   const padding = compact ? 52 : 90;
   const vp = useMemo(
-    () => computeViewport(result.nodes, width, height, padding),
-    [result.nodes, width, height, padding]
+    () => computeViewport(result.nodes, width, height, padding, panOffset, zoom),
+    [result.nodes, width, height, padding, panOffset, zoom]
   );
 
   const snapCoord = (v: number): number => {
@@ -1011,7 +1034,47 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
     return { x: snapCoord(raw.x), y: snapCoord(raw.y) };
   };
 
+  const startPanDrag = (clientX: number, clientY: number) => {
+    if (!canPanCanvas) return;
+    setPanDragState({
+      startClientX: clientX,
+      startClientY: clientY,
+      startDx: panOffset.dx,
+      startDy: panOffset.dy,
+      moved: false,
+    });
+  };
+
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!canPanCanvas) return;
+    // Middle-click pans in any mode; panMode pans with left-click anywhere
+    if (e.button === 1 || (panMode && e.button === 0)) {
+      e.preventDefault();
+      startPanDrag(e.clientX, e.clientY);
+    }
+  };
+
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (panDragState && onPanChange) {
+      const distPx = Math.hypot(
+        e.clientX - panDragState.startClientX,
+        e.clientY - panDragState.startClientY
+      );
+      if (panDragState.moved || distPx >= 4) {
+        const ctm = svgRef.current?.getScreenCTM();
+        const scaleX = ctm?.a || 1;
+        const scaleY = ctm?.d || 1;
+        const dx = panDragState.startDx + (e.clientX - panDragState.startClientX) / scaleX;
+        const dy = panDragState.startDy + (e.clientY - panDragState.startClientY) / scaleY;
+        if (!panDragState.moved) {
+          suppressNextBgClickRef.current = true;
+          setPanDragState((prev) => (prev ? { ...prev, moved: true } : null));
+        }
+        onPanChange({ dx, dy });
+      }
+      return;
+    }
+
     if (!isEditableGeometry) return;
     const raw = clientToWorldRaw(e.clientX, e.clientY);
     if (!raw) return;
@@ -1081,9 +1144,16 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
     if (udlDragState) {
       setUdlDragState(null);
     }
+    if (panDragState) {
+      setPanDragState(null);
+    }
   };
 
   const handleSvgBackgroundClick = (e: React.MouseEvent<SVGRectElement>) => {
+    if (suppressNextBgClickRef.current) {
+      suppressNextBgClickRef.current = false;
+      return;
+    }
     if (!isEditableGeometry) return;
     if (editTool === 'add_node') {
       const w = clientToWorld(e.clientX, e.clientY);
@@ -1476,20 +1546,40 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         if (Math.abs(ld.w) <= 1e-6) return null;
         // Model uniform_moment ld.w is CW+ -> ccw is false when ld.w > 0
         const ccw = ld.w < 0;
+        const umIv = getUdlInterval(ld, m.length);
+        if (umIv.b - umIv.a <= 1e-6) return null;
+        const tStart = m.length > 1e-6 ? umIv.a / m.length : 0;
+        const tEnd = m.length > 1e-6 ? umIv.b / m.length : 1;
+        const umStartPt = {
+          x: startPt.x + (endPt.x - startPt.x) * tStart,
+          y: startPt.y + (endPt.y - startPt.y) * tStart,
+        };
+        const umEndPt = {
+          x: startPt.x + (endPt.x - startPt.x) * tEnd,
+          y: startPt.y + (endPt.y - startPt.y) * tEnd,
+        };
+        const segPx = Math.hypot(umEndPt.x - umStartPt.x, umEndPt.y - umStartPt.y);
+
         const memAngleSvg = Math.atan2(-m.sin, m.cos);
-        const arcR = compact ? 8.5 : 11;
+        const arcR = compact ? 7.5 : 9.5;
         const arc = computeAwayMomentArc([memAngleSvg, memAngleSvg + Math.PI], arcR, ccw, false);
-        const nArcs = compact ? 4 : 6;
-        const midPtX = 0.5 * (startPt.x + endPt.x);
-        const midPtY = 0.5 * (startPt.y + endPt.y);
+        const spacingPx = compact ? 15 : 18;
+        const nArcs = Math.max(2, Math.min(48, Math.round(segPx / spacingPx)));
+        const midPtX = 0.5 * (umStartPt.x + umEndPt.x);
+        const midPtY = 0.5 * (umStartPt.y + umEndPt.y);
         const labelDist = Math.hypot(arc.labelX, arc.labelY) || 1;
         const labelPad = compact ? 4 : 8;
         const lx = midPtX + arc.labelX * ((labelDist + labelPad) / labelDist);
         const ly = midPtY + arc.labelY * ((labelDist + labelPad) / labelDist);
+        const handleOffX = (arc.labelX / labelDist) * (arcR + 3);
+        const handleOffY = (arc.labelY / labelDist) * (arcR + 3);
         const isLoadFocused = isEditableGeometry && selection?.focusLoadId === ld.id;
         const loadStroke = isLoadFocused ? (isDark ? '#A78BFA' : '#7C3AED') : colors.load;
         const canClickLoad =
           isEditableGeometry && (editTool === 'select' || editTool === 'add_member_load');
+        const rangeSuffix = umIv.isPartial
+          ? ` [${fmtNum(umIv.a, 1)}~${fmtNum(umIv.b, 1)}m]`
+          : '';
 
         return (
           <g
@@ -1501,17 +1591,38 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               onSelect?.({ kind: 'member', id: m.memberId, focusLoadId: ld.id });
             }}
           >
+            {canClickLoad && (
+              <line
+                x1={umStartPt.x + handleOffX}
+                y1={umStartPt.y + handleOffY}
+                x2={umEndPt.x + handleOffX}
+                y2={umEndPt.y + handleOffY}
+                stroke="transparent"
+                strokeWidth={18}
+              />
+            )}
+            {/* Subtle connecting guide line along the active interval [a, b] */}
+            <line
+              x1={umStartPt.x + handleOffX}
+              y1={umStartPt.y + handleOffY}
+              x2={umEndPt.x + handleOffX}
+              y2={umEndPt.y + handleOffY}
+              stroke={loadStroke}
+              strokeOpacity={0.35}
+              strokeWidth={1}
+              strokeDasharray="3 2"
+            />
             {Array.from({ length: nArcs }, (_, i) => {
-              const t = (i + 0.5) / nArcs;
-              const px = startPt.x + (endPt.x - startPt.x) * t;
-              const py = startPt.y + (endPt.y - startPt.y) * t;
+              const frac = (i + 0.5) / nArcs;
+              const px = umStartPt.x + (umEndPt.x - umStartPt.x) * frac;
+              const py = umStartPt.y + (umEndPt.y - umStartPt.y) * frac;
               return (
                 <g key={i} transform={`translate(${px}, ${py})`}>
                   <path
                     d={arc.d}
                     fill="none"
                     stroke={loadStroke}
-                    strokeWidth={isLoadFocused ? 2.4 : 1.6}
+                    strokeWidth={isLoadFocused ? 2.2 : 1.5}
                     strokeLinecap="round"
                     markerEnd={`url(#${uid}-load)`}
                   />
@@ -1529,7 +1640,74 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 className="font-mono"
               >
                 {getLoadDisplayLabel(ld.w, ld.wExpr, `${mUnit}/m`, true)} {ld.w >= 0 ? '↻' : '↺'}
+                {rangeSuffix}
               </text>
+            )}
+            {/* Draggable start (a) & end (b) endpoint handles for uniform_moment in edit mode */}
+            {canClickLoad && (
+              <>
+                {(
+                  [
+                    {
+                      end: 'start' as const,
+                      pt: { x: umStartPt.x + handleOffX, y: umStartPt.y + handleOffY },
+                      label: `a=${fmtNum(umIv.a, 2)}m`,
+                    },
+                    {
+                      end: 'end' as const,
+                      pt: { x: umEndPt.x + handleOffX, y: umEndPt.y + handleOffY },
+                      label: `b=${fmtNum(umIv.b, 2)}m`,
+                    },
+                  ] as const
+                ).map((h) => {
+                  const isDraggingThis =
+                    udlDragState?.loadId === ld.id && udlDragState.end === h.end;
+                  return (
+                    <g
+                      key={h.end}
+                      className="cursor-ew-resize"
+                      onPointerDown={(ev) => {
+                        ev.stopPropagation();
+                        onSelect?.({ kind: 'member', id: m.memberId, focusLoadId: ld.id });
+                        setUdlDragState({
+                          loadId: ld.id,
+                          memberId: m.memberId,
+                          end: h.end,
+                          curA: umIv.a,
+                          curB: umIv.b,
+                        });
+                      }}
+                      onClick={(ev) => ev.stopPropagation()}
+                    >
+                      <circle cx={h.pt.x} cy={h.pt.y} r={13} fill="transparent" />
+                      <rect
+                        x={h.pt.x - (isDraggingThis ? 5 : 4)}
+                        y={h.pt.y - (isDraggingThis ? 5 : 4)}
+                        width={isDraggingThis ? 10 : 8}
+                        height={isDraggingThis ? 10 : 8}
+                        rx={2}
+                        fill={isDraggingThis ? '#7C3AED' : loadStroke}
+                        stroke={colors.bg}
+                        strokeWidth={1.5}
+                      />
+                      {isDraggingThis && (
+                        <text
+                          x={h.pt.x}
+                          y={h.pt.y - 12}
+                          textAnchor="middle"
+                          fill={isDark ? '#C4B5FD' : '#6D28D9'}
+                          fontSize={10.5}
+                          fontWeight={800}
+                          className="font-mono"
+                          pointerEvents="none"
+                        >
+                          {h.label}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </>
             )}
           </g>
         );
@@ -1759,6 +1937,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
     <svg
       ref={svgRef}
       viewBox={`0 0 ${width} ${height}`}
+      onPointerDown={handleSvgPointerDown}
       onPointerMove={handleSvgPointerMove}
       onPointerUp={handleSvgPointerUp}
       onPointerCancel={handleSvgPointerUp}
@@ -1766,11 +1945,23 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         setCursorWorld(null);
         if (dragState) setDragState(null);
         if (udlDragState) setUdlDragState(null);
+        if (panDragState) setPanDragState(null);
       }}
       className={`h-auto w-full select-none rounded-lg ${
-        isEditableGeometry && editTool === 'add_node' ? 'cursor-crosshair' : ''
+        panDragState?.moved
+          ? 'cursor-grabbing'
+          : panMode
+            ? 'cursor-grab'
+            : isEditableGeometry && editTool === 'add_node'
+              ? 'cursor-crosshair'
+              : canPanCanvas && !isEditableGeometry
+                ? 'cursor-grab'
+                : ''
       }`}
-      style={{ backgroundColor: colors.bg, touchAction: isEditableGeometry ? 'none' : undefined }}
+      style={{
+        backgroundColor: colors.bg,
+        touchAction: isEditableGeometry || canPanCanvas ? 'none' : undefined,
+      }}
       role="img"
       aria-label={`平面剛架 ${mode} 圖`}
     >
@@ -1812,11 +2003,18 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         </pattern>
       </defs>
 
-      {/* Subtle blueprint grid (clickable background in edit mode) */}
+      {/* Subtle blueprint grid (clickable & drag-to-pan background) */}
       <rect
         width={width}
         height={height}
         fill={`url(#${uid}-grid)`}
+        onPointerDown={(e) => {
+          if (!canPanCanvas || e.button !== 0) return;
+          // Allow left-drag on empty background to pan when not placing nodes/members/loads
+          if (!isEditableGeometry || editTool === 'select') {
+            startPanDrag(e.clientX, e.clientY);
+          }
+        }}
         onClick={handleSvgBackgroundClick}
       />
 
@@ -2651,6 +2849,16 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
   const [snapStep, setSnapStep] = useState<number>(0.5);
   const [selection, setSelection] = useState<CanvasSelection>(null);
   const [pendingStartNodeId, setPendingStartNodeId] = useState<string | null>(null);
+  const [panOffset, setPanOffset] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const [zoom, setZoom] = useState<number>(1);
+  const [panMode, setPanMode] = useState<boolean>(false);
+
+  const isViewTransformed =
+    Math.abs(panOffset.dx) > 1 || Math.abs(panOffset.dy) > 1 || Math.abs(zoom - 1) > 1e-3;
+  const resetView = () => {
+    setPanOffset({ dx: 0, dy: 0 });
+    setZoom(1);
+  };
 
   const activeModel = model ?? result?.model;
   const effectiveMode: DiagramMode = result ? mode : 'geometry';
@@ -2832,11 +3040,64 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {effectiveMode !== 'overview' && (
+            <div className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800/80">
+              <button
+                type="button"
+                onClick={() => setPanMode((v) => !v)}
+                title={panMode ? '關閉平移手型工具' : '開啟平移手型工具（或直接拖曳畫布空白處／中鍵平移）'}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  panMode
+                    ? 'bg-blue-600 text-white shadow-xs dark:bg-sky-600'
+                    : 'text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Hand className="h-3.5 w-3.5" />
+                <span>平移</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.2).toFixed(2))))}
+                title="縮小畫布"
+                aria-label="縮小畫布"
+                className="flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-700"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[38px] text-center font-mono text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(3, Number((z + 0.2).toFixed(2))))}
+                title="放大畫布"
+                aria-label="放大畫布"
+                className="flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-700"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              {isViewTransformed && (
+                <button
+                  type="button"
+                  onClick={resetView}
+                  title="重設畫布平移與縮放"
+                  aria-label="重設視角"
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-1 text-[10px] font-semibold text-blue-700 hover:bg-blue-100 dark:text-sky-300 dark:hover:bg-sky-900/50"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>重置</span>
+                </button>
+              )}
+            </div>
+          )}
           {effectiveMode === 'geometry' && canEdit && result && (
             <button
               type="button"
-              onClick={toggleEditingCanvas}
+              onClick={() => {
+                setPanMode(false);
+                toggleEditingCanvas();
+              }}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                 isEditingCanvas
                   ? 'bg-blue-600 text-white shadow-xs hover:bg-blue-700 dark:bg-sky-600 dark:hover:bg-sky-500'
@@ -3163,6 +3424,10 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
               onAddNodalLoadAt={handleAddNodalLoadAt}
               onAddMemberLoadAt={handleAddMemberLoadAt}
               onUpdateUdlRange={handleUpdateUdlRange}
+              panOffset={panOffset}
+              zoom={zoom}
+              panMode={panMode}
+              onPanChange={setPanOffset}
             />
           </div>
         )}

@@ -462,7 +462,12 @@ function describeMemberFemFormula(model: FrameModel, memberId: string): string {
       }
       if (l.type === 'point') return `集中載重 P=${fmtNum(l.w, 2)} 於 a=${fmtNum(l.a ?? 0, 2)}m（±Pab²/L²）`;
       if (l.type === 'moment') return `集中彎矩 M=${fmtNum(l.w, 2)}（↻+）於 a=${fmtNum(l.a ?? 2, 2)}m`;
-      if (l.type === 'uniform_moment') return `均佈彎矩 m=${fmtNum(l.w, 2)}（↻+，固端彎矩 FEM=0，固端剪力=∓m）`;
+      if (l.type === 'uniform_moment') {
+        const iv = memLen > 1e-6 ? getUdlInterval(l, memLen) : { a: 0, b: 0, isPartial: false };
+        return iv.isPartial
+          ? `局部均佈彎矩 m=${fmtNum(l.w, 2)}（↻+，區間 [${fmtNum(iv.a, 2)}~${fmtNum(iv.b, 2)}m]）`
+          : `均佈彎矩 m=${fmtNum(l.w, 2)}（↻+，固端彎矩 FEM=0，固端剪力=∓m）`;
+      }
       const projTag =
         l.direction === 'global_y_proj'
           ? '（水平投影）'

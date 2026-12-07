@@ -317,10 +317,21 @@ export function computeRawFixedEndForces(
       fem[2] += (m0 * b * (2 * a - b)) / L2;
       fem[5] += (m0 * a * (2 * b - a)) / L2;
     } else if (load.type === 'uniform_moment') {
-      // Uniform distributed moment m0 (CCW+/m) along [0, L]:
-      // Integrating concentrated-moment FEM over a in [0, L] yields Vi = m0, Vj = -m0, Mi = Mj = 0
-      fem[1] += m0;
-      fem[4] -= m0;
+      // Uniform distributed moment m0 (CCW+/m) along [a, b] in [0, L]:
+      // Exact analytical integration of concentrated-moment FEM over x in [a, b]
+      const { a, b } = getUdlInterval(load, L);
+      if (b - a > 1e-8) {
+        const L2 = L * L;
+        const L3 = L2 * L;
+        const I1 = b - a;
+        const I2 = 0.5 * (b * b - a * a);
+        const I3 = (b * b * b - a * a * a) / 3;
+        const dV = (6 * m0 * (L * I2 - I3)) / L3;
+        fem[1] += dV;
+        fem[4] -= dV;
+        fem[2] += (m0 * (4 * L * I2 - 3 * I3 - L2 * I1)) / L2;
+        fem[5] += (m0 * (2 * L * I2 - 3 * I3)) / L2;
+      }
     }
   }
   return fem;
@@ -436,7 +447,7 @@ export function buildMemberInternalPolys(
     if (ld.type === 'point' || ld.type === 'moment') {
       const a = Math.max(0, Math.min(L, ld.a ?? L / 2));
       breakSet.add(Number(a.toFixed(8)));
-    } else if (ld.type === 'udl') {
+    } else if (ld.type === 'udl' || ld.type === 'uniform_moment') {
       const { a, b } = getUdlInterval(ld, L);
       breakSet.add(Number(a.toFixed(8)));
       breakSet.add(Number(b.toFixed(8)));
@@ -444,12 +455,11 @@ export function buildMemberInternalPolys(
   }
   const breaks = Array.from(breakSet).sort((a, b) => a - b);
 
-  // Full-span continuous distributed load coefficients: qx(x) = qx0 + qxSlope * x, qy(x) = qy0 + qySlope * x, mDist (CCW+/m)
+  // Full-span continuous distributed load coefficients: qx(x) = qx0 + qxSlope * x, qy(x) = qy0 + qySlope * x
   let qx0 = 0;
   let qxSlope = 0;
   let qy0 = 0;
   let qySlope = 0;
-  let mDist = 0;
   for (const ld of loads) {
     const p = projectMemberLoadToLocal(ld, cos, sin);
     if (ld.type === 'linear') {
@@ -457,8 +467,6 @@ export function buildMemberInternalPolys(
       qxSlope += (p.qx2 - p.qx1) / L;
       qy0 += p.qy1;
       qySlope += (p.qy2 - p.qy1) / L;
-    } else if (ld.type === 'uniform_moment') {
-      mDist += p.m0;
     }
   }
 
@@ -476,10 +484,10 @@ export function buildMemberInternalPolys(
     const nC = [-Ni, -qx0, -0.5 * qxSlope];
     // dV/dx = qy(x) => V(x) = Vi + qy0*x + 0.5*qySlope*x^2
     const vC = [Vi, qy0, 0.5 * qySlope];
-    // dM/dx = V(x) - mDist => M(x) = -Mi + (Vi - mDist)*x + 0.5*qy0*x^2 + (1/6)*qySlope*x^3
-    const mC = [-Mi, Vi - mDist, 0.5 * qy0, qySlope / 6];
+    // dM/dx = V(x) => M(x) = -Mi + Vi*x + 0.5*qy0*x^2 + (1/6)*qySlope*x^3
+    const mC = [-Mi, Vi, 0.5 * qy0, qySlope / 6];
 
-    // Add contributions from UDL (full or partial [a, b]), point loads, and concentrated moments
+    // Add contributions from UDL (full or partial [a, b]), uniform_moment ([a, b]), point loads, and concentrated moments
     for (const ld of loads) {
       if (ld.type === 'udl') {
         const { a, b } = getUdlInterval(ld, L);
@@ -502,6 +510,18 @@ export function buildMemberInternalPolys(
           vC[0] += qy1 * len;
           mC[0] -= 0.5 * qy1 * (b * b - a * a);
           mC[1] += qy1 * len;
+        }
+      } else if (ld.type === 'uniform_moment') {
+        const { a, b } = getUdlInterval(ld, L);
+        if (b - a <= 1e-8) continue;
+        const { m0 } = projectMemberLoadToLocal(ld, cos, sin);
+        if (x0 >= a - 1e-8 && x1 <= b + 1e-8) {
+          // Inside [a, b]: dM/dx += -m0 => dM = -m0*(x - a)
+          mC[0] += m0 * a;
+          mC[1] -= m0;
+        } else if (x0 >= b - 1e-8) {
+          // Past b: cumulative moment jump -m0*(b - a)
+          mC[0] -= m0 * (b - a);
         }
       } else if (ld.type === 'point') {
         const a = Math.max(0, Math.min(L, ld.a ?? L / 2));
@@ -1518,7 +1538,8 @@ export function solveFrameDSM(
       } else if (ld.type === 'moment') {
         sumMz += -ld.w;
       } else if (ld.type === 'uniform_moment') {
-        sumMz += -ld.w * am.L;
+        const { a, b } = getUdlInterval(ld, am.L);
+        sumMz += -ld.w * (b - a);
       }
     }
   }
