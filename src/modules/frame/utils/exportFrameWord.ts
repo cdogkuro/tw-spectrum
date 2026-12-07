@@ -2752,22 +2752,13 @@ function buildStandaloneDiagramSvg(
 
   // Draw supports and nodes
   const nodeResultMap = new Map(result.nodes.map((nr) => [nr.nodeId, nr]));
+  const xAvgSvg =
+    nodes.length > 0 ? toX(nodes.reduce((acc, nd) => acc + nd.x, 0) / nodes.length) : W / 2;
   for (const n of nodes) {
     const x = toX(n.x);
     const y = toY(n.y);
-    if (n.support === 'fixed' || n.support === 'fixed_y') {
-      parts.push(`<rect x="${(x - 14).toFixed(1)}" y="${y.toFixed(1)}" width="28" height="8" fill="#CBD5E1" stroke="#334155" stroke-width="1.5"/>`);
-    } else if (n.support === 'pin') {
-      parts.push(
-        `<polygon points="${x.toFixed(1)},${y.toFixed(1)} ${(x - 10).toFixed(1)},${(y + 14).toFixed(1)} ${(x + 10).toFixed(1)},${(y + 14).toFixed(1)}" fill="#E2E8F0" stroke="#334155" stroke-width="1.5"/>`
-      );
-    } else if (n.support === 'roller_x' || n.support === 'roller_y') {
-      parts.push(
-        `<polygon points="${x.toFixed(1)},${y.toFixed(1)} ${(x - 9).toFixed(1)},${(y + 12).toFixed(1)} ${(x + 9).toFixed(1)},${(y + 12).toFixed(1)}" fill="#E2E8F0" stroke="#334155" stroke-width="1.4"/>`,
-        `<circle cx="${(x - 5).toFixed(1)}" cy="${(y + 15.5).toFixed(1)}" r="2.8" fill="#FFFFFF" stroke="#334155" stroke-width="1.2"/>`,
-        `<circle cx="${(x + 5).toFixed(1)}" cy="${(y + 15.5).toFixed(1)}" r="2.8" fill="#FFFFFF" stroke="#334155" stroke-width="1.2"/>`
-      );
-    }
+    const supSvg = renderFrameSupportSvgString(n.support, x, y, xAvgSvg, false, 1.25);
+    if (supSvg) parts.push(supSvg);
     const centered = nodeCenteredJoint.get(n.id);
     if (centered) {
       parts.push(
@@ -3053,14 +3044,16 @@ function buildTrussSectionSvgString(
   const spanX = Math.max(1e-3, maxX - minX);
   const spanY = Math.max(1e-3, maxY - minY);
   const W = 540;
-  const H = 195;
-  const padX = 48;
-  const padY = 30;
-  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const H = 212;
+  const padX = 52;
+  const padTop = 26;
+  const padBot = 46;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const offX = (W - spanX * scale) / 2;
-  const offY = (H - spanY * scale) / 2;
+  const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
   const toX = (x: number) => offX + (x - minX) * scale;
   const toY = (y: number) => offY + (maxY - y) * scale;
+  const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
   const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
   const hlSet = new Set(cut.cutMemberIds);
   const fbdSet = new Set(cut.fbdNodeIds);
@@ -3096,6 +3089,10 @@ function buildTrussSectionSvgString(
     const cx = toX(n.x);
     const cy = toY(n.y);
     const inFbd = fbdSet.has(n.nodeId);
+    const supSvg = renderTrussSupportSvgString(n.support, cx, cy, cxAvg, false);
+    if (supSvg) {
+      p.push(`<g opacity="${inFbd ? 1 : 0.25}">${supSvg}</g>`);
+    }
     p.push(
       `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.5" fill="#FFFFFF" stroke="#334155" stroke-width="1.5" opacity="${inFbd ? 1 : 0.25}"/>`,
       `<text x="${(cx - 6).toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="end" font-family="Consolas,monospace" font-size="9.5" font-weight="700" fill="#1E293B" opacity="${inFbd ? 1 : 0.3}">${escapeXml(n.nodeId)}</text>`
@@ -3103,6 +3100,165 @@ function buildTrussSectionSvgString(
   }
   p.push(`</svg>`);
   return p.join('');
+}
+
+function resolvePrimaryFrameSupportWord(
+  origSupport: SupportType,
+  nodeId: string,
+  redundants?: RedundantSpec[]
+): { support: SupportType; transformed: boolean } {
+  if (!redundants || redundants.length === 0) {
+    return { support: origSupport, transformed: false };
+  }
+  const [origRx, origRy, origMz] = getSupportRestraints(origSupport);
+  let rx = origRx;
+  let ry = origRy;
+  let mz = origMz;
+  for (const r of redundants) {
+    if (r.targetId !== nodeId) continue;
+    if (r.kind === 'support_rx') rx = false;
+    else if (r.kind === 'support_ry') ry = false;
+    else if (r.kind === 'support_mz') mz = false;
+  }
+  let next: SupportType = 'free';
+  if (rx && ry && mz) next = origSupport === 'fixed_y' ? 'fixed_y' : 'fixed';
+  else if (rx && ry && !mz) next = 'pin';
+  else if (!rx && ry && !mz) next = 'roller_x';
+  else if (rx && !ry && !mz) next = 'roller_y';
+  else if (!rx && ry && mz) next = 'guided_x';
+  else if (rx && !ry && mz) next = 'guided_y';
+  else next = 'free';
+  return { support: next, transformed: next !== origSupport };
+}
+
+function renderFrameSupportSvgString(
+  support: SupportType,
+  cx: number,
+  cy: number,
+  cxAvg: number,
+  transformed = false,
+  scale = 1
+): string {
+  if (support === 'free') return '';
+  const stroke = transformed ? '#0369A1' : '#334155';
+  const fill = transformed ? '#E0F2FE' : '#E2E8F0';
+  const side = cx >= cxAvg ? 1 : -1;
+  const s = scale;
+  const out: string[] = [];
+
+  if (support === 'fixed') {
+    const gy = cy + 2 * s;
+    out.push(
+      `<line x1="${(cx - 10 * s).toFixed(1)}" y1="${gy.toFixed(1)}" x2="${(cx + 10 * s).toFixed(1)}" y2="${gy.toFixed(1)}" stroke="${stroke}" stroke-width="${(2.2 * s).toFixed(2)}"/>`
+    );
+    for (const dx of [-8, -3, 2, 7]) {
+      out.push(
+        `<line x1="${(cx + dx * s).toFixed(1)}" y1="${gy.toFixed(1)}" x2="${(cx + (dx - 3) * s).toFixed(1)}" y2="${(gy + 4.5 * s).toFixed(1)}" stroke="${stroke}" stroke-width="${(1.1 * s).toFixed(2)}"/>`
+      );
+    }
+    return out.join('');
+  }
+
+  if (support === 'fixed_y') {
+    const gx = cx + side * 2 * s;
+    out.push(
+      `<line x1="${gx.toFixed(1)}" y1="${(cy - 10 * s).toFixed(1)}" x2="${gx.toFixed(1)}" y2="${(cy + 10 * s).toFixed(1)}" stroke="${stroke}" stroke-width="${(2.2 * s).toFixed(2)}"/>`
+    );
+    for (const dy of [-8, -3, 2, 7]) {
+      out.push(
+        `<line x1="${gx.toFixed(1)}" y1="${(cy + dy * s).toFixed(1)}" x2="${(gx + side * 4.5 * s).toFixed(1)}" y2="${(cy + (dy + 3) * s).toFixed(1)}" stroke="${stroke}" stroke-width="${(1.1 * s).toFixed(2)}"/>`
+      );
+    }
+    return out.join('');
+  }
+
+  if (support === 'pin') {
+    const ty = cy + 1.5 * s;
+    const by = cy + 12 * s;
+    out.push(
+      `<polygon points="${cx.toFixed(1)},${ty.toFixed(1)} ${(cx - 7.5 * s).toFixed(1)},${by.toFixed(1)} ${(cx + 7.5 * s).toFixed(1)},${by.toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${(1.3 * s).toFixed(2)}"/>`,
+      `<line x1="${(cx - 10 * s).toFixed(1)}" y1="${by.toFixed(1)}" x2="${(cx + 10 * s).toFixed(1)}" y2="${by.toFixed(1)}" stroke="${stroke}" stroke-width="${(1.45 * s).toFixed(2)}"/>`
+    );
+    for (const dx of [-7.5, -2.5, 2.5, 7.5]) {
+      out.push(
+        `<line x1="${(cx + dx * s).toFixed(1)}" y1="${by.toFixed(1)}" x2="${(cx + (dx - 2.8) * s).toFixed(1)}" y2="${(by + 3.8 * s).toFixed(1)}" stroke="${stroke}" stroke-width="${(1.0 * s).toFixed(2)}"/>`
+      );
+    }
+    return out.join('');
+  }
+
+  if (support === 'roller_x') {
+    const ty = cy + 1.5 * s;
+    const by = cy + 10.5 * s;
+    const ry = by + 2.4 * s;
+    const gy = by + 5.0 * s;
+    out.push(
+      `<polygon points="${cx.toFixed(1)},${ty.toFixed(1)} ${(cx - 7 * s).toFixed(1)},${by.toFixed(1)} ${(cx + 7 * s).toFixed(1)},${by.toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${(1.25 * s).toFixed(2)}"/>`,
+      `<circle cx="${(cx - 3.8 * s).toFixed(1)}" cy="${ry.toFixed(1)}" r="${(2.1 * s).toFixed(2)}" fill="#FFFFFF" stroke="${stroke}" stroke-width="${(1.1 * s).toFixed(2)}"/>`,
+      `<circle cx="${(cx + 3.8 * s).toFixed(1)}" cy="${ry.toFixed(1)}" r="${(2.1 * s).toFixed(2)}" fill="#FFFFFF" stroke="${stroke}" stroke-width="${(1.1 * s).toFixed(2)}"/>`,
+      `<line x1="${(cx - 10 * s).toFixed(1)}" y1="${gy.toFixed(1)}" x2="${(cx + 10 * s).toFixed(1)}" y2="${gy.toFixed(1)}" stroke="${stroke}" stroke-width="${(1.45 * s).toFixed(2)}"/>`
+    );
+    for (const dx of [-7.5, -2.5, 2.5, 7.5]) {
+      out.push(
+        `<line x1="${(cx + dx * s).toFixed(1)}" y1="${gy.toFixed(1)}" x2="${(cx + (dx - 2.8) * s).toFixed(1)}" y2="${(gy + 3.4 * s).toFixed(1)}" stroke="${stroke}" stroke-width="${(1.0 * s).toFixed(2)}"/>`
+      );
+    }
+    return out.join('');
+  }
+
+  if (support === 'roller_y') {
+    const tx = cx + side * 1.5 * s;
+    const bx = cx + side * 10.5 * s;
+    const rx = bx + side * 2.4 * s;
+    const gx = bx + side * 5.0 * s;
+    out.push(
+      `<polygon points="${tx.toFixed(1)},${cy.toFixed(1)} ${bx.toFixed(1)},${(cy - 7 * s).toFixed(1)} ${bx.toFixed(1)},${(cy + 7 * s).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${(1.25 * s).toFixed(2)}"/>`,
+      `<circle cx="${rx.toFixed(1)}" cy="${(cy - 3.8 * s).toFixed(1)}" r="${(2.1 * s).toFixed(2)}" fill="#FFFFFF" stroke="${stroke}" stroke-width="${(1.1 * s).toFixed(2)}"/>`,
+      `<circle cx="${rx.toFixed(1)}" cy="${(cy + 3.8 * s).toFixed(1)}" r="${(2.1 * s).toFixed(2)}" fill="#FFFFFF" stroke="${stroke}" stroke-width="${(1.1 * s).toFixed(2)}"/>`,
+      `<line x1="${gx.toFixed(1)}" y1="${(cy - 10 * s).toFixed(1)}" x2="${gx.toFixed(1)}" y2="${(cy + 10 * s).toFixed(1)}" stroke="${stroke}" stroke-width="${(1.45 * s).toFixed(2)}"/>`
+    );
+    for (const dy of [-7.5, -2.5, 2.5, 7.5]) {
+      out.push(
+        `<line x1="${gx.toFixed(1)}" y1="${(cy + dy * s).toFixed(1)}" x2="${(gx + side * 3.4 * s).toFixed(1)}" y2="${(cy + (dy + 2.8) * s).toFixed(1)}" stroke="${stroke}" stroke-width="${(1.0 * s).toFixed(2)}"/>`
+      );
+    }
+    return out.join('');
+  }
+
+  if (support === 'guided_x') {
+    const py = cy + 2.5 * s;
+    const ry = py + 5.8 * s;
+    const gy = py + 8.3 * s;
+    out.push(
+      `<rect x="${(cx - 7.5 * s).toFixed(1)}" y="${py.toFixed(1)}" width="${(15 * s).toFixed(1)}" height="${(3.8 * s).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${(1.2 * s).toFixed(2)}"/>`,
+      `<circle cx="${(cx - 3.8 * s).toFixed(1)}" cy="${ry.toFixed(1)}" r="${(1.9 * s).toFixed(2)}" fill="#FFFFFF" stroke="${stroke}" stroke-width="${(1.1 * s).toFixed(2)}"/>`,
+      `<circle cx="${(cx + 3.8 * s).toFixed(1)}" cy="${ry.toFixed(1)}" r="${(1.9 * s).toFixed(2)}" fill="#FFFFFF" stroke="${stroke}" stroke-width="${(1.1 * s).toFixed(2)}"/>`,
+      `<line x1="${(cx - 10 * s).toFixed(1)}" y1="${gy.toFixed(1)}" x2="${(cx + 10 * s).toFixed(1)}" y2="${gy.toFixed(1)}" stroke="${stroke}" stroke-width="${(1.45 * s).toFixed(2)}"/>`
+    );
+    for (const dx of [-7.5, -2.5, 2.5, 7.5]) {
+      out.push(
+        `<line x1="${(cx + dx * s).toFixed(1)}" y1="${gy.toFixed(1)}" x2="${(cx + (dx - 2.8) * s).toFixed(1)}" y2="${(gy + 3.4 * s).toFixed(1)}" stroke="${stroke}" stroke-width="${(1.0 * s).toFixed(2)}"/>`
+      );
+    }
+    return out.join('');
+  }
+
+  // guided_y
+  const px = cx + side * 2.5 * s;
+  const rx = px + side * 5.8 * s;
+  const gx = px + side * 8.3 * s;
+  out.push(
+    `<rect x="${(side > 0 ? px : px - 3.8 * s).toFixed(1)}" y="${(cy - 7.5 * s).toFixed(1)}" width="${(3.8 * s).toFixed(1)}" height="${(15 * s).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${(1.2 * s).toFixed(2)}"/>`,
+    `<circle cx="${rx.toFixed(1)}" cy="${(cy - 3.8 * s).toFixed(1)}" r="${(1.9 * s).toFixed(2)}" fill="#FFFFFF" stroke="${stroke}" stroke-width="${(1.1 * s).toFixed(2)}"/>`,
+    `<circle cx="${rx.toFixed(1)}" cy="${(cy + 3.8 * s).toFixed(1)}" r="${(1.9 * s).toFixed(2)}" fill="#FFFFFF" stroke="${stroke}" stroke-width="${(1.1 * s).toFixed(2)}"/>`,
+    `<line x1="${gx.toFixed(1)}" y1="${(cy - 10 * s).toFixed(1)}" x2="${gx.toFixed(1)}" y2="${(cy + 10 * s).toFixed(1)}" stroke="${stroke}" stroke-width="${(1.45 * s).toFixed(2)}"/>`
+  );
+  for (const dy of [-7.5, -2.5, 2.5, 7.5]) {
+    out.push(
+      `<line x1="${gx.toFixed(1)}" y1="${(cy + dy * s).toFixed(1)}" x2="${(gx + side * 3.4 * s).toFixed(1)}" y2="${(cy + (dy + 2.8) * s).toFixed(1)}" stroke="${stroke}" stroke-width="${(1.0 * s).toFixed(2)}"/>`
+    );
+  }
+  return out.join('');
 }
 
 function resolvePrimarySupportWord(
@@ -3361,6 +3517,7 @@ function buildForceEnergyStepSvgString(
   opts: {
     polysByMember: Record<string, PolySegment[]>;
     accentColor: string;
+    redundants?: RedundantSpec[];
     activeRedundant?: RedundantSpec;
     queryTarget?: { nodeId: string; dof: QueryDof; label: string };
   }
@@ -3377,16 +3534,20 @@ function buildForceEnergyStepSvgString(
   const spanY = Math.max(1e-3, maxY - minY);
 
   const W = 540;
-  const H = 215;
-  const padX = 62;
-  const padY = 44;
-  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const H = 224;
+  const padX = 68;
+  const padTop = 36;
+  const padBot = 54;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const offX = (W - spanX * scale) / 2;
-  const offY = (H - spanY * scale) / 2;
+  const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
   const toX = (x: number) => offX + (x - minX) * scale;
   const toY = (y: number) => offY + (maxY - y) * scale;
+  const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
   const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
   const memberMap = new Map(members.map((m) => [m.memberId, m]));
+  const modelNodeMap = new Map(result.model.nodes.map((mn) => [mn.id, mn]));
+  const isPureTruss = Boolean(result.truss?.applicable);
 
   const NSAMP = 20;
   const memberSamples = members.map((m) => {
@@ -3439,6 +3600,8 @@ function buildForceEnergyStepSvgString(
     const dx = x2 - x1;
     const dy = y2 - y1;
     const lenPx = Math.hypot(dx, dy) || 1;
+    const ux = dx / lenPx;
+    const uy = dy / lenPx;
     const nx = dy / lenPx;
     const ny = -dx / lenPx;
 
@@ -3461,6 +3624,29 @@ function buildForceEnergyStepSvgString(
     p.push(
       `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#334155" stroke-width="2.2"/>`
     );
+
+    // Flush member-end hinge circles (original hinges or released redundant hinges)
+    const isRedStartHinge = Boolean(
+      opts.redundants?.some((r) => r.kind === 'member_hinge_start' && r.targetId === m.memberId)
+    );
+    const isRedEndHinge = Boolean(
+      opts.redundants?.some((r) => r.kind === 'member_hinge_end' && r.targetId === m.memberId)
+    );
+    const mnStart = modelNodeMap.get(m.startNodeId);
+    const mnEnd = modelNodeMap.get(m.endNodeId);
+    const nodeStartHinge = mnStart ? getEffectiveInternalJoint(mnStart) === 'hinge' : false;
+    const nodeEndHinge = mnEnd ? getEffectiveInternalJoint(mnEnd) === 'hinge' : false;
+    if (!isPureTruss && (m.releaseStart === 'hinge' || isRedStartHinge) && !nodeStartHinge) {
+      p.push(
+        `<circle cx="${(x1 + ux * 6.5).toFixed(1)}" cy="${(y1 + uy * 6.5).toFixed(1)}" r="3.4" fill="#FFFFFF" stroke="${isRedStartHinge ? '#C026D3' : '#0F172A'}" stroke-width="1.6"/>`
+      );
+    }
+    if (!isPureTruss && (m.releaseEnd === 'hinge' || isRedEndHinge) && !nodeEndHinge) {
+      p.push(
+        `<circle cx="${(x2 - ux * 6.5).toFixed(1)}" cy="${(y2 - uy * 6.5).toFixed(1)}" r="3.4" fill="#FFFFFF" stroke="${isRedEndHinge ? '#C026D3' : '#0F172A'}" stroke-width="1.6"/>`
+      );
+    }
+
     if (Math.abs(peak.val) > 1e-4) {
       const peakT = m.length > 1e-9 ? peak.x / m.length : 0.5;
       const pbx = x1 + dx * peakT;
@@ -3479,18 +3665,23 @@ function buildForceEnergyStepSvgString(
     const cx = toX(nd.x);
     const cy = toY(nd.y);
     if (kind === 'fx') {
+      // Positive +X always points rightward (leaving node on right side, pushing into node on left side)
+      const onRight = cx >= cxAvg;
+      const ax1 = onRight ? cx + 7 : cx - 35;
+      const ax2 = onRight ? cx + 35 : cx - 7;
       p.push(
-        `<line x1="${(cx - 34).toFixed(1)}" y1="${cy.toFixed(1)}" x2="${(cx - 6).toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${opts.accentColor}" stroke-width="2.5" marker-end="url(#fearr)"/>`,
-        `<text x="${(cx - 36).toFixed(1)}" y="${(cy + 3).toFixed(1)}" text-anchor="end" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
+        `<line x1="${ax1.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${ax2.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${opts.accentColor}" stroke-width="2.5" marker-end="url(#fearr)"/>`,
+        `<text x="${(onRight ? cx + 38 : cx - 38).toFixed(1)}" y="${(cy + 3.5).toFixed(1)}" text-anchor="${onRight ? 'start' : 'end'}" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
       );
     } else if (kind === 'fy') {
       p.push(
-        `<line x1="${cx.toFixed(1)}" y1="${(cy + 34).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${(cy + 6).toFixed(1)}" stroke="${opts.accentColor}" stroke-width="2.5" marker-end="url(#fearr)"/>`,
-        `<text x="${cx.toFixed(1)}" y="${(cy + 45).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
+        `<line x1="${cx.toFixed(1)}" y1="${(cy + 38).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${(cy + 10).toFixed(1)}" stroke="${opts.accentColor}" stroke-width="2.5" marker-end="url(#fearr)"/>`,
+        `<text x="${cx.toFixed(1)}" y="${(cy + 49).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
       );
     } else {
+      // Clockwise (CW+) moment arc in SVG y-down coordinates (sweep-flag = 1)
       p.push(
-        `<path d="M ${(cx + 13).toFixed(1)} ${(cy - 4).toFixed(1)} A 13 13 0 1 0 ${(cx - 4).toFixed(1)} ${(cy + 13).toFixed(1)}" fill="none" stroke="${opts.accentColor}" stroke-width="2.2" marker-end="url(#fearr)"/>`,
+        `<path d="M ${(cx - 10).toFixed(1)} ${(cy - 8).toFixed(1)} A 13 13 0 1 1 ${(cx - 9).toFixed(1)} ${(cy + 9).toFixed(1)}" fill="none" stroke="${opts.accentColor}" stroke-width="2.2" marker-end="url(#fearr)"/>`,
         `<text x="${(cx + 16).toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="start" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
       );
     }
@@ -3515,12 +3706,14 @@ function buildForceEnergyStepSvgString(
     );
   }
 
-  const modelNodeMap = new Map(result.model.nodes.map((mn) => [mn.id, mn]));
   for (const n of nodes) {
     const cx = toX(n.x);
     const cy = toY(n.y);
     const mn = modelNodeMap.get(n.nodeId);
-    const isHingeJoint = mn ? getEffectiveInternalJoint(mn) === 'hinge' : false;
+    const isHingeJoint = isPureTruss || (mn ? getEffectiveInternalJoint(mn) === 'hinge' : false);
+    const primarySup = resolvePrimaryFrameSupportWord(n.support, n.nodeId, opts.redundants);
+    const supSvg = renderFrameSupportSvgString(primarySup.support, cx, cy, cxAvg, primarySup.transformed, 1.0);
+    if (supSvg) p.push(supSvg);
     if (isHingeJoint) {
       p.push(
         `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.4" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>`
@@ -3563,13 +3756,13 @@ async function buildStepDiagramAssets(
   if (needSet.has('truss_sections') && result.truss?.applicable && result.truss.sections.applicable) {
     for (const cut of result.truss.sections.cuts) {
       const svg = buildTrussSectionSvgString(result, cut);
-      const data = await svgStringToPngBytes(svg, 720, 260);
+      const data = await svgStringToPngBytes(svg, 720, 282);
       if (data && data.length > 0) {
         images[`truss_section_${cut.cutIndex}`] = {
           title: `圖：${cut.label} 切斷剖面自由體圖`,
           data,
           width: 460,
-          height: 166,
+          height: 180,
         };
       }
     }
@@ -3803,14 +3996,15 @@ async function buildStepDiagramAssets(
       const m0Svg = buildForceEnergyStepSvgString(result, {
         polysByMember: Object.fromEntries(fe.memberFunctions.map((mf) => [mf.memberId, mf.m0Poly])),
         accentColor: '#0284C7',
+        redundants: fe.redundants,
       });
-      const m0Data = await svgStringToPngBytes(m0Svg, 720, 286);
+      const m0Data = await svgStringToPngBytes(m0Svg, 720, 298);
       if (m0Data && m0Data.length > 0) {
         images['fe_m0'] = {
           title: '圖：基本靜定結構（外載重作用）— M₀(x) 解析圖',
           data: m0Data,
           width: 460,
-          height: 183,
+          height: 190,
         };
       }
       for (let idx = 0; idx < fe.redundants.length; idx++) {
@@ -3820,15 +4014,16 @@ async function buildStepDiagramAssets(
             fe.memberFunctions.map((mf) => [mf.memberId, mf.miPolys[idx] ?? []])
           ),
           accentColor: '#C026D3',
+          redundants: fe.redundants,
           activeRedundant: r,
         });
-        const mkData = await svgStringToPngBytes(mkSvg, 720, 286);
+        const mkData = await svgStringToPngBytes(mkSvg, 720, 298);
         if (mkData && mkData.length > 0) {
           images[`fe_unit_${r.index}`] = {
             title: `圖：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— m_${idx + 1}(x) 解析圖（${r.description}）`,
             data: mkData,
             width: 460,
-            height: 183,
+            height: 190,
           };
         }
       }
@@ -3841,13 +4036,13 @@ async function buildStepDiagramAssets(
         ),
         accentColor: '#0284C7',
       });
-      const fData = await svgStringToPngBytes(fSvg, 720, 286);
+      const fData = await svgStringToPngBytes(fSvg, 720, 298);
       if (fData && fData.length > 0) {
         images['fe_final'] = {
           title: '圖：實功系統 — 最終內力 M(x) 解析圖',
           data: fData,
           width: 460,
-          height: 183,
+          height: 190,
         };
       }
       const qSvg = buildForceEnergyStepSvgString(result, {
@@ -3855,19 +4050,20 @@ async function buildStepDiagramAssets(
           fe.memberFunctions.map((mf) => [mf.memberId, mf.mQueryPoly])
         ),
         accentColor: '#7C3AED',
+        redundants: fe.redundants,
         queryTarget: {
           nodeId: fe.query.nodeId,
           dof: fe.query.dof,
           label: 'Q=1',
         },
       });
-      const qData = await svgStringToPngBytes(qSvg, 720, 286);
+      const qData = await svgStringToPngBytes(qSvg, 720, 298);
       if (qData && qData.length > 0) {
         images['fe_query'] = {
           title: `圖：單位虛力／虛擬廣義力系統（${fe.query.unitLoadLabel}）— m̄(x) 解析圖`,
           data: qData,
           width: 460,
-          height: 183,
+          height: 190,
         };
       }
     }

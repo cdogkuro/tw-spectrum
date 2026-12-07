@@ -8,10 +8,12 @@ import type {
   PolySegment,
   QueryDof,
   RedundantSpec,
+  SupportType,
   SymmetryHalfSolution,
   SyntheticMdColumn,
   SyntheticMdTableRow,
 } from '../types/frame';
+import { getEffectiveInternalJoint, getSupportRestraints } from '../engine/femEngine';
 import { cleanZero, fmtNum, fmtSigned, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
 import { MathBlock, MathInline } from './MathFormula';
 import { TrussCastiglianoSection } from './TrussCastiglianoSection';
@@ -127,6 +129,153 @@ const StepCard: React.FC<{
     </div>
   </section>
 );
+
+function resolveFramePrimarySupport(
+  origSupport: SupportType,
+  nodeId: string,
+  redundants?: RedundantSpec[]
+): { support: SupportType; transformed: boolean } {
+  if (!redundants || redundants.length === 0) {
+    return { support: origSupport, transformed: false };
+  }
+  const [origRx, origRy, origMz] = getSupportRestraints(origSupport);
+  let rx = origRx;
+  let ry = origRy;
+  let mz = origMz;
+  for (const r of redundants) {
+    if (r.targetId !== nodeId) continue;
+    if (r.kind === 'support_rx') rx = false;
+    else if (r.kind === 'support_ry') ry = false;
+    else if (r.kind === 'support_mz') mz = false;
+  }
+  let next: SupportType = 'free';
+  if (rx && ry && mz) next = origSupport === 'fixed_y' ? 'fixed_y' : 'fixed';
+  else if (rx && ry && !mz) next = 'pin';
+  else if (!rx && ry && !mz) next = 'roller_x';
+  else if (rx && !ry && !mz) next = 'roller_y';
+  else if (!rx && ry && mz) next = 'guided_x';
+  else if (rx && !ry && mz) next = 'guided_y';
+  else next = 'free';
+  return { support: next, transformed: next !== origSupport };
+}
+
+/** Unified engineering support glyph supporting all 7 support types for frame & truss step diagrams */
+const FrameSupportGlyph: React.FC<{
+  support: SupportType;
+  cx: number;
+  cy: number;
+  cxAvg: number;
+  transformed?: boolean;
+  highlight?: boolean;
+}> = ({ support, cx, cy, cxAvg, transformed, highlight }) => {
+  if (support === 'free') return null;
+  const stroke = transformed ? '#0369A1' : highlight ? '#1D4ED8' : '#334155';
+  const fill = transformed ? '#E0F2FE' : highlight ? '#DBEAFE' : '#E2E8F0';
+  const side = cx >= cxAvg ? 1 : -1;
+
+  if (support === 'fixed') {
+    const gy = cy + 2;
+    return (
+      <g>
+        <line x1={cx - 10} y1={gy} x2={cx + 10} y2={gy} stroke={stroke} strokeWidth={2.2} />
+        {[-8, -3, 2, 7].map((dx) => (
+          <line key={dx} x1={cx + dx} y1={gy} x2={cx + dx - 3} y2={gy + 4.5} stroke={stroke} strokeWidth={1.1} />
+        ))}
+      </g>
+    );
+  }
+
+  if (support === 'fixed_y') {
+    const gx = cx + side * 2;
+    return (
+      <g>
+        <line x1={gx} y1={cy - 10} x2={gx} y2={cy + 10} stroke={stroke} strokeWidth={2.2} />
+        {[-8, -3, 2, 7].map((dy) => (
+          <line key={dy} x1={gx} y1={cy + dy} x2={gx + side * 4.5} y2={cy + dy + 3} stroke={stroke} strokeWidth={1.1} />
+        ))}
+      </g>
+    );
+  }
+
+  if (support === 'pin') {
+    const ty = cy + 1.5;
+    const by = cy + 11.5;
+    return (
+      <g>
+        <polygon points={`${cx},${ty} ${cx - 7},${by} ${cx + 7},${by}`} fill={fill} stroke={stroke} strokeWidth={1.25} />
+        <line x1={cx - 9.5} y1={by} x2={cx + 9.5} y2={by} stroke={stroke} strokeWidth={1.4} />
+        {[-7, -2.5, 2, 6.5].map((dx) => (
+          <line key={dx} x1={cx + dx} y1={by} x2={cx + dx - 2.6} y2={by + 3.5} stroke={stroke} strokeWidth={1.0} />
+        ))}
+      </g>
+    );
+  }
+
+  if (support === 'roller_x') {
+    const ty = cy + 1.5;
+    const by = cy + 10;
+    const ry = by + 2.3;
+    const gy = by + 4.8;
+    return (
+      <g>
+        <polygon points={`${cx},${ty} ${cx - 6.5},${by} ${cx + 6.5},${by}`} fill={fill} stroke={stroke} strokeWidth={1.2} />
+        <circle cx={cx - 3.6} cy={ry} r={2} fill="#FFFFFF" stroke={stroke} strokeWidth={1.1} />
+        <circle cx={cx + 3.6} cy={ry} r={2} fill="#FFFFFF" stroke={stroke} strokeWidth={1.1} />
+        <line x1={cx - 9.5} y1={gy} x2={cx + 9.5} y2={gy} stroke={stroke} strokeWidth={1.4} />
+      </g>
+    );
+  }
+
+  if (support === 'roller_y') {
+    const tx = cx + side * 1.5;
+    const bx = cx + side * 10;
+    const rx = bx + side * 2.3;
+    const gx = bx + side * 4.8;
+    return (
+      <g>
+        <polygon points={`${tx},${cy} ${bx},${cy - 6.5} ${bx},${cy + 6.5}`} fill={fill} stroke={stroke} strokeWidth={1.2} />
+        <circle cx={rx} cy={cy - 3.6} r={2} fill="#FFFFFF" stroke={stroke} strokeWidth={1.1} />
+        <circle cx={rx} cy={cy + 3.6} r={2} fill="#FFFFFF" stroke={stroke} strokeWidth={1.1} />
+        <line x1={gx} y1={cy - 9.5} x2={gx} y2={cy + 9.5} stroke={stroke} strokeWidth={1.4} />
+      </g>
+    );
+  }
+
+  if (support === 'guided_x') {
+    const py = cy + 3;
+    const ry = py + 4.5;
+    const gy = py + 7.2;
+    return (
+      <g>
+        <rect x={cx - 7} y={py} width={14} height={3.5} fill={fill} stroke={stroke} strokeWidth={1.2} />
+        <circle cx={cx - 3.8} cy={ry + 1.2} r={1.8} fill="#FFFFFF" stroke={stroke} strokeWidth={1.1} />
+        <circle cx={cx + 3.8} cy={ry + 1.2} r={1.8} fill="#FFFFFF" stroke={stroke} strokeWidth={1.1} />
+        <line x1={cx - 9.5} y1={gy + 1.2} x2={cx + 9.5} y2={gy + 1.2} stroke={stroke} strokeWidth={1.4} />
+      </g>
+    );
+  }
+
+  // guided_y
+  const px = cx + side * 3;
+  const rx = px + side * 4.5;
+  const gx = px + side * 7.2;
+  return (
+    <g>
+      <rect
+        x={side > 0 ? px : px - 3.5}
+        y={cy - 7}
+        width={3.5}
+        height={14}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={1.2}
+      />
+      <circle cx={rx + side * 1.2} cy={cy - 3.8} r={1.8} fill="#FFFFFF" stroke={stroke} strokeWidth={1.1} />
+      <circle cx={rx + side * 1.2} cy={cy + 3.8} r={1.8} fill="#FFFFFF" stroke={stroke} strokeWidth={1.1} />
+      <line x1={gx + side * 1.2} y1={cy - 9.5} x2={gx + side * 1.2} y2={cy + 9.5} stroke={stroke} strokeWidth={1.4} />
+    </g>
+  );
+};
 
 const UnitDisplacementDiagramSvg: React.FC<{
   result: FrameAnalysisResult;
@@ -279,17 +428,55 @@ const UnitDisplacementDiagramSvg: React.FC<{
         );
       })}
 
-      {/* Deformed Hermite cubic elastic curves */}
-      {members.map((m) => (
-        <path
-          key={`d-${m.memberId}`}
-          d={buildDeformedPath(m)}
-          fill="none"
-          className="stroke-blue-600 dark:stroke-sky-400"
-          strokeWidth={m.isRigid ? 3.2 : 2.2}
-          strokeLinecap="round"
-        />
-      ))}
+      {/* Deformed Hermite cubic elastic curves + flush member-end hinge circles */}
+      {(() => {
+        const isPureTruss = Boolean(result.truss?.applicable);
+        return members.map((m) => {
+          const ni = nodeMap.get(m.startNodeId);
+          const nj = nodeMap.get(m.endNodeId);
+          if (!ni || !nj) return null;
+          const pi = unitCase.nodalPattern[ni.id] ?? { ux: 0, uy: 0, thetaCW: 0 };
+          const pj = unitCase.nodalPattern[nj.id] ?? { ux: 0, uy: 0, thetaCW: 0 };
+          const dx1 = toX(ni.x + pi.ux * dispVisScale);
+          const dy1 = toY(ni.y + pi.uy * dispVisScale);
+          const dx2 = toX(nj.x + pj.ux * dispVisScale);
+          const dy2 = toY(nj.y + pj.uy * dispVisScale);
+          const segLen = Math.hypot(dx2 - dx1, dy2 - dy1) || 1;
+          const ux = (dx2 - dx1) / segLen;
+          const uy = (dy2 - dy1) / segLen;
+          const startNodeHinge = getEffectiveInternalJoint(ni) === 'hinge';
+          const endNodeHinge = getEffectiveInternalJoint(nj) === 'hinge';
+          return (
+            <g key={`d-${m.memberId}`}>
+              <path
+                d={buildDeformedPath(m)}
+                fill="none"
+                className="stroke-blue-600 dark:stroke-sky-400"
+                strokeWidth={m.isRigid ? 3.2 : 2.2}
+                strokeLinecap="round"
+              />
+              {!isPureTruss && m.hingeStart && !startNodeHinge && (
+                <circle
+                  cx={dx1 + ux * 5.5}
+                  cy={dy1 + uy * 5.5}
+                  r={2.8}
+                  className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
+                  strokeWidth={1.4}
+                />
+              )}
+              {!isPureTruss && m.hingeEnd && !endNodeHinge && (
+                <circle
+                  cx={dx2 - ux * 5.5}
+                  cy={dy2 - uy * 5.5}
+                  r={2.8}
+                  className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
+                  strokeWidth={1.4}
+                />
+              )}
+            </g>
+          );
+        });
+      })()}
 
       {/* Support marks + node labels (no hollow circles on rigid joints) */}
       {nodes.map((n) => {
@@ -298,58 +485,13 @@ const UnitDisplacementDiagramSvg: React.FC<{
         const p = unitCase.nodalPattern[n.id] ?? { ux: 0, uy: 0, thetaCW: 0 };
         const dx = toX(n.x + p.ux * dispVisScale);
         const dy = toY(n.y + p.uy * dispVisScale);
-        const isFixedH = n.support === 'fixed';
-        const isFixedV = n.support === 'fixed_y';
-        const isPin = n.support === 'pin';
-        const isRoller = n.support === 'roller_x' || n.support === 'roller_y';
+        const isHingeNode =
+          Boolean(result.truss?.applicable) || getEffectiveInternalJoint(n) === 'hinge';
 
         return (
           <g key={n.id}>
-            {isFixedH && (
-              <line
-                x1={sx - 8}
-                y1={sy + 2}
-                x2={sx + 8}
-                y2={sy + 2}
-                className="stroke-slate-600 dark:stroke-slate-400"
-                strokeWidth={2.5}
-              />
-            )}
-            {isFixedV && (
-              <line
-                x1={sx - 2}
-                y1={sy - 8}
-                x2={sx - 2}
-                y2={sy + 8}
-                className="stroke-slate-600 dark:stroke-slate-400"
-                strokeWidth={2.5}
-              />
-            )}
-            {isPin && (
-              <polygon
-                points={`${sx},${sy + 1} ${sx - 6},${sy + 9} ${sx + 6},${sy + 9}`}
-                className="fill-slate-200 stroke-slate-600 dark:fill-slate-800 dark:stroke-slate-400"
-                strokeWidth={1.2}
-              />
-            )}
-            {isRoller && (
-              <g>
-                <polygon
-                  points={`${sx},${sy + 1} ${sx - 5.5},${sy + 8} ${sx + 5.5},${sy + 8}`}
-                  className="fill-slate-200 stroke-slate-600 dark:fill-slate-800 dark:stroke-slate-400"
-                  strokeWidth={1.1}
-                />
-                <line
-                  x1={sx - 7}
-                  y1={sy + 10.5}
-                  x2={sx + 7}
-                  y2={sy + 10.5}
-                  className="stroke-slate-600 dark:stroke-slate-400"
-                  strokeWidth={1.2}
-                />
-              </g>
-            )}
-            {n.internalJoint === 'hinge' && (
+            <FrameSupportGlyph support={n.support} cx={sx} cy={sy} cxAvg={toX(cx)} />
+            {isHingeNode && (
               <circle
                 cx={dx}
                 cy={dy}
@@ -675,163 +817,131 @@ const HalfStructureDiagramSvg: React.FC<{
       </text>
 
       {/* Members */}
-      {members.map((m) => {
-        const ni = nodeMap.get(m.startNodeId);
-        const nj = nodeMap.get(m.endNodeId);
-        if (!ni || !nj) return null;
-        const x1 = toX(ni.x);
-        const y1 = toY(ni.y);
-        const x2 = toX(nj.x);
-        const y2 = toY(nj.y);
-        const isHalfStiff = halfStiffSet.has(m.id);
-        const isSlideBeam = m.releaseEnd === 'slide_shear';
-        return (
-          <g key={m.id}>
-            <line
-              x1={x1}
-              y1={y1}
-              x2={x2}
-              y2={y2}
-              className="stroke-slate-800 dark:stroke-slate-200"
-              strokeWidth={m.isRigid ? 3.8 : 2.4}
-              strokeLinecap="round"
-            />
-            {m.isRigid ? (
-              <text
-                x={(x1 + x2) / 2}
-                y={(y1 + y2) / 2 - 7}
-                textAnchor="middle"
-                className="fill-amber-700 font-mono text-[8.5px] font-bold dark:fill-amber-400"
-              >
-                EI=∞
-              </text>
-            ) : (
-              <>
-                {isHalfStiff && (
-                  <text
-                    x={(x1 + x2) / 2 - 18}
-                    y={(y1 + y2) / 2 + 3}
-                    className="fill-amber-700 font-mono text-[9px] font-bold dark:fill-amber-400"
-                  >
-                    ½I
-                  </text>
-                )}
-                {isSlideBeam && (
-                  <text
-                    x={(x1 + x2) / 2}
-                    y={(y1 + y2) / 2 - 7}
-                    textAnchor="middle"
-                    className="fill-blue-700 font-mono text-[8.5px] font-bold dark:fill-sky-400"
-                  >
-                    K=2EI/L
-                  </text>
-                )}
-              </>
-            )}
-          </g>
-        );
-      })}
-
-      {/* Nodes & boundary supports */}
-      {nodes.map((n) => {
-        const sx = toX(n.x);
-        const sy = toY(n.y);
-        const isCut = cutSet.has(n.id);
-        const isFixedH = n.support === 'fixed';
-        const isFixedV = n.support === 'fixed_y';
-        const isPin = n.support === 'pin';
-        const isRollerX = n.support === 'roller_x';
-        const isGuidedY = n.support === 'guided_y';
-
-        return (
-          <g key={n.id}>
-            {isFixedH && (
+      {(() => {
+        const isPureTruss = members.length > 0 && members.every((m) => m.isAxial);
+        return members.map((m) => {
+          const ni = nodeMap.get(m.startNodeId);
+          const nj = nodeMap.get(m.endNodeId);
+          if (!ni || !nj) return null;
+          const x1 = toX(ni.x);
+          const y1 = toY(ni.y);
+          const x2 = toX(nj.x);
+          const y2 = toY(nj.y);
+          const lenPx = Math.hypot(x2 - x1, y2 - y1) || 1;
+          const ux = (x2 - x1) / lenPx;
+          const uy = (y2 - y1) / lenPx;
+          const startNodeHinge = getEffectiveInternalJoint(ni) === 'hinge';
+          const endNodeHinge = getEffectiveInternalJoint(nj) === 'hinge';
+          const isHalfStiff = halfStiffSet.has(m.id);
+          const isSlideBeam = m.releaseEnd === 'slide_shear';
+          return (
+            <g key={m.id}>
               <line
-                x1={sx - 8}
-                y1={sy + 2}
-                x2={sx + 8}
-                y2={sy + 2}
-                className="stroke-slate-700 dark:stroke-slate-300"
-                strokeWidth={2.6}
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                className="stroke-slate-800 dark:stroke-slate-200"
+                strokeWidth={m.isRigid ? 3.8 : 2.4}
+                strokeLinecap="round"
               />
-            )}
-            {isFixedV && (
-              <line
-                x1={sx - 2}
-                y1={sy - 8}
-                x2={sx - 2}
-                y2={sy + 8}
-                className="stroke-slate-700 dark:stroke-slate-300"
-                strokeWidth={2.6}
-              />
-            )}
-            {isPin && (
-              <polygon
-                points={`${sx},${sy + 1} ${sx - 6},${sy + 9} ${sx + 6},${sy + 9}`}
-                className="fill-slate-200 stroke-slate-700 dark:fill-slate-800 dark:stroke-slate-300"
-                strokeWidth={1.2}
-              />
-            )}
-            {isRollerX && (
-              <g>
-                <polygon
-                  points={`${sx},${sy + 1} ${sx - 5.5},${sy + 8} ${sx + 5.5},${sy + 8}`}
-                  className="fill-blue-100 stroke-blue-700 dark:fill-sky-900 dark:stroke-sky-400"
-                  strokeWidth={1.2}
-                />
-                <line
-                  x1={sx - 7}
-                  y1={sy + 10.5}
-                  x2={sx + 7}
-                  y2={sy + 10.5}
-                  className="stroke-blue-700 dark:stroke-sky-400"
-                  strokeWidth={1.3}
-                />
-              </g>
-            )}
-            {isGuidedY && (
-              <g>
-                <rect
-                  x={sx + 1}
-                  y={sy - 6}
-                  width={4}
-                  height={12}
-                  className="fill-blue-100 stroke-blue-700 dark:fill-sky-900 dark:stroke-sky-400"
-                  strokeWidth={1.2}
-                />
-                <line
-                  x1={sx + 7.5}
-                  y1={sy - 8}
-                  x2={sx + 7.5}
-                  y2={sy + 8}
-                  className="stroke-blue-700 dark:stroke-sky-400"
+              {!isPureTruss && m.releaseStart === 'hinge' && !startNodeHinge && (
+                <circle
+                  cx={x1 + ux * 5.5}
+                  cy={y1 + uy * 5.5}
+                  r={2.8}
+                  className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
                   strokeWidth={1.4}
                 />
-              </g>
-            )}
-            {n.internalJoint === 'hinge' && (
-              <circle
+              )}
+              {!isPureTruss && m.releaseEnd === 'hinge' && !endNodeHinge && (
+                <circle
+                  cx={x2 - ux * 5.5}
+                  cy={y2 - uy * 5.5}
+                  r={2.8}
+                  className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
+                  strokeWidth={1.4}
+                />
+              )}
+              {m.isRigid ? (
+                <text
+                  x={(x1 + x2) / 2}
+                  y={(y1 + y2) / 2 - 7}
+                  textAnchor="middle"
+                  className="fill-amber-700 font-mono text-[8.5px] font-bold dark:fill-amber-400"
+                >
+                  EI=∞
+                </text>
+              ) : (
+                <>
+                  {isHalfStiff && (
+                    <text
+                      x={(x1 + x2) / 2 - 18}
+                      y={(y1 + y2) / 2 + 3}
+                      className="fill-amber-700 font-mono text-[9px] font-bold dark:fill-amber-400"
+                    >
+                      ½I
+                    </text>
+                  )}
+                  {isSlideBeam && (
+                    <text
+                      x={(x1 + x2) / 2}
+                      y={(y1 + y2) / 2 - 7}
+                      textAnchor="middle"
+                      className="fill-blue-700 font-mono text-[8.5px] font-bold dark:fill-sky-400"
+                    >
+                      K=2EI/L
+                    </text>
+                  )}
+                </>
+              )}
+            </g>
+          );
+        });
+      })()}
+
+      {/* Nodes & boundary supports */}
+      {(() => {
+        const isPureTruss = members.length > 0 && members.every((m) => m.isAxial);
+        return nodes.map((n) => {
+          const sx = toX(n.x);
+          const sy = toY(n.y);
+          const isCut = cutSet.has(n.id);
+          const isHingeNode = isPureTruss || getEffectiveInternalJoint(n) === 'hinge';
+
+          return (
+            <g key={n.id}>
+              <FrameSupportGlyph
+                support={n.support}
                 cx={sx}
                 cy={sy}
-                r={3.2}
-                className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
-                strokeWidth={1.5}
+                cxAvg={toX(cx)}
+                highlight={isCut}
               />
-            )}
-            <text
-              x={sx + (isCut ? 10 : n.x >= cx ? 6 : -13)}
-              y={sy + (n.y >= cy ? -7 : 15)}
-              className={`font-mono text-[10px] font-bold ${
-                isCut
-                  ? 'fill-blue-700 dark:fill-sky-400'
-                  : 'fill-slate-700 dark:fill-slate-300'
-              }`}
-            >
-              {n.id}
-            </text>
-          </g>
-        );
-      })}
+              {isHingeNode && (
+                <circle
+                  cx={sx}
+                  cy={sy}
+                  r={3.2}
+                  className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
+                  strokeWidth={1.5}
+                />
+              )}
+              <text
+                x={sx + (isCut ? 10 : n.x >= cx ? 6 : -13)}
+                y={sy + (n.y >= cy ? -7 : 15)}
+                className={`font-mono text-[10px] font-bold ${
+                  isCut
+                    ? 'fill-blue-700 dark:fill-sky-400'
+                    : 'fill-slate-700 dark:fill-slate-300'
+                }`}
+              >
+                {n.id}
+              </text>
+            </g>
+          );
+        });
+      })()}
     </svg>
   );
 };
@@ -861,6 +971,7 @@ const ForceEnergyStepDiagramSvg: React.FC<{
   subtitle?: string;
   polysByMember: Record<string, PolySegment[]>;
   accentColor: string;
+  redundants?: RedundantSpec[];
   activeRedundant?: RedundantSpec;
   queryTarget?: { nodeId: string; dof: QueryDof; label: string };
 }> = ({
@@ -869,6 +980,7 @@ const ForceEnergyStepDiagramSvg: React.FC<{
   subtitle,
   polysByMember,
   accentColor,
+  redundants,
   activeRedundant,
   queryTarget,
 }) => {
@@ -886,16 +998,20 @@ const ForceEnergyStepDiagramSvg: React.FC<{
   const spanY = Math.max(1e-3, maxY - minY);
 
   const W = 460;
-  const H = 186;
-  const padX = 56;
-  const padY = 40;
-  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const H = 208;
+  const padX = 62;
+  const padTop = 36;
+  const padBot = 52;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const offX = (W - spanX * scale) / 2;
-  const offY = (H - spanY * scale) / 2;
+  const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
   const toX = (x: number) => offX + (x - minX) * scale;
   const toY = (y: number) => offY + (maxY - y) * scale;
   const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+  const modelNodeMap = new Map(result.model.nodes.map((mn) => [mn.id, mn]));
   const memberMap = new Map(members.map((m) => [m.memberId, m]));
+  const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
+  const isPureTruss = Boolean(result.truss?.applicable);
 
   // Sample polynomials to find max absolute bending moment for scaling
   const NSAMP = 20;
@@ -929,10 +1045,13 @@ const ForceEnergyStepDiagramSvg: React.FC<{
     const cx = toX(nd.x);
     const cy = toY(nd.y);
     if (kind === 'fx') {
+      const onRight = cx >= cxAvg;
+      const x1 = onRight ? cx + 7 : cx - 34;
+      const x2 = onRight ? cx + 34 : cx - 7;
       return (
         <g>
-          <line x1={cx - 32} y1={cy} x2={cx - 6} y2={cy} stroke={accentColor} strokeWidth={2.4} markerEnd={`url(#${uid}-arr)`} />
-          <text x={cx - 34} y={cy + 3} textAnchor="end" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
+          <line x1={x1} y1={cy} x2={x2} y2={cy} stroke={accentColor} strokeWidth={2.4} markerEnd={`url(#${uid}-arr)`} />
+          <text x={onRight ? cx + 38 : cx - 38} y={cy + 3} textAnchor={onRight ? 'start' : 'end'} fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
             {badge}
           </text>
         </g>
@@ -941,24 +1060,24 @@ const ForceEnergyStepDiagramSvg: React.FC<{
     if (kind === 'fy') {
       return (
         <g>
-          <line x1={cx} y1={cy + 32} x2={cx} y2={cy + 6} stroke={accentColor} strokeWidth={2.4} markerEnd={`url(#${uid}-arr)`} />
-          <text x={cx} y={cy + 43} textAnchor="middle" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
+          <line x1={cx} y1={cy + 34} x2={cx} y2={cy + 7} stroke={accentColor} strokeWidth={2.4} markerEnd={`url(#${uid}-arr)`} />
+          <text x={cx} y={cy + 45} textAnchor="middle" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
             {badge}
           </text>
         </g>
       );
     }
-    // Moment arc (CCW+)
+    // Moment arc (CW+ for Q=1 rotation or redundant moment)
     return (
       <g>
         <path
-          d={`M ${cx + 13} ${cy - 4} A 13 13 0 1 0 ${cx - 4} ${cy + 13}`}
+          d={`M ${cx - 11} ${cy - 7} A 13 13 0 1 1 ${cx + 5} ${cy + 12}`}
           fill="none"
           stroke={accentColor}
           strokeWidth={2.2}
           markerEnd={`url(#${uid}-arr)`}
         />
-        <text x={cx + 16} y={cy - 10} textAnchor="start" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
+        <text x={cx + 15} y={cy - 10} textAnchor="start" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
           {badge}
         </text>
       </g>
@@ -975,7 +1094,7 @@ const ForceEnergyStepDiagramSvg: React.FC<{
           </span>
         )}
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-[172px] w-full">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[188px] w-full">
         <defs>
           <marker id={`${uid}-arr`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M 0 1 L 10 5 L 0 9 z" fill={accentColor} />
@@ -1034,6 +1153,36 @@ const ForceEnergyStepDiagramSvg: React.FC<{
           const plx = pbx + nx * (peak.val * mScale + (peak.val >= 0 ? 9 : -9));
           const ply = pby + ny * (peak.val * mScale + (peak.val >= 0 ? 9 : -9));
 
+          // Flush member-end hinge circles (actual hinges or released redundant hinges)
+          const hasRelStartHinge =
+            !isPureTruss &&
+            (m.releaseStart === 'hinge' ||
+              Boolean(
+                redundants?.some(
+                  (r) => r.kind === 'member_hinge_start' && r.targetId === m.memberId
+                )
+              ));
+          const hasRelEndHinge =
+            !isPureTruss &&
+            (m.releaseEnd === 'hinge' ||
+              Boolean(
+                redundants?.some(
+                  (r) => r.kind === 'member_hinge_end' && r.targetId === m.memberId
+                )
+              ));
+          const isRedStartHinge = Boolean(
+            redundants?.some((r) => r.kind === 'member_hinge_start' && r.targetId === m.memberId)
+          );
+          const isRedEndHinge = Boolean(
+            redundants?.some((r) => r.kind === 'member_hinge_end' && r.targetId === m.memberId)
+          );
+          const ux = dx / lenPx;
+          const uy = dy / lenPx;
+          const mnStart = modelNodeMap.get(m.startNodeId);
+          const mnEnd = modelNodeMap.get(m.endNodeId);
+          const nodeStartHinge = mnStart ? getEffectiveInternalJoint(mnStart) === 'hinge' : false;
+          const nodeEndHinge = mnEnd ? getEffectiveInternalJoint(mnEnd) === 'hinge' : false;
+
           return (
             <g key={`m-${m.memberId}`}>
               {mScale > 0 && Math.abs(peak.val) > 1e-4 && (
@@ -1046,6 +1195,26 @@ const ForceEnergyStepDiagramSvg: React.FC<{
                 />
               )}
               <line x1={x1} y1={y1} x2={x2} y2={y2} className="stroke-slate-700 dark:stroke-slate-300" strokeWidth={2} />
+              {hasRelStartHinge && !nodeStartHinge && (
+                <circle
+                  cx={x1 + ux * 6.5}
+                  cy={y1 + uy * 6.5}
+                  r={3.4}
+                  fill="#FFFFFF"
+                  stroke={isRedStartHinge ? '#C026D3' : '#0F172A'}
+                  strokeWidth={1.6}
+                />
+              )}
+              {hasRelEndHinge && !nodeEndHinge && (
+                <circle
+                  cx={x2 - ux * 6.5}
+                  cy={y2 - uy * 6.5}
+                  r={3.4}
+                  fill="#FFFFFF"
+                  stroke={isRedEndHinge ? '#C026D3' : '#0F172A'}
+                  strokeWidth={1.6}
+                />
+              )}
               {Math.abs(peak.val) > 1e-4 && (
                 <text
                   x={Math.max(20, Math.min(W - 20, plx))}
@@ -1099,28 +1268,44 @@ const ForceEnergyStepDiagramSvg: React.FC<{
             queryTarget.label
           )}
 
-        {/* Nodes */}
-        {nodes.map((n) => (
-          <g key={n.nodeId}>
-            <circle
-              cx={toX(n.x)}
-              cy={toY(n.y)}
-              r={3}
-              className="fill-white stroke-slate-800 dark:fill-slate-900 dark:stroke-slate-200"
-              strokeWidth={1.4}
-            />
-            <text
-              x={toX(n.x) - 6}
-              y={toY(n.y) - 6}
-              textAnchor="end"
-              fontSize={8.5}
-              fontWeight={700}
-              className="fill-slate-700 font-mono dark:fill-slate-300"
-            >
-              {n.nodeId}
-            </text>
-          </g>
-        ))}
+        {/* Supports & Nodes (NO circles on rigid frame joints; only hinges / truss pins!) */}
+        {nodes.map((n) => {
+          const cx = toX(n.x);
+          const cy = toY(n.y);
+          const mn = modelNodeMap.get(n.nodeId);
+          const isHingeJoint = isPureTruss || (mn ? getEffectiveInternalJoint(mn) === 'hinge' : false);
+          const primarySup = resolveFramePrimarySupport(n.support, n.nodeId, redundants);
+          return (
+            <g key={n.nodeId}>
+              <FrameSupportGlyph
+                support={primarySup.support}
+                cx={cx}
+                cy={cy}
+                cxAvg={cxAvg}
+                transformed={primarySup.transformed}
+              />
+              {isHingeJoint && (
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={3.2}
+                  className="fill-white stroke-slate-800 dark:fill-slate-900 dark:stroke-slate-200"
+                  strokeWidth={1.5}
+                />
+              )}
+              <text
+                x={cx - 6}
+                y={cy - 6}
+                textAnchor="end"
+                fontSize={8.5}
+                fontWeight={700}
+                className="fill-slate-700 font-mono dark:fill-slate-300"
+              >
+                {n.nodeId}
+              </text>
+            </g>
+          );
+        })}
       </svg>
     </div>
   );
@@ -2879,6 +3064,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       fe.memberFunctions.map((mf) => [mf.memberId, mf.m0Poly])
                     )}
                     accentColor="#0284C7"
+                    redundants={fe.redundants}
                   />
                   {fe.redundants.map((red, idx) => (
                     <ForceEnergyStepDiagramSvg
@@ -2890,6 +3076,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                         fe.memberFunctions.map((mf) => [mf.memberId, mf.miPolys[idx] ?? []])
                       )}
                       accentColor="#C026D3"
+                      redundants={fe.redundants}
                       activeRedundant={red}
                     />
                   ))}
@@ -3097,6 +3284,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       fe.memberFunctions.map((mf) => [mf.memberId, mf.m0Poly])
                     )}
                     accentColor="#0284C7"
+                    redundants={fe.redundants}
                   />
                   {fe.redundants.map((red, idx) => (
                     <ForceEnergyStepDiagramSvg
@@ -3108,6 +3296,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                         fe.memberFunctions.map((mf) => [mf.memberId, mf.miPolys[idx] ?? []])
                       )}
                       accentColor="#C026D3"
+                      redundants={fe.redundants}
                       activeRedundant={red}
                     />
                   ))}
@@ -3297,6 +3486,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       fe.memberFunctions.map((mf) => [mf.memberId, mf.mQueryPoly])
                     )}
                     accentColor="#7C3AED"
+                    redundants={fe.redundants}
                     queryTarget={{
                       nodeId: fe.query.nodeId,
                       dof: fe.query.dof,
@@ -3438,6 +3628,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       fe.memberFunctions.map((mf) => [mf.memberId, mf.mQueryPoly])
                     )}
                     accentColor="#7C3AED"
+                    redundants={fe.redundants}
                     queryTarget={{
                       nodeId: fe.query.nodeId,
                       dof: fe.query.dof,
