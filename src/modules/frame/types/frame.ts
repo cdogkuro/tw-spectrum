@@ -39,7 +39,10 @@ export type FrameSolutionMethod =
   | 'consistent_deformation'
   | 'least_work'
   | 'unit_load'
-  | 'castigliano';
+  | 'castigliano'
+  | 'truss_joints'
+  | 'truss_sections'
+  | 'truss_loop';
 
 export interface FrameNode {
   id: string;
@@ -827,6 +830,168 @@ export interface SymbolicAnalysisResult {
   maxSuperpositionError: number;
 }
 
+export interface TrussZeroForceInfo {
+  memberId: string;
+  jointId: string;
+  rule: 'two_bar_unloaded' | 'three_bar_collinear';
+  reason: string;
+}
+
+export interface TrussJointBarEntry {
+  memberId: string;
+  otherNodeId: string;
+  /** Direction cosine from this joint toward otherNodeId */
+  ux: number;
+  uy: number;
+  known: boolean;
+  /** Axial force (+ tension, - compression) */
+  force: number;
+}
+
+export interface TrussJointStep {
+  step: number;
+  nodeId: string;
+  externalFx: number;
+  externalFy: number;
+  reactionFx: number;
+  reactionFy: number;
+  bars: TrussJointBarEntry[];
+  eqFxLatex: string;
+  eqFyLatex: string;
+  solved: Array<{
+    memberId: string;
+    force: number;
+    state: 'T' | 'C' | '0';
+  }>;
+}
+
+export interface TrussSectionEquation {
+  targetMemberId: string;
+  equationType: 'moment' | 'fy' | 'fx';
+  momentCenterLabel?: string;
+  momentCenterX?: number;
+  momentCenterY?: number;
+  description: string;
+  eqLatex: string;
+  solvedForce: number;
+  state: 'T' | 'C' | '0';
+}
+
+export interface TrussSectionCut {
+  cutIndex: number;
+  label: string;
+  xCut: number;
+  fbdSide: 'left' | 'right';
+  fbdNodeIds: string[];
+  cutMemberIds: string[];
+  equations: TrussSectionEquation[];
+}
+
+export interface TrussFundamentalLoop {
+  loopIndex: number;
+  label: string;
+  /** Ordered closed cycle of node IDs (first === last) */
+  nodeIds: string[];
+  /** Ordered member IDs traversing the loop */
+  memberIds: string[];
+  /** Closing (chord) member ID outside the spanning tree */
+  closingMemberId: string;
+  /** Vector closure residual |sum(u_end - u_start)| around the loop */
+  closureResidualX: number;
+  closureResidualY: number;
+  /** Member elongations around the loop */
+  bars: Array<{
+    memberId: string;
+    startNodeId: string;
+    endNodeId: string;
+    length: number;
+    EA: number;
+    force: number;
+    elongation: number;
+  }>;
+}
+
+export interface TrussLoopRedundantInfo {
+  index: number;
+  symbol: string;
+  kind: 'internal_bar' | 'support_rx' | 'support_ry';
+  targetId: string;
+  description: string;
+  /** Member IDs participating in this self-equilibrating loop (non-zero unit force n_e) */
+  loopMemberIds: string[];
+  /** Unit self-equilibrating forces n_{e,k} for all members (indexed by memberId) */
+  unitForces: Record<string, number>;
+  solvedValue: number;
+}
+
+export interface TrussDerivation {
+  applicable: boolean;
+  reason?: string;
+  /** m + r - 2j */
+  indeterminacy: number;
+  memberCount: number;
+  nodeCount: number;
+  reactionCount: number;
+  /** External support reactions summary */
+  reactions: Array<{
+    nodeId: string;
+    support: SupportType;
+    rx: number;
+    ry: number;
+  }>;
+  /** Automatically identified zero-force members */
+  zeroForceMembers: TrussZeroForceInfo[];
+  /** Method of Joints (結點法) */
+  joints: {
+    applicable: boolean;
+    reason?: string;
+    steps: TrussJointStep[];
+    unsolvedMemberIds: string[];
+    maxErrorVsFem: number;
+  };
+  /** Method of Sections (剖面法) */
+  sections: {
+    applicable: boolean;
+    reason?: string;
+    cuts: TrussSectionCut[];
+    maxErrorVsFem: number;
+  };
+  /** Loop / Circuit Method (迴路法) */
+  loop: {
+    applicable: boolean;
+    reason?: string;
+    /** Number of independent fundamental cycles c = m - j + 1 */
+    cycleCount: number;
+    fundamentalLoops: TrussFundamentalLoop[];
+    /** Self-equilibrating loop compatibility for indeterminate trusses (s > 0) */
+    indeterminate?: {
+      redundants: TrussLoopRedundantInfo[];
+      /** Primary determinate truss forces N_0 */
+      primaryForces: Record<string, number>;
+      /** Loop flexibility matrix F (s x s) */
+      flexMatrix: number[][];
+      /** Primary loop gap vector delta_0 (length s) */
+      delta0: number[];
+      /** Solved redundant values X (length s) */
+      solvedX: number[];
+      /** Superposed final forces N_e */
+      finalForces: Record<string, number>;
+      maxErrorVsFem: number;
+    };
+  };
+  /** Complete member axial force summary */
+  memberSummary: Array<{
+    memberId: string;
+    startNodeId: string;
+    endNodeId: string;
+    length: number;
+    EA: number;
+    force: number;
+    state: 'T' | 'C' | '0';
+    elongation: number;
+  }>;
+}
+
 export interface FrameAnalysisResult {
   model: FrameModel;
   nodes: NodeResult[];
@@ -837,6 +1002,7 @@ export interface FrameAnalysisResult {
   slopeDeflection: SlopeDeflectionDerivation;
   momentDistribution: MomentDistributionDerivation;
   forceEnergy: ForceEnergyDerivation;
+  truss: TrussDerivation;
   symmetry?: FrameSymmetryAnalysis;
   symbolic?: SymbolicAnalysisResult;
 }

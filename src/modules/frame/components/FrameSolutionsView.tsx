@@ -12,6 +12,7 @@ import type {
 } from '../types/frame';
 import { cleanZero, fmtNum, fmtSigned, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
 import { MathBlock, MathInline } from './MathFormula';
+import { TrussSolutionsSection } from './TrussSolutionsSection';
 
 interface FrameSolutionsViewProps {
   result: FrameAnalysisResult;
@@ -23,7 +24,7 @@ interface FrameSolutionsViewProps {
 const METHOD_TABS: Array<{
   id: FrameSolutionMethod;
   label: string;
-  group: '位移法' | '力法／能量法';
+  group: '位移法' | '力法／能量法' | '桁架專法';
 }> = [
   { id: 'slope_deflection', label: '傾角變位法', group: '位移法' },
   { id: 'moment_distribution', label: '綜合彎矩分配法', group: '位移法' },
@@ -33,6 +34,9 @@ const METHOD_TABS: Array<{
   { id: 'least_work', label: '最小功法', group: '力法／能量法' },
   { id: 'unit_load', label: '單位力法', group: '力法／能量法' },
   { id: 'castigliano', label: '卡氏第二定理', group: '力法／能量法' },
+  { id: 'truss_joints', label: '結點法', group: '桁架專法' },
+  { id: 'truss_sections', label: '剖面法', group: '桁架專法' },
+  { id: 'truss_loop', label: '迴路法', group: '桁架專法' },
 ];
 
 const StepCard: React.FC<{
@@ -2838,6 +2842,10 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
             </>
           )}
         </div>
+      )}
+
+      {(method === 'truss_joints' || method === 'truss_sections' || method === 'truss_loop') && (
+        <TrussSolutionsSection result={result} method={method} />
       )}
     </div>
   );
