@@ -1507,7 +1507,10 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
     } else if (ml.type === 'moment') {
       desc = `集中彎矩 M=${fmtNum(ml.w, 2)} ${mUnit} (↻+) 於 a=${fmtNum(ml.a ?? 0, 2)} m`;
     } else {
-      desc = `均佈彎矩 m=${fmtNum(ml.w, 2)} ${mUnit}/m (↻+)`;
+      const mLen = memberLenMap.get(ml.memberId) ?? 0;
+      const iv = mLen > 1e-6 ? getUdlInterval(ml, mLen) : { a: 0, b: 0, isPartial: false };
+      const rangeNote = iv.isPartial ? `，區間 [${fmtNum(iv.a, 2)}~${fmtNum(iv.b, 2)} m]` : '';
+      desc = `均佈彎矩 m=${fmtNum(ml.w, 2)} ${mUnit}/m${rangeNote} (↻+)`;
     }
     loadRows.push(['桿件載重', `桿件 ${ml.memberId}`, desc]);
   }
