@@ -2118,6 +2118,20 @@ function buildStandaloneDiagramSvg(
       nodeCenteredJoint.set(n.id, { kind: nodeJoint, angleDeg });
       continue;
     }
+    // Truss joint (all incident members are axial two-force bars) or multi-member all-hinged joint:
+    // render a single centered pin circle at the node instead of per-member offset circles.
+    if (
+      incidents.length >= 1 &&
+      (incidents.every((m) => m.isAxial) ||
+        (incidents.length >= 2 &&
+          incidents.every((m) => {
+            const rel = m.startNodeId === n.id ? m.releaseStart : m.releaseEnd;
+            return rel === 'hinge';
+          })))
+    ) {
+      nodeCenteredJoint.set(n.id, { kind: 'hinge', angleDeg });
+      continue;
+    }
     if (incidents.length >= 2) {
       const ref = incidents[0];
       const allCollinear = incidents.every(

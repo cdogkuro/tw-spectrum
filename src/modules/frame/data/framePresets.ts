@@ -591,11 +591,12 @@ export function generateTruss(params: TrussBuilderParams): FrameModel {
 
   const bottomIds: string[] = [];
   const topIds: string[] = [];
+  let nodeIdx = 0;
 
   if (params.trussType === 'warren') {
-    // Bottom chord: L0..Ln at x = i*a, y = 0
+    // Bottom chord: A, B, ... at x = i*a, y = 0
     for (let i = 0; i <= n; i++) {
-      const id = `L${i}`;
+      const id = nodeLabel(nodeIdx++);
       const support: SupportType =
         i === 0
           ? 'pin'
@@ -607,9 +608,9 @@ export function generateTruss(params: TrussBuilderParams): FrameModel {
       nodes.push({ id, x: round3(i * a), y: 0, support });
       bottomIds.push(id);
     }
-    // Top chord: U0..U(n-1) at x = (i + 0.5)*a, y = H
+    // Top chord: next letters at x = (i + 0.5)*a, y = H
     for (let i = 0; i < n; i++) {
-      const id = `U${i}`;
+      const id = nodeLabel(nodeIdx++);
       nodes.push({ id, x: round3((i + 0.5) * a), y: round3(H), support: 'free' });
       topIds.push(id);
     }
@@ -623,9 +624,9 @@ export function generateTruss(params: TrussBuilderParams): FrameModel {
     }
   } else if (params.trussType === 'pitched') {
     const half = n / 2;
-    // Bottom chord: L0..Ln at y = 0
+    // Bottom chord: A, B, ... at y = 0
     for (let i = 0; i <= n; i++) {
-      const id = `L${i}`;
+      const id = nodeLabel(nodeIdx++);
       const support: SupportType =
         i === 0
           ? 'pin'
@@ -637,16 +638,16 @@ export function generateTruss(params: TrussBuilderParams): FrameModel {
       nodes.push({ id, x: round3(i * a), y: 0, support });
       bottomIds.push(id);
     }
-    // Interior top chord nodes: U1..U(n-1) rising linearly to peak at i = half
+    // Interior top chord nodes rising linearly to peak at i = half
     for (let i = 1; i < n; i++) {
-      const id = `U${i}`;
+      const id = nodeLabel(nodeIdx++);
       const yi = H * (1 - Math.abs(i - half) / half);
       nodes.push({ id, x: round3(i * a), y: round3(yi), support: 'free' });
       topIds.push(id);
     }
     // Bottom chords
     for (let i = 0; i < n; i++) addBar(bottomIds[i], bottomIds[i + 1], chordA);
-    // Sloped top chords: L0 -> U1 -> ... -> U(n-1) -> Ln
+    // Sloped top chords: first bottom -> top nodes -> last bottom
     addBar(bottomIds[0], topIds[0], chordA);
     for (let i = 0; i < topIds.length - 1; i++) addBar(topIds[i], topIds[i + 1], chordA);
     addBar(topIds[topIds.length - 1], bottomIds[n], chordA);
@@ -668,7 +669,7 @@ export function generateTruss(params: TrussBuilderParams): FrameModel {
     // Rectangular-end parallel chord trusses: pratt, howe, x_braced, cantilever
     const isCantilever = params.trussType === 'cantilever';
     for (let i = 0; i <= n; i++) {
-      const id = `L${i}`;
+      const id = nodeLabel(nodeIdx++);
       const support: SupportType =
         i === 0
           ? 'pin'
@@ -681,7 +682,7 @@ export function generateTruss(params: TrussBuilderParams): FrameModel {
       bottomIds.push(id);
     }
     for (let i = 0; i <= n; i++) {
-      const id = `U${i}`;
+      const id = nodeLabel(nodeIdx++);
       const support: SupportType =
         isCantilever && i === 0
           ? params.supportMode === 'pin_pin'
