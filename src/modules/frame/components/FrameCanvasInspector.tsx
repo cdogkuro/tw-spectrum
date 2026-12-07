@@ -957,6 +957,48 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
                     title="終點強度 w2"
                     placeholder="w2"
                   />
+                ) : ml.type === 'udl' ? (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      step={0.5}
+                      min={0}
+                      max={memLen || undefined}
+                      value={ml.a ?? 0}
+                      onChange={(e) => {
+                        const nextA = Math.max(0, Math.min(memLen, Number(e.target.value) || 0));
+                        const curB = ml.b ?? memLen;
+                        const isFull = nextA <= 1e-4 && curB >= memLen - 1e-4;
+                        updateMemberLoad(ml.id, {
+                          a: isFull ? undefined : nextA,
+                          b: isFull ? undefined : Math.max(curB, nextA),
+                        });
+                      }}
+                      title="均佈起點距離 a (m)（亦可於畫布直接拖拉起點方塊）"
+                      placeholder="a"
+                      className="min-w-0 w-full rounded border border-slate-300 bg-white px-1 py-1 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                    />
+                    <span className="text-[10px] text-slate-400">~</span>
+                    <input
+                      type="number"
+                      step={0.5}
+                      min={0}
+                      max={memLen || undefined}
+                      value={ml.b ?? Number(memLen.toFixed(2))}
+                      onChange={(e) => {
+                        const nextB = Math.max(0, Math.min(memLen, Number(e.target.value) || 0));
+                        const curA = ml.a ?? 0;
+                        const isFull = curA <= 1e-4 && nextB >= memLen - 1e-4;
+                        updateMemberLoad(ml.id, {
+                          a: isFull ? undefined : Math.min(curA, nextB),
+                          b: isFull ? undefined : nextB,
+                        });
+                      }}
+                      title="均佈終點距離 b (m)（亦可於畫布直接拖拉終點方塊）"
+                      placeholder="b"
+                      className="min-w-0 w-full rounded border border-slate-300 bg-white px-1 py-1 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
                 ) : (
                   <span className="text-[10px] text-slate-400">全跨</span>
                 )}
