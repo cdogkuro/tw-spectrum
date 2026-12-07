@@ -487,7 +487,18 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
             </aside>
 
             <section className="min-w-0 space-y-5">
-              {error ? (
+              {activeTab === 'diagrams' ? (
+                <>
+                  <FrameDiagramCanvas
+                    result={result}
+                    model={model}
+                    error={error}
+                    isDark={isDark}
+                    onChangeModel={handleModelChange}
+                  />
+                  {result && <FrameSummaryTablesView result={result} />}
+                </>
+              ) : error ? (
                 <div className="flex items-start gap-3 rounded-xl border border-rose-300 bg-rose-50 p-4 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
                   <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400" />
                   <div>
@@ -496,12 +507,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
                   </div>
                 </div>
               ) : result ? (
-                activeTab === 'diagrams' ? (
-                  <>
-                    <FrameDiagramCanvas result={result} isDark={isDark} />
-                    <FrameSummaryTablesView result={result} />
-                  </>
-                ) : activeTab === 'solutions' ? (
+                activeTab === 'solutions' ? (
                   <FrameSolutionsView
                     result={result}
                     onChangeDisplacementQuery={handleChangeDisplacementQuery}
