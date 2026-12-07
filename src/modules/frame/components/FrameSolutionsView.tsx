@@ -950,24 +950,34 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
     ? ds.dofs.length
     : result.staticCheck.kinematicIndeterminacyInext;
   const activeForceCount = fe.applicable ? fe.indeterminacy : result.staticCheck.staticIndeterminacy;
+  const activeFullDofCount = result.staticCheck.freeDofCount;
+
+  const omitDetailedSteps =
+    (isDispHandMethod && activeDispCount > 3) ||
+    (method === 'matrix_stiffness' && activeFullDofCount > 3) ||
+    ((isForceMethod || isEnergyDispMethod) && activeForceCount > 3);
+
   const examOverLimitMessage = (() => {
-    if (isForceMethod && activeForceCount > 3) {
+    if ((isForceMethod || isEnergyDispMethod) && activeForceCount > 3) {
       const altHint =
         activeDispCount <= 3
-          ? `建議考場改採位移法（僅 ${activeDispCount} 次動不定度，≤ 3 次可手算）。`
+          ? `建議考場改採位移法（僅 ${activeDispCount} 個自由度，≤ 3 可顯示詳細手算步驟）。`
           : !isHalfView && symmetry?.isSymmetric
             ? '建議切換上方「對稱／反對稱半結構」進行降階濃縮。'
-            : '此子結構靜不定度亦超過 3 度，實務考題不會要求手算超過 3×3 柔度矩陣。';
-      return `考場上限提醒：目前靜不定度為 ${activeForceCount} 度（超過考場手算上限 3 度）。${altHint}`;
+            : '已省略詳細手算計算步驟，僅提供最終內力與反力結果。';
+      return `考場上限（≤ 3 度靜不定）：目前靜不定度為 ${activeForceCount} 度，超出 3 度上限，故不展開詳細計算步驟。${altHint}`;
     }
     if (isDispHandMethod && activeDispCount > 3) {
       const altHint =
         activeForceCount <= 3
-          ? `建議考場改採力法（僅 ${activeForceCount} 度靜不定度，≤ 3 度可手算）。`
+          ? `建議考場改採力法（僅 ${activeForceCount} 度靜不定，≤ 3 可顯示詳細手算步驟）。`
           : !isHalfView && symmetry?.isSymmetric
             ? '建議切換上方「對稱／反對稱半結構」進行降階濃縮。'
-            : '此子結構動不定度亦超過 3 次，實務考題不會要求手算超過 3×3 勁度矩陣。';
-      return `考場上限提醒：目前動不定度為 ${activeDispCount} 次（超過考場手算上限 3 次）。${altHint}`;
+            : '已省略詳細手算計算步驟，僅提供最終內力與反力結果。';
+      return `考場上限（≤ 3 自由度）：目前動不定度為 ${activeDispCount} 個自由度，超出 3 自由度上限，故不展開詳細計算步驟。${altHint}`;
+    }
+    if (method === 'matrix_stiffness' && activeFullDofCount > 3) {
+      return `考場上限（≤ 3 自由度）：目前全自由度數為 ${activeFullDofCount} 個自由度（超過 3 自由度），已省略逐桿 6×6 勁度矩陣展開與詳細計算步驟，直接呈現最終內力與變位結果。`;
     }
     return null;
   })();
@@ -1404,6 +1414,96 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
         </div>
       )}
 
+      {/* ================= Compact Final Summary when > 3 DOFs or > 3 Static Indeterminacy ================= */}
+      {effectiveScope !== 'superpose' && omitDetailedSteps ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+            <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+              最終分析結果彙總（逾 3 度靜不定／3 自由度，已省略詳細手算步驟）
+            </h3>
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              r = {activeForceCount} · 動不定度 = {activeDispCount} · 全自由度 = {activeFullDofCount}
+            </span>
+          </div>
+          <div className="mt-3.5 space-y-4 text-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left font-mono text-[11px]">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                    <th className="py-1.5 pr-3">桿件</th>
+                    <th className="py-1.5 pr-3 text-right">軸力 N ({fUnit})</th>
+                    {!result.truss?.applicable && (
+                      <>
+                        <th className="py-1.5 pr-3 text-right">剪力 Vi ({fUnit})</th>
+                        <th className="py-1.5 pr-3 text-right">桿端彎矩 Mij ({mUnit}, CW+)</th>
+                        <th className="py-1.5 text-right">桿端彎矩 Mji ({mUnit}, CW+)</th>
+                      </>
+                    )}
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.members.map((m) => (
+                    <tr
+                      key={m.memberId}
+                      className="border-b border-slate-100 dark:border-slate-800/80"
+                    >
+                      <td className="py-1.5 pr-3 font-bold text-slate-900 dark:text-white">
+                        {m.memberId}
+                      </td>
+                      <td className="py-1.5 pr-3 text-right">
+                        {fmtNum(cleanZero(m.samples[0]?.N ?? 0, 1e-4), 3)}
+                      </td>
+                      {!result.truss?.applicable && (
+                        <>
+                          <td className="py-1.5 pr-3 text-right">
+                            {fmtNum(cleanZero(m.endForcesLocal[1], 1e-4), 3)}
+                          </td>
+                          <td className="py-1.5 pr-3 text-right">
+                            {fmtNum(cleanZero(-m.endForcesLocal[2], 1e-4), 3)}
+                          </td>
+                          <td className="py-1.5 text-right">
+                            {fmtNum(cleanZero(-m.endForcesLocal[5], 1e-4), 3)}
+                          </td>
+                        </>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left font-mono text-[11px]">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                    <th className="py-1.5 pr-3">支承節點</th>
+                    <th className="py-1.5 pr-3 text-right">Rx ({fUnit})</th>
+                    <th className="py-1.5 pr-3 text-right">Ry ({fUnit})</th>
+                    <th className="py-1.5 text-right">Mz ({mUnit}, CCW+)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.nodes
+                    .filter((n) => n.support !== 'free')
+                    .map((n) => (
+                      <tr
+                        key={n.nodeId}
+                        className="border-b border-slate-100 dark:border-slate-800/80"
+                      >
+                        <td className="py-1.5 pr-3 font-bold text-slate-900 dark:text-white">
+                          {n.nodeId} ({n.support})
+                        </td>
+                        <td className="py-1.5 pr-3 text-right">{fmtNum(cleanZero(n.rx, 1e-4), 3)}</td>
+                        <td className="py-1.5 pr-3 text-right">{fmtNum(cleanZero(n.ry, 1e-4), 3)}</td>
+                        <td className="py-1.5 text-right">{fmtNum(cleanZero(n.mz, 1e-4), 3)}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      ) : (
+        <>
       {/* ================= 1. 傾角變位法 ================= */}
       {effectiveScope !== 'superpose' && method === 'slope_deflection' && (
         <div className="space-y-4">
@@ -3026,6 +3126,8 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
             </>
           )}
         </div>
+      )}
+      </>
       )}
 
       {(method === 'truss_joints' || method === 'truss_sections' || method === 'truss_loop') && (

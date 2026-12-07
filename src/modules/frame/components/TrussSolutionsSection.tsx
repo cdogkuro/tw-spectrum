@@ -244,8 +244,15 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
 
       <div>
         <p className="mb-1.5 font-semibold text-slate-800 dark:text-slate-200">
-          支承反力（符號慣例：向右 +X、向上 +Y）
+          支承反力平衡計算式與結果（符號慣例：向右 +X、向上 +Y、逆時針 +M）
         </p>
+        {truss.reactionEqsLatex && truss.reactionEqsLatex.length > 0 && (
+          <div className="mb-2.5 space-y-1 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+            {truss.reactionEqsLatex.map((eq, idx) => (
+              <MathBlock key={idx} tex={eq} />
+            ))}
+          </div>
+        )}
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left font-mono text-[11px]">
             <thead>
@@ -619,9 +626,34 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
                       </div>
                     </div>
 
+                    {/* Incident bar direction cosines */}
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                      <span>桿件方向餘弦 (cos, sin)：</span>
+                      {st.bars.map((b) => (
+                        <span
+                          key={b.memberId}
+                          className={`rounded px-1.5 py-0.5 ${
+                            b.known
+                              ? 'bg-slate-200/70 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              : 'bg-blue-100/80 text-blue-800 dark:bg-sky-900/50 dark:text-sky-300'
+                          }`}
+                        >
+                          {b.memberId} ({fmtNum(b.ux, 3)}, {fmtNum(b.uy, 3)})
+                          {b.known ? ` [已知=${fmtNum(b.force, 2)}]` : ' [未知]'}
+                        </span>
+                      ))}
+                    </div>
+
                     <div className="mt-2 space-y-1">
-                      <MathBlock tex={st.eqFxLatex} />
-                      <MathBlock tex={st.eqFyLatex} />
+                      <MathBlock tex={st.expandedFxLatex ?? st.eqFxLatex} />
+                      <MathBlock tex={st.expandedFyLatex ?? st.eqFyLatex} />
+                      {st.solveStepsLatex && st.solveStepsLatex.length > 0 && (
+                        <div className="mt-1.5 space-y-1 border-t border-dashed border-slate-200 pt-1.5 dark:border-slate-800">
+                          {st.solveStepsLatex.map((sl, sIdx) => (
+                            <MathBlock key={sIdx} tex={sl} />
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-2 dark:border-slate-800">
@@ -737,8 +769,8 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
                     <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">
                       {eq.description}
                     </p>
-                    <div className="mt-1.5">
-                      <MathBlock tex={eq.eqLatex} />
+                    <div className="mt-1.5 space-y-1">
+                      <MathBlock tex={eq.expandedEqLatex ?? eq.eqLatex} />
                     </div>
                   </div>
                 ))}
@@ -761,7 +793,23 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
     <div className="space-y-4">
       {renderReactionsAndZeroBars()}
 
-      {indet && (
+      {indet && truss.indeterminacy > 3 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <p className="font-bold">
+                超出考場 3 度靜不定上限（目前 s = {truss.indeterminacy}），已省略詳細計算步驟
+              </p>
+              <p className="mt-1">
+                本系統於靜不定度 ≤ 3 時展開完整迴路柔度矩陣與逐桿疊加計算式；超過 3 度時直接呈現下方最終桁架軸力圖與桿件軸力總表。
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {indet && truss.indeterminacy <= 3 && (
         <StepCard
           stepNum={2}
           title={`靜不定桁架迴路柔度法（${indet.redundants.length} 個獨立自平衡迴路冗力）`}
@@ -788,6 +836,62 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
                 </div>
               </div>
             ))}
+          </div>
+
+          {/* Per-bar breakdown of N0, n_{e,k}, and superposition formula */}
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left font-mono text-[11px]">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                  <th className="py-1.5 pr-2">桿件</th>
+                  <th className="py-1.5 pr-2 text-right">L/EA (×10⁻⁶)</th>
+                  <th className="py-1.5 pr-2 text-right">N₀ ({fUnit})</th>
+                  {indet.redundants.map((r) => (
+                    <th key={r.symbol} className="py-1.5 pr-2 text-right">
+                      n({r.symbol})
+                    </th>
+                  ))}
+                  <th className="py-1.5 pr-2">疊加計算式 N₀ + Σn·X</th>
+                  <th className="py-1.5 text-right">最終 N ({fUnit})</th>
+                </tr>
+              </thead>
+              <tbody>
+                {truss.memberSummary.map((ms) => {
+                  const n0 = indet.primaryForces[ms.memberId] ?? 0;
+                  const finalN = indet.finalForces[ms.memberId] ?? ms.force;
+                  const terms = [fmtNum(n0, 2)];
+                  indet.redundants.forEach((r, idx) => {
+                    const u = r.unitForces[ms.memberId] ?? 0;
+                    if (Math.abs(u) > 1e-4) {
+                      terms.push(`(${fmtNum(u, 3)})(${fmtNum(indet.solvedX[idx], 2)})`);
+                    }
+                  });
+                  return (
+                    <tr
+                      key={ms.memberId}
+                      className="border-b border-slate-100 dark:border-slate-800/80"
+                    >
+                      <td className="py-1 pr-2 font-bold text-slate-900 dark:text-white">
+                        {ms.memberId}
+                      </td>
+                      <td className="py-1 pr-2 text-right">
+                        {fmtNum((ms.length / ms.EA) * 1e6, 3)}
+                      </td>
+                      <td className="py-1 pr-2 text-right">{fmtNum(n0, 2)}</td>
+                      {indet.redundants.map((r) => (
+                        <td key={r.symbol} className="py-1 pr-2 text-right">
+                          {fmtNum(r.unitForces[ms.memberId] ?? 0, 3)}
+                        </td>
+                      ))}
+                      <td className="py-1 pr-2 text-[10px] text-slate-600 dark:text-slate-400">
+                        {terms.join(' + ')}
+                      </td>
+                      <td className="py-1 text-right font-semibold">{fmtNum(finalN, 2)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
 
           <div className="space-y-1.5">
