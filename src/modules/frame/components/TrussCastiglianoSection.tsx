@@ -814,6 +814,24 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
         </div>
       ) : (
         <>
+          {gc.indeterminacy > 3 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div>
+                  <p className="font-bold">
+                    超出考場 3 度靜不定上限（目前 s = {gc.indeterminacy}），已省略詳細計算步驟
+                  </p>
+                  <p className="mt-1">
+                    廣義卡二定理於靜不定度 ≤ 3 時顯示完整逐桿展開與柔度矩陣計算式；超過 3 度時仍即時納入您設定的支承變位／製作誤差／溫差並直接呈現下方最終軸力圖與結果總表。
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {gc.indeterminacy <= 3 && (
+            <>
           {/* Step 1: Indeterminacy & Redundant Selection */}
           <StepCard stepNum={1} title={`靜不定度判別與幾何贅力選取（s = ${gc.indeterminacy}）`}>
             <MathBlock
@@ -931,6 +949,69 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
               </table>
             </div>
 
+            {/* Explicit per-redundant term-by-term expansion formulas for verification */}
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+              <p className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                逐桿代入展開計算式（供逐項訂正核對）：
+              </p>
+              {gc.redundants.map((ri, i) => {
+                const fiiTerms = gc.memberRows
+                  .filter((row) => Math.abs(row.unitForces[i]) > 1e-5)
+                  .map(
+                    (row) =>
+                      `\\frac{(${fmtNum(row.unitForces[i], 3)})^2(${fmtNum(row.length, 2)})}{${fmtNum(row.EA, 0)}}`
+                  );
+                const loadTerms = gc.memberRows
+                  .filter((row) => Math.abs(row.n0 * row.unitForces[i]) > 1e-5)
+                  .map(
+                    (row) =>
+                      `\\frac{(${fmtNum(row.n0, 2)})(${fmtNum(row.unitForces[i], 3)})(${fmtNum(row.length, 2)})}{${fmtNum(row.EA, 0)}}`
+                  );
+                const tempTerms = gc.memberRows
+                  .filter((row) => Math.abs(row.tempStrainLen * row.unitForces[i]) > 1e-9)
+                  .map(
+                    (row) =>
+                      `(${fmtNum(row.tempStrainLen * 1000, 3)})(${fmtNum(row.unitForces[i], 3)})`
+                  );
+                const errTerms = gc.memberRows
+                  .filter((row) => Math.abs(row.errorLen * row.unitForces[i]) > 1e-9)
+                  .map(
+                    (row) =>
+                      `(${fmtNum(row.errorLen * 1000, 3)})(${fmtNum(row.unitForces[i], 3)})`
+                  );
+                return (
+                  <div
+                    key={ri.symbol}
+                    className="space-y-1 border-b border-slate-200/80 pb-2 last:border-b-0 last:pb-0 dark:border-slate-800"
+                  >
+                    <div className="font-mono text-[10.5px] font-bold text-fuchsia-700 dark:text-fuchsia-400">
+                      贅力 {ri.symbol}（{ri.candidate.label}）
+                    </div>
+                    {fiiTerms.length > 0 && (
+                      <MathBlock
+                        tex={`f_{${i + 1}${i + 1}} = ${fiiTerms.join(' + ')} = ${fmtNum(gc.flexMatrix[i][i], 7)}\\;\\text{m/${fUnit}}`}
+                      />
+                    )}
+                    {loadTerms.length > 0 && (
+                      <MathBlock
+                        tex={`\\delta_{${i + 1},0}^{\\text{load}} = ${loadTerms.join(' + ')} = ${fmtNum(gc.deltaLoad[i] * 1000, 4)}\\;\\text{mm}`}
+                      />
+                    )}
+                    {tempTerms.length > 0 && (
+                      <MathBlock
+                        tex={`\\delta_{${i + 1},0}^{\\text{temp}} = ${tempTerms.join(' + ')} = ${fmtNum(gc.deltaTemp[i] * 1000, 4)}\\;\\text{mm}`}
+                      />
+                    )}
+                    {errTerms.length > 0 && (
+                      <MathBlock
+                        tex={`\\delta_{${i + 1},0}^{\\text{err}} = ${errTerms.join(' + ')} = ${fmtNum(gc.deltaError[i] * 1000, 4)}\\;\\text{mm}`}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
             <MathBlock
               tex={`${formatMatrixLatex(gc.flexMatrix, 6)} \\begin{bmatrix} ${gc.redundants
                 .map((r) => r.symbol)
@@ -940,9 +1021,14 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
               tex={`\\implies \\mathbf{X} = ${formatVectorLatex(gc.solvedX, 3)}\\;\\text{${fUnit}}`}
             />
           </StepCard>
+            </>
+          )}
 
           {/* Step 4: Final AFD, Reactions & Member Axial Force Table */}
-          <StepCard stepNum={4} title="最終桿件軸力圖（AFD）、支承反力與平衡檢核">
+          <StepCard
+            stepNum={gc.indeterminacy <= 3 ? 4 : 1}
+            title="最終桿件軸力圖（AFD）、支承反力與平衡檢核"
+          >
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
               <CheckCircle2 className="h-3.5 w-3.5" />
               <span>
@@ -959,35 +1045,55 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400">
                     <th className="py-1.5 pr-3">桿件</th>
-                    <th className="py-1.5 pr-3 text-right">N₀ ({fUnit})</th>
+                    {gc.indeterminacy <= 3 && (
+                      <>
+                        <th className="py-1.5 pr-3 text-right">N₀ ({fUnit})</th>
+                        <th className="py-1.5 pr-3">疊加計算式 N₀ + Σn·X</th>
+                      </>
+                    )}
                     <th className="py-1.5 pr-3 text-right">最終軸力 N ({fUnit})</th>
                     <th className="py-1.5 pr-3">拉壓性質</th>
                     <th className="py-1.5 text-right">總變形量 ΔL (mm)</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {gc.memberRows.map((row) => (
-                    <tr
-                      key={row.memberId}
-                      className="border-b border-slate-100 dark:border-slate-800/80"
-                    >
-                      <td className="py-1.5 pr-3 font-bold text-slate-900 dark:text-white">
-                        {row.memberId}
-                      </td>
-                      <td className="py-1.5 pr-3 text-right text-slate-500 dark:text-slate-400">
-                        {fmtNum(row.n0, 3)}
-                      </td>
-                      <td className="py-1.5 pr-3 text-right font-semibold">
-                        {fmtNum(row.finalForce, 3)}
-                      </td>
-                      <td className="py-1.5 pr-3">
-                        <StateBadge state={row.state} />
-                      </td>
-                      <td className="py-1.5 text-right">
-                        {fmtNum(row.totalElongation * 1000, 4)}
-                      </td>
-                    </tr>
-                  ))}
+                  {gc.memberRows.map((row) => {
+                    const exprTerms = [fmtNum(row.n0, 2)];
+                    row.unitForces.forEach((u, idx) => {
+                      if (Math.abs(u) > 1e-4) {
+                        exprTerms.push(`(${fmtNum(u, 3)})(${fmtNum(gc.solvedX[idx], 2)})`);
+                      }
+                    });
+                    return (
+                      <tr
+                        key={row.memberId}
+                        className="border-b border-slate-100 dark:border-slate-800/80"
+                      >
+                        <td className="py-1.5 pr-3 font-bold text-slate-900 dark:text-white">
+                          {row.memberId}
+                        </td>
+                        {gc.indeterminacy <= 3 && (
+                          <>
+                            <td className="py-1.5 pr-3 text-right text-slate-500 dark:text-slate-400">
+                              {fmtNum(row.n0, 3)}
+                            </td>
+                            <td className="py-1.5 pr-3 text-[10px] text-slate-600 dark:text-slate-400">
+                              {exprTerms.join(' + ')}
+                            </td>
+                          </>
+                        )}
+                        <td className="py-1.5 pr-3 text-right font-semibold">
+                          {fmtNum(row.finalForce, 3)}
+                        </td>
+                        <td className="py-1.5 pr-3">
+                          <StateBadge state={row.state} />
+                        </td>
+                        <td className="py-1.5 text-right">
+                          {fmtNum(row.totalElongation * 1000, 4)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

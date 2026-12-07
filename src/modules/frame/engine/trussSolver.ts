@@ -260,17 +260,50 @@ function solveMethodOfJoints(
     }
 
     const newlySolved: Array<{ memberId: string; force: number; state: 'T' | 'C' | '0' }> = [];
+    const solveStepsLatex: string[] = [];
+
+    // Build uncollapsed term-by-term substitution strings for sum Fx = 0 and sum Fy = 0
+    const buildExpandedJointEq = (axis: 'x' | 'y'): string => {
+      const terms: string[] = [];
+      for (const b of bars) {
+        const u = cleanZero(axis === 'x' ? b.ux : b.uy, 1e-5);
+        if (u === 0) continue;
+        if (!b.known) {
+          terms.push(formatCoeffTerm(u, `N_{${b.memberId}}`, terms.length === 0));
+        } else {
+          const fVal = cleanZero(b.force, 1e-4);
+          const sign = terms.length === 0 ? '' : ' + ';
+          terms.push(`${sign}(${fmtNum(u, 3)})(${fmtNum(fVal, 2)})`);
+        }
+      }
+      const extVal = cleanZero(axis === 'x' ? ext.fx : ext.fy, 1e-5);
+      if (extVal !== 0) {
+        terms.push(formatConstTerm(extVal, terms.length === 0));
+      }
+      const rVal = cleanZero(axis === 'x' ? rx : ry, 1e-5);
+      if (rVal !== 0) {
+        terms.push(formatConstTerm(rVal, terms.length === 0));
+      }
+      const lhs = terms.length > 0 ? terms.join('') : '0';
+      return `\\sum F_${axis} = 0:\\quad ${lhs} = 0`;
+    };
+
+    const expandedFxLatex = buildExpandedJointEq('x');
+    const expandedFyLatex = buildExpandedJointEq('y');
 
     if (unknowns.length === 1) {
       const u = unknowns[0];
-      const val =
-        Math.abs(u.ux) >= Math.abs(u.uy)
-          ? -knownSumX / u.ux
-          : -knownSumY / u.uy;
+      const useX = Math.abs(u.ux) >= Math.abs(u.uy);
+      const coeff = useX ? u.ux : u.uy;
+      const rhs = useX ? knownSumX : knownSumY;
+      const val = -rhs / coeff;
       const cleaned = cleanZero(val, 1e-4);
       solvedForces.set(u.memberId, cleaned);
       u.force = cleaned;
       newlySolved.push({ memberId: u.memberId, force: cleaned, state: forceState(cleaned) });
+      solveStepsLatex.push(
+        `N_{${u.memberId}} = \\frac{-(${fmtNum(rhs, 2)})}{${fmtNum(coeff, 3)}} = ${fmtNum(cleaned, 2)}`
+      );
     } else {
       const [u1, u2] = unknowns;
       // u1.ux * N1 + u2.ux * N2 = -knownSumX
@@ -283,6 +316,47 @@ function solveMethodOfJoints(
       u2.force = n2;
       newlySolved.push({ memberId: u1.memberId, force: n1, state: forceState(n1) });
       newlySolved.push({ memberId: u2.memberId, force: n2, state: forceState(n2) });
+
+      // Prefer natural hand-calculation substitution if one unknown is purely horizontal or vertical
+      if (Math.abs(u1.uy) < 1e-4 && Math.abs(u2.uy) > 1e-4) {
+        solveStepsLatex.push(
+          `\\text{由 }\\sum F_y=0:\\quad N_{${u2.memberId}} = \\frac{-(${fmtNum(knownSumY, 2)})}{${fmtNum(u2.uy, 3)}} = ${fmtNum(n2, 2)}`
+        );
+        solveStepsLatex.push(
+          `\\text{代入 }\\sum F_x=0:\\quad N_{${u1.memberId}} = \\frac{-(${fmtNum(knownSumX, 2)}) - (${fmtNum(u2.ux, 3)})(${fmtNum(n2, 2)})}{${fmtNum(u1.ux, 3)}} = ${fmtNum(n1, 2)}`
+        );
+      } else if (Math.abs(u2.uy) < 1e-4 && Math.abs(u1.uy) > 1e-4) {
+        solveStepsLatex.push(
+          `\\text{由 }\\sum F_y=0:\\quad N_{${u1.memberId}} = \\frac{-(${fmtNum(knownSumY, 2)})}{${fmtNum(u1.uy, 3)}} = ${fmtNum(n1, 2)}`
+        );
+        solveStepsLatex.push(
+          `\\text{代入 }\\sum F_x=0:\\quad N_{${u2.memberId}} = \\frac{-(${fmtNum(knownSumX, 2)}) - (${fmtNum(u1.ux, 3)})(${fmtNum(n1, 2)})}{${fmtNum(u2.ux, 3)}} = ${fmtNum(n2, 2)}`
+        );
+      } else if (Math.abs(u1.ux) < 1e-4 && Math.abs(u2.ux) > 1e-4) {
+        solveStepsLatex.push(
+          `\\text{由 }\\sum F_x=0:\\quad N_{${u2.memberId}} = \\frac{-(${fmtNum(knownSumX, 2)})}{${fmtNum(u2.ux, 3)}} = ${fmtNum(n2, 2)}`
+        );
+        solveStepsLatex.push(
+          `\\text{代入 }\\sum F_y=0:\\quad N_{${u1.memberId}} = \\frac{-(${fmtNum(knownSumY, 2)}) - (${fmtNum(u2.uy, 3)})(${fmtNum(n2, 2)})}{${fmtNum(u1.uy, 3)}} = ${fmtNum(n1, 2)}`
+        );
+      } else if (Math.abs(u2.ux) < 1e-4 && Math.abs(u1.ux) > 1e-4) {
+        solveStepsLatex.push(
+          `\\text{由 }\\sum F_x=0:\\quad N_{${u1.memberId}} = \\frac{-(${fmtNum(knownSumX, 2)})}{${fmtNum(u1.ux, 3)}} = ${fmtNum(n1, 2)}`
+        );
+        solveStepsLatex.push(
+          `\\text{代入 }\\sum F_y=0:\\quad N_{${u2.memberId}} = \\frac{-(${fmtNum(knownSumY, 2)}) - (${fmtNum(u1.uy, 3)})(${fmtNum(n1, 2)})}{${fmtNum(u2.uy, 3)}} = ${fmtNum(n2, 2)}`
+        );
+      } else {
+        solveStepsLatex.push(
+          `D = (${fmtNum(u1.ux, 3)})(${fmtNum(u2.uy, 3)}) - (${fmtNum(u1.uy, 3)})(${fmtNum(u2.ux, 3)}) = ${fmtNum(det, 4)}`
+        );
+        solveStepsLatex.push(
+          `N_{${u1.memberId}} = \\frac{(${fmtNum(-knownSumX, 2)})(${fmtNum(u2.uy, 3)}) - (${fmtNum(-knownSumY, 2)})(${fmtNum(u2.ux, 3)})}{${fmtNum(det, 4)}} = ${fmtNum(n1, 2)}`
+        );
+        solveStepsLatex.push(
+          `N_{${u2.memberId}} = \\frac{(${fmtNum(u1.ux, 3)})(${fmtNum(-knownSumY, 2)}) - (${fmtNum(u1.uy, 3)})(${fmtNum(-knownSumX, 2)})}{${fmtNum(det, 4)}} = ${fmtNum(n2, 2)}`
+        );
+      }
     }
 
     const eqFxLatex = `\\sum F_x = 0:\\quad ${buildLinearEqLatex(
@@ -304,6 +378,9 @@ function solveMethodOfJoints(
       bars,
       eqFxLatex,
       eqFyLatex,
+      expandedFxLatex,
+      expandedFyLatex,
+      solveStepsLatex,
       solved: newlySolved,
     });
   }
@@ -478,9 +555,24 @@ function solveMethodOfSections(
               (nd) => Math.hypot(nd.x - ox, nd.y - oy) < 1e-2
             );
             const centerLabel = matchedNode
-              ? `節點 ${matchedNode.id}`
+              ? `節點 ${matchedNode.nodeId}`
               : `交點 (${fmtNum(ox, 2)}, ${fmtNum(oy, 2)})`;
-            const mSym = matchedNode ? `M_{${matchedNode.id}}` : 'M_O';
+            const mSym = matchedNode ? `M_{${matchedNode.nodeId}}` : 'M_O';
+            const extTerms: string[] = [];
+            for (const f of fbdExtForces) {
+              const dx = cleanZero(f.x - ox, 1e-4);
+              const dy = cleanZero(f.y - oy, 1e-4);
+              const fy = cleanZero(f.fy, 1e-4);
+              const fx = cleanZero(f.fx, 1e-4);
+              if (Math.abs(dx * fy) > 1e-4) {
+                extTerms.push(` + (${fmtNum(dx, 2)})(${fmtNum(fy, 2)})`);
+              }
+              if (Math.abs(dy * fx) > 1e-4) {
+                extTerms.push(` - (${fmtNum(dy, 2)})(${fmtNum(fx, 2)})`);
+              }
+            }
+            const extStr = extTerms.join('');
+            const expandedEqLatex = `\\sum ${mSym} = 0:\\quad (${fmtNum(arm, 3)})\\,N_{${target.member.memberId}}${extStr} = 0 \\implies N_{${target.member.memberId}} = \\frac{-(${fmtNum(mExt, 2)})}{${fmtNum(arm, 3)}} = ${fmtNum(nVal, 2)}`;
 
             equations.push({
               targetMemberId: target.member.memberId,
@@ -493,6 +585,7 @@ function solveMethodOfSections(
                 [{ coeff: arm, symbol: `N_{${target.member.memberId}}` }],
                 mExt
               )} \\implies N_{${target.member.memberId}} = ${fmtNum(nVal, 2)}`,
+              expandedEqLatex,
               solvedForce: nVal,
               state: forceState(nVal),
             });
@@ -510,6 +603,14 @@ function solveMethodOfSections(
             solvedInCut.set(target.member.memberId, nVal);
             const isVerticalEq = Math.abs(nx) < 1e-4;
             const eqHead = isVerticalEq ? '\\sum F_y = 0' : '\\sum F_x = 0';
+            const fTerms: string[] = [];
+            for (const f of fbdExtForces) {
+              const comp = cleanZero(nx * f.fx + ny * f.fy, 1e-4);
+              if (comp !== 0) {
+                fTerms.push(formatConstTerm(comp, false));
+              }
+            }
+            const expandedEqLatex = `${eqHead}:\\quad (${fmtNum(proj, 3)})\\,N_{${target.member.memberId}}${fTerms.join('')} = 0 \\implies N_{${target.member.memberId}} = \\frac{-(${fmtNum(fExt, 2)})}{${fmtNum(proj, 3)}} = ${fmtNum(nVal, 2)}`;
             equations.push({
               targetMemberId: target.member.memberId,
               equationType: isVerticalEq ? 'fy' : 'fx',
@@ -518,6 +619,7 @@ function solveMethodOfSections(
                 [{ coeff: proj, symbol: `N_{${target.member.memberId}}` }],
                 fExt
               )} \\implies N_{${target.member.memberId}} = ${fmtNum(nVal, 2)}`,
+              expandedEqLatex,
               solvedForce: nVal,
               state: forceState(nVal),
             });
@@ -1122,6 +1224,96 @@ export function solveTrussMethods(
     };
   }
 
+  const reactionEqsLatex: string[] = [];
+  const supportNodes = nodes.filter((n) => n.support !== 'free');
+  const nodeMapAll = new Map(nodes.map((n) => [n.nodeId, n]));
+  const extLoadsList = model.nodalLoads
+    .map((nl) => ({ ...nl, nd: nodeMapAll.get(nl.nodeId) }))
+    .filter((x) => x.nd && (Math.abs(x.fx) > 1e-6 || Math.abs(x.fy) > 1e-6));
+
+  // 1. sum Fx = 0
+  const rxTerms: string[] = [];
+  for (const sn of supportNodes) {
+    const [hasRx] = getSupportRestraints(sn.support);
+    if (hasRx) rxTerms.push(rxTerms.length === 0 ? `R_{${sn.nodeId}x}` : ` + R_{${sn.nodeId}x}`);
+  }
+  for (const el of extLoadsList) {
+    if (Math.abs(el.fx) > 1e-6) rxTerms.push(formatConstTerm(el.fx, rxTerms.length === 0));
+  }
+  if (rxTerms.length > 0) {
+    const rxSolved = supportNodes
+      .filter((sn) => getSupportRestraints(sn.support)[0])
+      .map((sn) => `R_{${sn.nodeId}x} = ${fmtNum(cleanZero(sn.rx, 1e-4), 2)}`)
+      .join(',\\; ');
+    reactionEqsLatex.push(`\\sum F_x = 0:\\quad ${rxTerms.join('')} = 0 \\implies ${rxSolved}`);
+  }
+
+  // 2. sum M about first pin/support node = 0
+  const pivot = supportNodes.find((sn) => sn.support === 'pin') ?? supportNodes[0];
+  if (pivot) {
+    const mTerms: string[] = [];
+    for (const sn of supportNodes) {
+      if (sn.nodeId === pivot.nodeId) continue;
+      const [hasRx, hasRy] = getSupportRestraints(sn.support);
+      const dx = cleanZero(sn.x - pivot.x, 1e-4);
+      const dy = cleanZero(sn.y - pivot.y, 1e-4);
+      if (hasRy && Math.abs(dx) > 1e-4) {
+        mTerms.push(formatCoeffTerm(dx, `R_{${sn.nodeId}y}`, mTerms.length === 0));
+      }
+      if (hasRx && Math.abs(dy) > 1e-4) {
+        mTerms.push(formatCoeffTerm(-dy, `R_{${sn.nodeId}x}`, mTerms.length === 0));
+      }
+    }
+    for (const el of extLoadsList) {
+      const dx = cleanZero(el.nd!.x - pivot.x, 1e-4);
+      const dy = cleanZero(el.nd!.y - pivot.y, 1e-4);
+      if (Math.abs(dx * el.fy) > 1e-4) {
+        const sgn = mTerms.length === 0 ? '' : ' + ';
+        mTerms.push(`${sgn}(${fmtNum(dx, 2)})(${fmtNum(el.fy, 2)})`);
+      }
+      if (Math.abs(dy * el.fx) > 1e-4) {
+        const sgn = mTerms.length === 0 ? '-' : ' - ';
+        mTerms.push(`${sgn}(${fmtNum(dy, 2)})(${fmtNum(el.fx, 2)})`);
+      }
+    }
+    if (mTerms.length > 0) {
+      const otherSolved = supportNodes
+        .filter((sn) => sn.nodeId !== pivot.nodeId)
+        .flatMap((sn) => {
+          const [hasRx, hasRy] = getSupportRestraints(sn.support);
+          const out: string[] = [];
+          if (hasRy && Math.abs(sn.x - pivot.x) > 1e-4) {
+            out.push(`R_{${sn.nodeId}y} = ${fmtNum(cleanZero(sn.ry, 1e-4), 2)}`);
+          }
+          if (hasRx && Math.abs(sn.y - pivot.y) > 1e-4) {
+            out.push(`R_{${sn.nodeId}x} = ${fmtNum(cleanZero(sn.rx, 1e-4), 2)}`);
+          }
+          return out;
+        })
+        .join(',\\; ');
+      reactionEqsLatex.push(
+        `\\sum M_{${pivot.nodeId}} = 0:\\quad ${mTerms.join('')} = 0${otherSolved ? ` \\implies ${otherSolved}` : ''}`
+      );
+    }
+  }
+
+  // 3. sum Fy = 0
+  const ryTerms: string[] = [];
+  for (const sn of supportNodes) {
+    const [, hasRy] = getSupportRestraints(sn.support);
+    if (hasRy) ryTerms.push(ryTerms.length === 0 ? `R_{${sn.nodeId}y}` : ` + R_{${sn.nodeId}y}`);
+  }
+  for (const el of extLoadsList) {
+    if (Math.abs(el.fy) > 1e-6) ryTerms.push(formatConstTerm(el.fy, ryTerms.length === 0));
+  }
+  if (ryTerms.length > 0) {
+    const rySolved = supportNodes
+      .filter((sn) => getSupportRestraints(sn.support)[1])
+      .map((sn) => `R_{${sn.nodeId}y} = ${fmtNum(cleanZero(sn.ry, 1e-4), 2)}`)
+      .join(',\\; ');
+    reactionEqsLatex.push(`\\sum F_y = 0:\\quad ${ryTerms.join('')} = 0 \\implies ${rySolved}`);
+  }
+
   const zeroForceMembers = detectZeroForceMembers(model, nodes, members);
   const joints = solveMethodOfJoints(model, nodes, members, indeterminacy);
   const sections = solveMethodOfSections(model, nodes, members, indeterminacy);
@@ -1134,6 +1326,7 @@ export function solveTrussMethods(
     nodeCount,
     reactionCount,
     reactions,
+    reactionEqsLatex,
     zeroForceMembers,
     joints,
     sections,

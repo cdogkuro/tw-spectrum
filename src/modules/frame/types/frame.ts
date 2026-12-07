@@ -859,6 +859,12 @@ export interface TrussJointStep {
   bars: TrussJointBarEntry[];
   eqFxLatex: string;
   eqFyLatex: string;
+  /** Uncollapsed term-by-term substitution for sum Fx = 0 */
+  expandedFxLatex?: string;
+  /** Uncollapsed term-by-term substitution for sum Fy = 0 */
+  expandedFyLatex?: string;
+  /** Explicit step-by-step algebraic solution lines (substitution or Cramer's rule) */
+  solveStepsLatex?: string[];
   solved: Array<{
     memberId: string;
     force: number;
@@ -874,6 +880,8 @@ export interface TrussSectionEquation {
   momentCenterY?: number;
   description: string;
   eqLatex: string;
+  /** Uncollapsed term-by-term external force/reaction x lever arm substitution */
+  expandedEqLatex?: string;
   solvedForce: number;
   state: 'T' | 'C' | '0';
 }
@@ -940,6 +948,8 @@ export interface TrussDerivation {
     rx: number;
     ry: number;
   }>;
+  /** Explicit global static equilibrium equations for computing support reactions */
+  reactionEqsLatex?: string[];
   /** Automatically identified zero-force members */
   zeroForceMembers: TrussZeroForceInfo[];
   /** Method of Joints (節點法) */

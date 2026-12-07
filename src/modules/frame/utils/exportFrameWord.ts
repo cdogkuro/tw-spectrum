@@ -1372,6 +1372,13 @@ function appendTrussMethodSection(
     )
   );
 
+  if (truss.reactionEqsLatex && truss.reactionEqsLatex.length > 0) {
+    children.push(makeH2('步驟 01：整體靜力平衡求支承反力'));
+    for (const eq of truss.reactionEqsLatex) {
+      children.push(makeFormula(eq, '整體平衡'));
+    }
+  }
+
   if (truss.zeroForceMembers.length > 0) {
     children.push(
       makeBody(
@@ -1384,19 +1391,33 @@ function appendTrussMethodSection(
     if (!truss.joints.applicable) {
       children.push(makeBody(truss.joints.reason ?? '節點法無法獨立求解此靜不定桁架。'));
     } else {
-      children.push(makeH2('逐點平衡求解步驟'));
+      children.push(makeH2('步驟 02：逐點平衡詳細計算式'));
       for (const st of truss.joints.steps) {
+        const dirTxt = st.bars
+          .map(
+            (b) =>
+              `${b.memberId}(${fmtNum(b.ux, 3)}, ${fmtNum(b.uy, 3)}${b.known ? `, 已知=${fmtNum(b.force, 2)}` : ', 未知'})`
+          )
+          .join('；');
+        children.push(makeBody(`(${st.step}) 節點 ${st.nodeId} — 方向餘弦：${dirTxt}`));
+        children.push(makeFormula(st.expandedFxLatex ?? st.eqFxLatex, 'ΣFx = 0'));
+        children.push(makeFormula(st.expandedFyLatex ?? st.eqFyLatex, 'ΣFy = 0'));
+        if (st.solveStepsLatex && st.solveStepsLatex.length > 0) {
+          for (const sl of st.solveStepsLatex) {
+            children.push(makeFormula(sl, '求解'));
+          }
+        }
         const solvedTxt = st.solved
           .map((s) => `N_${s.memberId} = ${fmtNum(s.force, 2)} ${fUnit} (${s.state})`)
           .join('；');
-        children.push(makeBody(`(${st.step}) 節點 ${st.nodeId}：${solvedTxt}`));
+        children.push(makeBody(`  ⇒ 求得：${solvedTxt}`));
       }
     }
   } else if (method === 'truss_sections') {
     if (!truss.sections.applicable) {
       children.push(makeBody(truss.sections.reason ?? '剖面法無法獨立求解此桁架。'));
     } else {
-      children.push(makeH2('各剖面自由體求解明細'));
+      children.push(makeH2('步驟 02：各剖面自由體詳細計算式'));
       for (const cut of truss.sections.cuts) {
         children.push(
           makeBody(
@@ -1404,10 +1425,9 @@ function appendTrussMethodSection(
           )
         );
         for (const eq of cut.equations) {
+          children.push(makeBody(`  • 目標桿件 ${eq.targetMemberId}：${eq.description}`));
           children.push(
-            makeBody(
-              `  • N_${eq.targetMemberId} = ${fmtNum(eq.solvedForce, 2)} ${fUnit} (${eq.state}) — ${eq.description}`
-            )
+            makeFormula(eq.expandedEqLatex ?? eq.eqLatex, `N_${eq.targetMemberId}`)
           );
         }
       }
@@ -1417,39 +1437,98 @@ function appendTrussMethodSection(
       children.push(
         makeBody('此桁架為靜定桁架（s = 0），無多餘外／內幾何贅力；溫差、誤差與支承變位不產生額外自應力。')
       );
+    } else if (truss.indeterminacy > 3) {
+      children.push(
+        makeWarning(
+          `本桁架為 ${truss.indeterminacy} 度靜不定（超過 3 度靜不定考試手算上限），已省略詳細逐桿疊加與柔度方程推導步驟，僅於下方呈現最終桿件軸力與伸長量總表。`
+        )
+      );
     } else {
       const indet = truss.loop.indeterminate;
       children.push(
-        makeBody(
-          '廣義卡二諧合方程：∂U*/∂Xᵢ = Σ (Nₑ Lₑ / EₑAₑ + αΔTₑLₑ + e₀,ₑ) · nₑ,ᵢ = Σ (rₚₓ,ᵢ Δₚₓ + rₚᵧ,ᵢ Δₚᵧ)。'
+        makeFormula(
+          '\\frac{\\partial U^*}{\\partial X_i} = \\sum_e \\left(\\frac{N_e L_e}{E_e A_e} + \\alpha \\Delta T_e L_e + e_{0,e}\\right) n_{e,i} = \\sum_p (r_{px,i}\\Delta_{px} + r_{py,i}\\Delta_{py})',
+          '廣義卡二諧合方程'
         )
       );
       if (indet) {
-        children.push(makeH2(`幾何贅力求解結果（共 ${indet.redundants.length} 個獨立贅力）`));
+        children.push(makeH2(`步驟 02：幾何贅力與逐桿疊加計算式（共 ${indet.redundants.length} 個獨立贅力）`));
         for (const r of indet.redundants) {
           children.push(
-            makeBody(`  • ${r.symbol} = ${fmtNum(r.solvedValue, 3)} ${fUnit}（${r.description}）`)
+            makeFormula(`${r.symbol} = ${fmtNum(r.solvedValue, 3)}\\;\\text{${fUnit}}`, r.description)
           );
         }
+        children.push(
+          makeTable(
+            ['桿件', `N₀ (${fUnit})`, '疊加計算式 N₀ + Σn·X', `最終 N (${fUnit})`],
+            truss.memberSummary.map((ms) => {
+              const n0 = indet.primaryForces[ms.memberId] ?? 0;
+              const terms = [fmtNum(n0, 2)];
+              indet.redundants.forEach((r, idx) => {
+                const u = r.unitForces[ms.memberId] ?? 0;
+                if (Math.abs(u) > 1e-4) {
+                  terms.push(`(${fmtNum(u, 3)})(${fmtNum(indet.solvedX[idx], 2)})`);
+                }
+              });
+              return [
+                ms.memberId,
+                fmtNum(n0, 2),
+                terms.join(' + '),
+                fmtNum(indet.finalForces[ms.memberId] ?? ms.force, 3),
+              ];
+            }),
+            { compact: true }
+          )
+        );
       }
     }
   } else {
     const indet = truss.loop.indeterminate;
-    if (indet) {
-      children.push(makeH2(`靜不定桁架迴路柔度法（${indet.redundants.length} 個獨立迴路冗力）`));
-      for (const r of indet.redundants) {
-        children.push(
-          makeBody(`  • ${r.symbol} = ${fmtNum(r.solvedValue, 3)} ${fUnit}（${r.description}）`)
-        );
-      }
-    }
-    children.push(makeH2(`獨立基本封閉迴路（共 c = ${truss.loop.cycleCount} 個）`));
-    for (const lp of truss.loop.fundamentalLoops) {
+    if (indet && truss.indeterminacy > 3) {
       children.push(
-        makeBody(
-          `  • ${lp.label}：桿件 ${lp.memberIds.join('、')}，位移閉合殘差 (${fmtNum(lp.closureResidualX, 6)}, ${fmtNum(lp.closureResidualY, 6)}) m`
+        makeWarning(
+          `本桁架為 ${truss.indeterminacy} 度靜不定（超過 3 度靜不定考試手算上限），已省略詳細迴路柔度方程與逐桿疊加步驟，僅於下方呈現最終桿件軸力與伸長量總表。`
         )
       );
+    } else if (indet) {
+      children.push(makeH2(`步驟 02：靜不定桁架迴路柔度法（${indet.redundants.length} 個獨立迴路冗力）`));
+      for (const r of indet.redundants) {
+        children.push(
+          makeFormula(`${r.symbol} = ${fmtNum(r.solvedValue, 3)}\\;\\text{${fUnit}}`, r.description)
+        );
+      }
+      children.push(
+        makeTable(
+          ['桿件', `N₀ (${fUnit})`, '疊加計算式 N₀ + Σn·X', `最終 N (${fUnit})`],
+          truss.memberSummary.map((ms) => {
+            const n0 = indet.primaryForces[ms.memberId] ?? 0;
+            const terms = [fmtNum(n0, 2)];
+            indet.redundants.forEach((r, idx) => {
+              const u = r.unitForces[ms.memberId] ?? 0;
+              if (Math.abs(u) > 1e-4) {
+                terms.push(`(${fmtNum(u, 3)})(${fmtNum(indet.solvedX[idx], 2)})`);
+              }
+            });
+            return [
+              ms.memberId,
+              fmtNum(n0, 2),
+              terms.join(' + '),
+              fmtNum(indet.finalForces[ms.memberId] ?? ms.force, 3),
+            ];
+          }),
+          { compact: true }
+        )
+      );
+    }
+    if (truss.indeterminacy <= 3) {
+      children.push(makeH2(`獨立基本封閉迴路（共 c = ${truss.loop.cycleCount} 個）`));
+      for (const lp of truss.loop.fundamentalLoops) {
+        children.push(
+          makeBody(
+            `  • ${lp.label}：桿件 ${lp.memberIds.join('、')}，位移閉合殘差 (${fmtNum(lp.closureResidualX, 6)}, ${fmtNum(lp.closureResidualY, 6)}) m`
+          )
+        );
+      }
     }
   }
 
@@ -1470,12 +1549,87 @@ function appendTrussMethodSection(
   );
 }
 
+function appendOverLimitSummarySection(
+  children: Array<Paragraph | Table>,
+  result: FrameAnalysisResult,
+  title: string,
+  reason: string
+) {
+  const { fUnit, mUnit } = getUnits(result);
+  children.push(makeH1(title, true), makeWarning(reason));
+  children.push(
+    makeTable(
+      ['桿件', '節點', `軸力 N (${fUnit})`, `剪力 Vi (${fUnit})`, `桿端彎矩 Mij (${mUnit}, CW+)`, `桿端彎矩 Mji (${mUnit}, CW+)`],
+      result.members.map((m) => [
+        m.memberId,
+        `${m.startNodeId}→${m.endNodeId}`,
+        fmtNum(-m.endForcesLocal[0], 3),
+        fmtNum(m.endForcesLocal[1], 3),
+        fmtNum(-m.endForcesLocal[2], 3),
+        fmtNum(-m.endForcesLocal[5], 3),
+      ]),
+      { compact: true }
+    )
+  );
+}
+
 function appendMethodToDoc(
   children: Array<Paragraph | Table>,
   result: FrameAnalysisResult,
   method: FrameSolutionMethod,
   headingPrefix: string
 ) {
+  const dispDofCount = result.directStiffness.applicable
+    ? result.directStiffness.dofs.length
+    : result.staticCheck.kinematicIndeterminacyInext;
+  const fullDofCount = result.staticCheck.freeDofCount;
+  const forceIndetCount = result.forceEnergy.applicable
+    ? result.forceEnergy.indeterminacy
+    : result.staticCheck.staticIndeterminacy;
+  const methodMeta = FRAME_EXPORT_METHODS.find((m) => m.id === method);
+  const methodTitle = `${headingPrefix}${methodMeta?.label ?? method}`;
+
+  if (
+    (method === 'slope_deflection' ||
+      method === 'moment_distribution' ||
+      method === 'direct_stiffness') &&
+    dispDofCount > 3
+  ) {
+    appendOverLimitSummarySection(
+      children,
+      result,
+      methodTitle,
+      `本結構含 ${dispDofCount} 個獨立位移自由度（超過 3 個自由度考試手算上限），已省略詳細計算步驟，僅列出最終內力結果。`
+    );
+    return;
+  }
+
+  if (method === 'matrix_stiffness' && fullDofCount > 3) {
+    appendOverLimitSummarySection(
+      children,
+      result,
+      methodTitle,
+      `本結構含 ${fullDofCount} 個自由位移自由度（超過 3 個自由度考試手算上限），已省略詳細矩陣組裝與求解步驟，僅列出最終內力結果。`
+    );
+    return;
+  }
+
+  if (
+    (method === 'consistent_deformation' ||
+      method === 'least_work' ||
+      method === 'unit_load' ||
+      method === 'castigliano') &&
+    forceIndetCount > 3
+  ) {
+    appendOverLimitSummarySection(
+      children,
+      result,
+      methodTitle,
+      `本結構為 ${forceIndetCount} 度靜不定（超過 3 度靜不定考試手算上限），已省略詳細柔度積分與聯立求解步驟，僅列出最終內力結果。`
+    );
+    return;
+  }
+
   switch (method) {
     case 'slope_deflection':
       appendSlopeDeflectionSection(children, result, result.slopeDeflection, headingPrefix);
