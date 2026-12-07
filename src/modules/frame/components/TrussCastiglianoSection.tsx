@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, RotateCcw } from 'lucide-react';
-import type { FrameAnalysisResult } from '../types/frame';
+import type { FrameAnalysisResult, SupportType } from '../types/frame';
+import { getSupportRestraints } from '../engine/femEngine';
 import { cleanZero, fmtNum, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
 import {
   solveTrussGeneralizedCastigliano,
@@ -9,6 +10,123 @@ import {
   type TrussCastiglianoEffects,
 } from '../engine/trussCastiglianoSolver';
 import { MathBlock, MathInline } from './MathFormula';
+
+function resolvePrimarySupportType(
+  origSupport: SupportType,
+  releasedKinds?: Set<'support_rx' | 'support_ry'>
+): { support: SupportType; transformed: boolean } {
+  if (!releasedKinds || releasedKinds.size === 0) {
+    return { support: origSupport, transformed: false };
+  }
+  const [origRx, origRy] = getSupportRestraints(origSupport);
+  const keepRx = origRx && !releasedKinds.has('support_rx');
+  const keepRy = origRy && !releasedKinds.has('support_ry');
+  const next: SupportType =
+    keepRx && keepRy ? 'pin' : keepRx ? 'roller_y' : keepRy ? 'roller_x' : 'free';
+  return { support: next, transformed: next !== origSupport };
+}
+
+/** Engineering support glyph (pin, horizontal roller_x, vertical roller_y, fixed) */
+const TrussSupportGlyph: React.FC<{
+  support: SupportType;
+  cx: number;
+  cy: number;
+  cxAvg: number;
+  transformed?: boolean;
+}> = ({ support, cx, cy, cxAvg, transformed }) => {
+  if (support === 'free') return null;
+  const stroke = transformed ? '#0369A1' : '#334155';
+  const fill = transformed ? '#E0F2FE' : '#E2E8F0';
+
+  if (support === 'pin' || support === 'fixed' || support === 'fixed_y') {
+    const ty = cy + 3;
+    const by = cy + 14;
+    return (
+      <g>
+        <polygon
+          points={`${cx},${ty} ${cx - 8},${by} ${cx + 8},${by}`}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={1.3}
+        />
+        <line x1={cx - 11} y1={by} x2={cx + 11} y2={by} stroke={stroke} strokeWidth={1.5} />
+        {[-8, -3, 2, 7].map((dx) => (
+          <line
+            key={dx}
+            x1={cx + dx}
+            y1={by}
+            x2={cx + dx - 3}
+            y2={by + 4}
+            stroke={stroke}
+            strokeWidth={1.1}
+          />
+        ))}
+      </g>
+    );
+  }
+
+  if (support === 'roller_x' || support === 'guided_x') {
+    const ty = cy + 3;
+    const by = cy + 12.5;
+    const ry = by + 2.6;
+    const gy = by + 5.4;
+    return (
+      <g>
+        <polygon
+          points={`${cx},${ty} ${cx - 7.5},${by} ${cx + 7.5},${by}`}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={1.3}
+        />
+        <circle cx={cx - 4.2} cy={ry} r={2.3} fill="#FFFFFF" stroke={stroke} strokeWidth={1.2} />
+        <circle cx={cx + 4.2} cy={ry} r={2.3} fill="#FFFFFF" stroke={stroke} strokeWidth={1.2} />
+        <line x1={cx - 11} y1={gy} x2={cx + 11} y2={gy} stroke={stroke} strokeWidth={1.5} />
+        {[-8, -3, 2, 7].map((dx) => (
+          <line
+            key={dx}
+            x1={cx + dx}
+            y1={gy}
+            x2={cx + dx - 3}
+            y2={gy + 3.5}
+            stroke={stroke}
+            strokeWidth={1.0}
+          />
+        ))}
+      </g>
+    );
+  }
+
+  // roller_y / guided_y (vertical roller restraining horizontal Rx, allowing vertical movement)
+  const dir = cx >= cxAvg ? 1 : -1;
+  const tx = cx + dir * 3;
+  const bx = cx + dir * 12.5;
+  const rx = bx + dir * 2.6;
+  const gx = bx + dir * 5.4;
+  return (
+    <g>
+      <polygon
+        points={`${tx},${cy} ${bx},${cy - 7.5} ${bx},${cy + 7.5}`}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={1.3}
+      />
+      <circle cx={rx} cy={cy - 4.2} r={2.3} fill="#FFFFFF" stroke={stroke} strokeWidth={1.2} />
+      <circle cx={rx} cy={cy + 4.2} r={2.3} fill="#FFFFFF" stroke={stroke} strokeWidth={1.2} />
+      <line x1={gx} y1={cy - 11} x2={gx} y2={cy + 11} stroke={stroke} strokeWidth={1.5} />
+      {[-8, -3, 2, 7].map((dy) => (
+        <line
+          key={dy}
+          x1={gx}
+          y1={cy + dy}
+          x2={gx + dir * 3.5}
+          y2={cy + dy + 3}
+          stroke={stroke}
+          strokeWidth={1.0}
+        />
+      ))}
+    </g>
+  );
+};
 
 interface TrussCastiglianoSectionProps {
   result: FrameAnalysisResult;
@@ -173,18 +291,21 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
     const spanY = Math.max(1e-3, maxY - minY);
 
     const W = 560;
-    const H = 190;
-    const padX = 64;
-    const padY = 34;
-    const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+    const H = 212;
+    const padX = 68;
+    const padTop = 30;
+    const padBot = 54;
+    const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
     const offX = (W - spanX * scale) / 2;
-    const offY = (H - spanY * scale) / 2;
+    const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
     const toX = (x: number) => offX + (x - minX) * scale;
     const toY = (y: number) => offY + (maxY - y) * scale;
     const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+    const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
 
     const cutBarSymbols = new Map<string, string>();
     const extRedundants: Array<{ nodeId: string; kind: 'support_rx' | 'support_ry'; symbol: string }> = [];
+    const releasedSupportMap = new Map<string, Set<'support_rx' | 'support_ry'>>();
     for (const r of gc.redundants) {
       if (r.candidate.kind === 'internal_bar') {
         cutBarSymbols.set(r.candidate.targetId, r.symbol);
@@ -194,6 +315,9 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
           kind: r.candidate.kind,
           symbol: r.symbol,
         });
+        const set = releasedSupportMap.get(r.candidate.targetId) ?? new Set<'support_rx' | 'support_ry'>();
+        set.add(r.candidate.kind);
+        releasedSupportMap.set(r.candidate.targetId, set);
       }
     }
 
@@ -201,13 +325,13 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
       <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-700 dark:bg-slate-950/60">
         <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-500 dark:text-slate-400">
           <span className="font-semibold text-slate-700 dark:text-slate-200">
-            基本靜定桁架與幾何贅力配置圖
+            基本靜定桁架與幾何贅力配置圖（解除贅力後支承已同步轉換）
           </span>
           <span className="text-fuchsia-700 dark:text-fuchsia-400">
             ┅ 紫紅虛線／箭頭：選取之幾何贅力 Xᵢ
           </span>
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} className="h-[175px] w-full">
+        <svg viewBox={`0 0 ${W} ${H}`} className="h-[196px] w-full">
           <defs>
             <marker
               id="gc-red-arrow"
@@ -276,8 +400,19 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
           {nodes.map((n) => {
             const cx = toX(n.x);
             const cy = toY(n.y);
+            const primarySup = resolvePrimarySupportType(
+              n.support,
+              releasedSupportMap.get(n.nodeId)
+            );
             return (
               <g key={n.nodeId}>
+                <TrussSupportGlyph
+                  support={primarySup.support}
+                  cx={cx}
+                  cy={cy}
+                  cxAvg={cxAvg}
+                  transformed={primarySup.transformed}
+                />
                 <circle
                   cx={cx}
                   cy={cy}
@@ -387,20 +522,28 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
     const spanY = Math.max(1e-3, maxY - minY);
 
     const W = 520;
-    const H = opts.compact ? 176 : 196;
-    const padX = 58;
-    const padY = 36;
-    const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+    const H = opts.compact ? 198 : 216;
+    const padX = 64;
+    const padTop = 34;
+    const padBot = 52;
+    const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
     const offX = (W - spanX * scale) / 2;
-    const offY = (H - spanY * scale) / 2;
+    const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
     const toX = (x: number) => offX + (x - minX) * scale;
     const toY = (y: number) => offY + (maxY - y) * scale;
     const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
     const rowMap = new Map(gc.memberRows.map((r) => [r.memberId, r]));
 
     const allCutBarIds = new Set<string>();
+    const releasedSupportMap = new Map<string, Set<'support_rx' | 'support_ry'>>();
     for (const r of gc.redundants) {
-      if (r.candidate.kind === 'internal_bar') allCutBarIds.add(r.candidate.targetId);
+      if (r.candidate.kind === 'internal_bar') {
+        allCutBarIds.add(r.candidate.targetId);
+      } else {
+        const set = releasedSupportMap.get(r.candidate.targetId) ?? new Set<'support_rx' | 'support_ry'>();
+        set.add(r.candidate.kind);
+        releasedSupportMap.set(r.candidate.targetId, set);
+      }
     }
     const activeRed =
       opts.mode === 'unit' && opts.redundantIdx !== undefined
@@ -695,12 +838,23 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
             );
           })()}
 
-          {/* Nodes */}
+          {/* Nodes & Primary Transformed Supports */}
           {nodes.map((n) => {
             const cx = toX(n.x);
             const cy = toY(n.y);
+            const primarySup = resolvePrimarySupportType(
+              n.support,
+              releasedSupportMap.get(n.nodeId)
+            );
             return (
               <g key={n.nodeId}>
+                <TrussSupportGlyph
+                  support={primarySup.support}
+                  cx={cx}
+                  cy={cy}
+                  cxAvg={cxAvg}
+                  transformed={primarySup.transformed}
+                />
                 <circle
                   cx={cx}
                   cy={cy}
@@ -816,11 +970,13 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
           {nodes.map((n) => {
             const cx = toX(n.x);
             const cy = toY(n.y);
+            const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
             const r = reactMap.get(n.nodeId);
             const rx = r ? cleanZero(r.rx, 1e-3) : 0;
             const ry = r ? cleanZero(r.ry, 1e-3) : 0;
             return (
               <g key={n.nodeId}>
+                <TrussSupportGlyph support={n.support} cx={cx} cy={cy} cxAvg={cxAvg} />
                 <circle
                   cx={cx}
                   cy={cy}
@@ -842,16 +998,16 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
                   <g>
                     <line
                       x1={cx}
-                      y1={ry > 0 ? cy + 44 : cy - 40}
+                      y1={ry > 0 ? cy + 50 : cy - 40}
                       x2={cx}
-                      y2={ry > 0 ? cy + 14 : cy - 10}
+                      y2={ry > 0 ? cy + 21 : cy - 10}
                       stroke="#059669"
                       strokeWidth={2.2}
                       markerEnd="url(#gc-afd-react)"
                     />
                     <text
                       x={cx}
-                      y={ry > 0 ? cy + 56 : cy - 45}
+                      y={ry > 0 ? cy + 61 : cy - 45}
                       textAnchor="middle"
                       fontSize={10}
                       fontWeight={700}

@@ -17,6 +17,7 @@ import {
 import { APP_VERSION } from '../../../config/version';
 import {
   getEffectiveInternalJoint,
+  getSupportRestraints,
   getUdlInterval,
   pickDiagramAnnotationIndices,
 } from '../engine/femEngine';
@@ -3104,11 +3105,93 @@ function buildTrussSectionSvgString(
   return p.join('');
 }
 
+function resolvePrimarySupportWord(
+  origSupport: SupportType,
+  releasedKinds?: Set<'support_rx' | 'support_ry'>
+): { support: SupportType; transformed: boolean } {
+  if (!releasedKinds || releasedKinds.size === 0) {
+    return { support: origSupport, transformed: false };
+  }
+  const [origRx, origRy] = getSupportRestraints(origSupport);
+  const keepRx = origRx && !releasedKinds.has('support_rx');
+  const keepRy = origRy && !releasedKinds.has('support_ry');
+  const next: SupportType =
+    keepRx && keepRy ? 'pin' : keepRx ? 'roller_y' : keepRy ? 'roller_x' : 'free';
+  return { support: next, transformed: next !== origSupport };
+}
+
+function renderTrussSupportSvgString(
+  support: SupportType,
+  cx: number,
+  cy: number,
+  cxAvg: number,
+  transformed = false
+): string {
+  if (support === 'free') return '';
+  const stroke = transformed ? '#0369A1' : '#334155';
+  const fill = transformed ? '#E0F2FE' : '#E2E8F0';
+  const out: string[] = [];
+
+  if (support === 'pin' || support === 'fixed' || support === 'fixed_y') {
+    const ty = cy + 3;
+    const by = cy + 14;
+    out.push(
+      `<polygon points="${cx.toFixed(1)},${ty.toFixed(1)} ${(cx - 8).toFixed(1)},${by.toFixed(1)} ${(cx + 8).toFixed(1)},${by.toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="1.3"/>`,
+      `<line x1="${(cx - 11).toFixed(1)}" y1="${by.toFixed(1)}" x2="${(cx + 11).toFixed(1)}" y2="${by.toFixed(1)}" stroke="${stroke}" stroke-width="1.5"/>`
+    );
+    for (const dx of [-8, -3, 2, 7]) {
+      out.push(
+        `<line x1="${(cx + dx).toFixed(1)}" y1="${by.toFixed(1)}" x2="${(cx + dx - 3).toFixed(1)}" y2="${(by + 4).toFixed(1)}" stroke="${stroke}" stroke-width="1.1"/>`
+      );
+    }
+    return out.join('');
+  }
+
+  if (support === 'roller_x' || support === 'guided_x') {
+    const ty = cy + 3;
+    const by = cy + 12.5;
+    const ry = by + 2.6;
+    const gy = by + 5.4;
+    out.push(
+      `<polygon points="${cx.toFixed(1)},${ty.toFixed(1)} ${(cx - 7.5).toFixed(1)},${by.toFixed(1)} ${(cx + 7.5).toFixed(1)},${by.toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="1.3"/>`,
+      `<circle cx="${(cx - 4.2).toFixed(1)}" cy="${ry.toFixed(1)}" r="2.3" fill="#FFFFFF" stroke="${stroke}" stroke-width="1.2"/>`,
+      `<circle cx="${(cx + 4.2).toFixed(1)}" cy="${ry.toFixed(1)}" r="2.3" fill="#FFFFFF" stroke="${stroke}" stroke-width="1.2"/>`,
+      `<line x1="${(cx - 11).toFixed(1)}" y1="${gy.toFixed(1)}" x2="${(cx + 11).toFixed(1)}" y2="${gy.toFixed(1)}" stroke="${stroke}" stroke-width="1.5"/>`
+    );
+    for (const dx of [-8, -3, 2, 7]) {
+      out.push(
+        `<line x1="${(cx + dx).toFixed(1)}" y1="${gy.toFixed(1)}" x2="${(cx + dx - 3).toFixed(1)}" y2="${(gy + 3.5).toFixed(1)}" stroke="${stroke}" stroke-width="1.0"/>`
+      );
+    }
+    return out.join('');
+  }
+
+  // roller_y / guided_y
+  const dir = cx >= cxAvg ? 1 : -1;
+  const tx = cx + dir * 3;
+  const bx = cx + dir * 12.5;
+  const rx = bx + dir * 2.6;
+  const gx = bx + dir * 5.4;
+  out.push(
+    `<polygon points="${tx.toFixed(1)},${cy.toFixed(1)} ${bx.toFixed(1)},${(cy - 7.5).toFixed(1)} ${bx.toFixed(1)},${(cy + 7.5).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="1.3"/>`,
+    `<circle cx="${rx.toFixed(1)}" cy="${(cy - 4.2).toFixed(1)}" r="2.3" fill="#FFFFFF" stroke="${stroke}" stroke-width="1.2"/>`,
+    `<circle cx="${rx.toFixed(1)}" cy="${(cy + 4.2).toFixed(1)}" r="2.3" fill="#FFFFFF" stroke="${stroke}" stroke-width="1.2"/>`,
+    `<line x1="${gx.toFixed(1)}" y1="${(cy - 11).toFixed(1)}" x2="${gx.toFixed(1)}" y2="${(cy + 11).toFixed(1)}" stroke="${stroke}" stroke-width="1.5"/>`
+  );
+  for (const dy of [-8, -3, 2, 7]) {
+    out.push(
+      `<line x1="${gx.toFixed(1)}" y1="${(cy + dy).toFixed(1)}" x2="${(gx + dir * 3.5).toFixed(1)}" y2="${(cy + dy + 3).toFixed(1)}" stroke="${stroke}" stroke-width="1.0"/>`
+    );
+  }
+  return out.join('');
+}
+
 function buildTrussSubSystemSvgString(
   result: FrameAnalysisResult,
   opts: {
     forcesByMember: Record<string, number>;
     cutBarIds: Set<string>;
+    releasedSupportMap?: Map<string, Set<'support_rx' | 'support_ry'>>;
     activeRedundant?: {
       kind: 'internal_bar' | 'support_rx' | 'support_ry';
       targetId: string;
@@ -3129,12 +3212,13 @@ function buildTrussSubSystemSvgString(
   const spanY = Math.max(1e-3, maxY - minY);
 
   const W = 540;
-  const H = 205;
-  const padX = 62;
-  const padY = 38;
-  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const H = 222;
+  const padX = 66;
+  const padTop = 34;
+  const padBot = 54;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const offX = (W - spanX * scale) / 2;
-  const offY = (H - spanY * scale) / 2;
+  const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
   const toX = (x: number) => offX + (x - minX) * scale;
   const toY = (y: number) => offY + (maxY - y) * scale;
   const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
@@ -3261,7 +3345,9 @@ function buildTrussSubSystemSvgString(
   for (const n of nodes) {
     const cx = toX(n.x);
     const cy = toY(n.y);
+    const primarySup = resolvePrimarySupportWord(n.support, opts.releasedSupportMap?.get(n.nodeId));
     p.push(
+      renderTrussSupportSvgString(primarySup.support, cx, cy, cxAvg, primarySup.transformed),
       `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.2" fill="#FFFFFF" stroke="#334155" stroke-width="1.5"/>`,
       `<text x="${(cx - 6).toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="end" font-family="Consolas,monospace" font-size="9" font-weight="700" fill="#1E293B">${escapeXml(n.nodeId)}</text>`
     );
@@ -3501,18 +3587,27 @@ async function buildStepDiagramAssets(
     const cutBarIds = new Set(
       indet.redundants.filter((r) => r.kind === 'internal_bar').map((r) => r.targetId)
     );
+    const loopReleasedMap = new Map<string, Set<'support_rx' | 'support_ry'>>();
+    for (const r of indet.redundants) {
+      if (r.kind !== 'internal_bar') {
+        const set = loopReleasedMap.get(r.targetId) ?? new Set<'support_rx' | 'support_ry'>();
+        set.add(r.kind);
+        loopReleasedMap.set(r.targetId, set);
+      }
+    }
     const n0Svg = buildTrussSubSystemSvgString(result, {
       forcesByMember: indet.primaryForces,
       cutBarIds,
+      releasedSupportMap: loopReleasedMap,
       showLoads: true,
     });
-    const n0Data = await svgStringToPngBytes(n0Svg, 720, 274);
+    const n0Data = await svgStringToPngBytes(n0Svg, 720, 296);
     if (n0Data && n0Data.length > 0) {
       images['truss_sub_n0'] = {
         title: `圖：基本靜定桁架（外載重作用）— N₀ 軸力解析圖（單位：${fUnit}）`,
         data: n0Data,
         width: 460,
-        height: 175,
+        height: 189,
       };
     }
     for (let idx = 0; idx < indet.redundants.length; idx++) {
@@ -3520,15 +3615,16 @@ async function buildStepDiagramAssets(
       const uSvg = buildTrussSubSystemSvgString(result, {
         forcesByMember: r.unitForces,
         cutBarIds,
+        releasedSupportMap: loopReleasedMap,
         activeRedundant: { kind: r.kind, targetId: r.targetId, symbol: r.symbol },
       });
-      const uData = await svgStringToPngBytes(uSvg, 720, 274);
+      const uData = await svgStringToPngBytes(uSvg, 720, 296);
       if (uData && uData.length > 0) {
         images[`truss_sub_unit_${idx}`] = {
           title: `圖：取第 ${idx + 1} 個冗力（${r.symbol} = 1）— nₑ,${idx + 1} 解析圖（${r.description}）`,
           data: uData,
           width: 460,
-          height: 175,
+          height: 189,
         };
       }
     }
@@ -3551,7 +3647,17 @@ async function buildStepDiagramAssets(
           .filter((r) => r.candidate.kind === 'internal_bar')
           .map((r) => r.candidate.targetId)
       );
-      // Step 01 primary truss & selected redundants config diagram
+      const gcReleasedMap = new Map<string, Set<'support_rx' | 'support_ry'>>();
+      for (const r of gc.redundants) {
+        if (r.candidate.kind !== 'internal_bar') {
+          const set =
+            gcReleasedMap.get(r.candidate.targetId) ?? new Set<'support_rx' | 'support_ry'>();
+          set.add(r.candidate.kind);
+          gcReleasedMap.set(r.candidate.targetId, set);
+        }
+      }
+
+      // Step 01 primary truss & selected redundants config diagram (with transformed supports)
       {
         const nodes = result.nodes;
         const members = result.members;
@@ -3564,12 +3670,13 @@ async function buildStepDiagramAssets(
         const spanX = Math.max(1e-3, maxX - minX);
         const spanY = Math.max(1e-3, maxY - minY);
         const W = 540;
-        const H = 195;
-        const padX = 62;
-        const padY = 34;
-        const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+        const H = 216;
+        const padX = 66;
+        const padTop = 30;
+        const padBot = 54;
+        const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
         const offX = (W - spanX * scale) / 2;
-        const offY = (H - spanY * scale) / 2;
+        const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
         const toX = (x: number) => offX + (x - minX) * scale;
         const toY = (y: number) => offY + (maxY - y) * scale;
         const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
@@ -3628,19 +3735,21 @@ async function buildStepDiagramAssets(
         for (const n of nodes) {
           const cx = toX(n.x);
           const cy = toY(n.y);
+          const primarySup = resolvePrimarySupportWord(n.support, gcReleasedMap.get(n.nodeId));
           p.push(
+            renderTrussSupportSvgString(primarySup.support, cx, cy, cxAvg, primarySup.transformed),
             `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.2" fill="#FFFFFF" stroke="#334155" stroke-width="1.5"/>`,
             `<text x="${(cx - 6).toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="end" font-family="Consolas,monospace" font-size="9" font-weight="700" fill="#1E293B">${escapeXml(n.nodeId)}</text>`
           );
         }
         p.push(`</svg>`);
-        const priData = await svgStringToPngBytes(p.join(''), 720, 260);
+        const priData = await svgStringToPngBytes(p.join(''), 720, 288);
         if (priData && priData.length > 0) {
           images['truss_gc_primary'] = {
-            title: '圖 1.1：基本靜定桁架與所選幾何贅力配置圖',
+            title: '圖 1.1：基本靜定桁架與所選幾何贅力配置圖（解除贅力後支承已同步轉換）',
             data: priData,
             width: 460,
-            height: 166,
+            height: 184,
           };
         }
       }
@@ -3649,15 +3758,16 @@ async function buildStepDiagramAssets(
       const n0Svg = buildTrussSubSystemSvgString(result, {
         forcesByMember: n0Forces,
         cutBarIds,
+        releasedSupportMap: gcReleasedMap,
         showLoads: true,
       });
-      const n0Data = await svgStringToPngBytes(n0Svg, 720, 274);
+      const n0Data = await svgStringToPngBytes(n0Svg, 720, 296);
       if (n0Data && n0Data.length > 0) {
         images['truss_gc_n0'] = {
           title: `圖 2.0：基本靜定桁架（外載重作用，解除全部贅力）— N₀ 軸力解析圖（單位：${fUnit}）`,
           data: n0Data,
           width: 460,
-          height: 175,
+          height: 189,
         };
       }
       for (let idx = 0; idx < gc.redundants.length; idx++) {
@@ -3665,19 +3775,20 @@ async function buildStepDiagramAssets(
         const uSvg = buildTrussSubSystemSvgString(result, {
           forcesByMember: r.unitForces,
           cutBarIds,
+          releasedSupportMap: gcReleasedMap,
           activeRedundant: {
             kind: r.candidate.kind,
             targetId: r.candidate.targetId,
             symbol: r.symbol,
           },
         });
-        const uData = await svgStringToPngBytes(uSvg, 720, 274);
+        const uData = await svgStringToPngBytes(uSvg, 720, 296);
         if (uData && uData.length > 0) {
           images[`truss_gc_unit_${idx}`] = {
             title: `圖 2.${idx + 1}：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— nₑ,${idx + 1} 解析圖（${r.candidate.label}）`,
             data: uData,
             width: 460,
-            height: 175,
+            height: 189,
           };
         }
       }
