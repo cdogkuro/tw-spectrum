@@ -34,7 +34,7 @@ const METHOD_TABS: Array<{
   { id: 'least_work', label: '最小功法', group: '力法／能量法' },
   { id: 'unit_load', label: '單位力法', group: '力法／能量法' },
   { id: 'castigliano', label: '卡氏第二定理', group: '力法／能量法' },
-  { id: 'truss_joints', label: '結點法', group: '桁架專法' },
+  { id: 'truss_joints', label: '節點法', group: '桁架專法' },
   { id: 'truss_sections', label: '剖面法', group: '桁架專法' },
   { id: 'truss_loop', label: '迴路法', group: '桁架專法' },
 ];
@@ -59,7 +59,7 @@ const STRUCTURE_CATEGORY_META: Array<{
   {
     id: 'truss',
     label: '桁架結構',
-    desc: '純平面桁架，啟用結點法／剖面法／迴路法、直接勁度法、結構矩陣法與能量法，停用傾角變位法與彎矩分配法',
+    desc: '純平面桁架，啟用節點法／剖面法／迴路法、直接勁度法、結構矩陣法與能量法，停用傾角變位法與彎矩分配法',
   },
 ];
 

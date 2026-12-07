@@ -157,7 +157,7 @@ function detectZeroForceMembers(
 }
 
 /**
- * Method of Joints (結點法):
+ * Method of Joints (節點法):
  * Greedily eliminates joints with 1 or 2 unknown bars by solving actual 1x1 / 2x2
  * equilibrium equations (sum Fx = 0, sum Fy = 0).
  */
@@ -170,7 +170,7 @@ function solveMethodOfJoints(
   if (indeterminacy > 0) {
     return {
       applicable: false,
-      reason: `此桁架為 ${indeterminacy} 次靜不定（m + r - 2j = ${indeterminacy}），僅靠靜力平衡方程無法以結點法獨立解出所有桿件內力；請改用「迴路法」或「傳統結構矩陣法」。`,
+      reason: `此桁架為 ${indeterminacy} 次靜不定（m + r - 2j = ${indeterminacy}），僅靠靜力平衡方程無法以節點法獨立解出所有桿件內力；請改用「迴路法」或「傳統結構矩陣法」。`,
       steps: [],
       unsolvedMemberIds: members.map((m) => m.memberId),
       maxErrorVsFem: 0,
@@ -633,7 +633,7 @@ function solveMethodOfSections(
     applicable: cuts.length > 0,
     reason:
       cuts.length === 0
-        ? '此桁架未找到僅切過 2～3 支獨立桿件的垂直剖面，請使用結點法或傳統結構矩陣法。'
+        ? '此桁架未找到僅切過 2～3 支獨立桿件的垂直剖面，請使用節點法或傳統結構矩陣法。'
         : undefined,
     cuts,
     maxErrorVsFem,

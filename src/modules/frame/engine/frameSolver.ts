@@ -44,7 +44,7 @@ export function runFrameAnalysis(model: FrameModel): FrameSolveResponse {
       fem.staticCheck.axialIndeterminacy
     );
 
-    // 5b. Truss-Specific Methods (結點法、剖面法、迴路法)
+    // 5b. Truss-Specific Methods (節點法、剖面法、迴路法)
     const truss = solveTrussMethods(resolvedModel, fem.nodes, fem.members, fem.staticCheck);
 
     // 6. Symmetry & Anti-Symmetry Half-Structure Exam Reduction (對稱／反對稱半結構濃縮)
