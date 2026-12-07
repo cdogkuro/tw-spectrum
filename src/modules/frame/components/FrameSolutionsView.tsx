@@ -39,6 +39,69 @@ const METHOD_TABS: Array<{
   { id: 'truss_loop', label: '迴路法', group: '桁架專法' },
 ];
 
+type StructureCategory = 'beam_frame' | 'composite' | 'truss';
+
+const STRUCTURE_CATEGORY_META: Array<{
+  id: StructureCategory;
+  label: string;
+  desc: string;
+}> = [
+  {
+    id: 'beam_frame',
+    label: '樑、剛架結構',
+    desc: '一般梁與平面剛架（承受彎矩與剪力），停用純桁架專法',
+  },
+  {
+    id: 'composite',
+    label: '複合結構',
+    desc: '梁／剛架與桁架軸力桿混接，停用彎矩分配法與純桁架專法',
+  },
+  {
+    id: 'truss',
+    label: '桁架結構',
+    desc: '純平面桁架，啟用結點法／剖面法／迴路法、直接勁度法、結構矩陣法與能量法，停用傾角變位法與彎矩分配法',
+  },
+];
+
+const CATEGORY_ALLOWED_METHODS: Record<StructureCategory, Set<FrameSolutionMethod>> = {
+  beam_frame: new Set<FrameSolutionMethod>([
+    'slope_deflection',
+    'moment_distribution',
+    'direct_stiffness',
+    'matrix_stiffness',
+    'consistent_deformation',
+    'least_work',
+    'unit_load',
+    'castigliano',
+  ]),
+  composite: new Set<FrameSolutionMethod>([
+    'slope_deflection',
+    'direct_stiffness',
+    'matrix_stiffness',
+    'consistent_deformation',
+    'least_work',
+    'unit_load',
+    'castigliano',
+  ]),
+  truss: new Set<FrameSolutionMethod>([
+    'truss_joints',
+    'truss_sections',
+    'truss_loop',
+    'direct_stiffness',
+    'matrix_stiffness',
+    'consistent_deformation',
+    'least_work',
+    'unit_load',
+    'castigliano',
+  ]),
+};
+
+function detectStructureCategory(res: FrameAnalysisResult): StructureCategory {
+  if (res.truss.applicable) return 'truss';
+  if (res.members.some((m) => m.isAxial)) return 'composite';
+  return 'beam_frame';
+}
+
 const StepCard: React.FC<{
   stepNum: number;
   title: string;
@@ -814,6 +877,49 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
   const result = activeHalf ? activeHalf.analysis : fullResult;
   const isHalfView = Boolean(activeHalf);
 
+  const detectedCategory = detectStructureCategory(fullResult);
+  const [structureCategory, setStructureCategory] = useState<StructureCategory>(detectedCategory);
+
+  useEffect(() => {
+    setStructureCategory(detectedCategory);
+  }, [detectedCategory, fullResult.model]);
+
+  const getMethodDisabledReason = (id: FrameSolutionMethod): string | null => {
+    if (!CATEGORY_ALLOWED_METHODS[structureCategory].has(id)) {
+      const catLabel =
+        STRUCTURE_CATEGORY_META.find((c) => c.id === structureCategory)?.label ?? '';
+      return `此方法不適用於「${catLabel}」`;
+    }
+    if (
+      structureCategory === 'truss' &&
+      result.truss.applicable &&
+      result.truss.indeterminacy > 0 &&
+      (id === 'truss_joints' || id === 'truss_sections')
+    ) {
+      return `目前為 ${result.truss.indeterminacy} 次靜不定桁架，無法僅用此靜定法求解，請改用迴路法或傳統結構矩陣法`;
+    }
+    return null;
+  };
+
+  const getDefaultMethodForCategory = (cat: StructureCategory): FrameSolutionMethod => {
+    if (cat === 'truss') {
+      return result.truss.applicable && result.truss.indeterminacy > 0
+        ? 'truss_loop'
+        : 'truss_joints';
+    }
+    if (cat === 'composite') {
+      return result.directStiffness.applicable ? 'direct_stiffness' : 'matrix_stiffness';
+    }
+    return 'slope_deflection';
+  };
+
+  useEffect(() => {
+    if (getMethodDisabledReason(method) !== null) {
+      setMethod(getDefaultMethodForCategory(structureCategory));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [structureCategory, result.truss.applicable, result.truss.indeterminacy]);
+
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
   const sd = result.slopeDeflection;
@@ -920,28 +1026,91 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Method Selector Bar */}
+      {/* Method Selector Bar with Structure Category Filter */}
       <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {METHOD_TABS.map((t) => {
-            const active = method === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setMethod(t.id)}
-                className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-blue-600 text-white dark:bg-sky-600'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
-                }`}
-              >
-                {t.label}
-              </button>
-            );
-          })}
+        {/* Structure Category Filter Strip */}
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+              結構類型篩選：
+            </span>
+            {STRUCTURE_CATEGORY_META.map((cat) => {
+              const isSelected = structureCategory === cat.id;
+              const isDetected = detectedCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  title={cat.desc}
+                  onClick={() => setStructureCategory(cat.id)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-slate-900 text-white shadow-2xs dark:bg-sky-500 dark:text-slate-950'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <span>{cat.label}</span>
+                  {isDetected && (
+                    <span
+                      className={`rounded px-1 py-0.2 text-[9.5px] font-bold ${
+                        isSelected
+                          ? 'bg-white/20 text-white dark:bg-slate-950/20 dark:text-slate-950'
+                          : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
+                      }`}
+                    >
+                      目前
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+            適用{' '}
+            <strong className="text-slate-800 dark:text-slate-200">
+              {METHOD_TABS.filter((t) => getMethodDisabledReason(t.id) === null).length}
+            </strong>{' '}
+            / {METHOD_TABS.length} 種方法
+          </span>
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+
+        {/* Grouped Method Tabs */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          {(['位移法', '力法／能量法', '桁架專法'] as const).map((grp) => (
+            <div key={grp} className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-bold tracking-wide text-slate-400 dark:text-slate-500">
+                {grp}
+              </span>
+              {METHOD_TABS.filter((t) => t.group === grp).map((t) => {
+                const disabledReason = getMethodDisabledReason(t.id);
+                const isDisabled = disabledReason !== null;
+                const active = !isDisabled && method === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    disabled={isDisabled}
+                    title={disabledReason ?? `${t.label}（適用）`}
+                    onClick={() => {
+                      if (!isDisabled) setMethod(t.id);
+                    }}
+                    className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      isDisabled
+                        ? 'cursor-not-allowed bg-slate-100/70 text-slate-400 line-through opacity-50 dark:bg-slate-800/50 dark:text-slate-600'
+                        : active
+                          ? 'bg-blue-600 text-white dark:bg-sky-600'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
           <span>目前檢視：{result.model.title}</span>
           <span aria-hidden="true">·</span>
           <span>
@@ -956,7 +1125,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
           <span aria-hidden="true">·</span>
           <span>獨立側移數 s = {result.staticCheck.swayModeCount}</span>
           <span aria-hidden="true">·</span>
-          <span>符號約定：桿端彎矩順時針（CW）為正</span>
+          <span>
+            {structureCategory === 'truss'
+              ? '符號約定：桿件軸力拉力（T）為正'
+              : '符號約定：桿端彎矩順時針（CW）為正'}
+          </span>
         </div>
       </div>
 
