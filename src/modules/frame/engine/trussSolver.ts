@@ -1225,93 +1225,95 @@ export function solveTrussMethods(
   }
 
   const reactionEqsLatex: string[] = [];
-  const supportNodes = nodes.filter((n) => n.support !== 'free');
-  const nodeMapAll = new Map(nodes.map((n) => [n.nodeId, n]));
-  const extLoadsList = model.nodalLoads
-    .map((nl) => ({ ...nl, nd: nodeMapAll.get(nl.nodeId) }))
-    .filter((x) => x.nd && (Math.abs(x.fx) > 1e-6 || Math.abs(x.fy) > 1e-6));
+  if (reactionCount <= 3) {
+    const supportNodes = nodes.filter((n) => n.support !== 'free');
+    const nodeMapAll = new Map(nodes.map((n) => [n.nodeId, n]));
+    const extLoadsList = model.nodalLoads
+      .map((nl) => ({ ...nl, nd: nodeMapAll.get(nl.nodeId) }))
+      .filter((x) => x.nd && (Math.abs(x.fx) > 1e-6 || Math.abs(x.fy) > 1e-6));
 
-  // 1. sum Fx = 0
-  const rxTerms: string[] = [];
-  for (const sn of supportNodes) {
-    const [hasRx] = getSupportRestraints(sn.support);
-    if (hasRx) rxTerms.push(rxTerms.length === 0 ? `R_{${sn.nodeId}x}` : ` + R_{${sn.nodeId}x}`);
-  }
-  for (const el of extLoadsList) {
-    if (Math.abs(el.fx) > 1e-6) rxTerms.push(formatConstTerm(el.fx, rxTerms.length === 0));
-  }
-  if (rxTerms.length > 0) {
-    const rxSolved = supportNodes
-      .filter((sn) => getSupportRestraints(sn.support)[0])
-      .map((sn) => `R_{${sn.nodeId}x} = ${fmtNum(cleanZero(sn.rx, 1e-4), 2)}`)
-      .join(',\\; ');
-    reactionEqsLatex.push(`\\sum F_x = 0:\\quad ${rxTerms.join('')} = 0 \\implies ${rxSolved}`);
-  }
-
-  // 2. sum M about first pin/support node = 0
-  const pivot = supportNodes.find((sn) => sn.support === 'pin') ?? supportNodes[0];
-  if (pivot) {
-    const mTerms: string[] = [];
+    // 1. sum Fx = 0
+    const rxTerms: string[] = [];
     for (const sn of supportNodes) {
-      if (sn.nodeId === pivot.nodeId) continue;
-      const [hasRx, hasRy] = getSupportRestraints(sn.support);
-      const dx = cleanZero(sn.x - pivot.x, 1e-4);
-      const dy = cleanZero(sn.y - pivot.y, 1e-4);
-      if (hasRy && Math.abs(dx) > 1e-4) {
-        mTerms.push(formatCoeffTerm(dx, `R_{${sn.nodeId}y}`, mTerms.length === 0));
-      }
-      if (hasRx && Math.abs(dy) > 1e-4) {
-        mTerms.push(formatCoeffTerm(-dy, `R_{${sn.nodeId}x}`, mTerms.length === 0));
-      }
+      const [hasRx] = getSupportRestraints(sn.support);
+      if (hasRx) rxTerms.push(rxTerms.length === 0 ? `R_{${sn.nodeId}x}` : ` + R_{${sn.nodeId}x}`);
     }
     for (const el of extLoadsList) {
-      const dx = cleanZero(el.nd!.x - pivot.x, 1e-4);
-      const dy = cleanZero(el.nd!.y - pivot.y, 1e-4);
-      if (Math.abs(dx * el.fy) > 1e-4) {
-        const sgn = mTerms.length === 0 ? '' : ' + ';
-        mTerms.push(`${sgn}(${fmtNum(dx, 2)})(${fmtNum(el.fy, 2)})`);
-      }
-      if (Math.abs(dy * el.fx) > 1e-4) {
-        const sgn = mTerms.length === 0 ? '-' : ' - ';
-        mTerms.push(`${sgn}(${fmtNum(dy, 2)})(${fmtNum(el.fx, 2)})`);
-      }
+      if (Math.abs(el.fx) > 1e-6) rxTerms.push(formatConstTerm(el.fx, rxTerms.length === 0));
     }
-    if (mTerms.length > 0) {
-      const otherSolved = supportNodes
-        .filter((sn) => sn.nodeId !== pivot.nodeId)
-        .flatMap((sn) => {
-          const [hasRx, hasRy] = getSupportRestraints(sn.support);
-          const out: string[] = [];
-          if (hasRy && Math.abs(sn.x - pivot.x) > 1e-4) {
-            out.push(`R_{${sn.nodeId}y} = ${fmtNum(cleanZero(sn.ry, 1e-4), 2)}`);
-          }
-          if (hasRx && Math.abs(sn.y - pivot.y) > 1e-4) {
-            out.push(`R_{${sn.nodeId}x} = ${fmtNum(cleanZero(sn.rx, 1e-4), 2)}`);
-          }
-          return out;
-        })
+    if (rxTerms.length > 0) {
+      const rxSolved = supportNodes
+        .filter((sn) => getSupportRestraints(sn.support)[0])
+        .map((sn) => `R_{${sn.nodeId}x} = ${fmtNum(cleanZero(sn.rx, 1e-4), 2)}`)
         .join(',\\; ');
-      reactionEqsLatex.push(
-        `\\sum M_{${pivot.nodeId}} = 0:\\quad ${mTerms.join('')} = 0${otherSolved ? ` \\implies ${otherSolved}` : ''}`
-      );
+      reactionEqsLatex.push(`\\sum F_x = 0:\\quad ${rxTerms.join('')} = 0 \\implies ${rxSolved}`);
     }
-  }
 
-  // 3. sum Fy = 0
-  const ryTerms: string[] = [];
-  for (const sn of supportNodes) {
-    const [, hasRy] = getSupportRestraints(sn.support);
-    if (hasRy) ryTerms.push(ryTerms.length === 0 ? `R_{${sn.nodeId}y}` : ` + R_{${sn.nodeId}y}`);
-  }
-  for (const el of extLoadsList) {
-    if (Math.abs(el.fy) > 1e-6) ryTerms.push(formatConstTerm(el.fy, ryTerms.length === 0));
-  }
-  if (ryTerms.length > 0) {
-    const rySolved = supportNodes
-      .filter((sn) => getSupportRestraints(sn.support)[1])
-      .map((sn) => `R_{${sn.nodeId}y} = ${fmtNum(cleanZero(sn.ry, 1e-4), 2)}`)
-      .join(',\\; ');
-    reactionEqsLatex.push(`\\sum F_y = 0:\\quad ${ryTerms.join('')} = 0 \\implies ${rySolved}`);
+    // 2. sum M about first pin/support node = 0
+    const pivot = supportNodes.find((sn) => sn.support === 'pin') ?? supportNodes[0];
+    if (pivot) {
+      const mTerms: string[] = [];
+      for (const sn of supportNodes) {
+        if (sn.nodeId === pivot.nodeId) continue;
+        const [hasRx, hasRy] = getSupportRestraints(sn.support);
+        const dx = cleanZero(sn.x - pivot.x, 1e-4);
+        const dy = cleanZero(sn.y - pivot.y, 1e-4);
+        if (hasRy && Math.abs(dx) > 1e-4) {
+          mTerms.push(formatCoeffTerm(dx, `R_{${sn.nodeId}y}`, mTerms.length === 0));
+        }
+        if (hasRx && Math.abs(dy) > 1e-4) {
+          mTerms.push(formatCoeffTerm(-dy, `R_{${sn.nodeId}x}`, mTerms.length === 0));
+        }
+      }
+      for (const el of extLoadsList) {
+        const dx = cleanZero(el.nd!.x - pivot.x, 1e-4);
+        const dy = cleanZero(el.nd!.y - pivot.y, 1e-4);
+        if (Math.abs(dx * el.fy) > 1e-4) {
+          const sgn = mTerms.length === 0 ? '' : ' + ';
+          mTerms.push(`${sgn}(${fmtNum(dx, 2)})(${fmtNum(el.fy, 2)})`);
+        }
+        if (Math.abs(dy * el.fx) > 1e-4) {
+          const sgn = mTerms.length === 0 ? '-' : ' - ';
+          mTerms.push(`${sgn}(${fmtNum(dy, 2)})(${fmtNum(el.fx, 2)})`);
+        }
+      }
+      if (mTerms.length > 0) {
+        const otherSolved = supportNodes
+          .filter((sn) => sn.nodeId !== pivot.nodeId)
+          .flatMap((sn) => {
+            const [hasRx, hasRy] = getSupportRestraints(sn.support);
+            const out: string[] = [];
+            if (hasRy && Math.abs(sn.x - pivot.x) > 1e-4) {
+              out.push(`R_{${sn.nodeId}y} = ${fmtNum(cleanZero(sn.ry, 1e-4), 2)}`);
+            }
+            if (hasRx && Math.abs(sn.y - pivot.y) > 1e-4) {
+              out.push(`R_{${sn.nodeId}x} = ${fmtNum(cleanZero(sn.rx, 1e-4), 2)}`);
+            }
+            return out;
+          })
+          .join(',\\; ');
+        reactionEqsLatex.push(
+          `\\sum M_{${pivot.nodeId}} = 0:\\quad ${mTerms.join('')} = 0${otherSolved ? ` \\implies ${otherSolved}` : ''}`
+        );
+      }
+    }
+
+    // 3. sum Fy = 0
+    const ryTerms: string[] = [];
+    for (const sn of supportNodes) {
+      const [, hasRy] = getSupportRestraints(sn.support);
+      if (hasRy) ryTerms.push(ryTerms.length === 0 ? `R_{${sn.nodeId}y}` : ` + R_{${sn.nodeId}y}`);
+    }
+    for (const el of extLoadsList) {
+      if (Math.abs(el.fy) > 1e-6) ryTerms.push(formatConstTerm(el.fy, ryTerms.length === 0));
+    }
+    if (ryTerms.length > 0) {
+      const rySolved = supportNodes
+        .filter((sn) => getSupportRestraints(sn.support)[1])
+        .map((sn) => `R_{${sn.nodeId}y} = ${fmtNum(cleanZero(sn.ry, 1e-4), 2)}`)
+        .join(',\\; ');
+      reactionEqsLatex.push(`\\sum F_y = 0:\\quad ${ryTerms.join('')} = 0 \\implies ${rySolved}`);
+    }
   }
 
   const zeroForceMembers = detectZeroForceMembers(model, nodes, members);
