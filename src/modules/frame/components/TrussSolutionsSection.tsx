@@ -197,6 +197,309 @@ const TrussHighlightSvg: React.FC<{
   );
 };
 
+/** Compact Free-Body Diagram (FBD) SVG for a single joint in Method of Joints */
+const JointFbdSvg: React.FC<{
+  step: FrameAnalysisResult['truss']['joints']['steps'][number];
+  fUnit: string;
+}> = ({ step, fUnit }) => {
+  const W = 210;
+  const H = 160;
+  const cx = W / 2;
+  const cy = H / 2;
+  const barLen = 48;
+  const extLen = 36;
+  const uid = `jfbd-${step.step}-${step.nodeId}`;
+
+  return (
+    <div className="flex flex-col items-center justify-center rounded-lg border border-slate-200 bg-white/90 p-1.5 dark:border-slate-700 dark:bg-slate-900/70">
+      <div className="mb-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+        節點 {step.nodeId} 自由體圖 (FBD)
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[148px] w-full max-w-[210px]">
+        <defs>
+          <marker id={`${uid}-unk`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB" />
+          </marker>
+          <marker id={`${uid}-knw`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B" />
+          </marker>
+          <marker id={`${uid}-ext`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706" />
+          </marker>
+          <marker id={`${uid}-rxn`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669" />
+          </marker>
+        </defs>
+
+        {/* Faint coordinate axes */}
+        <line x1={12} y1={cy} x2={W - 12} y2={cy} stroke="#E2E8F0" strokeWidth={1} strokeDasharray="3 3" />
+        <line x1={cx} y1={12} x2={cx} y2={H - 12} stroke="#E2E8F0" strokeWidth={1} strokeDasharray="3 3" />
+
+        {/* Incident bars (drawn away from node = assumed tension +) */}
+        {step.bars.map((b) => {
+          const ex = cx + b.ux * barLen;
+          const ey = cy - b.uy * barLen;
+          const lx = cx + b.ux * (barLen + 15);
+          const ly = cy - b.uy * (barLen + 13);
+          const color = b.known ? '#64748B' : '#2563EB';
+          return (
+            <g key={b.memberId}>
+              <line
+                x1={cx + b.ux * 5}
+                y1={cy - b.uy * 5}
+                x2={ex}
+                y2={ey}
+                stroke={color}
+                strokeWidth={b.known ? 1.8 : 2.4}
+                markerEnd={`url(#${uid}-${b.known ? 'knw' : 'unk'})`}
+              />
+              <text
+                x={Math.max(22, Math.min(W - 22, lx))}
+                y={Math.max(12, Math.min(H - 6, ly + 3))}
+                textAnchor="middle"
+                fontSize={8.5}
+                fontWeight={700}
+                fill={color}
+                className="font-mono"
+              >
+                {b.known ? `${b.memberId}:${fmtNum(b.force, 1)}` : `${b.memberId}(?)`}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* External loads Fx, Fy */}
+        {Math.abs(step.externalFx) > 1e-5 && (() => {
+          const s = step.externalFx > 0 ? 1 : -1;
+          return (
+            <g>
+              <line x1={cx - s * extLen} y1={cy} x2={cx - s * 6} y2={cy} stroke="#D97706" strokeWidth={2.2} markerEnd={`url(#${uid}-ext)`} />
+              <text x={cx - s * (extLen + 4)} y={cy - 6} textAnchor="middle" fontSize={8} fontWeight={800} fill="#B45309" className="font-mono">
+                {fmtNum(Math.abs(step.externalFx), 1)}{fUnit}
+              </text>
+            </g>
+          );
+        })()}
+        {Math.abs(step.externalFy) > 1e-5 && (() => {
+          const s = step.externalFy > 0 ? 1 : -1;
+          return (
+            <g>
+              <line x1={cx} y1={cy + s * extLen} x2={cx} y2={cy + s * 6} stroke="#D97706" strokeWidth={2.2} markerEnd={`url(#${uid}-ext)`} />
+              <text x={cx + 18} y={cy + s * (extLen - 4)} textAnchor="start" fontSize={8} fontWeight={800} fill="#B45309" className="font-mono">
+                {fmtNum(Math.abs(step.externalFy), 1)}{fUnit}
+              </text>
+            </g>
+          );
+        })()}
+
+        {/* Support reactions Rx, Ry */}
+        {Math.abs(step.reactionFx) > 1e-5 && (() => {
+          const s = step.reactionFx > 0 ? 1 : -1;
+          return (
+            <g>
+              <line x1={cx - s * extLen} y1={cy + 8} x2={cx - s * 6} y2={cy + 8} stroke="#059669" strokeWidth={2.2} markerEnd={`url(#${uid}-rxn)`} />
+              <text x={cx - s * (extLen - 2)} y={cy + 19} textAnchor="middle" fontSize={8} fontWeight={800} fill="#047857" className="font-mono">
+                Rx={fmtNum(step.reactionFx, 1)}
+              </text>
+            </g>
+          );
+        })()}
+        {Math.abs(step.reactionFy) > 1e-5 && (() => {
+          const s = step.reactionFy > 0 ? 1 : -1;
+          return (
+            <g>
+              <line x1={cx} y1={cy + s * extLen} x2={cx} y2={cy + s * 6} stroke="#059669" strokeWidth={2.2} markerEnd={`url(#${uid}-rxn)`} />
+              <text x={cx - 6} y={cy + s * (extLen - 2)} textAnchor="end" fontSize={8} fontWeight={800} fill="#047857" className="font-mono">
+                Ry={fmtNum(step.reactionFy, 1)}
+              </text>
+            </g>
+          );
+        })()}
+
+        {/* Center node */}
+        <circle cx={cx} cy={cy} r={5} className="fill-white stroke-slate-800 dark:fill-slate-900 dark:stroke-slate-200" strokeWidth={1.8} />
+        <text x={cx} y={cy + 2.8} textAnchor="middle" fontSize={7.5} fontWeight={800} className="fill-slate-900 font-mono dark:fill-white">
+          {step.nodeId}
+        </text>
+      </svg>
+    </div>
+  );
+};
+
+/** Analytical sub-system SVG for Indeterminate Truss Loop Method (N0 or X_k = 1) */
+const TrussLoopSubSystemSvg: React.FC<{
+  result: FrameAnalysisResult;
+  forcesByMember: Record<string, number>;
+  title: string;
+  subtitle?: string;
+  highlightMemberId?: string;
+  highlightSymbol?: string;
+  showLoads?: boolean;
+}> = ({
+  result,
+  forcesByMember,
+  title,
+  subtitle,
+  highlightMemberId,
+  highlightSymbol,
+  showLoads,
+}) => {
+  const nodes = result.nodes;
+  const members = result.members;
+  if (nodes.length === 0) return null;
+
+  const xs = nodes.map((n) => n.x);
+  const ys = nodes.map((n) => n.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanX = Math.max(1e-3, maxX - minX);
+  const spanY = Math.max(1e-3, maxY - minY);
+
+  const W = 480;
+  const H = 176;
+  const padX = 50;
+  const padY = 32;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const offX = (W - spanX * scale) / 2;
+  const offY = (H - spanY * scale) / 2;
+  const toX = (x: number) => offX + (x - minX) * scale;
+  const toY = (y: number) => offY + (maxY - y) * scale;
+  const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+  const avgY = ys.reduce((a, b) => a + b, 0) / nodes.length;
+  const cyAvg = toY(avgY);
+  const mid = `loop-sub-${highlightSymbol ?? 'n0'}`.replace(/[^a-zA-Z0-9_-]/g, '');
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white/90 p-2 dark:border-slate-700 dark:bg-slate-950/70">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
+        <span className="font-bold text-slate-800 dark:text-slate-100">{title}</span>
+        {subtitle && (
+          <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+            {subtitle}
+          </span>
+        )}
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[164px] w-full">
+        <defs>
+          <marker id={mid} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill={showLoads ? '#D97706' : '#7C3AED'} />
+          </marker>
+        </defs>
+        {members.map((m) => {
+          const n1 = nodeMap.get(m.startNodeId);
+          const n2 = nodeMap.get(m.endNodeId);
+          if (!n1 || !n2) return null;
+          const val = forcesByMember[m.memberId] ?? 0;
+          const absVal = Math.abs(val);
+          const isHl = highlightMemberId === m.memberId;
+          const x1 = toX(n1.x);
+          const y1 = toY(n1.y);
+          const x2 = toX(n2.x);
+          const y2 = toY(n2.y);
+          const mx = 0.5 * (x1 + x2);
+          const my = 0.5 * (y1 + y2);
+          const color = isHl
+            ? '#7C3AED'
+            : absVal < 1e-4
+              ? '#94A3B8'
+              : val > 0
+                ? '#0284C7'
+                : '#E11D48';
+          return (
+            <g key={m.memberId}>
+              <line
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke={color}
+                strokeWidth={isHl ? 2.8 : absVal > 1e-4 ? 2.4 : 1.3}
+                strokeDasharray={isHl ? '5 3' : undefined}
+              />
+              {(absVal > 1e-4 || isHl) && (
+                <g>
+                  <rect
+                    x={mx - 22}
+                    y={my - 7.5}
+                    width={44}
+                    height={14}
+                    rx={3}
+                    className="fill-white/95 dark:fill-slate-900/95"
+                    stroke={color}
+                    strokeWidth={0.9}
+                  />
+                  <text
+                    x={mx}
+                    y={my + 2.8}
+                    textAnchor="middle"
+                    fontSize={8.2}
+                    fontWeight={700}
+                    fill={color}
+                    className="font-mono"
+                  >
+                    {isHl && highlightSymbol
+                      ? `${highlightSymbol}=1`
+                      : `${val > 0 ? '+' : ''}${fmtNum(val, showLoads ? 1 : 2)}`}
+                  </text>
+                </g>
+              )}
+            </g>
+          );
+        })}
+
+        {showLoads &&
+          result.model.nodalLoads.map((nl, idx) => {
+            const nd = nodeMap.get(nl.nodeId);
+            if (!nd || Math.abs(nl.fy) < 1e-5) return null;
+            const cx = toX(nd.x);
+            const cy = toY(nd.y);
+            const isTop = cy <= cyAvg;
+            const fyDown = nl.fy < 0;
+            const len = 24;
+            const yStart = isTop ? (fyDown ? cy - len - 5 : cy - 5) : fyDown ? cy + 5 : cy + len + 5;
+            const yEnd = isTop ? (fyDown ? cy - 5 : cy - len - 5) : fyDown ? cy + len + 5 : cy + 5;
+            return (
+              <line
+                key={idx}
+                x1={cx}
+                y1={yStart}
+                x2={cx}
+                y2={yEnd}
+                stroke="#D97706"
+                strokeWidth={2}
+                markerEnd={`url(#${mid})`}
+              />
+            );
+          })}
+
+        {nodes.map((n) => (
+          <g key={n.nodeId}>
+            <circle
+              cx={toX(n.x)}
+              cy={toY(n.y)}
+              r={2.8}
+              className="fill-white stroke-slate-700 dark:fill-slate-900 dark:stroke-slate-300"
+              strokeWidth={1.3}
+            />
+            <text
+              x={toX(n.x) - 5}
+              y={toY(n.y) - 5}
+              textAnchor="end"
+              fontSize={8}
+              fontWeight={700}
+              className="fill-slate-700 font-mono dark:fill-slate-300"
+            >
+              {n.nodeId}
+            </text>
+          </g>
+        ))}
+      </svg>
+    </div>
+  );
+};
+
 export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
   result,
   method,
@@ -626,34 +929,39 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
                       </div>
                     </div>
 
-                    {/* Incident bar direction cosines */}
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                      <span>桿件方向餘弦 (cos, sin)：</span>
-                      {st.bars.map((b) => (
-                        <span
-                          key={b.memberId}
-                          className={`rounded px-1.5 py-0.5 ${
-                            b.known
-                              ? 'bg-slate-200/70 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                              : 'bg-blue-100/80 text-blue-800 dark:bg-sky-900/50 dark:text-sky-300'
-                          }`}
-                        >
-                          {b.memberId} ({fmtNum(b.ux, 3)}, {fmtNum(b.uy, 3)})
-                          {b.known ? ` [已知=${fmtNum(b.force, 2)}]` : ' [未知]'}
-                        </span>
-                      ))}
-                    </div>
-
-                    <div className="mt-2 space-y-1">
-                      <MathBlock tex={st.expandedFxLatex ?? st.eqFxLatex} />
-                      <MathBlock tex={st.expandedFyLatex ?? st.eqFyLatex} />
-                      {st.solveStepsLatex && st.solveStepsLatex.length > 0 && (
-                        <div className="mt-1.5 space-y-1 border-t border-dashed border-slate-200 pt-1.5 dark:border-slate-800">
-                          {st.solveStepsLatex.map((sl, sIdx) => (
-                            <MathBlock key={sIdx} tex={sl} />
+                    {/* Incident bar direction cosines + FBD diagram */}
+                    <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-[216px_1fr]">
+                      <JointFbdSvg step={st} fUnit={fUnit} />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          <span>桿件方向餘弦 (cos, sin)：</span>
+                          {st.bars.map((b) => (
+                            <span
+                              key={b.memberId}
+                              className={`rounded px-1.5 py-0.5 ${
+                                b.known
+                                  ? 'bg-slate-200/70 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                  : 'bg-blue-100/80 text-blue-800 dark:bg-sky-900/50 dark:text-sky-300'
+                              }`}
+                            >
+                              {b.memberId} ({fmtNum(b.ux, 3)}, {fmtNum(b.uy, 3)})
+                              {b.known ? ` [已知=${fmtNum(b.force, 2)}]` : ' [未知]'}
+                            </span>
                           ))}
                         </div>
-                      )}
+
+                        <div className="mt-2 space-y-1">
+                          <MathBlock tex={st.expandedFxLatex ?? st.eqFxLatex} />
+                          <MathBlock tex={st.expandedFyLatex ?? st.eqFyLatex} />
+                          {st.solveStepsLatex && st.solveStepsLatex.length > 0 && (
+                            <div className="mt-1.5 space-y-1 border-t border-dashed border-slate-200 pt-1.5 dark:border-slate-800">
+                              {st.solveStepsLatex.map((sl, sIdx) => (
+                                <MathBlock key={sIdx} tex={sl} />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </div>
 
                     <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-2 dark:border-slate-800">
@@ -835,6 +1143,28 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
                   </span>
                 </div>
               </div>
+            ))}
+          </div>
+
+          {/* Analytical diagrams for N0 and each unit loop redundant X_k = 1 */}
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <TrussLoopSubSystemSvg
+              result={result}
+              forcesByMember={indet.primaryForces}
+              title="圖 2.0：基本靜定桁架（外載重作用）— N₀ 解析圖"
+              subtitle={`單位：${fUnit}`}
+              showLoads
+            />
+            {indet.redundants.map((red, idx) => (
+              <TrussLoopSubSystemSvg
+                key={red.symbol}
+                result={result}
+                forcesByMember={red.unitForces}
+                title={`圖 2.${idx + 1}：取第 ${idx + 1} 個冗力（${red.symbol} = 1）— nₑ,${idx + 1} 解析圖`}
+                subtitle={red.description}
+                highlightMemberId={red.kind === 'internal_bar' ? red.targetId : undefined}
+                highlightSymbol={red.symbol}
+              />
             ))}
           </div>
 

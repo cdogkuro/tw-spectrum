@@ -5,7 +5,9 @@ import type {
   DisplacementQuery,
   FrameAnalysisResult,
   FrameSolutionMethod,
+  PolySegment,
   QueryDof,
+  RedundantSpec,
   SymmetryHalfSolution,
   SyntheticMdColumn,
   SyntheticMdTableRow,
@@ -827,6 +829,296 @@ const HalfStructureDiagramSvg: React.FC<{
         );
       })}
     </svg>
+  );
+};
+
+function evalPolySegments(segs: PolySegment[], x: number): number {
+  if (!segs || segs.length === 0) return 0;
+  let seg = segs[segs.length - 1];
+  for (const s of segs) {
+    if (x >= s.x0 - 1e-9 && x <= s.x1 + 1e-9) {
+      seg = s;
+      break;
+    }
+  }
+  let val = 0;
+  let xp = 1;
+  for (let k = 0; k < seg.coeffs.length; k++) {
+    val += seg.coeffs[k] * xp;
+    xp *= x;
+  }
+  return val;
+}
+
+/** Analytical step diagram SVG for Force / Energy methods (M0, m_k with X_k=1, M, or m̄ with Q=1) */
+const ForceEnergyStepDiagramSvg: React.FC<{
+  result: FrameAnalysisResult;
+  title: string;
+  subtitle?: string;
+  polysByMember: Record<string, PolySegment[]>;
+  accentColor: string;
+  activeRedundant?: RedundantSpec;
+  queryTarget?: { nodeId: string; dof: QueryDof; label: string };
+}> = ({
+  result,
+  title,
+  subtitle,
+  polysByMember,
+  accentColor,
+  activeRedundant,
+  queryTarget,
+}) => {
+  const nodes = result.nodes;
+  const members = result.members;
+  if (nodes.length === 0) return null;
+
+  const xs = nodes.map((n) => n.x);
+  const ys = nodes.map((n) => n.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanX = Math.max(1e-3, maxX - minX);
+  const spanY = Math.max(1e-3, maxY - minY);
+
+  const W = 460;
+  const H = 186;
+  const padX = 56;
+  const padY = 40;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const offX = (W - spanX * scale) / 2;
+  const offY = (H - spanY * scale) / 2;
+  const toX = (x: number) => offX + (x - minX) * scale;
+  const toY = (y: number) => offY + (maxY - y) * scale;
+  const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+  const memberMap = new Map(members.map((m) => [m.memberId, m]));
+
+  // Sample polynomials to find max absolute bending moment for scaling
+  const NSAMP = 20;
+  const memberSamples = members.map((m) => {
+    const segs = polysByMember[m.memberId] ?? [];
+    const pts: Array<{ x: number; val: number }> = [];
+    for (let i = 0; i <= NSAMP; i++) {
+      const x = (m.length * i) / NSAMP;
+      pts.push({ x, val: evalPolySegments(segs, x) });
+    }
+    return { member: m, pts };
+  });
+
+  let maxAbsM = 0;
+  for (const ms of memberSamples) {
+    if (ms.member.isAxial) continue;
+    for (const p of ms.pts) {
+      if (Math.abs(p.val) > maxAbsM) maxAbsM = Math.abs(p.val);
+    }
+  }
+  const mScale = maxAbsM > 1e-6 ? 26 / maxAbsM : 0;
+  const uid = `fe-step-${title.length}-${accentColor.replace('#', '')}-${activeRedundant?.symbol ?? queryTarget?.nodeId ?? 'm0'}`.replace(/[^a-zA-Z0-9_-]/g, '');
+
+  const renderForceArrowAtNode = (
+    nodeId: string,
+    kind: 'fx' | 'fy' | 'mz',
+    badge: string
+  ) => {
+    const nd = nodeMap.get(nodeId);
+    if (!nd) return null;
+    const cx = toX(nd.x);
+    const cy = toY(nd.y);
+    if (kind === 'fx') {
+      return (
+        <g>
+          <line x1={cx - 32} y1={cy} x2={cx - 6} y2={cy} stroke={accentColor} strokeWidth={2.4} markerEnd={`url(#${uid}-arr)`} />
+          <text x={cx - 34} y={cy + 3} textAnchor="end" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
+            {badge}
+          </text>
+        </g>
+      );
+    }
+    if (kind === 'fy') {
+      return (
+        <g>
+          <line x1={cx} y1={cy + 32} x2={cx} y2={cy + 6} stroke={accentColor} strokeWidth={2.4} markerEnd={`url(#${uid}-arr)`} />
+          <text x={cx} y={cy + 43} textAnchor="middle" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
+            {badge}
+          </text>
+        </g>
+      );
+    }
+    // Moment arc (CCW+)
+    return (
+      <g>
+        <path
+          d={`M ${cx + 13} ${cy - 4} A 13 13 0 1 0 ${cx - 4} ${cy + 13}`}
+          fill="none"
+          stroke={accentColor}
+          strokeWidth={2.2}
+          markerEnd={`url(#${uid}-arr)`}
+        />
+        <text x={cx + 16} y={cy - 10} textAnchor="start" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
+          {badge}
+        </text>
+      </g>
+    );
+  };
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white/90 p-2 dark:border-slate-700 dark:bg-slate-950/70">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
+        <span className="font-bold text-slate-800 dark:text-slate-100">{title}</span>
+        {subtitle && (
+          <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+            {subtitle}
+          </span>
+        )}
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[172px] w-full">
+        <defs>
+          <marker id={`${uid}-arr`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill={accentColor} />
+          </marker>
+        </defs>
+
+        {/* Bending moment diagram polygons per member */}
+        {memberSamples.map(({ member: m, pts }) => {
+          const n1 = nodeMap.get(m.startNodeId);
+          const n2 = nodeMap.get(m.endNodeId);
+          if (!n1 || !n2) return null;
+          const x1 = toX(n1.x);
+          const y1 = toY(n1.y);
+          const x2 = toX(n2.x);
+          const y2 = toY(n2.y);
+
+          if (m.isAxial) {
+            const val = pts[0]?.val ?? 0;
+            const mx = 0.5 * (x1 + x2);
+            const my = 0.5 * (y1 + y2);
+            return (
+              <g key={`m-${m.memberId}`}>
+                <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={Math.abs(val) > 1e-4 ? accentColor : '#94A3B8'} strokeWidth={2} strokeDasharray="4 3" />
+                {Math.abs(val) > 1e-4 && (
+                  <text x={mx} y={my - 5} textAnchor="middle" fontSize={8.5} fontWeight={700} fill={accentColor} className="font-mono">
+                    N={fmtNum(val, 2)}
+                  </text>
+                )}
+              </g>
+            );
+          }
+
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const lenPx = Math.hypot(dx, dy) || 1;
+          // Local normal in SVG (y-down): positive M (bottom tension) offsets toward compression side (top/left = (dy, -dx)/lenPx)
+          const nx = dy / lenPx;
+          const ny = -dx / lenPx;
+
+          const polyPts: string[] = [`${x1.toFixed(1)},${y1.toFixed(1)}`];
+          let peak = pts[0];
+          for (const p of pts) {
+            const t = m.length > 1e-9 ? p.x / m.length : 0;
+            const bx = x1 + dx * t;
+            const by = y1 + dy * t;
+            const ox = bx + nx * p.val * mScale;
+            const oy = by + ny * p.val * mScale;
+            polyPts.push(`${ox.toFixed(1)},${oy.toFixed(1)}`);
+            if (Math.abs(p.val) > Math.abs(peak.val)) peak = p;
+          }
+          polyPts.push(`${x2.toFixed(1)},${y2.toFixed(1)}`);
+
+          const peakT = m.length > 1e-9 ? peak.x / m.length : 0.5;
+          const pbx = x1 + dx * peakT;
+          const pby = y1 + dy * peakT;
+          const plx = pbx + nx * (peak.val * mScale + (peak.val >= 0 ? 9 : -9));
+          const ply = pby + ny * (peak.val * mScale + (peak.val >= 0 ? 9 : -9));
+
+          return (
+            <g key={`m-${m.memberId}`}>
+              {mScale > 0 && Math.abs(peak.val) > 1e-4 && (
+                <polygon
+                  points={polyPts.join(' ')}
+                  fill={accentColor}
+                  fillOpacity={0.14}
+                  stroke={accentColor}
+                  strokeWidth={1.6}
+                />
+              )}
+              <line x1={x1} y1={y1} x2={x2} y2={y2} className="stroke-slate-700 dark:stroke-slate-300" strokeWidth={2} />
+              {Math.abs(peak.val) > 1e-4 && (
+                <text
+                  x={Math.max(20, Math.min(W - 20, plx))}
+                  y={Math.max(12, Math.min(H - 6, ply + 3))}
+                  textAnchor="middle"
+                  fontSize={8.5}
+                  fontWeight={700}
+                  fill={accentColor}
+                  className="font-mono"
+                >
+                  {fmtNum(peak.val, 2)}
+                </text>
+              )}
+            </g>
+          );
+        })}
+
+        {/* Active redundant indicator (X_k = 1) */}
+        {activeRedundant && (() => {
+          const sym = `${activeRedundant.symbol}=1`;
+          if (activeRedundant.kind === 'support_rx' || activeRedundant.kind === 'spring_kx') {
+            return renderForceArrowAtNode(activeRedundant.targetId, 'fx', sym);
+          }
+          if (activeRedundant.kind === 'support_ry' || activeRedundant.kind === 'spring_ky') {
+            return renderForceArrowAtNode(activeRedundant.targetId, 'fy', sym);
+          }
+          if (activeRedundant.kind === 'support_mz' || activeRedundant.kind === 'spring_ktheta') {
+            return renderForceArrowAtNode(activeRedundant.targetId, 'mz', sym);
+          }
+          if (
+            activeRedundant.kind === 'member_hinge_start' ||
+            activeRedundant.kind === 'member_hinge_end'
+          ) {
+            const m = memberMap.get(activeRedundant.targetId);
+            const nd = m
+              ? nodeMap.get(
+                  activeRedundant.kind === 'member_hinge_start' ? m.startNodeId : m.endNodeId
+                )
+              : undefined;
+            if (!nd) return null;
+            return renderForceArrowAtNode(nd.nodeId, 'mz', sym);
+          }
+          return null;
+        })()}
+
+        {/* Active unit virtual load Q = 1 for Unit Load / Castigliano */}
+        {queryTarget &&
+          renderForceArrowAtNode(
+            queryTarget.nodeId,
+            queryTarget.dof === 'ux' ? 'fx' : queryTarget.dof === 'uy' ? 'fy' : 'mz',
+            queryTarget.label
+          )}
+
+        {/* Nodes */}
+        {nodes.map((n) => (
+          <g key={n.nodeId}>
+            <circle
+              cx={toX(n.x)}
+              cy={toY(n.y)}
+              r={3}
+              className="fill-white stroke-slate-800 dark:fill-slate-900 dark:stroke-slate-200"
+              strokeWidth={1.4}
+            />
+            <text
+              x={toX(n.x) - 6}
+              y={toY(n.y) - 6}
+              textAnchor="end"
+              fontSize={8.5}
+              fontWeight={700}
+              className="fill-slate-700 font-mono dark:fill-slate-300"
+            >
+              {n.nodeId}
+            </text>
+          </g>
+        ))}
+      </svg>
+    </div>
   );
 };
 
@@ -2572,6 +2864,30 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                 <p>
                   沿各桿件起點至終點座標 <MathInline tex="x \in [0, L]" /> 建立解析分段彎矩多項式（使局部底緣受拉為正）：
                 </p>
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  <ForceEnergyStepDiagramSvg
+                    result={result}
+                    title="圖 2.0：基本靜定結構（外載重作用）— M₀(x) 解析圖"
+                    subtitle="解除全部贅力"
+                    polysByMember={Object.fromEntries(
+                      fe.memberFunctions.map((mf) => [mf.memberId, mf.m0Poly])
+                    )}
+                    accentColor="#0284C7"
+                  />
+                  {fe.redundants.map((red, idx) => (
+                    <ForceEnergyStepDiagramSvg
+                      key={red.symbol}
+                      result={result}
+                      title={`圖 2.${idx + 1}：取第 ${idx + 1} 個贅力（${red.symbol} = 1）— m${idx + 1}(x) 解析圖`}
+                      subtitle={red.description}
+                      polysByMember={Object.fromEntries(
+                        fe.memberFunctions.map((mf) => [mf.memberId, mf.miPolys[idx] ?? []])
+                      )}
+                      accentColor="#C026D3"
+                      activeRedundant={red}
+                    />
+                  ))}
+                </div>
                 <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
@@ -2766,6 +3082,30 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
               </StepCard>
 
               <StepCard stepNum={2} title="各桿件符號彎矩／軸力函數與偏導數 ∂/∂Xᵢ">
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  <ForceEnergyStepDiagramSvg
+                    result={result}
+                    title="圖 2.0：基本靜定結構（外載重作用）— M₀(x) 解析圖"
+                    subtitle="解除全部贅力"
+                    polysByMember={Object.fromEntries(
+                      fe.memberFunctions.map((mf) => [mf.memberId, mf.m0Poly])
+                    )}
+                    accentColor="#0284C7"
+                  />
+                  {fe.redundants.map((red, idx) => (
+                    <ForceEnergyStepDiagramSvg
+                      key={red.symbol}
+                      result={result}
+                      title={`圖 2.${idx + 1}：取第 ${idx + 1} 個贅力（${red.symbol} = 1）— ∂M/∂${red.symbol} 解析圖`}
+                      subtitle={red.description}
+                      polysByMember={Object.fromEntries(
+                        fe.memberFunctions.map((mf) => [mf.memberId, mf.miPolys[idx] ?? []])
+                      )}
+                      accentColor="#C026D3"
+                      activeRedundant={red}
+                    />
+                  ))}
+                </div>
                 <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
@@ -2933,6 +3273,31 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
               </StepCard>
 
               <StepCard stepNum={2} title="各桿件彎矩／軸力函數與逐桿積分表">
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  <ForceEnergyStepDiagramSvg
+                    result={result}
+                    title="圖 2.1：實功系統 — 最終內力 M(x) 解析圖"
+                    subtitle="真實外載重作用"
+                    polysByMember={Object.fromEntries(
+                      fe.memberFunctions.map((mf) => [mf.memberId, mf.finalMPoly])
+                    )}
+                    accentColor="#0284C7"
+                  />
+                  <ForceEnergyStepDiagramSvg
+                    result={result}
+                    title={`圖 2.2：單位虛力系統（${fe.query.unitLoadLabel}）— m̄(x) 解析圖`}
+                    subtitle={`目標：節點 ${fe.query.nodeId}`}
+                    polysByMember={Object.fromEntries(
+                      fe.memberFunctions.map((mf) => [mf.memberId, mf.mQueryPoly])
+                    )}
+                    accentColor="#7C3AED"
+                    queryTarget={{
+                      nodeId: fe.query.nodeId,
+                      dof: fe.query.dof,
+                      label: '1',
+                    }}
+                  />
+                </div>
                 <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
@@ -3049,6 +3414,31 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
               </StepCard>
 
               <StepCard stepNum={2} title="各桿件內力、偏導數 ∂/∂Q 與分段積分計算">
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  <ForceEnergyStepDiagramSvg
+                    result={result}
+                    title="圖 2.1：實際載重系統（令 Q = 0）— M(x) 解析圖"
+                    subtitle="真實內力分佈"
+                    polysByMember={Object.fromEntries(
+                      fe.memberFunctions.map((mf) => [mf.memberId, mf.finalMPoly])
+                    )}
+                    accentColor="#0284C7"
+                  />
+                  <ForceEnergyStepDiagramSvg
+                    result={result}
+                    title={`圖 2.2：虛擬廣義力系統（Q = 1）— ∂M/∂Q 解析圖`}
+                    subtitle={`目標：節點 ${fe.query.nodeId} (${fe.query.dofLabel})`}
+                    polysByMember={Object.fromEntries(
+                      fe.memberFunctions.map((mf) => [mf.memberId, mf.mQueryPoly])
+                    )}
+                    accentColor="#7C3AED"
+                    queryTarget={{
+                      nodeId: fe.query.nodeId,
+                      dof: fe.query.dof,
+                      label: 'Q=1',
+                    }}
+                  />
+                </div>
                 <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
