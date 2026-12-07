@@ -220,6 +220,12 @@ const JointFbdSvg: React.FC<{
           <marker id={`${uid}-unk`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB" />
           </marker>
+          <marker id={`${uid}-ten`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284C7" />
+          </marker>
+          <marker id={`${uid}-cmp`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#E11D48" />
+          </marker>
           <marker id={`${uid}-knw`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B" />
           </marker>
@@ -235,23 +241,30 @@ const JointFbdSvg: React.FC<{
         <line x1={12} y1={cy} x2={W - 12} y2={cy} stroke="#E2E8F0" strokeWidth={1} strokeDasharray="3 3" />
         <line x1={cx} y1={12} x2={cx} y2={H - 12} stroke="#E2E8F0" strokeWidth={1} strokeDasharray="3 3" />
 
-        {/* Incident bars (drawn away from node = assumed tension +) */}
+        {/* Incident bars: tension leaves node (+), compression points into node (-), unknown assumes tension (leaves node) */}
         {step.bars.map((b) => {
           const ex = cx + b.ux * barLen;
           const ey = cy - b.uy * barLen;
           const lx = cx + b.ux * (barLen + 15);
           const ly = cy - b.uy * (barLen + 13);
-          const color = b.known ? '#64748B' : '#2563EB';
+          const isComp = b.known && b.force < -1e-5;
+          const isTens = b.known && b.force > 1e-5;
+          const color = !b.known ? '#2563EB' : isComp ? '#E11D48' : isTens ? '#0284C7' : '#64748B';
+          const mk = !b.known ? 'unk' : isComp ? 'cmp' : isTens ? 'ten' : 'knw';
+          const x1 = isComp ? ex : cx + b.ux * 5;
+          const y1 = isComp ? ey : cy - b.uy * 5;
+          const x2 = isComp ? cx + b.ux * 7 : ex;
+          const y2 = isComp ? cy - b.uy * 7 : ey;
           return (
             <g key={b.memberId}>
               <line
-                x1={cx + b.ux * 5}
-                y1={cy - b.uy * 5}
-                x2={ex}
-                y2={ey}
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
                 stroke={color}
-                strokeWidth={b.known ? 1.8 : 2.4}
-                markerEnd={`url(#${uid}-${b.known ? 'knw' : 'unk'})`}
+                strokeWidth={b.known ? 2 : 2.4}
+                markerEnd={`url(#${uid}-${mk})`}
               />
               <text
                 x={Math.max(22, Math.min(W - 22, lx))}
@@ -262,7 +275,7 @@ const JointFbdSvg: React.FC<{
                 fill={color}
                 className="font-mono"
               >
-                {b.known ? `${b.memberId}:${fmtNum(b.force, 1)}` : `${b.memberId}(?)`}
+                {b.known ? `${b.memberId}:${b.force > 1e-5 ? '+' : ''}${fmtNum(b.force, 1)}` : `${b.memberId}(?)`}
               </text>
             </g>
           );
