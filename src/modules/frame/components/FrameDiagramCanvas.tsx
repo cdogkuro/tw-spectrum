@@ -3392,13 +3392,18 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
       <div className="p-4">
         {effectiveMode === 'overview' && result ? (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {(
-              [
-                { id: 'geometry', title: '結構簡圖與外載重' },
-                { id: 'bmd', title: `彎矩圖 BMD（${mUnit}）` },
-                { id: 'sfd', title: `剪力圖 SFD（${fUnit}）` },
-                { id: 'deformed', title: '彈性變形曲線圖（位移與轉角）' },
-              ] as const
+            {(result.truss.applicable
+              ? ([
+                  { id: 'geometry', title: '桁架簡圖與外載重' },
+                  { id: 'afd', title: `軸力圖 AFD（${fUnit}）` },
+                  { id: 'deformed', title: '彈性變形曲線圖（節點位移）' },
+                ] as const)
+              : ([
+                  { id: 'geometry', title: '結構簡圖與外載重' },
+                  { id: 'bmd', title: `彎矩圖 BMD（${mUnit}）` },
+                  { id: 'sfd', title: `剪力圖 SFD（${fUnit}）` },
+                  { id: 'deformed', title: '彈性變形曲線圖（位移與轉角）' },
+                ] as const)
             ).map((pane) => (
               <div
                 key={pane.id}

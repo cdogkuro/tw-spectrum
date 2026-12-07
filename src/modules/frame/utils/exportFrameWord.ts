@@ -1946,15 +1946,15 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
  */
 function buildStandaloneDiagramSvg(
   result: FrameAnalysisResult,
-  mode: 'structure' | 'moment' | 'shear'
+  mode: 'structure' | 'moment' | 'shear' | 'axial'
 ): string {
   const nodes = result.model.nodes;
   const members = result.members;
   const { fUnit, mUnit } = getUnits(result);
   const W = 820;
   const H = 440;
-  const padX = 95;
-  const padY = 75;
+  const padX = 105;
+  const padY = 82;
 
   const xs = nodes.map((n) => n.x);
   const ys = nodes.map((n) => n.y);
@@ -1984,6 +1984,7 @@ function buildStandaloneDiagramSvg(
 
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
+    `<defs><marker id="word-react-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker></defs>`,
     `<rect x="0" y="0" width="${W}" height="${H}" fill="#FFFFFF"/>`,
     `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" fill="none" stroke="#E2E8F0" stroke-width="1"/>`,
   ];
@@ -1992,12 +1993,24 @@ function buildStandaloneDiagramSvg(
   const cap =
     mode === 'structure'
       ? `結構簡圖與支承（單位：${fUnit}, ${mUnit}）`
-      : mode === 'moment'
-        ? `彎矩圖 BMD（單位：${mUnit}，繪於受壓側／壓力區）`
-        : `剪力圖 SFD（單位：${fUnit}）`;
+      : mode === 'axial'
+        ? `桁架軸力圖 AFD 與支承反力標註（單位：${fUnit}）`
+        : mode === 'moment'
+          ? `彎矩圖 BMD（單位：${mUnit}，繪於受壓側／壓力區）`
+          : `剪力圖 SFD（單位：${fUnit}）`;
   parts.push(
     `<text x="16" y="24" font-family="Microsoft JhengHei, sans-serif" font-size="13" font-weight="700" fill="#1E3A8A">${cap}</text>`
   );
+  if (mode === 'axial') {
+    parts.push(
+      `<text x="${W - 16}" y="24" text-anchor="end" font-family="Microsoft JhengHei, sans-serif" font-size="11" font-weight="600" fill="#475569">` +
+        `<tspan fill="#0284C7">■ 藍：拉力 (T)</tspan>  ` +
+        `<tspan fill="#DC2626">■ 紅：壓力 (C)</tspan>  ` +
+        `<tspan fill="#64748B">┅ 灰：零力 (0)</tspan>  ` +
+        `<tspan fill="#059669">→ 綠：支承反力</tspan>` +
+      `</text>`
+    );
+  }
 
   // Diagram fills for M or V
   if (mode === 'moment' || mode === 'shear') {
@@ -2154,6 +2167,7 @@ function buildStandaloneDiagramSvg(
 
   // Draw members
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const axialLabelParts: string[] = [];
   for (const m of members) {
     const ni = nodeMap.get(m.startNodeId);
     const nj = nodeMap.get(m.endNodeId);
@@ -2162,9 +2176,33 @@ function buildStandaloneDiagramSvg(
     const y1 = toY(ni.y);
     const x2 = toX(nj.x);
     const y2 = toY(nj.y);
-    parts.push(
-      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#0F172A" stroke-width="${m.isRigid ? '5' : '3'}" stroke-linecap="round"/>`
-    );
+    if (mode === 'axial') {
+      const nVal = cleanZero(m.samples[0]?.N ?? 0, 1e-4);
+      const isZero = Math.abs(nVal) < 1e-3;
+      const isTension = nVal > 1e-3;
+      const barStroke = isZero ? '#94A3B8' : isTension ? '#0284C7' : '#DC2626';
+      const dashAttr = isZero ? ' stroke-dasharray="6 4"' : '';
+      parts.push(
+        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${barStroke}" stroke-width="${isZero ? '2.2' : '3.4'}"${dashAttr} stroke-linecap="round"/>`
+      );
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2;
+      const lbl = isZero
+        ? '0'
+        : `${nVal > 0 ? '+' : ''}${fmtNum(nVal, 1)}${isTension ? '(T)' : '(C)'}`;
+      const pillW = Math.max(26, lbl.length * 6.8 + 8);
+      const pillH = 16;
+      axialLabelParts.push(
+        `<g>` +
+          `<rect x="${(mx - pillW / 2).toFixed(1)}" y="${(my - pillH / 2).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH}" rx="4" fill="#FFFFFF" fill-opacity="0.93" stroke="${barStroke}" stroke-width="1"/>` +
+          `<text x="${mx.toFixed(1)}" y="${(my + 3.8).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="${isZero ? '#64748B' : barStroke}">${lbl}</text>` +
+        `</g>`
+      );
+    } else {
+      parts.push(
+        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#0F172A" stroke-width="${m.isRigid ? '5' : '3'}" stroke-linecap="round"/>`
+      );
+    }
     if (mode === 'structure') {
       const mx = (x1 + x2) / 2;
       const my = (y1 + y2) / 2;
@@ -2176,6 +2214,7 @@ function buildStandaloneDiagramSvg(
   }
 
   // Draw supports and nodes
+  const nodeResultMap = new Map(result.nodes.map((nr) => [nr.nodeId, nr]));
   for (const n of nodes) {
     const x = toX(n.x);
     const y = toY(n.y);
@@ -2204,6 +2243,39 @@ function buildStandaloneDiagramSvg(
         `<text x="${(x + 10).toFixed(1)}" y="${(y - 8).toFixed(1)}" font-family="Microsoft JhengHei, sans-serif" font-size="12" font-weight="700" fill="#0F172A">${n.id}</text>`
       );
     }
+
+    // Draw support reaction arrows & values in axial mode
+    if (mode === 'axial' && n.support !== 'free') {
+      const nr = nodeResultMap.get(n.id);
+      if (nr) {
+        const rx = cleanZero(nr.rx, 1e-3);
+        const ry = cleanZero(nr.ry, 1e-3);
+        if (Math.abs(ry) > 1e-3) {
+          const arrowLen = 36;
+          // Positive Ry points upward (from below support toward node)
+          const yStart = ry > 0 ? y + 18 + arrowLen : y - 10 - arrowLen;
+          const yEnd = ry > 0 ? y + 18 : y - 10;
+          parts.push(
+            `<line x1="${x.toFixed(1)}" y1="${yStart.toFixed(1)}" x2="${x.toFixed(1)}" y2="${yEnd.toFixed(1)}" stroke="#059669" stroke-width="2.4" marker-end="url(#word-react-arrow)"/>`,
+            `<text x="${x.toFixed(1)}" y="${(ry > 0 ? yStart + 14 : yStart - 6).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#047857">Ry=${fmtNum(Math.abs(ry), 2)}${ry > 0 ? '↑' : '↓'}</text>`
+          );
+        }
+        if (Math.abs(rx) > 1e-3) {
+          const arrowLen = 36;
+          const xStart = rx > 0 ? x - 14 - arrowLen : x + 14 + arrowLen;
+          const xEnd = rx > 0 ? x - 14 : x + 14;
+          parts.push(
+            `<line x1="${xStart.toFixed(1)}" y1="${y.toFixed(1)}" x2="${xEnd.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#059669" stroke-width="2.4" marker-end="url(#word-react-arrow)"/>`,
+            `<text x="${(rx > 0 ? xStart - 4 : xStart + 4).toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="${rx > 0 ? 'end' : 'start'}" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#047857">Rx=${fmtNum(Math.abs(rx), 2)}${rx > 0 ? '→' : '←'}</text>`
+          );
+        }
+      }
+    }
+  }
+
+  // Render axial force pill labels above bars & nodes so they are always legible
+  if (axialLabelParts.length > 0) {
+    parts.push(...axialLabelParts);
   }
 
   // Draw flush member-end releases for non-centered nodes
@@ -2292,11 +2364,17 @@ async function svgStringToPngBytes(
 }
 
 async function buildDiagramAssets(result: FrameAnalysisResult): Promise<DiagramImageAsset[]> {
-  const configs: Array<{ mode: 'structure' | 'moment' | 'shear'; title: string }> = [
-    { mode: 'structure', title: '2.1 結構幾何與支承簡圖' },
-    { mode: 'moment', title: '2.2 彎矩圖（BMD，繪於受壓側）' },
-    { mode: 'shear', title: '2.3 剪力圖（SFD）' },
-  ];
+  const configs: Array<{ mode: 'structure' | 'moment' | 'shear' | 'axial'; title: string }> =
+    result.truss.applicable
+      ? [
+          { mode: 'structure', title: '2.1 桁架幾何與支承簡圖' },
+          { mode: 'axial', title: '2.2 桁架軸力圖（AFD）與支承反力標註' },
+        ]
+      : [
+          { mode: 'structure', title: '2.1 結構幾何與支承簡圖' },
+          { mode: 'moment', title: '2.2 彎矩圖（BMD，繪於受壓側）' },
+          { mode: 'shear', title: '2.3 剪力圖（SFD）' },
+        ];
   const assets: DiagramImageAsset[] = [];
   for (const cfg of configs) {
     const svg = buildStandaloneDiagramSvg(result, cfg.mode);
