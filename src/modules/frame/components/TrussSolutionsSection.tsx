@@ -292,8 +292,234 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
     </StepCard>
   );
 
+  const renderTrussAxialDiagram = () => {
+    const nodes = result.nodes;
+    const members = result.members;
+    if (nodes.length === 0) return null;
+
+    const xs = nodes.map((n) => n.x);
+    const ys = nodes.map((n) => n.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const spanX = Math.max(1e-3, maxX - minX);
+    const spanY = Math.max(1e-3, maxY - minY);
+
+    const W = 680;
+    const H = 260;
+    const padX = 82;
+    const padTop = 36;
+    const padBot = 62;
+    const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
+    const offX = (W - spanX * scale) / 2;
+    const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
+    const toX = (x: number) => offX + (x - minX) * scale;
+    const toY = (y: number) => offY + (maxY - y) * scale;
+    const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+    const markerId = `truss-afd-react-${method}`;
+
+    return (
+      <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-700 dark:bg-slate-950/60">
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span className="font-bold text-slate-800 dark:text-slate-200">
+            桁架軸力圖（AFD）與支承反力標註（單位：{fUnit}）
+          </span>
+          <div className="flex flex-wrap items-center gap-3 text-[10.5px] font-semibold">
+            <span className="text-sky-600 dark:text-sky-400">■ 拉力 (T)</span>
+            <span className="text-rose-600 dark:text-rose-400">■ 壓力 (C)</span>
+            <span className="text-slate-500 dark:text-slate-400">┅ 零力桿 (0)</span>
+            <span className="text-emerald-600 dark:text-emerald-400">→ 支承反力</span>
+          </div>
+        </div>
+        <svg viewBox={`0 0 ${W} ${H}`} className="h-[230px] w-full">
+          <defs>
+            <marker
+              id={markerId}
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669" />
+            </marker>
+          </defs>
+
+          {/* Bars color-coded by tension / compression / zero */}
+          {members.map((m) => {
+            const n1 = nodeMap.get(m.startNodeId);
+            const n2 = nodeMap.get(m.endNodeId);
+            if (!n1 || !n2) return null;
+            const nVal = cleanZero(m.samples[0]?.N ?? 0, 1e-4);
+            const isZero = Math.abs(nVal) < 1e-3;
+            const isTension = nVal > 1e-3;
+            const stroke = isZero ? '#94A3B8' : isTension ? '#0284C7' : '#DC2626';
+            return (
+              <line
+                key={m.memberId}
+                x1={toX(n1.x)}
+                y1={toY(n1.y)}
+                x2={toX(n2.x)}
+                y2={toY(n2.y)}
+                stroke={stroke}
+                strokeWidth={isZero ? 2 : 3.2}
+                strokeDasharray={isZero ? '6 4' : undefined}
+                strokeLinecap="round"
+              />
+            );
+          })}
+
+          {/* Supports, single pin-joint circles, node labels, and green reaction arrows */}
+          {nodes.map((n) => {
+            const cx = toX(n.x);
+            const cy = toY(n.y);
+            const rx = cleanZero(n.rx, 1e-3);
+            const ry = cleanZero(n.ry, 1e-3);
+            return (
+              <g key={n.nodeId}>
+                {n.support === 'pin' && (
+                  <polygon
+                    points={`${cx},${cy + 2} ${cx - 8},${cy + 13} ${cx + 8},${cy + 13}`}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.6}
+                    className="text-slate-600 dark:text-slate-400"
+                  />
+                )}
+                {(n.support === 'roller_x' || n.support === 'roller_y') && (
+                  <g className="text-slate-600 dark:text-slate-400">
+                    <polygon
+                      points={`${cx},${cy + 2} ${cx - 7},${cy + 11} ${cx + 7},${cy + 11}`}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={1.5}
+                    />
+                    <circle cx={cx - 4} cy={cy + 14} r={2.2} fill="none" stroke="currentColor" strokeWidth={1.2} />
+                    <circle cx={cx + 4} cy={cy + 14} r={2.2} fill="none" stroke="currentColor" strokeWidth={1.2} />
+                  </g>
+                )}
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={3.8}
+                  className="fill-white stroke-slate-800 dark:fill-slate-900 dark:stroke-slate-200"
+                  strokeWidth={1.6}
+                />
+                <text
+                  x={cx - 8}
+                  y={cy - 8}
+                  textAnchor="end"
+                  fontSize={10.5}
+                  fontWeight={700}
+                  className="fill-slate-800 font-mono dark:fill-slate-200"
+                >
+                  {n.nodeId}
+                </text>
+
+                {/* Reaction arrows */}
+                {n.support !== 'free' && Math.abs(ry) > 1e-3 && (
+                  <g>
+                    <line
+                      x1={cx}
+                      y1={ry > 0 ? cy + 44 : cy - 40}
+                      x2={cx}
+                      y2={ry > 0 ? cy + 16 : cy - 10}
+                      stroke="#059669"
+                      strokeWidth={2.2}
+                      markerEnd={`url(#${markerId})`}
+                    />
+                    <text
+                      x={cx}
+                      y={ry > 0 ? cy + 56 : cy - 45}
+                      textAnchor="middle"
+                      fontSize={10}
+                      fontWeight={700}
+                      className="fill-emerald-700 font-mono dark:fill-emerald-400"
+                    >
+                      Ry={fmtNum(Math.abs(ry), 2)}
+                      {ry > 0 ? '↑' : '↓'}
+                    </text>
+                  </g>
+                )}
+                {n.support !== 'free' && Math.abs(rx) > 1e-3 && (
+                  <g>
+                    <line
+                      x1={rx > 0 ? cx - 44 : cx + 44}
+                      y1={cy}
+                      x2={rx > 0 ? cx - 12 : cx + 12}
+                      y2={cy}
+                      stroke="#059669"
+                      strokeWidth={2.2}
+                      markerEnd={`url(#${markerId})`}
+                    />
+                    <text
+                      x={rx > 0 ? cx - 48 : cx + 48}
+                      y={cy + 3.5}
+                      textAnchor={rx > 0 ? 'end' : 'start'}
+                      fontSize={10}
+                      fontWeight={700}
+                      className="fill-emerald-700 font-mono dark:fill-emerald-400"
+                    >
+                      Rx={fmtNum(Math.abs(rx), 2)}
+                      {rx > 0 ? '→' : '←'}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Axial force pill labels on top of bars */}
+          {members.map((m) => {
+            const n1 = nodeMap.get(m.startNodeId);
+            const n2 = nodeMap.get(m.endNodeId);
+            if (!n1 || !n2) return null;
+            const nVal = cleanZero(m.samples[0]?.N ?? 0, 1e-4);
+            const isZero = Math.abs(nVal) < 1e-3;
+            const isTension = nVal > 1e-3;
+            const stroke = isZero ? '#94A3B8' : isTension ? '#0284C7' : '#DC2626';
+            const mx = (toX(n1.x) + toX(n2.x)) / 2;
+            const my = (toY(n1.y) + toY(n2.y)) / 2;
+            const lbl = isZero
+              ? '0'
+              : `${nVal > 0 ? '+' : ''}${fmtNum(nVal, 1)}${isTension ? '(T)' : '(C)'}`;
+            const pillW = Math.max(22, lbl.length * 6.3 + 8);
+            const pillH = 15;
+            return (
+              <g key={`lbl-${m.memberId}`}>
+                <rect
+                  x={mx - pillW / 2}
+                  y={my - pillH / 2}
+                  width={pillW}
+                  height={pillH}
+                  rx={3.5}
+                  className="fill-white/95 dark:fill-slate-900/95"
+                  stroke={stroke}
+                  strokeWidth={1}
+                />
+                <text
+                  x={mx}
+                  y={my + 3.5}
+                  textAnchor="middle"
+                  fontSize={9.5}
+                  fontWeight={700}
+                  fill={isZero ? '#64748B' : stroke}
+                  className="font-mono"
+                >
+                  {lbl}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    );
+  };
+
   const renderMemberSummaryTable = (stepNum: number, maxError?: number) => (
-    <StepCard stepNum={stepNum} title="全桁架桿件軸力與伸長量總表（拉力 + / 壓力 -）">
+    <StepCard stepNum={stepNum} title="桁架軸力圖（AFD）與全桿件軸力總表（拉力 + / 壓力 -）">
       {maxError !== undefined && (
         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
           <CheckCircle2 className="h-3.5 w-3.5" />
@@ -302,6 +528,7 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
           </span>
         </div>
       )}
+      {renderTrussAxialDiagram()}
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left font-mono text-[11px]">
           <thead>
