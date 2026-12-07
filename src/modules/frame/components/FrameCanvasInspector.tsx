@@ -80,10 +80,10 @@ const LOAD_TYPE_OPTIONS: Array<{ value: MemberLoadType; label: string }> = [
 ];
 
 const LOAD_DIR_OPTIONS: Array<{ value: LoadDirection; label: string }> = [
-  { value: 'global_y', label: '垂直向下 (-Y，沿桿長)' },
-  { value: 'global_y_proj', label: '垂直向下 (-Y，水平投影)' },
-  { value: 'global_x', label: '水平向右 (+X，沿桿長)' },
-  { value: 'global_x_proj', label: '水平向右 (+X，垂直投影)' },
+  { value: 'global_y', label: '向下 (-Y)' },
+  { value: 'global_y_proj', label: '向下 (-Y 投影)' },
+  { value: 'global_x', label: '向右 (+X)' },
+  { value: 'global_x_proj', label: '向右 (+X 投影)' },
   { value: 'local_perp', label: '垂直桿軸' },
 ];
 
@@ -871,7 +871,7 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
             {memLoads.map((ml) => (
               <div
                 key={ml.id}
-                className={`grid grid-cols-2 gap-1.5 rounded-lg border p-2 sm:grid-cols-[110px_1fr_90px_80px_28px] sm:items-center ${
+                className={`grid grid-cols-2 gap-1.5 rounded-lg border p-2 sm:grid-cols-[96px_124px_minmax(80px,1fr)_168px_28px] sm:items-center ${
                   selection.focusLoadId === ml.id
                     ? 'border-violet-400 bg-violet-50/60 dark:border-violet-600 dark:bg-violet-950/30'
                     : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
@@ -889,7 +889,7 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
                           : ml.direction;
                     updateMemberLoad(ml.id, { type: nextType, direction: nextDir });
                   }}
-                  className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                  className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
                 >
                   {LOAD_TYPE_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -905,7 +905,7 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
                         direction: e.target.value as LoadDirection,
                       })
                     }
-                    className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                    className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
                   >
                     {LOAD_DIR_OPTIONS.filter(
                       (opt) =>
@@ -918,7 +918,7 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
                     ))}
                   </select>
                 ) : (
-                  <span className="text-[11px] text-slate-500">
+                  <span className="truncate text-[11px] text-slate-500">
                     {ml.type === 'uniform_moment' ? `均佈彎矩 (${mUnit}/m)` : `集中彎矩 (${mUnit})`}
                   </span>
                 )}
@@ -944,7 +944,7 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
                     }
                     title="距起點距離 a (m)"
                     placeholder="a (m)"
-                    className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                   />
                 ) : ml.type === 'linear' ? (
                   <InlineSymbolicInput
@@ -958,7 +958,7 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
                     placeholder="w2"
                   />
                 ) : ml.type === 'udl' ? (
-                  <div className="flex items-center gap-1">
+                  <div className="col-span-2 flex items-center gap-1 sm:col-span-1">
                     <input
                       type="number"
                       step={0.5}
@@ -976,9 +976,9 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
                       }}
                       title="均佈起點距離 a (m)（亦可於畫布直接拖拉起點方塊）"
                       placeholder="a"
-                      className="min-w-0 w-full rounded border border-slate-300 bg-white px-1 py-1 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                      className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                     />
-                    <span className="text-[10px] text-slate-400">~</span>
+                    <span className="shrink-0 text-[10px] text-slate-400">~</span>
                     <input
                       type="number"
                       step={0.5}
@@ -996,7 +996,7 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
                       }}
                       title="均佈終點距離 b (m)（亦可於畫布直接拖拉終點方塊）"
                       placeholder="b"
-                      className="min-w-0 w-full rounded border border-slate-300 bg-white px-1 py-1 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                      className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                     />
                   </div>
                 ) : (
