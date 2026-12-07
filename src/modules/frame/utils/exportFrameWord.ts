@@ -1423,7 +1423,7 @@ function appendTrussMethodSection(
 
   children.push(makeH2('全桁架桿件軸力與伸長量總表'));
   children.push(
-    makeStyledTable(
+    makeTable(
       ['桿件', '端點', '長度 L (m)', `軸力 N (${fUnit})`, '性質', '伸長量 ΔL (mm)'],
       truss.memberSummary.map((ms) => [
         ms.memberId,
@@ -1433,7 +1433,7 @@ function appendTrussMethodSection(
         ms.state === 'T' ? '拉力 (T)' : ms.state === 'C' ? '壓力 (C)' : '零力 (0)',
         fmtNum(ms.elongation * 1000, 4),
       ]),
-      [14, 16, 16, 20, 16, 18]
+      { compact: true }
     )
   );
 }
