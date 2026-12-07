@@ -1,20 +1,38 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, GitCommitHorizontal, MousePointer2, PlusCircle } from 'lucide-react';
 import type {
   FrameAnalysisResult,
+  FrameModel,
   MemberEndRelease,
   MemberLoad,
   MemberResult,
   NodeResult,
 } from '../types/frame';
-import { getUdlInterval, pickDiagramAnnotationIndices } from '../engine/femEngine';
+import {
+  getActiveNodeSprings,
+  getEffectiveInternalJoint,
+  getUdlInterval,
+  pickDiagramAnnotationIndices,
+  resolveMemberEndReleases,
+} from '../engine/femEngine';
 import { cleanZero, fmtNum } from '../engine/matrixMath';
-import { getLoadDisplayLabel } from '../engine/symbolicLoad';
+import { extractSymbolicContext, getLoadDisplayLabel } from '../engine/symbolicLoad';
+import {
+  type CanvasEditTool,
+  type CanvasSelection,
+  FrameCanvasInspector,
+  nextCanvasMemberId,
+  nextCanvasNodeId,
+} from './FrameCanvasInspector';
 
 export type DiagramMode = 'geometry' | 'bmd' | 'sfd' | 'afd' | 'deformed' | 'overview';
 
 interface FrameDiagramCanvasProps {
-  result: FrameAnalysisResult;
+  result: FrameAnalysisResult | null;
+  model?: FrameModel;
+  error?: string | null;
   isDark: boolean;
+  onChangeModel?: (updater: (prev: FrameModel) => FrameModel) => void;
 }
 
 interface ViewportTransform {
@@ -24,6 +42,7 @@ interface ViewportTransform {
   offsetX: number;
   offsetY: number;
   toSvg: (x: number, y: number) => { x: number; y: number };
+  toWorld: (svgX: number, svgY: number) => { x: number; y: number };
 }
 
 function computeViewport(
@@ -41,6 +60,12 @@ function computeViewport(
     if (n.x > maxX) maxX = n.x;
     if (n.y < minY) minY = n.y;
     if (n.y > maxY) maxY = n.y;
+  }
+  if (!Number.isFinite(minX)) {
+    minX = 0;
+    maxX = 6;
+    minY = 0;
+    maxY = 4;
   }
   const spanX = Math.max(maxX - minX, 1);
   const spanY = Math.max(maxY - minY, spanX * 0.25);
@@ -63,7 +88,122 @@ function computeViewport(
       x: offsetX + x * scale,
       y: offsetY - y * scale,
     }),
+    toWorld: (svgX: number, svgY: number) => ({
+      x: (svgX - offsetX) / scale,
+      y: (offsetY - svgY) / scale,
+    }),
   };
+}
+
+/**
+ * Build a minimal geometry-only FrameAnalysisResult directly from FrameModel
+ * when the solver cannot solve the current intermediate edit state (e.g. a newly
+ * added unconnected node or temporary mechanism), keeping the canvas editable.
+ */
+function buildFallbackGeometryResult(rawModel: FrameModel): FrameAnalysisResult {
+  const model = extractSymbolicContext(rawModel).resolvedModel;
+  const nodeMap = new Map(model.nodes.map((n) => [n.id, n]));
+  const releases = resolveMemberEndReleases(model);
+
+  const nodes: NodeResult[] = model.nodes.map((n) => {
+    const [kx, ky, kt] = getActiveNodeSprings(n);
+    return {
+      nodeId: n.id,
+      x: n.x,
+      y: n.y,
+      support: n.support,
+      internalJoint: getEffectiveInternalJoint(n),
+      springKx: kx,
+      springKy: ky,
+      springKtheta: kt,
+      ux: 0,
+      uy: 0,
+      theta: 0,
+      rx: 0,
+      ry: 0,
+      mz: 0,
+    };
+  });
+
+  const members: MemberResult[] = model.members
+    .filter((m) => nodeMap.has(m.startNodeId) && nodeMap.has(m.endNodeId))
+    .map((m) => {
+      const ni = nodeMap.get(m.startNodeId)!;
+      const nj = nodeMap.get(m.endNodeId)!;
+      const dx = nj.x - ni.x;
+      const dy = nj.y - ni.y;
+      const length = Math.max(Math.hypot(dx, dy), 1e-6);
+      const cos = dx / length;
+      const sin = dy / length;
+      const rel = releases.get(m.id) ?? { start: 'rigid' as const, end: 'rigid' as const };
+      return {
+        memberId: m.id,
+        startNodeId: m.startNodeId,
+        endNodeId: m.endNodeId,
+        length,
+        angleRad: Math.atan2(dy, dx),
+        cos,
+        sin,
+        iRel: m.iRel,
+        aRel: m.aRel,
+        isRigid: Boolean(m.isRigid),
+        isAxial: Boolean(m.isAxial),
+        EI: m.isRigid ? 1e12 : m.iRel * model.baseEI,
+        EA: m.aRel * model.baseEA,
+        hingeStart: rel.start === 'hinge' || rel.start === 'roller',
+        hingeEnd: rel.end === 'hinge' || rel.end === 'roller',
+        releaseStart: rel.start,
+        releaseEnd: rel.end,
+        femLocal: [0, 0, 0, 0, 0, 0],
+        endForcesLocal: [0, 0, 0, 0, 0, 0],
+        endForcesGlobal: [0, 0, 0, 0, 0, 0],
+        endDisplacementsLocal: [0, 0, 0, 0, 0, 0],
+        thetaStart: 0,
+        thetaEnd: 0,
+        kLocal: [],
+        kGlobal: [],
+        T: [],
+        momentPoly: [],
+        shearPoly: [],
+        axialPoly: [],
+        slopePoly: [],
+        deflectionPoly: [],
+        axialDispPoly: [],
+        samples: [
+          { x: 0, M: 0, V: 0, N: 0, v: 0, u: 0, theta: 0, ux: 0, uy: 0, gx: ni.x, gy: ni.y },
+          { x: length, M: 0, V: 0, N: 0, v: 0, u: 0, theta: 0, ux: 0, uy: 0, gx: nj.x, gy: nj.y },
+        ],
+        maxPosM: { x: 0, value: 0 },
+        maxNegM: { x: 0, value: 0 },
+        maxAbsV: { x: 0, value: 0 },
+        maxAbsN: { x: 0, value: 0 },
+        maxAbsDeflection: { x: 0, v: 0, ux: 0, uy: 0, total: 0 },
+        maxGlobalDisp: { x: 0, ux: 0, uy: 0, total: 0 },
+        maxAbsTheta: { x: 0, value: 0 },
+      };
+    });
+
+  return {
+    model,
+    nodes,
+    members,
+    staticCheck: {
+      nodeCount: nodes.length,
+      memberCount: members.length,
+      reactionCount: 0,
+      internalHingeCount: 0,
+      internalReleaseCount: 0,
+      totalStaticIndeterminacy: 0,
+      flexuralIndeterminacy: 0,
+      axialIndeterminacy: 0,
+      staticIndeterminacy: 0,
+      totalDofCount: nodes.length * 3,
+      freeDofCount: 0,
+      freeRotationCount: 0,
+      swayModeCount: 0,
+      kinematicIndeterminacyInext: 0,
+    },
+  } as unknown as FrameAnalysisResult;
 }
 
 /**
@@ -768,6 +908,16 @@ interface SingleDiagramProps {
   compact?: boolean;
   hoveredMemberId: string | null;
   onHoverMember?: (id: string | null) => void;
+  interactive?: boolean;
+  editTool?: CanvasEditTool;
+  snapStep?: number;
+  selection?: CanvasSelection;
+  pendingStartNodeId?: string | null;
+  onSelect?: (sel: CanvasSelection) => void;
+  onMoveNode?: (nodeId: string, x: number, y: number) => void;
+  onAddNodeAt?: (x: number, y: number) => void;
+  onConnectNodes?: (startNodeId: string, endNodeId: string) => void;
+  onSetPendingStartNode?: (nodeId: string | null) => void;
 }
 
 const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
@@ -784,7 +934,29 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
   compact = false,
   hoveredMemberId,
   onHoverMember,
+  interactive = false,
+  editTool = 'select',
+  snapStep = 0.5,
+  selection = null,
+  pendingStartNodeId = null,
+  onSelect,
+  onMoveNode,
+  onAddNodeAt,
+  onConnectNodes,
+  onSetPendingStartNode,
 }) => {
+  const isEditableGeometry = interactive && mode === 'geometry' && !compact;
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(null);
+  const [dragState, setDragState] = useState<{
+    nodeId: string;
+    startClientX: number;
+    startClientY: number;
+    moved: boolean;
+    curX: number;
+    curY: number;
+  } | null>(null);
+
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
   const padding = compact ? 52 : 90;
@@ -792,6 +964,71 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
     () => computeViewport(result.nodes, width, height, padding),
     [result.nodes, width, height, padding]
   );
+
+  const snapCoord = (v: number): number => {
+    if (!snapStep || snapStep <= 0) return Number(v.toFixed(2));
+    return Number((Math.round(v / snapStep) * snapStep).toFixed(4));
+  };
+
+  const clientToWorld = (clientX: number, clientY: number): { x: number; y: number } | null => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const svgPt = pt.matrixTransform(ctm.inverse());
+    const raw = vp.toWorld(svgPt.x, svgPt.y);
+    return { x: snapCoord(raw.x), y: snapCoord(raw.y) };
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!isEditableGeometry) return;
+    const w = clientToWorld(e.clientX, e.clientY);
+    if (!w) return;
+    setCursorWorld(w);
+
+    if (dragState) {
+      const distPx = Math.hypot(
+        e.clientX - dragState.startClientX,
+        e.clientY - dragState.startClientY
+      );
+      if (dragState.moved || distPx >= 4) {
+        // Prevent overlapping another node
+        const collides = result.nodes.some(
+          (n) =>
+            n.nodeId !== dragState.nodeId && Math.hypot(n.x - w.x, n.y - w.y) < 0.05
+        );
+        if (!collides && (w.x !== dragState.curX || w.y !== dragState.curY)) {
+          setDragState((prev) =>
+            prev ? { ...prev, moved: true, curX: w.x, curY: w.y } : null
+          );
+          onMoveNode?.(dragState.nodeId, w.x, w.y);
+        } else if (!dragState.moved) {
+          setDragState((prev) => (prev ? { ...prev, moved: true } : null));
+        }
+      }
+    }
+  };
+
+  const handleSvgPointerUp = () => {
+    if (dragState) {
+      setDragState(null);
+    }
+  };
+
+  const handleSvgBackgroundClick = (e: React.MouseEvent<SVGRectElement>) => {
+    if (!isEditableGeometry) return;
+    if (editTool === 'add_node') {
+      const w = clientToWorld(e.clientX, e.clientY);
+      if (w) onAddNodeAt?.(w.x, w.y);
+    } else if (editTool === 'add_member') {
+      onSetPendingStartNode?.(null);
+    } else {
+      onSelect?.(null);
+    }
+  };
 
   const colors = {
     bg: isDark ? '#0F172A' : '#FFFFFF',
@@ -1318,9 +1555,19 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
 
   return (
     <svg
+      ref={svgRef}
       viewBox={`0 0 ${width} ${height}`}
-      className="h-auto w-full select-none rounded-lg"
-      style={{ backgroundColor: colors.bg }}
+      onPointerMove={handleSvgPointerMove}
+      onPointerUp={handleSvgPointerUp}
+      onPointerCancel={handleSvgPointerUp}
+      onPointerLeave={() => {
+        setCursorWorld(null);
+        if (dragState) setDragState(null);
+      }}
+      className={`h-auto w-full select-none rounded-lg ${
+        isEditableGeometry && editTool === 'add_node' ? 'cursor-crosshair' : ''
+      }`}
+      style={{ backgroundColor: colors.bg, touchAction: isEditableGeometry ? 'none' : undefined }}
       role="img"
       aria-label={`平面剛架 ${mode} 圖`}
     >
@@ -1362,8 +1609,66 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         </pattern>
       </defs>
 
-      {/* Subtle blueprint grid */}
-      <rect width={width} height={height} fill={`url(#${uid}-grid)`} />
+      {/* Subtle blueprint grid (clickable background in edit mode) */}
+      <rect
+        width={width}
+        height={height}
+        fill={`url(#${uid}-grid)`}
+        onClick={handleSvgBackgroundClick}
+      />
+
+      {/* World-coordinate snap grid in interactive geometry mode */}
+      {isEditableGeometry &&
+        (() => {
+          const step = snapStep > 0 ? Math.max(snapStep, 0.5) : 1;
+          const topLeft = vp.toWorld(0, 0);
+          const botRight = vp.toWorld(width, height);
+          const xStart = Math.floor(topLeft.x / step) * step;
+          const xEnd = Math.ceil(botRight.x / step) * step;
+          const yStart = Math.floor(botRight.y / step) * step;
+          const yEnd = Math.ceil(topLeft.y / step) * step;
+          const lines: React.ReactNode[] = [];
+          const maxLines = 80;
+          if ((xEnd - xStart) / step <= maxLines) {
+            for (let x = xStart; x <= xEnd + 1e-6; x += step) {
+              const sx = vp.toSvg(x, 0).x;
+              const isMajor = Math.abs(x - Math.round(x)) < 1e-4;
+              lines.push(
+                <line
+                  key={`gx-${x.toFixed(3)}`}
+                  x1={sx}
+                  y1={0}
+                  x2={sx}
+                  y2={height}
+                  stroke={isDark ? '#334155' : '#CBD5E1'}
+                  strokeOpacity={isMajor ? 0.45 : 0.2}
+                  strokeWidth={isMajor ? 0.9 : 0.6}
+                  pointerEvents="none"
+                />
+              );
+            }
+          }
+          if ((yEnd - yStart) / step <= maxLines) {
+            for (let y = yStart; y <= yEnd + 1e-6; y += step) {
+              const sy = vp.toSvg(0, y).y;
+              const isMajor = Math.abs(y - Math.round(y)) < 1e-4;
+              lines.push(
+                <line
+                  key={`gy-${y.toFixed(3)}`}
+                  x1={0}
+                  y1={sy}
+                  x2={width}
+                  y2={sy}
+                  stroke={isDark ? '#334155' : '#CBD5E1'}
+                  strokeOpacity={isMajor ? 0.45 : 0.2}
+                  strokeWidth={isMajor ? 0.9 : 0.6}
+                  pointerEvents="none"
+                />
+              );
+            }
+          }
+          return <g pointerEvents="none">{lines}</g>;
+        })()}
 
       {/* Internal force / Deformed overlays */}
       {mode !== 'geometry' && result.members.map((m) => renderDiagramForMember(m))}
@@ -1376,6 +1681,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           m.samples[m.samples.length - 1].gy
         );
         const isHover = hoveredMemberId === m.memberId;
+        const isSelected =
+          isEditableGeometry && selection?.kind === 'member' && selection.id === m.memberId;
         const mx = (s.x + e.x) / 2;
         const my = (s.y + e.y) / 2;
         // Offset member label slightly away from member
@@ -1387,8 +1694,26 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
             key={m.memberId}
             onMouseEnter={() => onHoverMember?.(m.memberId)}
             onMouseLeave={() => onHoverMember?.(null)}
+            onClick={(ev) => {
+              if (!isEditableGeometry || editTool !== 'select') return;
+              ev.stopPropagation();
+              onSelect?.({ kind: 'member', id: m.memberId });
+            }}
             className="cursor-pointer"
           >
+            {/* Selection halo in interactive geometry mode */}
+            {isSelected && (
+              <line
+                x1={s.x}
+                y1={s.y}
+                x2={e.x}
+                y2={e.y}
+                stroke={isDark ? '#38BDF8' : '#2563EB'}
+                strokeOpacity={0.32}
+                strokeWidth={11}
+                strokeLinecap="round"
+              />
+            )}
             {/* Invisible hit target */}
             <line
               x1={s.x}
@@ -1404,14 +1729,18 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               x2={e.x}
               y2={e.y}
               stroke={
-                isHover
-                  ? colors.nodeStroke
-                  : mode === 'deformed'
-                    ? colors.memberDim
-                    : colors.member
+                isSelected
+                  ? isDark
+                    ? '#38BDF8'
+                    : '#2563EB'
+                  : isHover
+                    ? colors.nodeStroke
+                    : mode === 'deformed'
+                      ? colors.memberDim
+                      : colors.member
               }
               strokeWidth={
-                isHover
+                isSelected || isHover
                   ? 4.6
                   : mode === 'deformed'
                     ? 1.8
@@ -1498,12 +1827,23 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
 
       {/* Member Loads (geometry mode) */}
       {mode === 'geometry' &&
-        result.members.map((m) =>
-          renderMemberLoads(
-            m,
-            result.model.memberLoads.filter((ld) => ld.memberId === m.memberId)
-          )
-        )}
+        result.members.map((m) => {
+          const loads = result.model.memberLoads.filter((ld) => ld.memberId === m.memberId);
+          if (loads.length === 0) return null;
+          return (
+            <g
+              key={`ml-group-${m.memberId}`}
+              className={isEditableGeometry && editTool === 'select' ? 'cursor-pointer' : undefined}
+              onClick={(ev) => {
+                if (!isEditableGeometry || editTool !== 'select') return;
+                ev.stopPropagation();
+                onSelect?.({ kind: 'member', id: m.memberId, focusLoadId: loads[0]?.id });
+              }}
+            >
+              {renderMemberLoads(m, loads)}
+            </g>
+          );
+        })}
 
       {/* Nodal Loads (geometry mode) */}
       {mode === 'geometry' &&
@@ -1513,7 +1853,15 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           const pt = vp.toSvg(node.x, node.y);
           const len = compact ? 30 : 44;
           return (
-            <g key={nl.id}>
+            <g
+              key={nl.id}
+              className={isEditableGeometry && editTool === 'select' ? 'cursor-pointer' : undefined}
+              onClick={(ev) => {
+                if (!isEditableGeometry || editTool !== 'select') return;
+                ev.stopPropagation();
+                onSelect?.({ kind: 'node', id: nl.nodeId, focusLoadId: nl.id });
+              }}
+            >
               {Math.abs(nl.fx) > 1e-6 && (
                 <>
                   <line
@@ -1732,8 +2080,49 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           return Math.atan2(-sign * m.sin, sign * m.cos);
         });
 
+        const isNodeSelected =
+          isEditableGeometry && selection?.kind === 'node' && selection.id === n.nodeId;
+        const isPendingStart = isEditableGeometry && pendingStartNodeId === n.nodeId;
+
         return (
-          <g key={`node-${n.nodeId}`}>
+          <g
+            key={`node-${n.nodeId}`}
+            className={
+              isEditableGeometry
+                ? editTool === 'select'
+                  ? 'cursor-grab active:cursor-grabbing'
+                  : editTool === 'add_member'
+                    ? 'cursor-pointer'
+                    : undefined
+                : undefined
+            }
+            onPointerDown={(ev) => {
+              if (!isEditableGeometry) return;
+              ev.stopPropagation();
+              if (editTool === 'add_member') {
+                if (!pendingStartNodeId) {
+                  onSetPendingStartNode?.(n.nodeId);
+                } else if (pendingStartNodeId === n.nodeId) {
+                  onSetPendingStartNode?.(null);
+                } else {
+                  onConnectNodes?.(pendingStartNodeId, n.nodeId);
+                  onSetPendingStartNode?.(null);
+                }
+                return;
+              }
+              if (editTool === 'select') {
+                onSelect?.({ kind: 'node', id: n.nodeId });
+                setDragState({
+                  nodeId: n.nodeId,
+                  startClientX: ev.clientX,
+                  startClientY: ev.clientY,
+                  moved: false,
+                  curX: n.x,
+                  curY: n.y,
+                });
+              }
+            }}
+          >
             <SupportSymbol
               node={n}
               sx={pt.x}
@@ -1769,11 +2158,61 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 />
               );
             })()}
+            {/* Subtle interactive handle dot in geometry edit mode */}
+            {isEditableGeometry && (
+              <>
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={16}
+                  fill="transparent"
+                />
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={isNodeSelected || isPendingStart ? 6 : 4}
+                  fill={
+                    isPendingStart
+                      ? '#10B981'
+                      : isNodeSelected
+                        ? isDark
+                          ? '#38BDF8'
+                          : '#2563EB'
+                        : colors.bg
+                  }
+                  stroke={
+                    isPendingStart
+                      ? '#059669'
+                      : isDark
+                        ? '#38BDF8'
+                        : '#2563EB'
+                  }
+                  strokeWidth={2}
+                />
+                {(isNodeSelected || isPendingStart) && (
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={11}
+                    fill="none"
+                    stroke={isPendingStart ? '#10B981' : isDark ? '#38BDF8' : '#2563EB'}
+                    strokeWidth={1.8}
+                    strokeDasharray={isPendingStart ? '3 2' : undefined}
+                  />
+                )}
+              </>
+            )}
             <text
               x={pt.x - 10}
               y={pt.y - 10}
               textAnchor="end"
-              fill={colors.text}
+              fill={
+                isNodeSelected
+                  ? isDark
+                    ? '#38BDF8'
+                    : '#2563EB'
+                  : colors.text
+              }
               fontSize={compact ? 11 : 13}
               fontWeight={700}
             >
@@ -1873,11 +2312,98 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
             );
           });
         })()}
+
+      {/* Interactive Edit Overlays: Add-Member Rubber Band, Add-Node Ghost, Coordinate HUD */}
+      {isEditableGeometry &&
+        editTool === 'add_member' &&
+        pendingStartNodeId &&
+        cursorWorld &&
+        (() => {
+          const startNode = result.nodes.find((n) => n.nodeId === pendingStartNodeId);
+          if (!startNode) return null;
+          const p1 = vp.toSvg(startNode.x, startNode.y);
+          const p2 = vp.toSvg(cursorWorld.x, cursorWorld.y);
+          return (
+            <line
+              x1={p1.x}
+              y1={p1.y}
+              x2={p2.x}
+              y2={p2.y}
+              stroke="#10B981"
+              strokeWidth={2.5}
+              strokeDasharray="6 4"
+              pointerEvents="none"
+            />
+          );
+        })()}
+
+      {isEditableGeometry &&
+        editTool === 'add_node' &&
+        cursorWorld &&
+        (() => {
+          const pt = vp.toSvg(cursorWorld.x, cursorWorld.y);
+          return (
+            <g pointerEvents="none">
+              <circle
+                cx={pt.x}
+                cy={pt.y}
+                r={6}
+                fill={isDark ? '#0EA5E9' : '#2563EB'}
+                fillOpacity={0.25}
+                stroke={isDark ? '#38BDF8' : '#2563EB'}
+                strokeWidth={2}
+                strokeDasharray="3 2"
+              />
+              <text
+                x={pt.x + 10}
+                y={pt.y - 8}
+                fill={isDark ? '#38BDF8' : '#2563EB'}
+                fontSize={11}
+                fontWeight={700}
+                className="font-mono"
+              >
+                + ({fmtNum(cursorWorld.x, 2)}, {fmtNum(cursorWorld.y, 2)})
+              </text>
+            </g>
+          );
+        })()}
+
+      {isEditableGeometry && cursorWorld && (
+        <g pointerEvents="none">
+          <rect
+            x={10}
+            y={10}
+            width={150}
+            height={22}
+            rx={5}
+            fill={isDark ? '#0F172A' : '#FFFFFF'}
+            fillOpacity={0.88}
+            stroke={isDark ? '#334155' : '#CBD5E1'}
+            strokeWidth={1}
+          />
+          <text
+            x={18}
+            y={25}
+            fill={colors.mutedText}
+            fontSize={10.5}
+            fontWeight={600}
+            className="font-mono"
+          >
+            X: {fmtNum(cursorWorld.x, 2)} m · Y: {fmtNum(cursorWorld.y, 2)} m
+          </text>
+        </g>
+      )}
     </svg>
   );
 };
 
-export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, isDark }) => {
+export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
+  result,
+  model,
+  error,
+  isDark,
+  onChangeModel,
+}) => {
   const [mode, setMode] = useState<DiagramMode>('bmd');
   const [tensionSideBmd, setTensionSideBmd] = useState(false);
   const [showReactions, setShowReactions] = useState(true);
@@ -1887,13 +2413,49 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
   const [hoveredMemberId, setHoveredMemberId] = useState<string | null>(null);
   const [symbolicCase, setSymbolicCase] = useState<string>('all');
 
-  const sym = result.symbolic;
+  // Interactive geometry canvas editing state
+  const [editTool, setEditTool] = useState<CanvasEditTool>('select');
+  const [snapStep, setSnapStep] = useState<number>(0.5);
+  const [selection, setSelection] = useState<CanvasSelection>(null);
+  const [pendingStartNodeId, setPendingStartNodeId] = useState<string | null>(null);
+
+  const activeModel = model ?? result?.model;
+  const effectiveMode: DiagramMode = result ? mode : 'geometry';
+  const canEdit = Boolean(onChangeModel && activeModel);
+
+  // Cancel pending member draw or clear selection on Escape key
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (pendingStartNodeId) {
+          setPendingStartNodeId(null);
+        } else if (editTool !== 'select') {
+          setEditTool('select');
+        } else if (selection) {
+          setSelection(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingStartNodeId, editTool, selection]);
+
+  const fallbackResult = useMemo<FrameAnalysisResult | null>(() => {
+    if (result || !activeModel) return null;
+    return buildFallbackGeometryResult(activeModel);
+  }, [result, activeModel]);
+
+  const baseResult = result ?? fallbackResult;
+  if (!baseResult) return null;
+
+  const sym = result?.symbolic;
   const effectiveSymbolicCase =
     sym?.active && symbolicCase !== 'all' && sym.symbols.includes(symbolicCase)
       ? symbolicCase
       : 'all';
 
   const displayResult = useMemo<FrameAnalysisResult>(() => {
+    if (!result) return baseResult;
     if (!sym?.active || effectiveSymbolicCase === 'all') return result;
     const basis = sym.basisCases.find((b) => b.symbol === effectiveSymbolicCase);
     if (!basis) return result;
@@ -1902,7 +2464,44 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
       nodes: basis.nodes,
       members: basis.members,
     };
-  }, [result, sym, effectiveSymbolicCase]);
+  }, [result, baseResult, sym, effectiveSymbolicCase]);
+
+  const handleMoveNode = (nodeId: string, x: number, y: number) => {
+    if (!onChangeModel) return;
+    onChangeModel((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, x, y } : n)),
+    }));
+  };
+
+  const handleAddNodeAt = (x: number, y: number) => {
+    if (!onChangeModel || !activeModel) return;
+    const newId = nextCanvasNodeId(activeModel.nodes);
+    onChangeModel((prev) => ({
+      ...prev,
+      nodes: [...prev.nodes, { id: newId, x, y, support: 'free' }],
+    }));
+    setSelection({ kind: 'node', id: newId });
+  };
+
+  const handleConnectNodes = (startNodeId: string, endNodeId: string) => {
+    if (!onChangeModel || !activeModel || startNodeId === endNodeId) return;
+    const duplicate = activeModel.members.some(
+      (m) =>
+        (m.startNodeId === startNodeId && m.endNodeId === endNodeId) ||
+        (m.startNodeId === endNodeId && m.endNodeId === startNodeId)
+    );
+    if (duplicate) return;
+    const newId = nextCanvasMemberId(startNodeId, endNodeId, activeModel.members);
+    onChangeModel((prev) => ({
+      ...prev,
+      members: [
+        ...prev.members,
+        { id: newId, startNodeId, endNodeId, iRel: 1, aRel: 1 },
+      ],
+    }));
+    setSelection({ kind: 'member', id: newId });
+  };
 
   const fUnit = displayResult.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const mUnit = displayResult.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
@@ -1922,24 +2521,28 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
         <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setMode(tab.id)}
-              className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                mode === tab.id
-                  ? 'bg-white text-slate-950 shadow-xs dark:bg-slate-900 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+          {tabs.map((tab) => {
+            const disabled = !result && tab.id !== 'geometry';
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                disabled={disabled}
+                onClick={() => setMode(tab.id)}
+                className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed disabled:opacity-40 ${
+                  effectiveMode === tab.id
+                    ? 'bg-white text-slate-950 shadow-xs dark:bg-slate-900 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
-          {(mode === 'bmd' || mode === 'overview') && (
+          {(effectiveMode === 'bmd' || effectiveMode === 'overview') && (
             <button
               type="button"
               onClick={() => setTensionSideBmd((v) => !v)}
@@ -1948,7 +2551,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
               彎矩繪側：{tensionSideBmd ? '受拉側' : '受壓側（預設）'}
             </button>
           )}
-          {mode !== 'overview' && (
+          {effectiveMode !== 'overview' && result && (
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600 dark:text-slate-300">
               <input
                 type="checkbox"
@@ -1959,7 +2562,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
               <span>顯示支承反力</span>
             </label>
           )}
-          {mode === 'deformed' && (
+          {effectiveMode === 'deformed' && (
             <>
               <button
                 type="button"
@@ -1993,6 +2596,93 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
           )}
         </div>
       </div>
+
+      {/* Transient Solver Error Banner while editing geometry */}
+      {error && (
+        <div className="flex items-start gap-2.5 border-b border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-900 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+          <div>
+            <span className="font-bold">目前結構暫時無法求解：</span>
+            <span>{error}（您可繼續在下方簡圖補齊桿件或支承）</span>
+          </div>
+        </div>
+      )}
+
+      {/* Direct Geometry Editing Toolbar */}
+      {effectiveMode === 'geometry' && canEdit && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200/70 bg-blue-50/60 px-4 py-2 text-xs dark:border-sky-900/60 dark:bg-sky-950/30">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-blue-950 dark:text-sky-200">直接編輯：</span>
+            <button
+              type="button"
+              onClick={() => {
+                setEditTool('select');
+                setPendingStartNodeId(null);
+              }}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                editTool === 'select'
+                  ? 'bg-blue-600 text-white shadow-xs dark:bg-sky-600'
+                  : 'border border-blue-200 bg-white text-slate-700 hover:bg-blue-100/60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+              }`}
+            >
+              <MousePointer2 className="h-3.5 w-3.5" />
+              <span>選取／拖曳</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditTool('add_node');
+                setPendingStartNodeId(null);
+              }}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                editTool === 'add_node'
+                  ? 'bg-blue-600 text-white shadow-xs dark:bg-sky-600'
+                  : 'border border-blue-200 bg-white text-slate-700 hover:bg-blue-100/60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+              }`}
+            >
+              <PlusCircle className="h-3.5 w-3.5" />
+              <span>新增節點</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditTool('add_member');
+                setPendingStartNodeId(null);
+              }}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                editTool === 'add_member'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'border border-blue-200 bg-white text-slate-700 hover:bg-blue-100/60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+              }`}
+            >
+              <GitCommitHorizontal className="h-3.5 w-3.5" />
+              <span>連線桿件</span>
+            </button>
+            <label className="ml-1 inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+              <span>吸附</span>
+              <select
+                value={snapStep}
+                onChange={(e) => setSnapStep(Number(e.target.value))}
+                className="rounded border border-blue-200 bg-white px-1.5 py-0.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-900"
+              >
+                <option value={0.25}>0.25m</option>
+                <option value={0.5}>0.5m</option>
+                <option value={1}>1.0m</option>
+                <option value={0}>關閉</option>
+              </select>
+            </label>
+          </div>
+          <span className="text-[11px] text-blue-800/90 dark:text-sky-300/90">
+            {editTool === 'select'
+              ? '點擊節點、桿件或載重立即編輯；按住節點可拖曳移動'
+              : editTool === 'add_node'
+                ? '點擊畫布任意格線處即可新增節點（按 Esc 返回）'
+                : pendingStartNodeId
+                  ? `已選起點 ${pendingStartNodeId}，請點擊另一節點建立桿件（按 Esc 取消）`
+                  : '請依序點擊起點與終點節點以連線新增桿件'}
+          </span>
+        </div>
+      )}
 
       {/* Symbolic Load Case Switcher Strip */}
       {sym?.active && (
@@ -2041,7 +2731,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
 
       {/* Canvas Body */}
       <div className="p-4">
-        {mode === 'overview' ? (
+        {effectiveMode === 'overview' && result ? (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {(
               [
@@ -2087,10 +2777,10 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
           <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
             <SingleFrameSvg
               result={displayResult}
-              mode={mode}
+              mode={effectiveMode === 'overview' ? 'geometry' : effectiveMode}
               isDark={isDark}
               tensionSideBmd={tensionSideBmd}
-              showReactions={showReactions}
+              showReactions={Boolean(result) && showReactions}
               showDeformLabels={showDeformLabels}
               deformSymbolic={deformSymbolic}
               deformAmp={deformAmp}
@@ -2098,8 +2788,28 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
               height={440}
               hoveredMemberId={hoveredMemberId}
               onHoverMember={setHoveredMemberId}
+              interactive={canEdit}
+              editTool={editTool}
+              snapStep={snapStep}
+              selection={selection}
+              pendingStartNodeId={pendingStartNodeId}
+              onSelect={setSelection}
+              onMoveNode={handleMoveNode}
+              onAddNodeAt={handleAddNodeAt}
+              onConnectNodes={handleConnectNodes}
+              onSetPendingStartNode={setPendingStartNodeId}
             />
           </div>
+        )}
+
+        {/* Inline Direct Inspector Panel (when node/member/load selected in geometry mode) */}
+        {effectiveMode === 'geometry' && canEdit && activeModel && onChangeModel && selection && (
+          <FrameCanvasInspector
+            model={activeModel}
+            selection={selection}
+            onChangeModel={onChangeModel}
+            onSelect={setSelection}
+          />
         )}
 
         {/* Member Hover Readout Bar */}
@@ -2115,31 +2825,37 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({ result, 
                     : `${fmtNum(hoveredMember.iRel, 2)}I`}
                 ）
               </span>
-              <span>
-                M_{hoveredMember.startNodeId}
-                {hoveredMember.endNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[2], 1e-6), 2)} {mUnit}
-              </span>
-              <span>
-                M_{hoveredMember.endNodeId}
-                {hoveredMember.startNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[5], 1e-6), 2)} {mUnit}
-              </span>
-              <span>
-                θ_{hoveredMember.startNodeId} = {fmtNum(hoveredMember.thetaStart, 5)} rad
-              </span>
-              <span>
-                θ_{hoveredMember.endNodeId} = {fmtNum(hoveredMember.thetaEnd, 5)} rad
-              </span>
-              <span>
-                最大撓度 v = {fmtNum(hoveredMember.maxAbsDeflection.v * 1000, 3)} mm（x={fmtNum(hoveredMember.maxAbsDeflection.x, 2)}m）
-              </span>
+              {result && (
+                <>
+                  <span>
+                    M_{hoveredMember.startNodeId}
+                    {hoveredMember.endNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[2], 1e-6), 2)} {mUnit}
+                  </span>
+                  <span>
+                    M_{hoveredMember.endNodeId}
+                    {hoveredMember.startNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[5], 1e-6), 2)} {mUnit}
+                  </span>
+                  <span>
+                    θ_{hoveredMember.startNodeId} = {fmtNum(hoveredMember.thetaStart, 5)} rad
+                  </span>
+                  <span>
+                    θ_{hoveredMember.endNodeId} = {fmtNum(hoveredMember.thetaEnd, 5)} rad
+                  </span>
+                  <span>
+                    最大撓度 v = {fmtNum(hoveredMember.maxAbsDeflection.v * 1000, 3)} mm（x={fmtNum(hoveredMember.maxAbsDeflection.x, 2)}m）
+                  </span>
+                </>
+              )}
             </div>
-          ) : (
+          ) : result ? (
             <span>
               將游標移至任一桿件上可即時檢視內力、桿端轉角與最大撓度；靜力平衡檢核：ΣFx ={' '}
               <span className="font-mono">{fmtNum(result.staticCheck.sumFx, 4)}</span> · ΣFy ={' '}
               <span className="font-mono">{fmtNum(result.staticCheck.sumFy, 4)}</span> · ΣMz ={' '}
               <span className="font-mono">{fmtNum(result.staticCheck.sumMz, 4)}</span>
             </span>
+          ) : (
+            <span>請於上方結構簡圖補齊桿件或支承以恢復求解。</span>
           )}
           <span className="font-mono text-[11px]">
             桿端彎矩：CW+ · 節點轉角：CCW(↺)+

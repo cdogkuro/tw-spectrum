@@ -1,0 +1,976 @@
+import React, { useMemo } from 'react';
+import { Plus, Trash2, X } from 'lucide-react';
+import { getSupportRestraints } from '../engine/femEngine';
+import { fmtNum } from '../engine/matrixMath';
+import { extractSymbolicContext, parseSymbolicLoad } from '../engine/symbolicLoad';
+import type {
+  FrameMember,
+  FrameModel,
+  FrameNode,
+  LoadDirection,
+  MemberEndRelease,
+  MemberLoad,
+  MemberLoadType,
+  NodalLoad,
+  NodeInternalJoint,
+  SupportType,
+} from '../types/frame';
+
+export type CanvasEditTool = 'select' | 'add_node' | 'add_member';
+
+export type CanvasSelection =
+  | { kind: 'node'; id: string; focusLoadId?: string }
+  | { kind: 'member'; id: string; focusLoadId?: string }
+  | null;
+
+export function nextCanvasNodeId(existing: FrameNode[]): string {
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const used = new Set(existing.map((n) => n.id));
+  for (const ch of letters) {
+    if (!used.has(ch)) return ch;
+  }
+  let idx = existing.length + 1;
+  while (used.has(`N${idx}`)) idx++;
+  return `N${idx}`;
+}
+
+export function nextCanvasMemberId(
+  startNodeId: string,
+  endNodeId: string,
+  existing: FrameMember[]
+): string {
+  const used = new Set(existing.map((m) => m.id));
+  const base = `${startNodeId}${endNodeId}`;
+  if (!used.has(base)) return base;
+  let idx = 2;
+  while (used.has(`${base}_${idx}`)) idx++;
+  return `${base}_${idx}`;
+}
+
+const SUPPORT_OPTIONS: Array<{ value: SupportType; label: string }> = [
+  { value: 'free', label: '自由節點' },
+  { value: 'fixed', label: '水平固定端 (Rx,Ry,Mz)' },
+  { value: 'fixed_y', label: '垂直固定端 (Rx,Ry,Mz)' },
+  { value: 'pin', label: '鉸支承 (Rx,Ry)' },
+  { value: 'roller_x', label: '水平滾支 (Ry)' },
+  { value: 'roller_y', label: '垂直滾支 (Rx)' },
+  { value: 'guided_x', label: '水平滑動固定 (Ry,Mz)' },
+  { value: 'guided_y', label: '垂直滑動固定 (Rx,Mz)' },
+];
+
+const INTERNAL_JOINT_OPTIONS: Array<{ value: NodeInternalJoint; label: string }> = [
+  { value: 'rigid', label: '剛接（預設）' },
+  { value: 'hinge', label: '內鉸接 (M=0)' },
+  { value: 'roller', label: '內滾接 (N,M=0)' },
+  { value: 'slide_shear', label: '剪力滑接 (V=0)' },
+  { value: 'slide_axial', label: '軸向滑接 (N=0)' },
+];
+
+const LOAD_TYPE_OPTIONS: Array<{ value: MemberLoadType; label: string }> = [
+  { value: 'udl', label: '均佈載重' },
+  { value: 'point', label: '集中載重' },
+  { value: 'linear', label: '線性／三角' },
+  { value: 'moment', label: '集中彎矩 (↻+)' },
+  { value: 'uniform_moment', label: '均佈彎矩 (↻+)' },
+];
+
+const LOAD_DIR_OPTIONS: Array<{ value: LoadDirection; label: string }> = [
+  { value: 'global_y', label: '垂直向下 (-Y，沿桿長)' },
+  { value: 'global_y_proj', label: '垂直向下 (-Y，水平投影)' },
+  { value: 'global_x', label: '水平向右 (+X，沿桿長)' },
+  { value: 'global_x_proj', label: '水平向右 (+X，垂直投影)' },
+  { value: 'local_perp', label: '垂直桿軸' },
+];
+
+interface InlineSymbolicInputProps {
+  numValue: number;
+  exprValue?: string;
+  previewValues?: Record<string, number>;
+  onCommit: (numVal: number, exprVal: string | undefined) => void;
+  placeholder: string;
+  title: string;
+}
+
+const InlineSymbolicInput: React.FC<InlineSymbolicInputProps> = ({
+  numValue,
+  exprValue,
+  previewValues,
+  onCommit,
+  placeholder,
+  title,
+}) => {
+  const displayValue = exprValue !== undefined ? exprValue : String(numValue);
+  const parsed = parseSymbolicLoad(displayValue, previewValues);
+  const isSymbolic = parsed.valid && parsed.isSymbolic;
+  const isInvalid = !parsed.valid && displayValue.trim() !== '';
+
+  return (
+    <input
+      type="text"
+      inputMode="text"
+      value={displayValue}
+      onChange={(e) => {
+        const raw = e.target.value;
+        if (raw.trim() === '') {
+          onCommit(0, '');
+          return;
+        }
+        const p = parseSymbolicLoad(raw, previewValues);
+        if (p.valid) {
+          onCommit(p.numericValue, raw);
+        } else {
+          onCommit(numValue, raw);
+        }
+      }}
+      onBlur={() => {
+        const raw = displayValue.trim();
+        if (raw === '') {
+          onCommit(0, undefined);
+          return;
+        }
+        const p = parseSymbolicLoad(raw, previewValues);
+        if (p.valid && !p.isSymbolic) {
+          onCommit(p.numericValue, undefined);
+        } else if (p.valid && p.isSymbolic) {
+          onCommit(p.numericValue, raw);
+        }
+      }}
+      title={`${title}（支援數字或代數如 P、2P、w）`}
+      placeholder={placeholder}
+      className={`min-w-0 w-full rounded border px-1.5 py-1 font-mono text-xs transition-colors ${
+        isInvalid
+          ? 'border-rose-400 bg-rose-50/50 text-rose-800 dark:border-rose-600 dark:bg-rose-950/30 dark:text-rose-200'
+          : isSymbolic
+            ? 'border-violet-400 bg-violet-50/60 font-semibold text-violet-900 dark:border-violet-600 dark:bg-violet-950/30 dark:text-violet-200'
+            : 'border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950'
+      }`}
+    />
+  );
+};
+
+interface FrameCanvasInspectorProps {
+  model: FrameModel;
+  selection: CanvasSelection;
+  onChangeModel: (updater: (prev: FrameModel) => FrameModel) => void;
+  onSelect: (sel: CanvasSelection) => void;
+}
+
+export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
+  model,
+  selection,
+  onChangeModel,
+  onSelect,
+}) => {
+  const symCtx = useMemo(() => extractSymbolicContext(model), [model]);
+  const fUnit = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const mUnit = model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+
+  if (!selection) return null;
+
+  // ===================== NODE INSPECTOR =====================
+  if (selection.kind === 'node') {
+    const nodeIdx = model.nodes.findIndex((n) => n.id === selection.id);
+    if (nodeIdx < 0) return null;
+    const node = model.nodes[nodeIdx];
+    const [rxLocked, ryLocked, mzLocked] = getSupportRestraints(node.support);
+    const hasKx = !rxLocked && (node.springKx ?? 0) > 0;
+    const hasKy = !ryLocked && (node.springKy ?? 0) > 0;
+    const hasKt = !mzLocked && (node.springKtheta ?? 0) > 0;
+    const springCount = (hasKx ? 1 : 0) + (hasKy ? 1 : 0) + (hasKt ? 1 : 0);
+    const allLocked = rxLocked && ryLocked && mzLocked;
+
+    const uiSupportValue: string =
+      node.support !== 'free'
+        ? node.support
+        : springCount === 0
+          ? 'free'
+          : hasKx && hasKy && hasKt
+            ? 'spring_all'
+            : hasKy && hasKt
+              ? 'spring_y_theta'
+              : hasKx && hasKt
+                ? 'spring_x_theta'
+                : hasKx && hasKy
+                  ? 'spring_xy'
+                  : hasKy
+                    ? 'spring_y'
+                    : hasKx
+                      ? 'spring_x'
+                      : 'spring_theta';
+    const isFreeNode = uiSupportValue === 'free';
+
+    const updateNode = (patch: Partial<FrameNode>) => {
+      onChangeModel((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => (n.id === node.id ? { ...n, ...patch } : n)),
+      }));
+    };
+
+    const handleSupportSelect = (val: string) => {
+      if (val === 'spring_y') {
+        updateNode({
+          support: 'free',
+          internalJoint: 'rigid',
+          springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
+          springKx: undefined,
+          springKtheta: undefined,
+        });
+      } else if (val === 'spring_x') {
+        updateNode({
+          support: 'free',
+          internalJoint: 'rigid',
+          springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
+          springKy: undefined,
+          springKtheta: undefined,
+        });
+      } else if (val === 'spring_theta') {
+        updateNode({
+          support: 'free',
+          internalJoint: 'rigid',
+          springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
+          springKx: undefined,
+          springKy: undefined,
+        });
+      } else if (val === 'spring_y_theta') {
+        updateNode({
+          support: 'free',
+          internalJoint: 'rigid',
+          springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
+          springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
+          springKx: undefined,
+        });
+      } else if (val === 'spring_x_theta') {
+        updateNode({
+          support: 'free',
+          internalJoint: 'rigid',
+          springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
+          springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
+          springKy: undefined,
+        });
+      } else if (val === 'spring_xy') {
+        updateNode({
+          support: 'free',
+          internalJoint: 'rigid',
+          springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
+          springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
+          springKtheta: undefined,
+        });
+      } else if (val === 'spring_all') {
+        updateNode({
+          support: 'free',
+          internalJoint: 'rigid',
+          springKx: (node.springKx ?? 0) > 0 ? node.springKx : 2000,
+          springKy: (node.springKy ?? 0) > 0 ? node.springKy : 2000,
+          springKtheta: (node.springKtheta ?? 0) > 0 ? node.springKtheta : 10000,
+        });
+      } else {
+        const nextSupport = val as SupportType;
+        const [nRx, nRy, nMz] = getSupportRestraints(nextSupport);
+        updateNode({
+          support: nextSupport,
+          ...(nextSupport !== 'free' ? { internalJoint: 'rigid' as NodeInternalJoint } : {}),
+          springKx: nextSupport === 'free' ? undefined : nRx ? undefined : node.springKx,
+          springKy: nextSupport === 'free' ? undefined : nRy ? undefined : node.springKy,
+          springKtheta:
+            nextSupport === 'free' ? undefined : nMz ? undefined : node.springKtheta,
+        });
+      }
+    };
+
+    const deleteThisNode = () => {
+      if (model.nodes.length <= 2) return;
+      onChangeModel((prev) => {
+        const nextNodes = prev.nodes.filter((n) => n.id !== node.id);
+        const removedMemberIds = new Set(
+          prev.members
+            .filter((m) => m.startNodeId === node.id || m.endNodeId === node.id)
+            .map((m) => m.id)
+        );
+        const nextMembers = prev.members.filter((m) => !removedMemberIds.has(m.id));
+        const nextNodalLoads = prev.nodalLoads.filter((nl) => nl.nodeId !== node.id);
+        const nextMemberLoads = prev.memberLoads.filter(
+          (ml) => !removedMemberIds.has(ml.memberId)
+        );
+        const nextQuery =
+          prev.displacementQuery.nodeId === node.id && nextNodes.length > 0
+            ? { ...prev.displacementQuery, nodeId: nextNodes[0].id }
+            : prev.displacementQuery;
+        return {
+          ...prev,
+          nodes: nextNodes,
+          members: nextMembers,
+          nodalLoads: nextNodalLoads,
+          memberLoads: nextMemberLoads,
+          displacementQuery: nextQuery,
+        };
+      });
+      onSelect(null);
+    };
+
+    const nodeLoads = model.nodalLoads.filter((nl) => nl.nodeId === node.id);
+
+    const addNodeLoad = () => {
+      const id = `nl-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      onChangeModel((prev) => ({
+        ...prev,
+        nodalLoads: [
+          ...prev.nodalLoads,
+          { id, nodeId: node.id, fx: 0, fy: -20, mz: 0 },
+        ],
+      }));
+      onSelect({ kind: 'node', id: node.id, focusLoadId: id });
+    };
+
+    const updateNodalLoad = (loadId: string, patch: Partial<NodalLoad>) => {
+      onChangeModel((prev) => ({
+        ...prev,
+        nodalLoads: prev.nodalLoads.map((nl) =>
+          nl.id === loadId ? { ...nl, ...patch } : nl
+        ),
+      }));
+    };
+
+    const deleteNodalLoad = (loadId: string) => {
+      onChangeModel((prev) => ({
+        ...prev,
+        nodalLoads: prev.nodalLoads.filter((nl) => nl.id !== loadId),
+      }));
+    };
+
+    return (
+      <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50/40 p-3 text-xs dark:border-sky-800/70 dark:bg-sky-950/25">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200/70 pb-2 dark:border-sky-800/60">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center rounded bg-blue-600 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
+              節點 {node.id}
+            </span>
+            <span className="font-semibold text-slate-800 dark:text-slate-100">
+              畫布直接編輯（可拖曳節點移動位置）
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={deleteThisNode}
+              disabled={model.nodes.length <= 2}
+              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-400"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>刪除節點</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelect(null)}
+              aria-label="關閉編輯面板"
+              className="flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <label className="space-y-0.5">
+            <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+              X 座標 (m)
+            </span>
+            <input
+              type="number"
+              step={0.5}
+              value={node.x}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v)) updateNode({ x: v });
+              }}
+              className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+              Y 座標 (m)
+            </span>
+            <input
+              type="number"
+              step={0.5}
+              value={node.y}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v)) updateNode({ y: v });
+              }}
+              className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+              支承形式
+            </span>
+            <select
+              value={uiSupportValue}
+              onChange={(e) => handleSupportSelect(e.target.value)}
+              className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
+            >
+              <optgroup label="剛性支承">
+                {SUPPORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="彈性彈簧支承">
+                <option value="spring_y">垂直軸力彈簧 (ky)</option>
+                <option value="spring_x">水平軸力彈簧 (kx)</option>
+                <option value="spring_theta">抗彎彈簧 (kθ)</option>
+                <option value="spring_y_theta">垂直 + 抗彎彈簧</option>
+                <option value="spring_x_theta">水平 + 抗彎彈簧</option>
+                <option value="spring_xy">雙向軸力彈簧</option>
+                <option value="spring_all">三向複合彈簧</option>
+              </optgroup>
+            </select>
+          </label>
+          <label
+            className="space-y-0.5"
+            title={
+              isFreeNode
+                ? '設定自由節點之內部接頭形式'
+                : '僅自由節點開放設定內節點，其他支承形式固定為剛接'
+            }
+          >
+            <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+              內節點
+            </span>
+            <select
+              value={isFreeNode ? (node.internalJoint ?? 'rigid') : 'rigid'}
+              disabled={!isFreeNode}
+              onChange={(e) =>
+                updateNode({ internalJoint: e.target.value as NodeInternalJoint })
+              }
+              className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-900 dark:disabled:text-slate-500"
+            >
+              {isFreeNode ? (
+                INTERNAL_JOINT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))
+              ) : (
+                <option value="rigid">剛接（支承固定）</option>
+              )}
+            </select>
+          </label>
+        </div>
+
+        {/* Optional springs row when not all DOFs locked */}
+        {!allLocked && (hasKx || hasKy || hasKt) && (
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            <label className="space-y-0.5">
+              <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                水平彈簧 kx ({fUnit}/m)
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={100}
+                disabled={rxLocked}
+                value={rxLocked ? '' : (node.springKx ?? 0)}
+                onChange={(e) => {
+                  const val = Math.max(0, Number(e.target.value) || 0);
+                  updateNode({
+                    springKx: val > 0 ? val : undefined,
+                    ...(val > 0 ? { internalJoint: 'rigid' as NodeInternalJoint } : {}),
+                  });
+                }}
+                className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-xs disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-950"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                垂直彈簧 ky ({fUnit}/m)
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={100}
+                disabled={ryLocked}
+                value={ryLocked ? '' : (node.springKy ?? 0)}
+                onChange={(e) => {
+                  const val = Math.max(0, Number(e.target.value) || 0);
+                  updateNode({
+                    springKy: val > 0 ? val : undefined,
+                    ...(val > 0 ? { internalJoint: 'rigid' as NodeInternalJoint } : {}),
+                  });
+                }}
+                className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-xs disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-950"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                抗彎彈簧 kθ ({mUnit}/rad)
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={500}
+                disabled={mzLocked}
+                value={mzLocked ? '' : (node.springKtheta ?? 0)}
+                onChange={(e) => {
+                  const val = Math.max(0, Number(e.target.value) || 0);
+                  updateNode({
+                    springKtheta: val > 0 ? val : undefined,
+                    ...(val > 0 ? { internalJoint: 'rigid' as NodeInternalJoint } : {}),
+                  });
+                }}
+                className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-xs disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-950"
+              />
+            </label>
+          </div>
+        )}
+
+        {/* Nodal Loads on this node */}
+        <div className="mt-3 border-t border-blue-200/70 pt-2.5 dark:border-sky-800/60">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+              此節點外力（支援數字或代數 P, M）
+            </span>
+            <button
+              type="button"
+              onClick={addNodeLoad}
+              className="inline-flex items-center gap-1 rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-300"
+            >
+              <Plus className="h-3 w-3" />
+              <span>新增節點外力</span>
+            </button>
+          </div>
+          {nodeLoads.length === 0 ? (
+            <p className="mt-1 text-[11px] text-slate-400">此節點目前無外力</p>
+          ) : (
+            <div className="mt-1.5 space-y-1.5">
+              {nodeLoads.map((nl) => (
+                <div
+                  key={nl.id}
+                  className={`grid grid-cols-[1fr_1fr_1fr_28px] items-end gap-1.5 rounded-lg border p-2 ${
+                    selection.focusLoadId === nl.id
+                      ? 'border-violet-400 bg-violet-50/60 dark:border-violet-600 dark:bg-violet-950/30'
+                      : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+                  }`}
+                >
+                  <label className="space-y-0.5">
+                    <span className="block text-[10px] text-slate-500">Fx ({fUnit}, →)</span>
+                    <InlineSymbolicInput
+                      numValue={nl.fx}
+                      exprValue={nl.fxExpr}
+                      previewValues={symCtx.previewValues}
+                      onCommit={(numVal, exprVal) =>
+                        updateNodalLoad(nl.id, { fx: numVal, fxExpr: exprVal })
+                      }
+                      title="水平力 Fx"
+                      placeholder="0 或 P"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="block text-[10px] text-slate-500">Fy ({fUnit}, ↑)</span>
+                    <InlineSymbolicInput
+                      numValue={nl.fy}
+                      exprValue={nl.fyExpr}
+                      previewValues={symCtx.previewValues}
+                      onCommit={(numVal, exprVal) =>
+                        updateNodalLoad(nl.id, { fy: numVal, fyExpr: exprVal })
+                      }
+                      title="垂直力 Fy"
+                      placeholder="0 或 -P"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="block text-[10px] text-slate-500">Mz ({mUnit}, ↻+)</span>
+                    <InlineSymbolicInput
+                      numValue={nl.mz}
+                      exprValue={nl.mzExpr}
+                      previewValues={symCtx.previewValues}
+                      onCommit={(numVal, exprVal) =>
+                        updateNodalLoad(nl.id, { mz: numVal, mzExpr: exprVal })
+                      }
+                      title="節點彎矩 Mz"
+                      placeholder="0 或 M"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => deleteNodalLoad(nl.id)}
+                    aria-label="刪除此節點外力"
+                    className="flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ===================== MEMBER INSPECTOR =====================
+  const mem = model.members.find((m) => m.id === selection.id);
+  if (!mem) return null;
+  const nStart = model.nodes.find((n) => n.id === mem.startNodeId);
+  const nEnd = model.nodes.find((n) => n.id === mem.endNodeId);
+  const memLen =
+    nStart && nEnd ? Math.hypot(nEnd.x - nStart.x, nEnd.y - nStart.y) : 0;
+
+  const updateMember = (patch: Partial<FrameMember>) => {
+    onChangeModel((prev) => ({
+      ...prev,
+      members: prev.members.map((m) => (m.id === mem.id ? { ...m, ...patch } : m)),
+    }));
+  };
+
+  const deleteThisMember = () => {
+    if (model.members.length <= 1) return;
+    onChangeModel((prev) => ({
+      ...prev,
+      members: prev.members.filter((m) => m.id !== mem.id),
+      memberLoads: prev.memberLoads.filter((ml) => ml.memberId !== mem.id),
+    }));
+    onSelect(null);
+  };
+
+  const memLoads = model.memberLoads.filter((ml) => ml.memberId === mem.id);
+
+  const addMemberLoad = (type: MemberLoadType) => {
+    const id = `ml-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const newLoad: MemberLoad =
+      type === 'point'
+        ? {
+            id,
+            memberId: mem.id,
+            type: 'point',
+            direction: 'global_y',
+            w: 20,
+            a: Number((memLen / 2).toFixed(2)) || 2,
+          }
+        : {
+            id,
+            memberId: mem.id,
+            type: 'udl',
+            direction: 'global_y',
+            w: 15,
+          };
+    onChangeModel((prev) => ({
+      ...prev,
+      memberLoads: [...prev.memberLoads, newLoad],
+    }));
+    onSelect({ kind: 'member', id: mem.id, focusLoadId: id });
+  };
+
+  const updateMemberLoad = (loadId: string, patch: Partial<MemberLoad>) => {
+    onChangeModel((prev) => ({
+      ...prev,
+      memberLoads: prev.memberLoads.map((ml) =>
+        ml.id === loadId ? { ...ml, ...patch } : ml
+      ),
+    }));
+  };
+
+  const deleteMemberLoad = (loadId: string) => {
+    onChangeModel((prev) => ({
+      ...prev,
+      memberLoads: prev.memberLoads.filter((ml) => ml.id !== loadId),
+    }));
+  };
+
+  return (
+    <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50/40 p-3 text-xs dark:border-sky-800/70 dark:bg-sky-950/25">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200/70 pb-2 dark:border-sky-800/60">
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center rounded bg-blue-600 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
+            桿件 {mem.id}
+          </span>
+          <span className="font-mono text-slate-600 dark:text-slate-300">
+            {mem.startNodeId} → {mem.endNodeId}（L = {fmtNum(memLen, 2)} m）
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={deleteThisMember}
+            disabled={model.members.length <= 1}
+            className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-400"
+          >
+            <Trash2 className="h-3 w-3" />
+            <span>刪除桿件</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelect(null)}
+            aria-label="關閉編輯面板"
+            className="flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Member Stiffness & Type */}
+      <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="space-y-0.5">
+          <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+            桿件性質
+          </span>
+          <div className="grid grid-cols-3 gap-1 rounded-md bg-white p-0.5 border border-slate-200 dark:border-slate-700 dark:bg-slate-950">
+            <button
+              type="button"
+              onClick={() => updateMember({ isRigid: false, isAxial: false })}
+              className={`rounded py-1 text-[11px] font-semibold transition-colors ${
+                !mem.isRigid && !mem.isAxial
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              一般
+            </button>
+            <button
+              type="button"
+              onClick={() => updateMember({ isRigid: true, isAxial: false })}
+              className={`rounded py-1 text-[11px] font-semibold transition-colors ${
+                mem.isRigid
+                  ? 'bg-amber-500 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              剛性 ∞
+            </button>
+            <button
+              type="button"
+              onClick={() => updateMember({ isAxial: true, isRigid: false })}
+              className={`rounded py-1 text-[11px] font-semibold transition-colors ${
+                mem.isAxial
+                  ? 'bg-teal-600 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              軸力桿
+            </button>
+          </div>
+        </div>
+
+        <label className="space-y-0.5">
+          <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+            {mem.isAxial ? '相對斷面積 A / A₀' : mem.isRigid ? '抗彎剛度' : '相對慣性矩 I / I₀'}
+          </span>
+          {mem.isRigid ? (
+            <div className="flex h-[28px] items-center justify-center rounded border border-amber-300 bg-amber-50 font-mono text-xs font-bold text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+              EI = ∞
+            </div>
+          ) : mem.isAxial ? (
+            <input
+              type="number"
+              step={0.5}
+              min={0.1}
+              value={mem.aRel}
+              onChange={(e) =>
+                updateMember({ aRel: Math.max(0.1, Number(e.target.value) || 1) })
+              }
+              className="w-full rounded border border-teal-400 bg-white px-2 py-1 font-mono text-xs dark:border-teal-700 dark:bg-slate-950"
+            />
+          ) : (
+            <input
+              type="number"
+              step={0.5}
+              min={0.1}
+              value={mem.iRel}
+              onChange={(e) =>
+                updateMember({ iRel: Math.max(0.1, Number(e.target.value) || 1) })
+              }
+              className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+          )}
+        </label>
+
+        {!mem.isAxial && (
+          <div className="grid grid-cols-2 gap-1.5">
+            <label className="space-y-0.5">
+              <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                {mem.startNodeId} 端釋放
+              </span>
+              <select
+                value={mem.releaseStart ?? (mem.hingeStart ? 'hinge' : 'rigid')}
+                onChange={(e) => {
+                  const rel = e.target.value as MemberEndRelease;
+                  updateMember({
+                    releaseStart: rel,
+                    hingeStart: rel === 'hinge' || rel === 'roller',
+                  });
+                }}
+                className="w-full rounded border border-slate-300 bg-white px-1 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+              >
+                {INTERNAL_JOINT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                {mem.endNodeId} 端釋放
+              </span>
+              <select
+                value={mem.releaseEnd ?? (mem.hingeEnd ? 'hinge' : 'rigid')}
+                onChange={(e) => {
+                  const rel = e.target.value as MemberEndRelease;
+                  updateMember({
+                    releaseEnd: rel,
+                    hingeEnd: rel === 'hinge' || rel === 'roller',
+                  });
+                }}
+                className="w-full rounded border border-slate-300 bg-white px-1 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+              >
+                {INTERNAL_JOINT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+      </div>
+
+      {/* Member Loads on this member */}
+      <div className="mt-3 border-t border-blue-200/70 pt-2.5 dark:border-sky-800/60">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+            此桿件載重（支援數字或代數 P, w）
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => addMemberLoad('udl')}
+              className="inline-flex items-center gap-1 rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-300"
+            >
+              <Plus className="h-3 w-3" />
+              <span>均佈載重</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => addMemberLoad('point')}
+              className="inline-flex items-center gap-1 rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-300"
+            >
+              <Plus className="h-3 w-3" />
+              <span>集中載重</span>
+            </button>
+          </div>
+        </div>
+
+        {memLoads.length === 0 ? (
+          <p className="mt-1 text-[11px] text-slate-400">此桿件目前無外載重</p>
+        ) : (
+          <div className="mt-1.5 space-y-1.5">
+            {memLoads.map((ml) => (
+              <div
+                key={ml.id}
+                className={`grid grid-cols-2 gap-1.5 rounded-lg border p-2 sm:grid-cols-[110px_1fr_90px_80px_28px] sm:items-center ${
+                  selection.focusLoadId === ml.id
+                    ? 'border-violet-400 bg-violet-50/60 dark:border-violet-600 dark:bg-violet-950/30'
+                    : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+                }`}
+              >
+                <select
+                  value={ml.type}
+                  onChange={(e) => {
+                    const nextType = e.target.value as MemberLoadType;
+                    const nextDir: LoadDirection =
+                      nextType === 'point' && ml.direction === 'global_y_proj'
+                        ? 'global_y'
+                        : nextType === 'point' && ml.direction === 'global_x_proj'
+                          ? 'global_x'
+                          : ml.direction;
+                    updateMemberLoad(ml.id, { type: nextType, direction: nextDir });
+                  }}
+                  className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                >
+                  {LOAD_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                {ml.type !== 'moment' && ml.type !== 'uniform_moment' ? (
+                  <select
+                    value={ml.direction}
+                    onChange={(e) =>
+                      updateMemberLoad(ml.id, {
+                        direction: e.target.value as LoadDirection,
+                      })
+                    }
+                    className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    {LOAD_DIR_OPTIONS.filter(
+                      (opt) =>
+                        ml.type !== 'point' ||
+                        (opt.value !== 'global_y_proj' && opt.value !== 'global_x_proj')
+                    ).map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="text-[11px] text-slate-500">
+                    {ml.type === 'uniform_moment' ? `均佈彎矩 (${mUnit}/m)` : `集中彎矩 (${mUnit})`}
+                  </span>
+                )}
+                <InlineSymbolicInput
+                  numValue={ml.w}
+                  exprValue={ml.wExpr}
+                  previewValues={symCtx.previewValues}
+                  onCommit={(numVal, exprVal) =>
+                    updateMemberLoad(ml.id, { w: numVal, wExpr: exprVal })
+                  }
+                  title="載重大小"
+                  placeholder={ml.type === 'point' ? 'P 或數值' : 'w 或數值'}
+                />
+                {ml.type === 'point' || ml.type === 'moment' ? (
+                  <input
+                    type="number"
+                    step={0.5}
+                    min={0}
+                    max={memLen || undefined}
+                    value={ml.a ?? Number((memLen / 2).toFixed(2))}
+                    onChange={(e) =>
+                      updateMemberLoad(ml.id, { a: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    title="距起點距離 a (m)"
+                    placeholder="a (m)"
+                    className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                ) : ml.type === 'linear' ? (
+                  <InlineSymbolicInput
+                    numValue={ml.w2 ?? 0}
+                    exprValue={ml.w2Expr}
+                    previewValues={symCtx.previewValues}
+                    onCommit={(numVal, exprVal) =>
+                      updateMemberLoad(ml.id, { w2: numVal, w2Expr: exprVal })
+                    }
+                    title="終點強度 w2"
+                    placeholder="w2"
+                  />
+                ) : (
+                  <span className="text-[10px] text-slate-400">全跨</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => deleteMemberLoad(ml.id)}
+                  aria-label="刪除此桿件載重"
+                  className="flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
