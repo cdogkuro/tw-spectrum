@@ -2312,7 +2312,12 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           const rightSvgX = vp.toSvg(maxX, minY).x;
           const dimStroke = isDark ? '#64748B' : '#64748B';
           const dimText = isDark ? '#CBD5E1' : '#334155';
-          const dimY = bottomSvgY + 46;
+          const hasBottomVerticalLoad = result.model.nodalLoads.some((nl) => {
+            if (Math.abs(nl.fy) <= 1e-6) return false;
+            const nd = result.nodes.find((n) => n.nodeId === nl.nodeId);
+            return Boolean(nd && Math.abs(nd.y - minY) < 1e-3);
+          });
+          const dimY = bottomSvgY + (hasBottomVerticalLoad ? 68 : 46);
           const dimX = leftSvgX - 42;
 
           return (
@@ -2460,6 +2465,77 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           const loadStroke = isLoadFocused ? (isDark ? '#A78BFA' : '#7C3AED') : colors.load;
           const canClickNodalLoad =
             isEditableGeometry && (editTool === 'select' || editTool === 'add_nodal_load');
+
+          // For pure trusses, compute average incident-member direction so nodal loads
+          // are drawn on the open/opposite side of the members without overlapping bars.
+          let trussSumDx = 0;
+          let trussSumDy = 0;
+          const isTruss = Boolean(result.truss?.applicable);
+          if (isTruss) {
+            for (const m of result.members) {
+              if (m.startNodeId !== node.nodeId && m.endNodeId !== node.nodeId) continue;
+              const otherId = m.startNodeId === node.nodeId ? m.endNodeId : m.startNodeId;
+              const other = result.nodes.find((n) => n.nodeId === otherId);
+              if (!other) continue;
+              const dx = other.x - node.x;
+              const dy = other.y - node.y;
+              const dL = Math.hypot(dx, dy) || 1;
+              trussSumDx += dx / dL;
+              trussSumDy += dy / dL;
+            }
+          }
+
+          // Compute Fx arrow endpoints (x1 -> x2, arrowhead at x2)
+          let fx1 = pt.x - Math.sign(nl.fx) * len;
+          let fx2 = pt.x - Math.sign(nl.fx) * 8;
+          let fxLabelX = pt.x - Math.sign(nl.fx) * (len + 6);
+          let fxAnchor: 'start' | 'end' = nl.fx > 0 ? 'end' : 'start';
+          if (isTruss && Math.abs(nl.fx) > 1e-6) {
+            // Place on left (-1) if members extend right, or right (+1) if members extend left
+            const openSideX = trussSumDx > 0.1 ? -1 : trussSumDx < -0.1 ? 1 : -Math.sign(nl.fx);
+            if (openSideX < 0) {
+              // Arrow lives on the LEFT of the node
+              fx1 = nl.fx > 0 ? pt.x - len : pt.x - 8;
+              fx2 = nl.fx > 0 ? pt.x - 8 : pt.x - len;
+              fxLabelX = pt.x - len - 6;
+              fxAnchor = 'end';
+            } else {
+              // Arrow lives on the RIGHT of the node
+              fx1 = nl.fx > 0 ? pt.x + 8 : pt.x + len;
+              fx2 = nl.fx > 0 ? pt.x + len : pt.x + 8;
+              fxLabelX = pt.x + len + 6;
+              fxAnchor = 'start';
+            }
+          }
+
+          // Compute Fy arrow endpoints (y1 -> y2, arrowhead at y2; note SVG +y is downward)
+          let fy1 = pt.y + Math.sign(nl.fy) * len;
+          let fy2 = pt.y + Math.sign(nl.fy) * 8;
+          let fyLabelX = pt.x + 8;
+          let fyLabelY = pt.y + Math.sign(nl.fy) * (len - 6);
+          let fyAnchor: 'start' | 'middle' = 'start';
+          if (isTruss && Math.abs(nl.fy) > 1e-6) {
+            // If members are above (trussSumDy > 0.1, bottom chord) -> place BELOW (+1 in SVG)
+            // If members are below (trussSumDy < -0.1, top chord) -> place ABOVE (-1 in SVG)
+            const openSideSvgY =
+              trussSumDy > 0.1 ? 1 : trussSumDy < -0.1 ? -1 : Math.sign(nl.fy);
+            if (openSideSvgY > 0) {
+              // Arrow lives BELOW the node
+              fy1 = nl.fy < 0 ? pt.y + 8 : pt.y + len;
+              fy2 = nl.fy < 0 ? pt.y + len : pt.y + 8;
+              fyLabelX = pt.x;
+              fyLabelY = pt.y + len + 13;
+              fyAnchor = 'middle';
+            } else {
+              // Arrow lives ABOVE the node
+              fy1 = nl.fy < 0 ? pt.y - len : pt.y - 8;
+              fy2 = nl.fy < 0 ? pt.y - 8 : pt.y - len;
+              fyLabelX = pt.x;
+              fyLabelY = pt.y - len - 6;
+              fyAnchor = 'middle';
+            }
+          }
+
           return (
             <g
               key={nl.id}
@@ -2474,18 +2550,18 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 <>
                   {canClickNodalLoad && (
                     <line
-                      x1={pt.x - Math.sign(nl.fx) * len}
+                      x1={fx1}
                       y1={pt.y}
-                      x2={pt.x - Math.sign(nl.fx) * 8}
+                      x2={fx2}
                       y2={pt.y}
                       stroke="transparent"
                       strokeWidth={16}
                     />
                   )}
                   <line
-                    x1={pt.x - Math.sign(nl.fx) * len}
+                    x1={fx1}
                     y1={pt.y}
-                    x2={pt.x - Math.sign(nl.fx) * 8}
+                    x2={fx2}
                     y2={pt.y}
                     stroke={loadStroke}
                     strokeWidth={isLoadFocused ? 3.2 : 2.4}
@@ -2493,9 +2569,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                   />
                   {!compact && (
                     <text
-                      x={pt.x - Math.sign(nl.fx) * (len + 6)}
+                      x={fxLabelX}
                       y={pt.y - 6}
-                      textAnchor={nl.fx > 0 ? 'end' : 'start'}
+                      textAnchor={fxAnchor}
                       fill={loadStroke}
                       fontSize={11.5}
                       fontWeight={isLoadFocused ? 800 : 700}
@@ -2511,27 +2587,27 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                   {canClickNodalLoad && (
                     <line
                       x1={pt.x}
-                      y1={pt.y + Math.sign(nl.fy) * len}
+                      y1={fy1}
                       x2={pt.x}
-                      y2={pt.y + Math.sign(nl.fy) * 8}
+                      y2={fy2}
                       stroke="transparent"
                       strokeWidth={16}
                     />
                   )}
                   <line
                     x1={pt.x}
-                    y1={pt.y + Math.sign(nl.fy) * len}
+                    y1={fy1}
                     x2={pt.x}
-                    y2={pt.y + Math.sign(nl.fy) * 8}
+                    y2={fy2}
                     stroke={loadStroke}
                     strokeWidth={isLoadFocused ? 3.2 : 2.4}
                     markerEnd={`url(#${uid}-load)`}
                   />
                   {!compact && (
                     <text
-                      x={pt.x + 8}
-                      y={pt.y + Math.sign(nl.fy) * (len - 6)}
-                      textAnchor="start"
+                      x={fyLabelX}
+                      y={fyLabelY}
+                      textAnchor={fyAnchor}
                       fill={loadStroke}
                       fontSize={11.5}
                       fontWeight={isLoadFocused ? 800 : 700}
@@ -3033,7 +3109,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
   isDark,
   onChangeModel,
 }) => {
-  const [mode, setMode] = useState<DiagramMode>('bmd');
+  const [mode, setMode] = useState<DiagramMode>('geometry');
   const [tensionSideBmd, setTensionSideBmd] = useState(false);
   const [showReactions, setShowReactions] = useState(true);
   const [showDeformLabels, setShowDeformLabels] = useState(true);
