@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, GitCommitHorizontal, MousePointer2, PlusCircle } from 'lucide-react';
+import { AlertCircle, Check, GitCommitHorizontal, MousePointer2, Pencil, PlusCircle } from 'lucide-react';
 import type {
   FrameAnalysisResult,
   FrameModel,
@@ -2158,7 +2158,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 />
               );
             })()}
-            {/* Subtle interactive handle dot in geometry edit mode */}
+            {/* Interactive square handle in geometry edit mode (square avoids confusion with hollow hinge circles) */}
             {isEditableGeometry && (
               <>
                 <circle
@@ -2167,37 +2167,33 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                   r={16}
                   fill="transparent"
                 />
-                <circle
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={isNodeSelected || isPendingStart ? 6 : 4}
+                <rect
+                  x={pt.x - (isNodeSelected || isPendingStart ? 4.5 : 3.5)}
+                  y={pt.y - (isNodeSelected || isPendingStart ? 4.5 : 3.5)}
+                  width={isNodeSelected || isPendingStart ? 9 : 7}
+                  height={isNodeSelected || isPendingStart ? 9 : 7}
+                  rx={1.5}
                   fill={
                     isPendingStart
                       ? '#10B981'
-                      : isNodeSelected
-                        ? isDark
-                          ? '#38BDF8'
-                          : '#2563EB'
-                        : colors.bg
-                  }
-                  stroke={
-                    isPendingStart
-                      ? '#059669'
                       : isDark
                         ? '#38BDF8'
                         : '#2563EB'
                   }
-                  strokeWidth={2}
+                  stroke={colors.bg}
+                  strokeWidth={1.5}
                 />
                 {(isNodeSelected || isPendingStart) && (
-                  <circle
-                    cx={pt.x}
-                    cy={pt.y}
-                    r={11}
+                  <rect
+                    x={pt.x - 9}
+                    y={pt.y - 9}
+                    width={18}
+                    height={18}
+                    rx={3}
                     fill="none"
                     stroke={isPendingStart ? '#10B981' : isDark ? '#38BDF8' : '#2563EB'}
-                    strokeWidth={1.8}
-                    strokeDasharray={isPendingStart ? '3 2' : undefined}
+                    strokeWidth={1.6}
+                    strokeDasharray="3 2"
                   />
                 )}
               </>
@@ -2413,7 +2409,8 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
   const [hoveredMemberId, setHoveredMemberId] = useState<string | null>(null);
   const [symbolicCase, setSymbolicCase] = useState<string>('all');
 
-  // Interactive geometry canvas editing state
+  // Interactive geometry canvas editing state (defaults to OFF so non-edit view keeps clean textbook symbols)
+  const [isEditingCanvas, setIsEditingCanvas] = useState(false);
   const [editTool, setEditTool] = useState<CanvasEditTool>('select');
   const [snapStep, setSnapStep] = useState<number>(0.5);
   const [selection, setSelection] = useState<CanvasSelection>(null);
@@ -2422,6 +2419,19 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
   const activeModel = model ?? result?.model;
   const effectiveMode: DiagramMode = result ? mode : 'geometry';
   const canEdit = Boolean(onChangeModel && activeModel);
+  const isEditingActive = canEdit && (isEditingCanvas || !result);
+
+  const toggleEditingCanvas = () => {
+    setIsEditingCanvas((prev) => {
+      const next = !prev;
+      if (!next) {
+        setEditTool('select');
+        setSelection(null);
+        setPendingStartNodeId(null);
+      }
+      return next;
+    });
+  };
 
   // Cancel pending member draw or clear selection on Escape key
   useEffect(() => {
@@ -2542,6 +2552,29 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
+          {effectiveMode === 'geometry' && canEdit && result && (
+            <button
+              type="button"
+              onClick={toggleEditingCanvas}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                isEditingCanvas
+                  ? 'bg-blue-600 text-white shadow-xs hover:bg-blue-700 dark:bg-sky-600 dark:hover:bg-sky-500'
+                  : 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60'
+              }`}
+            >
+              {isEditingCanvas ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  <span>結束編輯</span>
+                </>
+              ) : (
+                <>
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>編輯模式</span>
+                </>
+              )}
+            </button>
+          )}
           {(effectiveMode === 'bmd' || effectiveMode === 'overview') && (
             <button
               type="button"
@@ -2608,11 +2641,11 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
         </div>
       )}
 
-      {/* Direct Geometry Editing Toolbar */}
-      {effectiveMode === 'geometry' && canEdit && (
+      {/* Direct Geometry Editing Toolbar (only shown when editing mode is active) */}
+      {effectiveMode === 'geometry' && isEditingActive && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200/70 bg-blue-50/60 px-4 py-2 text-xs dark:border-sky-900/60 dark:bg-sky-950/30">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold text-blue-950 dark:text-sky-200">直接編輯：</span>
+            <span className="font-semibold text-blue-950 dark:text-sky-200">編輯工具：</span>
             <button
               type="button"
               onClick={() => {
@@ -2674,7 +2707,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
           </div>
           <span className="text-[11px] text-blue-800/90 dark:text-sky-300/90">
             {editTool === 'select'
-              ? '點擊節點、桿件或載重立即編輯；按住節點可拖曳移動'
+              ? '點擊節點、桿件或載重立即編輯；按住藍色方點可拖曳節點'
               : editTool === 'add_node'
                 ? '點擊畫布任意格線處即可新增節點（按 Esc 返回）'
                 : pendingStartNodeId
@@ -2788,7 +2821,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
               height={440}
               hoveredMemberId={hoveredMemberId}
               onHoverMember={setHoveredMemberId}
-              interactive={canEdit}
+              interactive={isEditingActive}
               editTool={editTool}
               snapStep={snapStep}
               selection={selection}
@@ -2802,15 +2835,19 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
           </div>
         )}
 
-        {/* Inline Direct Inspector Panel (when node/member/load selected in geometry mode) */}
-        {effectiveMode === 'geometry' && canEdit && activeModel && onChangeModel && selection && (
-          <FrameCanvasInspector
-            model={activeModel}
-            selection={selection}
-            onChangeModel={onChangeModel}
-            onSelect={setSelection}
-          />
-        )}
+        {/* Inline Direct Inspector Panel (when node/member/load selected in geometry edit mode) */}
+        {effectiveMode === 'geometry' &&
+          isEditingActive &&
+          activeModel &&
+          onChangeModel &&
+          selection && (
+            <FrameCanvasInspector
+              model={activeModel}
+              selection={selection}
+              onChangeModel={onChangeModel}
+              onSelect={setSelection}
+            />
+          )}
 
         {/* Member Hover Readout Bar */}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
