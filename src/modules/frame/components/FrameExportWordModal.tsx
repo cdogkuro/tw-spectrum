@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Check, FileDown, FileText, Loader2, X } from 'lucide-react';
 import type { FrameAnalysisResult, FrameSolutionMethod } from '../types/frame';
+import type { TrussCastiglianoConfig } from '../engine/trussCastiglianoSolver';
 import { exportFrameWordReport, FRAME_EXPORT_METHODS } from '../utils/exportFrameWord';
 
 interface FrameExportWordModalProps {
@@ -8,6 +9,7 @@ interface FrameExportWordModalProps {
   onClose: () => void;
   result: FrameAnalysisResult;
   activeMethod: FrameSolutionMethod;
+  castiglianoConfig?: TrussCastiglianoConfig;
   defaultTitle: string;
   onExportSuccess: (fileName: string) => void;
 }
@@ -38,6 +40,7 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
   onClose,
   result,
   activeMethod,
+  castiglianoConfig,
   defaultTitle,
   onExportSuccess,
 }) => {
@@ -144,6 +147,7 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
         includeSummary,
         includeSymmetry: includeSymmetry && Boolean(result.symmetry?.isSymmetric),
         includeDiagrams,
+        castiglianoConfig,
         documentTitle: docTitle.trim() || defaultTitle,
       });
       onExportSuccess(fileName);

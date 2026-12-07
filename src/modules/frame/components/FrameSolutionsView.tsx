@@ -16,12 +16,15 @@ import { cleanZero, fmtNum, fmtSigned, formatMatrixLatex, formatVectorLatex } fr
 import { MathBlock, MathInline } from './MathFormula';
 import { TrussCastiglianoSection } from './TrussCastiglianoSection';
 import { TrussSolutionsSection } from './TrussSolutionsSection';
+import type { TrussCastiglianoConfig } from '../engine/trussCastiglianoSolver';
 
 interface FrameSolutionsViewProps {
   result: FrameAnalysisResult;
   onChangeDisplacementQuery: (query: DisplacementQuery) => void;
   activeMethod?: FrameSolutionMethod;
   onChangeActiveMethod?: (method: FrameSolutionMethod) => void;
+  castiglianoConfig?: TrussCastiglianoConfig;
+  onChangeCastiglianoConfig?: (config: TrussCastiglianoConfig) => void;
 }
 
 const METHOD_TABS: Array<{
@@ -453,7 +456,7 @@ const NodalDisplacementSummaryTable: React.FC<{
           <th className="px-3 py-2 text-right font-medium">EI₀·uₓ</th>
           <th className="px-3 py-2 text-right font-medium">uᵧ (mm)</th>
           <th className="px-3 py-2 text-right font-medium">EI₀·uᵧ</th>
-          <th className="px-3 py-2 text-right font-medium">θ (rad, ↺+)</th>
+          <th className="px-3 py-2 text-right font-medium">θ (rad, ↻+)</th>
           <th className="px-3 py-2 text-right font-medium">EI₀·θ</th>
           {onInspectDof && <th className="px-3 py-2 text-center font-medium">積分推導</th>}
         </tr>
@@ -461,6 +464,7 @@ const NodalDisplacementSummaryTable: React.FC<{
       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
         {nodeIds.map((nodeId) => {
           const d = displacements[nodeId] ?? { ux: 0, uy: 0, theta: 0 };
+          const thetaCW = cleanZero(-d.theta, 1e-12);
           return (
             <tr key={nodeId}>
               <td className="px-3 py-1.5 font-mono font-bold text-slate-900 dark:text-white">
@@ -485,15 +489,15 @@ const NodalDisplacementSummaryTable: React.FC<{
                 {fmtNum(d.uy * baseEI, 3)}
               </td>
               <td className="px-3 py-1.5 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400 whitespace-nowrap">
-                {fmtNum(d.theta, 6)}
-                {Math.abs(d.theta) > 1e-9 && (
+                {fmtNum(thetaCW, 6)}
+                {Math.abs(thetaCW) > 1e-9 && (
                   <span className="ml-0.5 text-[10px] text-slate-400">
-                    {d.theta > 0 ? '↺' : '↻'}
+                    {thetaCW > 0 ? '↻' : '↺'}
                   </span>
                 )}
               </td>
               <td className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                {fmtNum(d.theta * baseEI, 3)}
+                {fmtNum(thetaCW * baseEI, 3)}
               </td>
               {onInspectDof && (
                 <td className="px-2 py-1.5 text-center whitespace-nowrap">
@@ -1129,6 +1133,8 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
   onChangeDisplacementQuery,
   activeMethod,
   onChangeActiveMethod,
+  castiglianoConfig,
+  onChangeCastiglianoConfig,
 }) => {
   const [internalMethod, setInternalMethod] = useState<FrameSolutionMethod>('slope_deflection');
   const method = activeMethod ?? internalMethod;
@@ -3524,7 +3530,13 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
         <TrussSolutionsSection result={result} method={method} />
       )}
 
-      {method === 'truss_castigliano' && <TrussCastiglianoSection result={fullResult} />}
+      {method === 'truss_castigliano' && (
+        <TrussCastiglianoSection
+          result={fullResult}
+          initialConfig={castiglianoConfig}
+          onConfigChange={onChangeCastiglianoConfig}
+        />
+      )}
     </div>
   );
 };

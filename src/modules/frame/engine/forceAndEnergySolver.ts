@@ -464,8 +464,8 @@ function getQueryLabels(model: FrameModel, nodeId: string, dof: QueryDof) {
     };
   }
   return {
-    dofLabel: `節點 ${nodeId} 轉角 \\theta_{${nodeId}}（逆時針為正）`,
-    unitLoadLabel: `於節點 ${nodeId} 施加單位逆時針彎矩 M^* = 1\\,${mU}\\,(\\circlearrowleft)`,
+    dofLabel: `節點 ${nodeId} 轉角 \\theta_{${nodeId}}（順時鐘為正）`,
+    unitLoadLabel: `於節點 ${nodeId} 施加單位順時鐘彎矩 M^* = 1\\,${mU}\\,(\\circlearrowright)`,
     resultUnit: 'rad',
   };
 }
@@ -836,12 +836,12 @@ export function solveForceAndEnergy(
   const unitMembersList: MemberResult[][] = unitResultsList.map((ur) => ur.members);
 
   // Step 4: Solve primary structure under unit dummy load Q = 1 at query node/DOF (Reduction Theorem!)
-  // Model mz is CW+; mz = -1 applies +1 CCW matching NodeResult.theta (CCW+)
+  // Model mz is CW+; mz = +1 applies +1 CW matching clockwise-positive nodal rotation
   const queryLoad = {
     nodeId: queryNodeId,
     fx: queryDof === 'ux' ? 1 : 0,
     fy: queryDof === 'uy' ? 1 : 0,
-    mz: queryDof === 'theta' ? -1 : 0,
+    mz: queryDof === 'theta' ? 1 : 0,
   };
   const primaryQuery = solveFrameDSM(forceModel, {
     customRestraints: restraints,
@@ -1106,7 +1106,7 @@ export function solveForceAndEnergy(
 
   const dsmDisp = dsmNodeDisplacements.get(queryNodeId) ?? { ux: 0, uy: 0, theta: 0 };
   const dsmCheckActual =
-    queryDof === 'ux' ? dsmDisp.ux : queryDof === 'uy' ? dsmDisp.uy : dsmDisp.theta;
+    queryDof === 'ux' ? dsmDisp.ux : queryDof === 'uy' ? dsmDisp.uy : -dsmDisp.theta;
 
   const memberFunctions: ForceEnergyMemberFunctions[] = dsmMembers.map((m, idx) => {
     if (m.isAxial) {

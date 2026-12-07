@@ -328,10 +328,10 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
               label: `θ_${n.nodeId}`,
               unit: 'rad',
               digits: 6,
-              dsm: n.theta,
-              ds: dsD?.theta,
-              sd: sdD?.theta,
-              md: mdD?.theta,
+              dsm: cleanZero(-n.theta, 1e-12),
+              ds: dsD ? cleanZero(-dsD.theta, 1e-12) : undefined,
+              sd: sdD ? cleanZero(-sdD.theta, 1e-12) : undefined,
+              md: mdD ? cleanZero(-mdD.theta, 1e-12) : undefined,
               diff: thDiffRad,
               diffDigits: 7,
             },
@@ -346,7 +346,7 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
                   各節點變位（位移與轉角）多法交叉檢核表
                 </h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  比對傳統結構矩陣法、直接勁度法、傾角變位法與綜合彎矩分配法求得之全部節點水平位移 uₓ（→+）、垂直位移 uᵧ（↑+）及轉角 θ（↺+）。
+                  比對傳統結構矩陣法、直接勁度法、傾角變位法與綜合彎矩分配法求得之全部節點水平位移 uₓ（→+）、垂直位移 uᵧ（↑+）及轉角 θ（↻+）。
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">

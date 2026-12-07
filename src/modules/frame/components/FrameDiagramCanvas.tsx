@@ -2959,11 +2959,12 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               );
             }
             if (hasTheta) {
-              const dir = n.theta > 0 ? '↺' : '↻';
+              const thetaCW = cleanZero(-n.theta, 1e-12);
+              const dir = thetaCW > 0 ? '↻' : '↺';
               lines.push(
                 deformSymbolic
-                  ? `θ=${fmtNum(n.theta * baseEI, 2)}/EI₀ ${dir}`
-                  : `θ=${fmtNum(n.theta, 5)} rad ${dir}`
+                  ? `θ=${fmtNum(thetaCW * baseEI, 2)}/EI₀ ${dir}`
+                  : `θ=${fmtNum(thetaCW, 5)} rad ${dir}`
               );
             }
 
@@ -3751,10 +3752,10 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
                     {hoveredMember.startNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[5], 1e-6), 2)} {mUnit}
                   </span>
                   <span>
-                    θ_{hoveredMember.startNodeId} = {fmtNum(hoveredMember.thetaStart, 5)} rad
+                    θ_{hoveredMember.startNodeId} = {fmtNum(cleanZero(-hoveredMember.thetaStart, 1e-12), 5)} rad
                   </span>
                   <span>
-                    θ_{hoveredMember.endNodeId} = {fmtNum(hoveredMember.thetaEnd, 5)} rad
+                    θ_{hoveredMember.endNodeId} = {fmtNum(cleanZero(-hoveredMember.thetaEnd, 1e-12), 5)} rad
                   </span>
                   <span>
                     最大撓度 v = {fmtNum(hoveredMember.maxAbsDeflection.v * 1000, 3)} mm（x={fmtNum(hoveredMember.maxAbsDeflection.x, 2)}m）
@@ -3773,7 +3774,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
             <span>請於上方結構簡圖補齊桿件或支承以恢復求解。</span>
           )}
           <span className="font-mono text-[11px]">
-            桿端彎矩：CW+ · 節點轉角：CCW(↺)+
+            軸力：拉力(+) · 桿端彎矩：CW+ · 節點轉角：CW(↻)+
           </span>
         </div>
       </div>

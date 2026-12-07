@@ -27,6 +27,23 @@ export interface TrussCastiglianoEffects {
   memberTempC: Record<string, number>;
 }
 
+export interface TrussCastiglianoConfig {
+  preference: RedundantPreference;
+  customIds: string[];
+  effects: TrussCastiglianoEffects;
+}
+
+export const DEFAULT_TRUSS_CASTIGLIANO_CONFIG: TrussCastiglianoConfig = {
+  preference: 'external_first',
+  customIds: [],
+  effects: {
+    alpha: 1.2e-5,
+    supportDisplacementsMm: {},
+    memberErrorsMm: {},
+    memberTempC: {},
+  },
+};
+
 export interface TrussCastiglianoRedundantResult {
   index: number;
   symbol: string;

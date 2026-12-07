@@ -700,7 +700,7 @@ export function solveSymbolicAnalysis(
     mz: combineNodeField(idx, (x) => x.mz),
     uxEI: combineNodeField(idx, (x) => x.ux, baseEI, true),
     uyEI: combineNodeField(idx, (x) => x.uy, baseEI, true),
-    thetaEI: combineNodeField(idx, (x) => x.theta, baseEI, true),
+    thetaEI: combineNodeField(idx, (x) => -x.theta, baseEI, true),
   }));
 
   const symbolicMembers: SymbolicMemberResult[] = mainFemMembers.map((m, idx) => ({
