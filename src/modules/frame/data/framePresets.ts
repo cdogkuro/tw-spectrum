@@ -519,3 +519,277 @@ export function generateContinuousBeam(params: BeamBuilderParams): FrameModel {
     displacementQuery: { nodeId: queryNode, dof: 'theta' },
   };
 }
+
+export type TrussType = 'pratt' | 'howe' | 'warren' | 'x_braced' | 'pitched' | 'cantilever';
+
+export type TrussLoadLocation = 'bottom' | 'top' | 'mid_bottom' | 'tip';
+
+export interface TrussBuilderParams {
+  trussType: TrussType;
+  /** Number of panels (2~8; pitched roof automatically snaps to even 2, 4, 6, 8) */
+  panels: number;
+  /** Width of each panel a (m) */
+  panelWidth: number;
+  /** Height of truss H (m) */
+  height: number;
+  /** Relative axial stiffness A / A_0 for upper & lower chords */
+  chordARel: number;
+  /** Relative axial stiffness A / A_0 for web members (verticals & diagonals) */
+  webARel: number;
+  /** Support condition: pin+roller (determinate) or pin+pin (1° externally indeterminate) */
+  supportMode: 'pin_roller' | 'pin_pin';
+  /** Downward nodal load P (kN or tf; positive = downward) */
+  nodalLoad: number;
+  /** Where vertical nodal loads are applied */
+  loadLocation: TrussLoadLocation;
+  /** Optional horizontal nodal load Fx (+X rightward) */
+  horizontalLoad?: number;
+}
+
+const TRUSS_TYPE_LABELS: Record<TrussType, string> = {
+  pratt: '普拉特桁架 (Pratt)',
+  howe: '豪式桁架 (Howe)',
+  warren: '華倫桁架 (Warren)',
+  x_braced: '交叉斜桿桁架 (X-Braced)',
+  pitched: '山型屋頂桁架 (Pitched Roof)',
+  cantilever: '懸臂桁架 (Cantilever)',
+};
+
+export function generateTruss(params: TrussBuilderParams): FrameModel {
+  const rawPanels = Math.max(2, Math.min(8, Math.round(params.panels)));
+  const n =
+    params.trussType === 'pitched'
+      ? Math.min(8, Math.max(2, Math.round(rawPanels / 2) * 2))
+      : rawPanels;
+  const a = Math.max(0.5, params.panelWidth);
+  const H = Math.max(0.5, params.height);
+  const chordA = Math.max(0.1, params.chordARel);
+  const webA = Math.max(0.1, params.webARel);
+  const round3 = (v: number) => Number(v.toFixed(3));
+
+  const nodes: FrameNode[] = [];
+  const members: FrameMember[] = [];
+  const nodalLoads: NodalLoad[] = [];
+  const usedMemberIds = new Set<string>();
+
+  const addBar = (startNodeId: string, endNodeId: string, aRel: number) => {
+    let id = `${startNodeId}${endNodeId}`;
+    let suffix = 2;
+    while (usedMemberIds.has(id)) {
+      id = `${startNodeId}${endNodeId}_${suffix++}`;
+    }
+    usedMemberIds.add(id);
+    members.push({
+      id,
+      startNodeId,
+      endNodeId,
+      iRel: 1,
+      aRel,
+      isAxial: true,
+    });
+  };
+
+  const bottomIds: string[] = [];
+  const topIds: string[] = [];
+
+  if (params.trussType === 'warren') {
+    // Bottom chord: L0..Ln at x = i*a, y = 0
+    for (let i = 0; i <= n; i++) {
+      const id = `L${i}`;
+      const support: SupportType =
+        i === 0
+          ? 'pin'
+          : i === n
+            ? params.supportMode === 'pin_pin'
+              ? 'pin'
+              : 'roller_x'
+            : 'free';
+      nodes.push({ id, x: round3(i * a), y: 0, support });
+      bottomIds.push(id);
+    }
+    // Top chord: U0..U(n-1) at x = (i + 0.5)*a, y = H
+    for (let i = 0; i < n; i++) {
+      const id = `U${i}`;
+      nodes.push({ id, x: round3((i + 0.5) * a), y: round3(H), support: 'free' });
+      topIds.push(id);
+    }
+    // Chords
+    for (let i = 0; i < n; i++) addBar(bottomIds[i], bottomIds[i + 1], chordA);
+    for (let i = 0; i < n - 1; i++) addBar(topIds[i], topIds[i + 1], chordA);
+    // Diagonals
+    for (let i = 0; i < n; i++) {
+      addBar(bottomIds[i], topIds[i], webA);
+      addBar(topIds[i], bottomIds[i + 1], webA);
+    }
+  } else if (params.trussType === 'pitched') {
+    const half = n / 2;
+    // Bottom chord: L0..Ln at y = 0
+    for (let i = 0; i <= n; i++) {
+      const id = `L${i}`;
+      const support: SupportType =
+        i === 0
+          ? 'pin'
+          : i === n
+            ? params.supportMode === 'pin_pin'
+              ? 'pin'
+              : 'roller_x'
+            : 'free';
+      nodes.push({ id, x: round3(i * a), y: 0, support });
+      bottomIds.push(id);
+    }
+    // Interior top chord nodes: U1..U(n-1) rising linearly to peak at i = half
+    for (let i = 1; i < n; i++) {
+      const id = `U${i}`;
+      const yi = H * (1 - Math.abs(i - half) / half);
+      nodes.push({ id, x: round3(i * a), y: round3(yi), support: 'free' });
+      topIds.push(id);
+    }
+    // Bottom chords
+    for (let i = 0; i < n; i++) addBar(bottomIds[i], bottomIds[i + 1], chordA);
+    // Sloped top chords: L0 -> U1 -> ... -> U(n-1) -> Ln
+    addBar(bottomIds[0], topIds[0], chordA);
+    for (let i = 0; i < topIds.length - 1; i++) addBar(topIds[i], topIds[i + 1], chordA);
+    addBar(topIds[topIds.length - 1], bottomIds[n], chordA);
+    // Verticals at i = 1..n-1 (topIds[k] corresponds to bottomIds[k+1])
+    for (let k = 0; k < topIds.length; k++) {
+      addBar(bottomIds[k + 1], topIds[k], webA);
+    }
+    // Diagonals in interior panels i = 1..n-2 (symmetric Pratt-style)
+    for (let i = 1; i <= n - 2; i++) {
+      const topLeft = topIds[i - 1];
+      const topRight = topIds[i];
+      if (i < half) {
+        addBar(topLeft, bottomIds[i + 1], webA);
+      } else {
+        addBar(bottomIds[i], topRight, webA);
+      }
+    }
+  } else {
+    // Rectangular-end parallel chord trusses: pratt, howe, x_braced, cantilever
+    const isCantilever = params.trussType === 'cantilever';
+    for (let i = 0; i <= n; i++) {
+      const id = `L${i}`;
+      const support: SupportType =
+        i === 0
+          ? 'pin'
+          : !isCantilever && i === n
+            ? params.supportMode === 'pin_pin'
+              ? 'pin'
+              : 'roller_x'
+            : 'free';
+      nodes.push({ id, x: round3(i * a), y: 0, support });
+      bottomIds.push(id);
+    }
+    for (let i = 0; i <= n; i++) {
+      const id = `U${i}`;
+      const support: SupportType =
+        isCantilever && i === 0
+          ? params.supportMode === 'pin_pin'
+            ? 'pin'
+            : 'roller_y'
+          : 'free';
+      nodes.push({ id, x: round3(i * a), y: round3(H), support });
+      topIds.push(id);
+    }
+    // Chords & verticals
+    for (let i = 0; i < n; i++) addBar(bottomIds[i], bottomIds[i + 1], chordA);
+    for (let i = 0; i < n; i++) addBar(topIds[i], topIds[i + 1], chordA);
+    for (let i = 0; i <= n; i++) addBar(bottomIds[i], topIds[i], webA);
+
+    // Diagonals
+    for (let i = 0; i < n; i++) {
+      if (params.trussType === 'x_braced') {
+        addBar(topIds[i], bottomIds[i + 1], webA);
+        addBar(bottomIds[i], topIds[i + 1], webA);
+      } else if (params.trussType === 'cantilever') {
+        // Tension diagonals under downward tip load
+        addBar(bottomIds[i], topIds[i + 1], webA);
+      } else if (params.trussType === 'pratt') {
+        if (i < n / 2) {
+          addBar(topIds[i], bottomIds[i + 1], webA);
+        } else {
+          addBar(bottomIds[i], topIds[i + 1], webA);
+        }
+      } else {
+        // howe
+        if (i < n / 2) {
+          addBar(bottomIds[i], topIds[i + 1], webA);
+        } else {
+          addBar(topIds[i], bottomIds[i + 1], webA);
+        }
+      }
+    }
+  }
+
+  // Apply nodal loads
+  let nlIdx = 1;
+  const P = params.nodalLoad;
+  const Hx = params.horizontalLoad ?? 0;
+  const isCantilever = params.trussType === 'cantilever';
+
+  const loadMap = new Map<string, { fx: number; fy: number }>();
+  const addNodalForce = (nodeId: string, fx: number, fy: number) => {
+    const cur = loadMap.get(nodeId) ?? { fx: 0, fy: 0 };
+    loadMap.set(nodeId, { fx: cur.fx + fx, fy: cur.fy + fy });
+  };
+
+  if (Math.abs(P) > 1e-9) {
+    if (params.loadLocation === 'bottom') {
+      const start = 1;
+      const end = isCantilever ? n : n - 1;
+      for (let i = start; i <= end; i++) {
+        addNodalForce(bottomIds[i], 0, -P);
+      }
+    } else if (params.loadLocation === 'top') {
+      const start = isCantilever ? 1 : 0;
+      for (let i = start; i < topIds.length; i++) {
+        addNodalForce(topIds[i], 0, -P);
+      }
+    } else if (params.loadLocation === 'mid_bottom') {
+      const targetId = isCantilever ? bottomIds[n] : bottomIds[Math.floor(n / 2)];
+      addNodalForce(targetId, 0, -P);
+    } else {
+      // 'tip': cantilever free end top node, or peak/mid top node for simple-span trusses
+      const targetId = isCantilever
+        ? topIds[topIds.length - 1]
+        : topIds[Math.floor(topIds.length / 2)];
+      addNodalForce(targetId, 0, -P);
+    }
+  }
+
+  if (Math.abs(Hx) > 1e-9) {
+    const hTarget = isCantilever ? topIds[topIds.length - 1] : topIds[0];
+    if (hTarget) addNodalForce(hTarget, Hx, 0);
+  }
+
+  for (const [nodeId, f] of loadMap.entries()) {
+    if (Math.abs(f.fx) > 1e-9 || Math.abs(f.fy) > 1e-9) {
+      nodalLoads.push({
+        id: `nl-${nlIdx++}`,
+        nodeId,
+        fx: round3(f.fx),
+        fy: round3(f.fy),
+        mz: 0,
+      });
+    }
+  }
+
+  const queryNode = isCantilever ? bottomIds[n] : bottomIds[Math.floor(n / 2)];
+  const totalSpan = round3(n * a);
+  const typeLabel = TRUSS_TYPE_LABELS[params.trussType];
+
+  return {
+    title: `${n} 格 ${typeLabel}`,
+    description: `總跨度 ${totalSpan} m（${n} 格 × ${a} m）、桁高 ${H} m，弦桿 A=${chordA}、腹桿 A=${webA}，全桿件採雙端鉸接軸力桿。`,
+    unitSystem: 'kN-m',
+    baseEI: 20000,
+    baseEA: 2000000,
+    ignoreAxialDeformation: false,
+    nodes,
+    members,
+    nodalLoads,
+    memberLoads: [],
+    displacementQuery: { nodeId: queryNode, dof: 'uy' },
+  };
+}
+

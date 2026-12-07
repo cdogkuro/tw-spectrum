@@ -4,6 +4,9 @@ import {
   FRAME_PRESETS,
   generateContinuousBeam,
   generatePortalFrame,
+  generateTruss,
+  type TrussLoadLocation,
+  type TrussType,
 } from '../data/framePresets';
 import type {
   FrameMember,
@@ -407,7 +410,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
 }) => {
   const [editorTab, setEditorTab] = useState<'nodes' | 'members' | 'loads'>('nodes');
   const [presetsOpen, setPresetsOpen] = useState(false);
-  const [builderMode, setBuilderMode] = useState<'none' | 'portal' | 'beam'>('none');
+  const [builderMode, setBuilderMode] = useState<'none' | 'portal' | 'beam' | 'truss'>('none');
 
   // Portal generator state
   const [bays, setBays] = useState(1);
@@ -429,6 +432,46 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
   const [rightSupport, setRightSupport] = useState<SupportType>('roller_x');
   const [beamGenUdl, setBeamGenUdl] = useState(18);
   const [midPointLoad, setMidPointLoad] = useState(40);
+
+  // Truss generator state
+  const [trussType, setTrussType] = useState<TrussType>('pratt');
+  const [trussPanels, setTrussPanels] = useState(4);
+  const [trussPanelWidth, setTrussPanelWidth] = useState(4);
+  const [trussHeight, setTrussHeight] = useState(3);
+  const [trussChordARel, setTrussChordARel] = useState(1);
+  const [trussWebARel, setTrussWebARel] = useState(1);
+  const [trussSupportMode, setTrussSupportMode] = useState<'pin_roller' | 'pin_pin'>('pin_roller');
+  const [trussNodalLoad, setTrussNodalLoad] = useState(50);
+  const [trussLoadLocation, setTrussLoadLocation] = useState<TrussLoadLocation>('bottom');
+  const [trussHorizontalLoad, setTrussHorizontalLoad] = useState(0);
+
+  const trussPreview = useMemo(() => {
+    if (builderMode !== 'truss') return null;
+    return generateTruss({
+      trussType,
+      panels: trussPanels,
+      panelWidth: trussPanelWidth,
+      height: trussHeight,
+      chordARel: trussChordARel,
+      webARel: trussWebARel,
+      supportMode: trussSupportMode,
+      nodalLoad: trussNodalLoad,
+      loadLocation: trussLoadLocation,
+      horizontalLoad: trussHorizontalLoad,
+    });
+  }, [
+    builderMode,
+    trussType,
+    trussPanels,
+    trussPanelWidth,
+    trussHeight,
+    trussChordARel,
+    trussWebARel,
+    trussSupportMode,
+    trussNodalLoad,
+    trussLoadLocation,
+    trussHorizontalLoad,
+  ]);
 
   const fUnit = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const mUnit = model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
@@ -462,6 +505,23 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
       midPointLoad,
     });
     onLoadPreset(built, built.title);
+    setBuilderMode('none');
+  };
+
+  const handleApplyTruss = () => {
+    const built = generateTruss({
+      trussType,
+      panels: trussPanels,
+      panelWidth: trussPanelWidth,
+      height: trussHeight,
+      chordARel: trussChordARel,
+      webARel: trussWebARel,
+      supportMode: trussSupportMode,
+      nodalLoad: trussNodalLoad,
+      loadLocation: trussLoadLocation,
+      horizontalLoad: trussHorizontalLoad,
+    });
+    onLoadPreset({ ...built, unitSystem: model.unitSystem }, built.title);
     setBuilderMode('none');
   };
 
@@ -705,11 +765,11 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
         )}
       </section>
 
-      {/* 2. Quick Parametric Generator (Bays / Stories / Continuous Beam) */}
+      {/* 2. Quick Parametric Generator (Bays / Stories / Continuous Beam / Truss) */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-xs font-bold text-slate-900 dark:text-white">
-            快速建立器（跨數／層數）
+            快速建立器
           </h2>
           <div className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800">
             <button
@@ -734,12 +794,23 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
             >
               連續梁
             </button>
+            <button
+              type="button"
+              onClick={() => setBuilderMode(builderMode === 'truss' ? 'none' : 'truss')}
+              className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                builderMode === 'truss'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              桁架
+            </button>
           </div>
         </div>
 
         {builderMode === 'none' && (
           <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-            點擊上方「多跨剛架」或「連續梁」可依指定跨數、層數、支承與載重一鍵產生結構模型。
+            點擊上方「多跨剛架」、「連續梁」或「桁架」可依指定格數、跨距、支承與載重一鍵產生結構模型。
           </p>
         )}
 
@@ -974,6 +1045,304 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
             >
               <Wand2 className="h-3.5 w-3.5" />
               <span>套用產生連續梁</span>
+            </button>
+          </div>
+        )}
+
+        {builderMode === 'truss' && (
+          <div className="mt-3 space-y-2.5 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
+            <label className="block">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">桁架型式</span>
+              <select
+                value={trussType}
+                onChange={(e) => {
+                  const next = e.target.value as TrussType;
+                  setTrussType(next);
+                  if (next === 'cantilever') {
+                    setTrussLoadLocation('tip');
+                  } else if (trussLoadLocation === 'tip') {
+                    setTrussLoadLocation('bottom');
+                  }
+                }}
+                className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="pratt">普拉特桁架 (Pratt，靜定)</option>
+                <option value="howe">豪式桁架 (Howe，靜定)</option>
+                <option value="warren">華倫桁架 (Warren，靜定)</option>
+                <option value="pitched">山型屋頂桁架 (Pitched Roof，靜定)</option>
+                <option value="cantilever">懸臂桁架 (Cantilever，靜定)</option>
+                <option value="x_braced">交叉斜桿桁架 (X-Braced，靜不定)</option>
+              </select>
+            </label>
+
+            {/* Live mini SVG topology preview */}
+            {trussPreview && (() => {
+              const xs = trussPreview.nodes.map((nd) => nd.x);
+              const ys = trussPreview.nodes.map((nd) => nd.y);
+              const minX = Math.min(...xs);
+              const maxX = Math.max(...xs);
+              const minY = Math.min(...ys);
+              const maxY = Math.max(...ys);
+              const spanX = Math.max(1e-3, maxX - minX);
+              const spanY = Math.max(1e-3, maxY - minY);
+              const W = 240;
+              const Ht = 76;
+              const padX = 22;
+              const padTop = 18;
+              const padBot = 16;
+              const scale = Math.min((W - 2 * padX) / spanX, (Ht - padTop - padBot) / spanY);
+              const offX = (W - spanX * scale) / 2;
+              const offY = padTop + (Ht - padTop - padBot - spanY * scale) / 2;
+              const toX = (x: number) => offX + (x - minX) * scale;
+              const toY = (y: number) => offY + (maxY - y) * scale;
+              const nodeById = new Map(trussPreview.nodes.map((nd) => [nd.id, nd]));
+              return (
+                <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-950/70">
+                  <div className="mb-1 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                    <span>即時拓樸預覽</span>
+                    <span className="font-mono">
+                      {trussPreview.nodes.length} 節點 · {trussPreview.members.length} 軸力桿
+                    </span>
+                  </div>
+                  <svg
+                    viewBox={`0 0 ${W} ${Ht}`}
+                    className="h-[74px] w-full"
+                    aria-label="桁架拓樸預覽"
+                  >
+                    {trussPreview.members.map((mb) => {
+                      const n1 = nodeById.get(mb.startNodeId);
+                      const n2 = nodeById.get(mb.endNodeId);
+                      if (!n1 || !n2) return null;
+                      return (
+                        <line
+                          key={mb.id}
+                          x1={toX(n1.x)}
+                          y1={toY(n1.y)}
+                          x2={toX(n2.x)}
+                          y2={toY(n2.y)}
+                          stroke="currentColor"
+                          strokeWidth={1.6}
+                          className="text-slate-700 dark:text-slate-300"
+                        />
+                      );
+                    })}
+                    {trussPreview.nodalLoads.map((nl) => {
+                      const nd = nodeById.get(nl.nodeId);
+                      if (!nd) return null;
+                      const cx = toX(nd.x);
+                      const cy = toY(nd.y);
+                      return (
+                        <g key={nl.id} className="text-amber-600 dark:text-amber-400">
+                          {Math.abs(nl.fy) > 1e-6 && (
+                            <>
+                              <line
+                                x1={cx}
+                                y1={cy - (nl.fy < 0 ? 13 : -13)}
+                                x2={cx}
+                                y2={cy - (nl.fy < 0 ? 3 : -3)}
+                                stroke="currentColor"
+                                strokeWidth={1.6}
+                              />
+                              <polygon
+                                points={
+                                  nl.fy < 0
+                                    ? `${cx},${cy - 2} ${cx - 2.6},${cy - 6.5} ${cx + 2.6},${cy - 6.5}`
+                                    : `${cx},${cy + 2} ${cx - 2.6},${cy + 6.5} ${cx + 2.6},${cy + 6.5}`
+                                }
+                                fill="currentColor"
+                              />
+                            </>
+                          )}
+                          {Math.abs(nl.fx) > 1e-6 && (
+                            <>
+                              <line
+                                x1={cx - Math.sign(nl.fx) * 14}
+                                y1={cy}
+                                x2={cx - Math.sign(nl.fx) * 3}
+                                y2={cy}
+                                stroke="currentColor"
+                                strokeWidth={1.6}
+                              />
+                              <polygon
+                                points={
+                                  nl.fx > 0
+                                    ? `${cx - 2},${cy} ${cx - 6.5},${cy - 2.6} ${cx - 6.5},${cy + 2.6}`
+                                    : `${cx + 2},${cy} ${cx + 6.5},${cy - 2.6} ${cx + 6.5},${cy + 2.6}`
+                                }
+                                fill="currentColor"
+                              />
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
+                    {trussPreview.nodes.map((nd) => {
+                      const cx = toX(nd.x);
+                      const cy = toY(nd.y);
+                      return (
+                        <g key={nd.id}>
+                          {nd.support === 'pin' && (
+                            <polygon
+                              points={`${cx},${cy + 2} ${cx - 5},${cy + 10} ${cx + 5},${cy + 10}`}
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth={1.4}
+                              className="text-emerald-600 dark:text-emerald-400"
+                            />
+                          )}
+                          {nd.support === 'roller_x' && (
+                            <g className="text-emerald-600 dark:text-emerald-400">
+                              <circle cx={cx} cy={cy + 6} r={3.5} fill="none" stroke="currentColor" strokeWidth={1.4} />
+                              <line x1={cx - 5} y1={cy + 10.5} x2={cx + 5} y2={cy + 10.5} stroke="currentColor" strokeWidth={1.4} />
+                            </g>
+                          )}
+                          {nd.support === 'roller_y' && (
+                            <g className="text-emerald-600 dark:text-emerald-400">
+                              <circle cx={cx - 6} cy={cy} r={3.5} fill="none" stroke="currentColor" strokeWidth={1.4} />
+                              <line x1={cx - 10.5} y1={cy - 5} x2={cx - 10.5} y2={cy + 5} stroke="currentColor" strokeWidth={1.4} />
+                            </g>
+                          )}
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={2.5}
+                            className="fill-white stroke-sky-600 dark:fill-slate-900 dark:stroke-sky-400"
+                            strokeWidth={1.3}
+                          />
+                        </g>
+                      );
+                    })}
+                  </svg>
+                </div>
+              );
+            })()}
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {trussType === 'pitched' ? '格數（偶數 2～8）' : '格數（2～8）'}
+                </span>
+                <NumericInput
+                  min={2}
+                  max={8}
+                  step={trussType === 'pitched' ? 2 : 1}
+                  integer
+                  value={trussPanels}
+                  fallbackValue={4}
+                  onCommit={(v) => setTrussPanels(v ?? 4)}
+                  className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">每格寬度 a (m)</span>
+                <NumericInput
+                  step={0.5}
+                  min={0.5}
+                  value={trussPanelWidth}
+                  fallbackValue={4}
+                  onCommit={(v) => setTrussPanelWidth(v ?? 4)}
+                  className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">桁架高度 H (m)</span>
+                <NumericInput
+                  step={0.5}
+                  min={0.5}
+                  value={trussHeight}
+                  fallbackValue={3}
+                  onCommit={(v) => setTrussHeight(v ?? 3)}
+                  className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">支承配置</span>
+                <select
+                  value={trussSupportMode}
+                  onChange={(e) => setTrussSupportMode(e.target.value as 'pin_roller' | 'pin_pin')}
+                  className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="pin_roller">
+                    {trussType === 'cantilever' ? '下鉸＋上水平滾（靜定）' : '左鉸＋右滾（靜定）'}
+                  </option>
+                  <option value="pin_pin">
+                    {trussType === 'cantilever' ? '上下雙鉸支承（靜不定）' : '左右雙鉸支承（靜不定）'}
+                  </option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">弦桿相對面積 A</span>
+                <NumericInput
+                  step={0.5}
+                  min={0.1}
+                  value={trussChordARel}
+                  fallbackValue={1}
+                  onCommit={(v) => setTrussChordARel(v ?? 1)}
+                  className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">腹桿相對面積 A</span>
+                <NumericInput
+                  step={0.5}
+                  min={0.1}
+                  value={trussWebARel}
+                  fallbackValue={1}
+                  onCommit={(v) => setTrussWebARel(v ?? 1)}
+                  className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">垂直節點力 P ({fUnit})</span>
+                <NumericInput
+                  step={5}
+                  value={trussNodalLoad}
+                  fallbackValue={50}
+                  onCommit={(v) => setTrussNodalLoad(v ?? 0)}
+                  className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">水平節點力 Fx ({fUnit})</span>
+                <NumericInput
+                  step={5}
+                  value={trussHorizontalLoad}
+                  fallbackValue={0}
+                  onCommit={(v) => setTrussHorizontalLoad(v ?? 0)}
+                  className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+              </label>
+            </div>
+
+            <label className="block">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">垂直載重作用位置</span>
+              <select
+                value={trussLoadLocation}
+                onChange={(e) => setTrussLoadLocation(e.target.value as TrussLoadLocation)}
+                className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="bottom">下弦各內節點（每點 P）</option>
+                <option value="top">上弦各節點（每點 P）</option>
+                <option value="mid_bottom">
+                  {trussType === 'cantilever' ? '自由端下弦單點 P' : '跨中下弦單點 P'}
+                </option>
+                <option value="tip">
+                  {trussType === 'cantilever'
+                    ? '自由端上弦單點 P'
+                    : trussType === 'pitched'
+                      ? '屋頂頂點單點 P'
+                      : '跨中上弦單點 P'}
+                </option>
+              </select>
+            </label>
+
+            <button
+              type="button"
+              onClick={handleApplyTruss}
+              className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 dark:bg-sky-600 dark:hover:bg-sky-500"
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+              <span>套用產生平面桁架</span>
             </button>
           </div>
         )}
