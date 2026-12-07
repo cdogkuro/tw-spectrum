@@ -795,14 +795,15 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
               迴路柔度矩陣方程 <MathInline tex="\mathbf{F}\,\mathbf{X} = -\boldsymbol{\delta}_0" />（單位：m/{fUnit} 與 m）：
             </p>
             <MathBlock
-              tex={`${formatMatrixLatex(indet.flexMatrix, 6)} ${formatVectorLatex(
-                indet.redundants.map((r) => r.symbol)
-              )} = ${formatVectorLatex(indet.delta0.map((d) => fmtNum(-d, 6)))}`}
+              tex={`${formatMatrixLatex(indet.flexMatrix, 6)} \\begin{bmatrix} ${indet.redundants
+                .map((r) => r.symbol)
+                .join(' \\\\ ')} \\end{bmatrix} = ${formatVectorLatex(
+                indet.delta0.map((d) => -d),
+                6
+              )}`}
             />
             <MathBlock
-              tex={`\\implies \\mathbf{X} = ${formatVectorLatex(
-                indet.solvedX.map((x) => fmtNum(x, 3))
-              )}\\;\\text{${fUnit}}`}
+              tex={`\\implies \\mathbf{X} = ${formatVectorLatex(indet.solvedX, 3)}\\;\\text{${fUnit}}`}
             />
           </div>
 
