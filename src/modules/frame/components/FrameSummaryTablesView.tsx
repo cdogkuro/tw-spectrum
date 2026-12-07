@@ -311,7 +311,7 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
             {/* 3. Symbolic Nodal Displacements (/EI_0) */}
             <div>
               <h4 className="mb-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                3. 節點變位代數解（以基準抗彎剛度 EI₀ 表示；uₓ→正 · uᵧ↑正 · θ ↺正）
+                3. 節點變位代數解（以基準抗彎剛度 EI₀ 表示；uₓ→正 · uᵧ↑正 · θ ↻正）
               </h4>
               <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
                 <table className="w-full border-collapse text-left text-xs">
@@ -362,7 +362,7 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
             節點變位彙總（位移 uₓ、uᵧ 與轉角 θ；EI₀ = {fmtNum(baseEI, 0)} {fUnit}·m²）
           </h3>
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            符號約定：uₓ→為正 · uᵧ↑為正 · θ 逆時針(↺)為正
+            符號約定：uₓ→為正 · uᵧ↑為正 · θ 順時鐘(↻)為正
           </span>
         </div>
         <div className="overflow-x-auto">
@@ -374,7 +374,7 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                 <th className="px-3 py-2 text-right font-medium">uₓ (mm)</th>
                 <th className="px-3 py-2 text-right font-medium">uᵧ (mm)</th>
                 <th className="px-3 py-2 text-right font-medium">合位移 Δ (mm)</th>
-                <th className="px-3 py-2 text-right font-medium">轉角 θ (rad)</th>
+                <th className="px-3 py-2 text-right font-medium">轉角 θ (rad, ↻+)</th>
                 <th className="px-3 py-2 text-right font-medium">EI₀·uₓ</th>
                 <th className="px-3 py-2 text-right font-medium">EI₀·uᵧ</th>
                 <th className="px-3 py-2 text-right font-medium">EI₀·θ</th>
@@ -383,6 +383,7 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {result.nodes.map((n) => {
                 const dispTotal = Math.hypot(n.ux, n.uy);
+                const thetaCW = cleanZero(-n.theta, 1e-12);
                 return (
                   <tr key={n.nodeId}>
                     <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white">
@@ -407,9 +408,9 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                       {fmtNum(dispTotal * 1000, 3)}
                     </td>
                     <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-sky-400 whitespace-nowrap">
-                      {fmtNum(n.theta, 6)}
+                      {fmtNum(thetaCW, 6)}
                       <span className="text-[10px] text-slate-400">
-                        {formatDirArrow(n.theta, '↺', '↻')}
+                        {formatDirArrow(thetaCW, '↻', '↺')}
                       </span>
                     </td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
@@ -419,7 +420,7 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                       {fmtNum(n.uy * baseEI, 3)}
                     </td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                      {fmtNum(n.theta * baseEI, 3)}
+                      {fmtNum(thetaCW * baseEI, 3)}
                     </td>
                   </tr>
                 );
@@ -441,7 +442,7 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
             各桿件桿端轉角與跨內最大撓度（精確分段積分彈性曲線）
           </h3>
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            θᵢ、θⱼ 逆時針(↺)為正 · 局部撓度 v 沿桿件局部 +y 為正
+            θᵢ、θⱼ 順時鐘(↻)為正 · 局部撓度 v 沿桿件局部 +y 為正
           </span>
         </div>
         <div className="overflow-x-auto">
@@ -449,9 +450,9 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
               <tr>
                 <th className="px-3 py-2 font-medium">桿件</th>
-                <th className="px-3 py-2 text-right font-medium">θᵢ (rad)</th>
+                <th className="px-3 py-2 text-right font-medium">θᵢ (rad, ↻+)</th>
                 <th className="px-3 py-2 text-right font-medium">EI₀·θᵢ</th>
-                <th className="px-3 py-2 text-right font-medium">θⱼ (rad)</th>
+                <th className="px-3 py-2 text-right font-medium">θⱼ (rad, ↻+)</th>
                 <th className="px-3 py-2 text-right font-medium">EI₀·θⱼ</th>
                 <th className="px-3 py-2 text-right font-medium">最大局部撓度 v_max (mm)</th>
                 <th className="px-3 py-2 text-right font-medium">EI₀·v_max</th>
@@ -460,7 +461,10 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {result.members.map((m) => (
+              {result.members.map((m) => {
+                const thStartCW = cleanZero(-m.thetaStart, 1e-12);
+                const thEndCW = cleanZero(-m.thetaEnd, 1e-12);
+                return (
                 <tr key={`def-row-${m.memberId}`}>
                   <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
                     {m.memberId}
@@ -479,22 +483,22 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                     )}
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                    {fmtNum(m.thetaStart, 6)}
+                    {fmtNum(thStartCW, 6)}
                     <span className="text-[10px] text-slate-400">
-                      {formatDirArrow(m.thetaStart, '↺', '↻')}
+                      {formatDirArrow(thStartCW, '↻', '↺')}
                     </span>
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                    {fmtNum(m.thetaStart * baseEI, 3)}
+                    {fmtNum(thStartCW * baseEI, 3)}
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                    {fmtNum(m.thetaEnd, 6)}
+                    {fmtNum(thEndCW, 6)}
                     <span className="text-[10px] text-slate-400">
-                      {formatDirArrow(m.thetaEnd, '↺', '↻')}
+                      {formatDirArrow(thEndCW, '↻', '↺')}
                     </span>
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                    {fmtNum(m.thetaEnd * baseEI, 3)}
+                    {fmtNum(thEndCW * baseEI, 3)}
                   </td>
                   <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
                     {fmtNum(m.maxAbsDeflection.v * 1000, 3)}
@@ -509,7 +513,8 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                     {fmtNum(m.maxGlobalDisp.total * 1000, 3)}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -642,15 +647,15 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
             </div>
 
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">截面轉角 θ(x)</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">截面轉角 θ(x)（↻+）</div>
               <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-blue-700 dark:text-sky-400">
-                {fmtNum(queryEval.theta, 6)} rad
+                {fmtNum(cleanZero(-queryEval.theta, 1e-12), 6)} rad
                 <span className="text-[11px] text-slate-400">
-                  {formatDirArrow(queryEval.theta, '↺', '↻')}
+                  {formatDirArrow(-queryEval.theta, '↻', '↺')}
                 </span>
               </div>
               <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                {fmtNum((queryEval.theta * 180) / Math.PI, 4)}° · {fmtNum(queryEval.theta * baseEI, 3)}/EI₀
+                {fmtNum((-queryEval.theta * 180) / Math.PI, 4)}° · {fmtNum(-queryEval.theta * baseEI, 3)}/EI₀
               </div>
             </div>
 
@@ -749,7 +754,7 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                 <th className="px-3 py-2 font-medium">桿件</th>
                 <th className="px-3 py-2 text-right font-medium">L (m)</th>
                 <th className="px-3 py-2 text-right font-medium">I/I₀</th>
-                <th className="px-3 py-2 text-right font-medium">Nᵢ</th>
+                <th className="px-3 py-2 text-right font-medium">N (拉+)</th>
                 <th className="px-3 py-2 text-right font-medium">Vᵢ</th>
                 <th className="px-3 py-2 text-right font-medium">Mᵢⱼ</th>
                 <th className="px-3 py-2 text-right font-medium">Vⱼ</th>
@@ -805,7 +810,7 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                       )}
                     </td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums">
-                      {fmtNum(m.endForcesLocal[0], 2)}
+                      {fmtNum(cleanZero(-m.endForcesLocal[0], 1e-6), 2)}
                     </td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums">
                       {fmtNum(m.endForcesLocal[1], 2)}

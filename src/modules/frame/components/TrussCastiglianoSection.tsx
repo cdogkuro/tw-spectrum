@@ -5,12 +5,15 @@ import { cleanZero, fmtNum, formatMatrixLatex, formatVectorLatex } from '../engi
 import {
   solveTrussGeneralizedCastigliano,
   type RedundantPreference,
+  type TrussCastiglianoConfig,
   type TrussCastiglianoEffects,
 } from '../engine/trussCastiglianoSolver';
 import { MathBlock, MathInline } from './MathFormula';
 
 interface TrussCastiglianoSectionProps {
   result: FrameAnalysisResult;
+  initialConfig?: TrussCastiglianoConfig;
+  onConfigChange?: (config: TrussCastiglianoConfig) => void;
 }
 
 const StepCard: React.FC<{
@@ -53,30 +56,44 @@ const StateBadge: React.FC<{ state: 'T' | 'C' | '0' }> = ({ state }) => {
   );
 };
 
-export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = ({ result }) => {
+export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = ({
+  result,
+  initialConfig,
+  onConfigChange,
+}) => {
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
 
-  const [preference, setPreference] = useState<RedundantPreference>('external_first');
-  const [customIds, setCustomIds] = useState<string[]>([]);
-  const [alpha, setAlpha] = useState<number>(1.2e-5);
+  const [preference, setPreference] = useState<RedundantPreference>(
+    initialConfig?.preference ?? 'external_first'
+  );
+  const [customIds, setCustomIds] = useState<string[]>(initialConfig?.customIds ?? []);
+  const [alpha, setAlpha] = useState<number>(initialConfig?.effects.alpha ?? 1.2e-5);
   const [uniformTempC, setUniformTempC] = useState<string>('');
   const [supportDisplacementsMm, setSupportDisplacementsMm] = useState<
     Record<string, { dx: number; dy: number }>
-  >({});
-  const [memberErrorsMm, setMemberErrorsMm] = useState<Record<string, number>>({});
-  const [memberTempC, setMemberTempC] = useState<Record<string, number>>({});
+  >(initialConfig?.effects.supportDisplacementsMm ?? {});
+  const [memberErrorsMm, setMemberErrorsMm] = useState<Record<string, number>>(
+    initialConfig?.effects.memberErrorsMm ?? {}
+  );
+  const [memberTempC, setMemberTempC] = useState<Record<string, number>>(
+    initialConfig?.effects.memberTempC ?? {}
+  );
   const [effectsOpen, setEffectsOpen] = useState<boolean>(true);
 
   // Reset custom selection & effect inputs when topology changes
   const topoKey = `${result.nodes.map((n) => `${n.nodeId}:${n.support}`).join(',')}|${result.members
     .map((m) => m.memberId)
     .join(',')}`;
+  const prevTopoRef = React.useRef(topoKey);
   useEffect(() => {
-    setCustomIds([]);
-    setSupportDisplacementsMm({});
-    setMemberErrorsMm({});
-    setMemberTempC({});
-    setUniformTempC('');
+    if (prevTopoRef.current !== topoKey) {
+      prevTopoRef.current = topoKey;
+      setCustomIds([]);
+      setSupportDisplacementsMm({});
+      setMemberErrorsMm({});
+      setMemberTempC({});
+      setUniformTempC('');
+    }
   }, [topoKey]);
 
   const effects: TrussCastiglianoEffects = useMemo(
@@ -88,6 +105,10 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
     }),
     [alpha, supportDisplacementsMm, memberErrorsMm, memberTempC]
   );
+
+  useEffect(() => {
+    onConfigChange?.({ preference, customIds, effects });
+  }, [preference, customIds, effects, onConfigChange]);
 
   const gc = useMemo(
     () =>

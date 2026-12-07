@@ -32,6 +32,10 @@ import { FrameSummaryTablesView } from './components/FrameSummaryTablesView';
 import { DEFAULT_FRAME_MODEL } from './data/framePresets';
 import { runFrameAnalysis } from './engine/frameSolver';
 import {
+  DEFAULT_TRUSS_CASTIGLIANO_CONFIG,
+  type TrussCastiglianoConfig,
+} from './engine/trussCastiglianoSolver';
+import {
   type FrameDraft,
   createFrameRecordId,
   deleteFrameRecord,
@@ -106,6 +110,9 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
   const [exportWordModalOpen, setExportWordModalOpen] = useState(false);
   const [activeSolutionMethod, setActiveSolutionMethod] =
     useState<FrameSolutionMethod>('slope_deflection');
+  const [castiglianoConfig, setCastiglianoConfig] = useState<TrussCastiglianoConfig>(
+    DEFAULT_TRUSS_CASTIGLIANO_CONFIG
+  );
   const [draftName, setDraftName] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
 
@@ -513,6 +520,8 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
                     onChangeDisplacementQuery={handleChangeDisplacementQuery}
                     activeMethod={activeSolutionMethod}
                     onChangeActiveMethod={setActiveSolutionMethod}
+                    castiglianoConfig={castiglianoConfig}
+                    onChangeCastiglianoConfig={setCastiglianoConfig}
                   />
                 ) : (
                   <FrameComparisonView result={result} />
@@ -651,6 +660,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
           onClose={() => setExportWordModalOpen(false)}
           result={result}
           activeMethod={activeSolutionMethod}
+          castiglianoConfig={castiglianoConfig}
           defaultTitle={activeRecordName || model.title || '平面結構學解答'}
           onExportSuccess={(fileName) => showToast(`已匯出 Word 解答檔「${fileName}」`)}
         />

@@ -21,6 +21,11 @@ import {
   pickDiagramAnnotationIndices,
 } from '../engine/femEngine';
 import { cleanZero, fmtNum } from '../engine/matrixMath';
+import {
+  DEFAULT_TRUSS_CASTIGLIANO_CONFIG,
+  solveTrussGeneralizedCastigliano,
+  type TrussCastiglianoConfig,
+} from '../engine/trussCastiglianoSolver';
 import type {
   DirectStiffnessDerivation,
   ForceEnergyDerivation,
@@ -135,6 +140,7 @@ export interface FrameWordExportOptions {
   includeDiagrams?: boolean;
   diagramImages?: DiagramImageAsset[];
   stepImages?: Record<string, DiagramImageAsset>;
+  castiglianoConfig?: TrussCastiglianoConfig;
   documentTitle?: string;
 }
 
@@ -1385,7 +1391,8 @@ function appendTrussMethodSection(
   result: FrameAnalysisResult,
   method: 'truss_joints' | 'truss_sections' | 'truss_loop' | 'truss_castigliano',
   headingPrefix: string,
-  stepImages?: Record<string, DiagramImageAsset>
+  stepImages?: Record<string, DiagramImageAsset>,
+  castiglianoConfig?: TrussCastiglianoConfig
 ) {
   const truss = result.truss;
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
@@ -1422,6 +1429,16 @@ function appendTrussMethodSection(
       )
     );
   }
+
+  let gcSummaryRows: Array<{
+    memberId: string;
+    startNodeId: string;
+    endNodeId: string;
+    length: number;
+    force: number;
+    state: 'T' | 'C' | '0';
+    elongation: number;
+  }> | null = null;
 
   if (method === 'truss_joints') {
     if (!truss.joints.applicable) {
@@ -1472,50 +1489,91 @@ function appendTrussMethodSection(
       }
     }
   } else if (method === 'truss_castigliano') {
-    if (truss.indeterminacy <= 0) {
-      children.push(
-        makeBody('此桁架為靜定桁架（s = 0），無多餘外／內幾何贅力；溫差、誤差與支承變位不產生額外自應力。')
-      );
-    } else if (truss.indeterminacy > 3) {
-      children.push(
-        makeWarning(
-          `本桁架為 ${truss.indeterminacy} 度靜不定（超過 3 度靜不定考試手算上限），已省略詳細逐桿疊加與柔度方程推導步驟，僅於下方呈現最終桿件軸力與伸長量總表。`
-        )
-      );
+    const cfg = castiglianoConfig ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG;
+    const gc = solveTrussGeneralizedCastigliano(
+      result.model,
+      result.nodes,
+      result.members,
+      cfg.preference,
+      cfg.customIds,
+      cfg.effects
+    );
+
+    if (!gc.applicable) {
+      children.push(makeWarning(gc.reason ?? '廣義卡氏第二定理無法求解目前贅力設定。'));
     } else {
-      const indet = truss.loop.indeterminate;
-      children.push(
-        makeFormula(
-          '\\frac{\\partial U^*}{\\partial X_i} = \\sum_e \\left(\\frac{N_e L_e}{E_e A_e} + \\alpha \\Delta T_e L_e + e_{0,e}\\right) n_{e,i} = \\sum_p (r_{px,i}\\Delta_{px} + r_{py,i}\\Delta_{py})',
-          '廣義卡二諧合方程'
-        )
-      );
-      if (indet) {
-        children.push(makeH2(`步驟 02：基本系統 N₀、各取贅力解析圖與逐桿疊加計算式（共 ${indet.redundants.length} 個獨立贅力）`));
-        appendStepImage(children, stepImages?.['truss_sub_n0']);
-        indet.redundants.forEach((r, idx) => {
-          appendStepImage(children, stepImages?.[`truss_sub_unit_${idx}`]);
+      gcSummaryRows = gc.memberRows.map((row) => ({
+        memberId: row.memberId,
+        startNodeId: row.startNodeId,
+        endNodeId: row.endNodeId,
+        length: row.length,
+        force: row.finalForce,
+        state: row.state,
+        elongation: row.totalElongation,
+      }));
+
+      if (gc.indeterminacy > 3) {
+        children.push(
+          makeWarning(
+            `本桁架為 ${gc.indeterminacy} 度靜不定（超過 3 度靜不定考試手算上限），已省略詳細逐桿疊加與柔度方程推導步驟，僅於下方呈現最終桿件軸力與伸長量總表。`
+          )
+        );
+      } else {
+        const prefLabel =
+          cfg.preference === 'external_first'
+            ? '外幾何贅力優先（支承反力）'
+            : cfg.preference === 'internal_first'
+              ? '內幾何贅力優先（桿件軸力）'
+              : '自訂幾何贅力';
+        children.push(
+          makeBody(`贅力選取策略：${prefLabel}（共 ${gc.redundants.length} 個獨立幾何贅力）：`, { bold: true }),
+          ...gc.redundants.map((r) => makeBody(`  • ${r.symbol}：${r.candidate.label}`, { indent: 180 })),
+          makeFormula(
+            '\\frac{\\partial U^*}{\\partial X_i} = \\sum_e \\left(\\frac{N_e L_e}{E_e A_e} + \\alpha \\Delta T_e L_e + e_{0,e}\\right) n_{e,i} = \\sum_p (r_{px,i}\\Delta_{px} + r_{py,i}\\Delta_{py})',
+            '廣義卡二諧合方程'
+          )
+        );
+        children.push(
+          makeH2(`步驟 02：基本靜定系統 N₀、各取贅力解析圖與逐桿疊加明細（依所選贅力）`)
+        );
+        appendStepImage(children, stepImages?.['truss_gc_n0']);
+        gc.redundants.forEach((r, idx) => {
+          appendStepImage(children, stepImages?.[`truss_gc_unit_${idx}`]);
           children.push(
-            makeFormula(`${r.symbol} = ${fmtNum(r.solvedValue, 3)}\\;\\text{${fUnit}}`, r.description)
+            makeFormula(`${r.symbol} = ${fmtNum(r.solvedValue, 3)}\\;\\text{${fUnit}}`, r.candidate.label)
           );
         });
+
         children.push(
           makeTable(
-            ['桿件', `N₀ (${fUnit})`, '疊加計算式 N₀ + Σn·X', `最終 N (${fUnit})`],
-            truss.memberSummary.map((ms) => {
-              const n0 = indet.primaryForces[ms.memberId] ?? 0;
-              const terms = [fmtNum(n0, 2)];
-              indet.redundants.forEach((r, idx) => {
-                const u = r.unitForces[ms.memberId] ?? 0;
+            ['贅力', '外力項 δ_load (mm)', '溫差項 δ_temp (mm)', '誤差項 δ_err (mm)', '支承變位 δ_sup (mm)', '右式 RHS (mm)'],
+            gc.redundants.map((r, i) => [
+              r.symbol,
+              fmtNum(gc.deltaLoad[i] * 1000, 4),
+              fmtNum(gc.deltaTemp[i] * 1000, 4),
+              fmtNum(gc.deltaError[i] * 1000, 4),
+              fmtNum(gc.deltaSupport[i] * 1000, 4),
+              fmtNum(gc.rhs[i] * 1000, 4),
+            ]),
+            { compact: true }
+          )
+        );
+
+        children.push(
+          makeTable(
+            ['桿件', `N₀ (${fUnit})`, '疊加計算式 N₀ + Σn·X', `最終 N (${fUnit}, 拉+)`],
+            gc.memberRows.map((row) => {
+              const terms = [fmtNum(row.n0, 2)];
+              row.unitForces.forEach((u, idx) => {
                 if (Math.abs(u) > 1e-4) {
-                  terms.push(`(${fmtNum(u, 3)})(${fmtNum(indet.solvedX[idx], 2)})`);
+                  terms.push(`(${fmtNum(u, 3)})(${fmtNum(gc.solvedX[idx], 2)})`);
                 }
               });
               return [
-                ms.memberId,
-                fmtNum(n0, 2),
+                row.memberId,
+                fmtNum(row.n0, 2),
                 terms.join(' + '),
-                fmtNum(indet.finalForces[ms.memberId] ?? ms.force, 3),
+                fmtNum(row.finalForce, 3),
               ];
             }),
             { compact: true }
@@ -1542,7 +1600,7 @@ function appendTrussMethodSection(
       });
       children.push(
         makeTable(
-          ['桿件', `N₀ (${fUnit})`, '疊加計算式 N₀ + Σn·X', `最終 N (${fUnit})`],
+          ['桿件', `N₀ (${fUnit})`, '疊加計算式 N₀ + Σn·X', `最終 N (${fUnit}, 拉+)`],
           truss.memberSummary.map((ms) => {
             const n0 = indet.primaryForces[ms.memberId] ?? 0;
             const terms = [fmtNum(n0, 2)];
@@ -1575,11 +1633,12 @@ function appendTrussMethodSection(
     }
   }
 
-  children.push(makeH2('全桁架桿件軸力與伸長量總表'));
+  const summaryRows = gcSummaryRows ?? truss.memberSummary;
+  children.push(makeH2('全桁架桿件軸力與伸長量總表（拉力 + / 壓力 -）'));
   children.push(
     makeTable(
-      ['桿件', '端點', '長度 L (m)', `軸力 N (${fUnit})`, '性質', '伸長量 ΔL (mm)'],
-      truss.memberSummary.map((ms) => [
+      ['桿件', '端點', '長度 L (m)', `軸力 N (${fUnit}, 拉+)`, '性質', '伸長量 ΔL (mm)'],
+      summaryRows.map((ms) => [
         ms.memberId,
         `${ms.startNodeId}→${ms.endNodeId}`,
         fmtNum(ms.length, 3),
@@ -1602,11 +1661,11 @@ function appendOverLimitSummarySection(
   children.push(makeH1(title, true), makeWarning(reason));
   children.push(
     makeTable(
-      ['桿件', '節點', `軸力 N (${fUnit})`, `剪力 Vi (${fUnit})`, `桿端彎矩 Mij (${mUnit}, CW+)`, `桿端彎矩 Mji (${mUnit}, CW+)`],
+      ['桿件', '節點', `軸力 N (${fUnit}, 拉+)`, `剪力 Vi (${fUnit})`, `桿端彎矩 Mij (${mUnit}, CW+)`, `桿端彎矩 Mji (${mUnit}, CW+)`],
       result.members.map((m) => [
         m.memberId,
         `${m.startNodeId}→${m.endNodeId}`,
-        fmtNum(-m.endForcesLocal[0], 3),
+        fmtNum(cleanZero(-m.endForcesLocal[0], 1e-6), 3),
         fmtNum(m.endForcesLocal[1], 3),
         fmtNum(-m.endForcesLocal[2], 3),
         fmtNum(-m.endForcesLocal[5], 3),
@@ -1621,7 +1680,8 @@ function appendMethodToDoc(
   result: FrameAnalysisResult,
   method: FrameSolutionMethod,
   headingPrefix: string,
-  stepImages?: Record<string, DiagramImageAsset>
+  stepImages?: Record<string, DiagramImageAsset>,
+  castiglianoConfig?: TrussCastiglianoConfig
 ) {
   const dispDofCount = result.directStiffness.applicable
     ? result.directStiffness.dofs.length
@@ -1697,7 +1757,14 @@ function appendMethodToDoc(
     case 'truss_sections':
     case 'truss_loop':
     case 'truss_castigliano':
-      appendTrussMethodSection(children, result, method, headingPrefix, stepImages);
+      appendTrussMethodSection(
+        children,
+        result,
+        method,
+        headingPrefix,
+        stepImages,
+        castiglianoConfig
+      );
       break;
   }
 }
@@ -1753,6 +1820,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
     includeSymmetry,
     diagramImages = [],
     stepImages,
+    castiglianoConfig,
     documentTitle,
   } = options;
   const { model, staticCheck } = result;
@@ -1969,7 +2037,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
           `M_ji (${mUnit}, ↻+)`,
           `V_i (${fUnit})`,
           `V_j (${fUnit})`,
-          `N_i (${fUnit})`,
+          `N (${fUnit}, 拉+)`,
           `最大正彎矩 (${mUnit})`,
           `最大負彎矩 (${mUnit})`,
         ],
@@ -1979,7 +2047,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
           fmtNum(-m.endForcesLocal[5], 3),
           fmtNum(m.endForcesLocal[1], 3),
           fmtNum(m.endForcesLocal[4], 3),
-          fmtNum(m.endForcesLocal[0], 3),
+          fmtNum(cleanZero(-m.endForcesLocal[0], 1e-6), 3),
           `${fmtNum(m.maxPosM.value, 2)} @${fmtNum(m.maxPosM.x, 2)}m`,
           `${fmtNum(m.maxNegM.value, 2)} @${fmtNum(m.maxNegM.x, 2)}m`,
         ]),
@@ -2122,7 +2190,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
         (h): h is SymmetryHalfSolution => Boolean(h && h.analysis.forceEnergy.applicable)
       );
       if (halves.length > 0) {
-        appendMethodToDoc(children, result, methodId, prefix, stepImages);
+        appendMethodToDoc(children, result, methodId, prefix, stepImages, castiglianoConfig);
         children.push(
           makeBody(
             '註：原結構靜不定度較高，以下自動附上對稱／反對稱半結構之考場可手算詳解：',
@@ -2136,7 +2204,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
       }
     }
 
-    appendMethodToDoc(children, result, methodId, prefix, stepImages);
+    appendMethodToDoc(children, result, methodId, prefix, stepImages, castiglianoConfig);
   });
 
   // Footer note
@@ -3212,7 +3280,8 @@ function buildForceEnergyStepSvgString(
 
 async function buildStepDiagramAssets(
   result: FrameAnalysisResult,
-  selectedMethods: FrameSolutionMethod[]
+  selectedMethods: FrameSolutionMethod[],
+  castiglianoConfig?: TrussCastiglianoConfig
 ): Promise<Record<string, DiagramImageAsset>> {
   const images: Record<string, DiagramImageAsset> = {};
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
@@ -3250,9 +3319,9 @@ async function buildStepDiagramAssets(
     }
   }
 
-  // 3. Indeterminate Truss Loop / Generalized Castigliano N0 + X_k = 1 diagrams (<= 3 indeterminacy)
+  // 3a. Indeterminate Truss Loop Method N0 + X_k = 1 diagrams (<= 3 indeterminacy)
   if (
-    (needSet.has('truss_loop') || needSet.has('truss_castigliano')) &&
+    needSet.has('truss_loop') &&
     result.truss?.applicable &&
     result.truss.indeterminacy > 0 &&
     result.truss.indeterminacy <= 3 &&
@@ -3286,11 +3355,67 @@ async function buildStepDiagramAssets(
       const uData = await svgStringToPngBytes(uSvg, 720, 274);
       if (uData && uData.length > 0) {
         images[`truss_sub_unit_${idx}`] = {
-          title: `圖：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— nₑ,${idx + 1} 解析圖（${r.description}）`,
+          title: `圖：取第 ${idx + 1} 個冗力（${r.symbol} = 1）— nₑ,${idx + 1} 解析圖（${r.description}）`,
           data: uData,
           width: 460,
           height: 175,
         };
+      }
+    }
+  }
+
+  // 3b. Generalized Castigliano N0 + X_k = 1 diagrams honoring user's exact castiglianoConfig
+  if (needSet.has('truss_castigliano') && result.truss?.applicable && result.truss.indeterminacy > 0) {
+    const cfg = castiglianoConfig ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG;
+    const gc = solveTrussGeneralizedCastigliano(
+      result.model,
+      result.nodes,
+      result.members,
+      cfg.preference,
+      cfg.customIds,
+      cfg.effects
+    );
+    if (gc.applicable && gc.indeterminacy <= 3) {
+      const cutBarIds = new Set(
+        gc.redundants
+          .filter((r) => r.candidate.kind === 'internal_bar')
+          .map((r) => r.candidate.targetId)
+      );
+      const n0Forces = Object.fromEntries(gc.memberRows.map((row) => [row.memberId, row.n0]));
+      const n0Svg = buildTrussSubSystemSvgString(result, {
+        forcesByMember: n0Forces,
+        cutBarIds,
+        showLoads: true,
+      });
+      const n0Data = await svgStringToPngBytes(n0Svg, 720, 274);
+      if (n0Data && n0Data.length > 0) {
+        images['truss_gc_n0'] = {
+          title: `圖：基本靜定桁架（外載重作用，依所選贅力）— N₀ 軸力解析圖（單位：${fUnit}）`,
+          data: n0Data,
+          width: 460,
+          height: 175,
+        };
+      }
+      for (let idx = 0; idx < gc.redundants.length; idx++) {
+        const r = gc.redundants[idx];
+        const uSvg = buildTrussSubSystemSvgString(result, {
+          forcesByMember: r.unitForces,
+          cutBarIds,
+          activeRedundant: {
+            kind: r.candidate.kind,
+            targetId: r.candidate.targetId,
+            symbol: r.symbol,
+          },
+        });
+        const uData = await svgStringToPngBytes(uSvg, 720, 274);
+        if (uData && uData.length > 0) {
+          images[`truss_gc_unit_${idx}`] = {
+            title: `圖：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— nₑ,${idx + 1} 解析圖（${r.candidate.label}）`,
+            data: uData,
+            width: 460,
+            height: 175,
+          };
+        }
       }
     }
   }
@@ -3400,7 +3525,12 @@ export async function exportFrameWordReport(options: FrameWordExportOptions): Pr
     diagramImages = await buildDiagramAssets(options.result);
   }
   const stepImages =
-    options.stepImages ?? (await buildStepDiagramAssets(options.result, options.selectedMethods));
+    options.stepImages ??
+    (await buildStepDiagramAssets(
+      options.result,
+      options.selectedMethods,
+      options.castiglianoConfig
+    ));
 
   const doc = buildFrameWordDocument({
     ...options,
