@@ -1,8 +1,76 @@
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
-import type { FrameAnalysisResult } from '../types/frame';
+import type { FrameAnalysisResult, SupportType } from '../types/frame';
+import { getSupportRestraints } from '../engine/femEngine';
 import { cleanZero, fmtNum, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
 import { MathBlock, MathInline } from './MathFormula';
+
+function resolveTrussPrimarySupport(
+  origSupport: SupportType,
+  releasedKinds?: Set<'support_rx' | 'support_ry'>
+): { support: SupportType; transformed: boolean } {
+  if (!releasedKinds || releasedKinds.size === 0) {
+    return { support: origSupport, transformed: false };
+  }
+  const [origRx, origRy] = getSupportRestraints(origSupport);
+  const keepRx = origRx && !releasedKinds.has('support_rx');
+  const keepRy = origRy && !releasedKinds.has('support_ry');
+  const next: SupportType =
+    keepRx && keepRy ? 'pin' : keepRx ? 'roller_y' : keepRy ? 'roller_x' : 'free';
+  return { support: next, transformed: next !== origSupport };
+}
+
+const TrussStepSupportGlyph: React.FC<{
+  support: SupportType;
+  cx: number;
+  cy: number;
+  cxAvg: number;
+  transformed?: boolean;
+}> = ({ support, cx, cy, cxAvg, transformed }) => {
+  if (support === 'free') return null;
+  const stroke = transformed ? '#0369A1' : '#334155';
+  const fill = transformed ? '#E0F2FE' : '#E2E8F0';
+  if (support === 'pin' || support === 'fixed' || support === 'fixed_y') {
+    const ty = cy + 3;
+    const by = cy + 13;
+    return (
+      <g>
+        <polygon points={`${cx},${ty} ${cx - 7.5},${by} ${cx + 7.5},${by}`} fill={fill} stroke={stroke} strokeWidth={1.25} />
+        <line x1={cx - 10} y1={by} x2={cx + 10} y2={by} stroke={stroke} strokeWidth={1.4} />
+        {[-7, -2.5, 2, 6.5].map((dx) => (
+          <line key={dx} x1={cx + dx} y1={by} x2={cx + dx - 2.6} y2={by + 3.5} stroke={stroke} strokeWidth={1.0} />
+        ))}
+      </g>
+    );
+  }
+  if (support === 'roller_x' || support === 'guided_x') {
+    const ty = cy + 3;
+    const by = cy + 11.5;
+    const ry = by + 2.4;
+    const gy = by + 5;
+    return (
+      <g>
+        <polygon points={`${cx},${ty} ${cx - 7},${by} ${cx + 7},${by}`} fill={fill} stroke={stroke} strokeWidth={1.25} />
+        <circle cx={cx - 4} cy={ry} r={2.1} fill="#FFFFFF" stroke={stroke} strokeWidth={1.15} />
+        <circle cx={cx + 4} cy={ry} r={2.1} fill="#FFFFFF" stroke={stroke} strokeWidth={1.15} />
+        <line x1={cx - 10} y1={gy} x2={cx + 10} y2={gy} stroke={stroke} strokeWidth={1.4} />
+      </g>
+    );
+  }
+  const dir = cx >= cxAvg ? 1 : -1;
+  const tx = cx + dir * 3;
+  const bx = cx + dir * 11.5;
+  const rx = bx + dir * 2.4;
+  const gx = bx + dir * 5;
+  return (
+    <g>
+      <polygon points={`${tx},${cy} ${bx},${cy - 7} ${bx},${cy + 7}`} fill={fill} stroke={stroke} strokeWidth={1.25} />
+      <circle cx={rx} cy={cy - 4} r={2.1} fill="#FFFFFF" stroke={stroke} strokeWidth={1.15} />
+      <circle cx={rx} cy={cy + 4} r={2.1} fill="#FFFFFF" stroke={stroke} strokeWidth={1.15} />
+      <line x1={gx} y1={cy - 10} x2={gx} y2={cy + 10} stroke={stroke} strokeWidth={1.4} />
+    </g>
+  );
+};
 
 interface TrussSolutionsSectionProps {
   result: FrameAnalysisResult;
@@ -79,19 +147,21 @@ const TrussHighlightSvg: React.FC<{
   const spanY = Math.max(1e-3, maxY - minY);
 
   const W = 460;
-  const H = 156;
-  const padX = 36;
-  const padY = 26;
-  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const H = 176;
+  const padX = 42;
+  const padTop = 24;
+  const padBot = 40;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const offX = (W - spanX * scale) / 2;
-  const offY = (H - spanY * scale) / 2;
+  const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
   const toX = (x: number) => offX + (x - minX) * scale;
   const toY = (y: number) => offY + (maxY - y) * scale;
   const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+  const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
 
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-700 dark:bg-slate-950/60">
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-[152px] w-full">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[168px] w-full">
         {members.map((m) => {
           const n1 = nodeMap.get(m.startNodeId);
           const n2 = nodeMap.get(m.endNodeId);
@@ -153,6 +223,7 @@ const TrussHighlightSvg: React.FC<{
           const inFbd = fbdNodeIds ? fbdNodeIds.has(n.nodeId) : true;
           return (
             <g key={n.nodeId} opacity={inFbd ? 1 : 0.25}>
+              <TrussStepSupportGlyph support={n.support} cx={cx} cy={cy} cxAvg={cxAvg} />
               <circle
                 cx={cx}
                 cy={cy}
@@ -345,16 +416,22 @@ const TrussLoopSubSystemSvg: React.FC<{
   forcesByMember: Record<string, number>;
   title: string;
   subtitle?: string;
+  cutBarIds?: Set<string>;
   highlightMemberId?: string;
   highlightSymbol?: string;
+  releasedSupportMap?: Map<string, Set<'support_rx' | 'support_ry'>>;
+  activeSupportRedundant?: { nodeId: string; kind: 'support_rx' | 'support_ry'; symbol: string };
   showLoads?: boolean;
 }> = ({
   result,
   forcesByMember,
   title,
   subtitle,
+  cutBarIds,
   highlightMemberId,
   highlightSymbol,
+  releasedSupportMap,
+  activeSupportRedundant,
   showLoads,
 }) => {
   const nodes = result.nodes;
@@ -371,15 +448,17 @@ const TrussLoopSubSystemSvg: React.FC<{
   const spanY = Math.max(1e-3, maxY - minY);
 
   const W = 480;
-  const H = 176;
-  const padX = 50;
-  const padY = 32;
-  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const H = 200;
+  const padX = 56;
+  const padTop = 32;
+  const padBot = 50;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const offX = (W - spanX * scale) / 2;
-  const offY = (H - spanY * scale) / 2;
+  const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
   const toX = (x: number) => offX + (x - minX) * scale;
   const toY = (y: number) => offY + (maxY - y) * scale;
   const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+  const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
   const avgY = ys.reduce((a, b) => a + b, 0) / nodes.length;
   const cyAvg = toY(avgY);
   const mid = `loop-sub-${highlightSymbol ?? 'n0'}`.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -394,7 +473,7 @@ const TrussLoopSubSystemSvg: React.FC<{
           </span>
         )}
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-[164px] w-full">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[184px] w-full">
         <defs>
           <marker id={mid} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M 0 1 L 10 5 L 0 9 z" fill={showLoads ? '#D97706' : '#7C3AED'} />
@@ -407,6 +486,7 @@ const TrussLoopSubSystemSvg: React.FC<{
           const val = forcesByMember[m.memberId] ?? 0;
           const absVal = Math.abs(val);
           const isHl = highlightMemberId === m.memberId;
+          const isCut = cutBarIds?.has(m.memberId) ?? false;
           const x1 = toX(n1.x);
           const y1 = toY(n1.y);
           const x2 = toX(n2.x);
@@ -429,7 +509,8 @@ const TrussLoopSubSystemSvg: React.FC<{
                 y2={y2}
                 stroke={color}
                 strokeWidth={isHl ? 2.8 : absVal > 1e-4 ? 2.4 : 1.3}
-                strokeDasharray={isHl ? '5 3' : undefined}
+                strokeDasharray={isHl ? '5 3' : isCut ? '4 3' : undefined}
+                opacity={!isHl && isCut ? 0.5 : 1}
               />
               {(absVal > 1e-4 || isHl) && (
                 <g>
@@ -487,27 +568,67 @@ const TrussLoopSubSystemSvg: React.FC<{
             );
           })}
 
-        {nodes.map((n) => (
-          <g key={n.nodeId}>
-            <circle
-              cx={toX(n.x)}
-              cy={toY(n.y)}
-              r={2.8}
-              className="fill-white stroke-slate-700 dark:fill-slate-900 dark:stroke-slate-300"
-              strokeWidth={1.3}
-            />
-            <text
-              x={toX(n.x) - 5}
-              y={toY(n.y) - 5}
-              textAnchor="end"
-              fontSize={8}
-              fontWeight={700}
-              className="fill-slate-700 font-mono dark:fill-slate-300"
-            >
-              {n.nodeId}
-            </text>
-          </g>
-        ))}
+        {activeSupportRedundant && (() => {
+          const nd = nodeMap.get(activeSupportRedundant.nodeId);
+          if (!nd) return null;
+          const cx = toX(nd.x);
+          const cy = toY(nd.y);
+          if (activeSupportRedundant.kind === 'support_rx') {
+            const onRight = cx >= cxAvg;
+            const x1 = onRight ? cx + 7 : cx - 34;
+            const x2 = onRight ? cx + 34 : cx - 7;
+            return (
+              <g>
+                <line x1={x1} y1={cy} x2={x2} y2={cy} stroke="#7C3AED" strokeWidth={2.4} markerEnd={`url(#${mid})`} />
+                <text x={onRight ? cx + 38 : cx - 38} y={cy + 3.5} textAnchor={onRight ? 'start' : 'end'} fontSize={9} fontWeight={800} fill="#7C3AED" className="font-mono">
+                  {activeSupportRedundant.symbol}=1
+                </text>
+              </g>
+            );
+          }
+          return (
+            <g>
+              <line x1={cx} y1={cy + 34} x2={cx} y2={cy + 7} stroke="#7C3AED" strokeWidth={2.4} markerEnd={`url(#${mid})`} />
+              <text x={cx} y={cy + 45} textAnchor="middle" fontSize={9} fontWeight={800} fill="#7C3AED" className="font-mono">
+                {activeSupportRedundant.symbol}=1
+              </text>
+            </g>
+          );
+        })()}
+
+        {nodes.map((n) => {
+          const cx = toX(n.x);
+          const cy = toY(n.y);
+          const primarySup = resolveTrussPrimarySupport(n.support, releasedSupportMap?.get(n.nodeId));
+          return (
+            <g key={n.nodeId}>
+              <TrussStepSupportGlyph
+                support={primarySup.support}
+                cx={cx}
+                cy={cy}
+                cxAvg={cxAvg}
+                transformed={primarySup.transformed}
+              />
+              <circle
+                cx={cx}
+                cy={cy}
+                r={2.8}
+                className="fill-white stroke-slate-700 dark:fill-slate-900 dark:stroke-slate-300"
+                strokeWidth={1.3}
+              />
+              <text
+                x={cx - 5}
+                y={cy - 5}
+                textAnchor="end"
+                fontSize={8}
+                fontWeight={700}
+                className="fill-slate-700 font-mono dark:fill-slate-300"
+              >
+                {n.nodeId}
+              </text>
+            </g>
+          );
+        })}
       </svg>
     </div>
   );
@@ -700,31 +821,12 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
           {nodes.map((n) => {
             const cx = toX(n.x);
             const cy = toY(n.y);
+            const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
             const rx = cleanZero(n.rx, 1e-3);
             const ry = cleanZero(n.ry, 1e-3);
             return (
               <g key={n.nodeId}>
-                {n.support === 'pin' && (
-                  <polygon
-                    points={`${cx},${cy + 2} ${cx - 8},${cy + 13} ${cx + 8},${cy + 13}`}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={1.6}
-                    className="text-slate-600 dark:text-slate-400"
-                  />
-                )}
-                {(n.support === 'roller_x' || n.support === 'roller_y') && (
-                  <g className="text-slate-600 dark:text-slate-400">
-                    <polygon
-                      points={`${cx},${cy + 2} ${cx - 7},${cy + 11} ${cx + 7},${cy + 11}`}
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={1.5}
-                    />
-                    <circle cx={cx - 4} cy={cy + 14} r={2.2} fill="none" stroke="currentColor" strokeWidth={1.2} />
-                    <circle cx={cx + 4} cy={cy + 14} r={2.2} fill="none" stroke="currentColor" strokeWidth={1.2} />
-                  </g>
-                )}
+                <TrussStepSupportGlyph support={n.support} cx={cx} cy={cy} cxAvg={cxAvg} />
                 <circle
                   cx={cx}
                   cy={cy}
@@ -1162,26 +1264,51 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
           </div>
 
           {/* Analytical diagrams for N0 and each unit loop redundant X_k = 1 */}
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <TrussLoopSubSystemSvg
-              result={result}
-              forcesByMember={indet.primaryForces}
-              title="圖 2.0：基本靜定桁架（外載重作用）— N₀ 解析圖"
-              subtitle={`單位：${fUnit}`}
-              showLoads
-            />
-            {indet.redundants.map((red, idx) => (
-              <TrussLoopSubSystemSvg
-                key={red.symbol}
-                result={result}
-                forcesByMember={red.unitForces}
-                title={`圖 2.${idx + 1}：取第 ${idx + 1} 個冗力（${red.symbol} = 1）— nₑ,${idx + 1} 解析圖`}
-                subtitle={red.description}
-                highlightMemberId={red.kind === 'internal_bar' ? red.targetId : undefined}
-                highlightSymbol={red.symbol}
-              />
-            ))}
-          </div>
+          {(() => {
+            const loopCutBarIds = new Set(
+              indet.redundants.filter((r) => r.kind === 'internal_bar').map((r) => r.targetId)
+            );
+            const loopReleasedMap = new Map<string, Set<'support_rx' | 'support_ry'>>();
+            for (const r of indet.redundants) {
+              if (r.kind !== 'internal_bar') {
+                const set =
+                  loopReleasedMap.get(r.targetId) ?? new Set<'support_rx' | 'support_ry'>();
+                set.add(r.kind);
+                loopReleasedMap.set(r.targetId, set);
+              }
+            }
+            return (
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                <TrussLoopSubSystemSvg
+                  result={result}
+                  forcesByMember={indet.primaryForces}
+                  title="圖 2.0：基本靜定桁架（外載重作用）— N₀ 解析圖"
+                  subtitle={`單位：${fUnit}`}
+                  cutBarIds={loopCutBarIds}
+                  releasedSupportMap={loopReleasedMap}
+                  showLoads
+                />
+                {indet.redundants.map((red, idx) => (
+                  <TrussLoopSubSystemSvg
+                    key={red.symbol}
+                    result={result}
+                    forcesByMember={red.unitForces}
+                    title={`圖 2.${idx + 1}：取第 ${idx + 1} 個冗力（${red.symbol} = 1）— nₑ,${idx + 1} 解析圖`}
+                    subtitle={red.description}
+                    cutBarIds={loopCutBarIds}
+                    releasedSupportMap={loopReleasedMap}
+                    highlightMemberId={red.kind === 'internal_bar' ? red.targetId : undefined}
+                    highlightSymbol={red.symbol}
+                    activeSupportRedundant={
+                      red.kind !== 'internal_bar'
+                        ? { nodeId: red.targetId, kind: red.kind, symbol: red.symbol }
+                        : undefined
+                    }
+                  />
+                ))}
+              </div>
+            );
+          })()}
 
           {/* Per-bar breakdown of N0, n_{e,k}, and superposition formula */}
           <div className="overflow-x-auto">
