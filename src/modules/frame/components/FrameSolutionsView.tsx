@@ -892,7 +892,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
     }
     if (
       structureCategory === 'truss' &&
-      result.truss.applicable &&
+      result.truss?.applicable &&
       result.truss.indeterminacy > 0 &&
       (id === 'truss_joints' || id === 'truss_sections')
     ) {
@@ -903,7 +903,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
 
   const getDefaultMethodForCategory = (cat: StructureCategory): FrameSolutionMethod => {
     if (cat === 'truss') {
-      return result.truss.applicable && result.truss.indeterminacy > 0
+      return result.truss?.applicable && result.truss.indeterminacy > 0
         ? 'truss_loop'
         : 'truss_joints';
     }
@@ -918,7 +918,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
       setMethod(getDefaultMethodForCategory(structureCategory));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [structureCategory, result.truss.applicable, result.truss.indeterminacy]);
+  }, [structureCategory, result.truss?.applicable, result.truss?.indeterminacy]);
 
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';

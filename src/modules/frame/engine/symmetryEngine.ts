@@ -25,6 +25,7 @@ import { solveForceAndEnergy } from './forceAndEnergySolver';
 import { cleanZero, fmtNum } from './matrixMath';
 import { solveMomentDistribution } from './momentDistributionSolver';
 import { solveSlopeDeflection } from './slopeDeflectionSolver';
+import { solveTrussMethods } from './trussSolver';
 
 const TOL = 1e-4;
 const LOAD_TOL = 1e-7;
@@ -1149,6 +1150,13 @@ function solveHalfStructure(
     femForce.staticCheck.axialIndeterminacy
   );
 
+  const truss = solveTrussMethods(
+    dispModel,
+    femDisp.nodes,
+    femDisp.members,
+    femDisp.staticCheck
+  );
+
   const analysis: FrameAnalysisResult = {
     model: dispModel,
     nodes: femDisp.nodes,
@@ -1167,6 +1175,7 @@ function solveHalfStructure(
     slopeDeflection,
     momentDistribution,
     forceEnergy,
+    truss,
   };
 
   const dispDofCount = directStiffness.applicable

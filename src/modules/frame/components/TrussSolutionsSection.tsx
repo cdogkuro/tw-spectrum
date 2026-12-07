@@ -206,14 +206,14 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
   const [selectedCutIdx, setSelectedCutIdx] = useState(0);
   const [selectedLoopIdx, setSelectedLoopIdx] = useState(0);
 
-  if (!truss.applicable) {
+  if (!truss?.applicable) {
     return (
       <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
         <div className="flex items-start gap-2.5">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
             <p className="font-bold">此方法僅適用於純平面桁架結構</p>
-            <p className="mt-1">{truss.reason}</p>
+            <p className="mt-1">{truss?.reason ?? '請切換至完整結構或純桁架模型。'}</p>
           </div>
         </div>
       </div>
