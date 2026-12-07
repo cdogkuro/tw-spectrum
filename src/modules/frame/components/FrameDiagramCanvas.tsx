@@ -930,6 +930,7 @@ interface SingleDiagramProps {
   onSetPendingStartNode?: (nodeId: string | null) => void;
   onAddNodalLoadAt?: (nodeId: string) => void;
   onAddMemberLoadAt?: (memberId: string, distA: number) => void;
+  onUpdateUdlRange?: (loadId: string, a: number | undefined, b: number | undefined) => void;
 }
 
 const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
@@ -958,6 +959,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
   onSetPendingStartNode,
   onAddNodalLoadAt,
   onAddMemberLoadAt,
+  onUpdateUdlRange,
 }) => {
   const isEditableGeometry = interactive && mode === 'geometry' && !compact;
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -969,6 +971,13 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
     moved: boolean;
     curX: number;
     curY: number;
+  } | null>(null);
+  const [udlDragState, setUdlDragState] = useState<{
+    loadId: string;
+    memberId: string;
+    end: 'start' | 'end';
+    curA: number;
+    curB: number;
   } | null>(null);
 
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
@@ -984,7 +993,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
     return Number((Math.round(v / snapStep) * snapStep).toFixed(4));
   };
 
-  const clientToWorld = (clientX: number, clientY: number): { x: number; y: number } | null => {
+  const clientToWorldRaw = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const svg = svgRef.current;
     if (!svg) return null;
     const ctm = svg.getScreenCTM();
@@ -993,15 +1002,54 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
     pt.x = clientX;
     pt.y = clientY;
     const svgPt = pt.matrixTransform(ctm.inverse());
-    const raw = vp.toWorld(svgPt.x, svgPt.y);
+    return vp.toWorld(svgPt.x, svgPt.y);
+  };
+
+  const clientToWorld = (clientX: number, clientY: number): { x: number; y: number } | null => {
+    const raw = clientToWorldRaw(clientX, clientY);
+    if (!raw) return null;
     return { x: snapCoord(raw.x), y: snapCoord(raw.y) };
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!isEditableGeometry) return;
-    const w = clientToWorld(e.clientX, e.clientY);
-    if (!w) return;
+    const raw = clientToWorldRaw(e.clientX, e.clientY);
+    if (!raw) return;
+    const w = { x: snapCoord(raw.x), y: snapCoord(raw.y) };
     setCursorWorld(w);
+
+    if (udlDragState) {
+      const m = result.members.find((mem) => mem.memberId === udlDragState.memberId);
+      if (m && m.length > 1e-6) {
+        const sGx = m.samples[0].gx;
+        const sGy = m.samples[0].gy;
+        const projRaw = (raw.x - sGx) * m.cos + (raw.y - sGy) * m.sin;
+        const proj = snapCoord(projRaw);
+        const minSpan = Math.min(0.1, m.length * 0.05);
+        let nextA = udlDragState.curA;
+        let nextB = udlDragState.curB;
+        if (udlDragState.end === 'start') {
+          nextA = Math.max(0, Math.min(udlDragState.curB - minSpan, proj));
+        } else {
+          nextB = Math.min(m.length, Math.max(udlDragState.curA + minSpan, proj));
+        }
+        nextA = Number(nextA.toFixed(4));
+        nextB = Number(nextB.toFixed(4));
+        if (
+          Math.abs(nextA - udlDragState.curA) > 1e-5 ||
+          Math.abs(nextB - udlDragState.curB) > 1e-5
+        ) {
+          setUdlDragState((prev) => (prev ? { ...prev, curA: nextA, curB: nextB } : null));
+          const isFull = nextA <= 1e-4 && nextB >= m.length - 1e-4;
+          onUpdateUdlRange?.(
+            udlDragState.loadId,
+            isFull ? undefined : nextA,
+            isFull ? undefined : nextB
+          );
+        }
+      }
+      return;
+    }
 
     if (dragState) {
       const distPx = Math.hypot(
@@ -1029,6 +1077,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
   const handleSvgPointerUp = () => {
     if (dragState) {
       setDragState(null);
+    }
+    if (udlDragState) {
+      setUdlDragState(null);
     }
   };
 
@@ -1280,6 +1331,74 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               >
                 {labelTxt}
               </text>
+            )}
+            {/* Draggable start (a) & end (b) endpoint handles for UDL in edit mode */}
+            {ld.type === 'udl' && canClickLoad && tailPts.length >= 2 && (
+              <>
+                {(
+                  [
+                    {
+                      end: 'start' as const,
+                      pt: tailPts[0],
+                      val: udlIv.a,
+                      label: `a=${fmtNum(udlIv.a, 2)}m`,
+                    },
+                    {
+                      end: 'end' as const,
+                      pt: tailPts[tailPts.length - 1],
+                      val: udlIv.b,
+                      label: `b=${fmtNum(udlIv.b, 2)}m`,
+                    },
+                  ] as const
+                ).map((h) => {
+                  const isDraggingThis =
+                    udlDragState?.loadId === ld.id && udlDragState.end === h.end;
+                  return (
+                    <g
+                      key={h.end}
+                      className="cursor-ew-resize"
+                      onPointerDown={(ev) => {
+                        ev.stopPropagation();
+                        onSelect?.({ kind: 'member', id: m.memberId, focusLoadId: ld.id });
+                        setUdlDragState({
+                          loadId: ld.id,
+                          memberId: m.memberId,
+                          end: h.end,
+                          curA: udlIv.a,
+                          curB: udlIv.b,
+                        });
+                      }}
+                      onClick={(ev) => ev.stopPropagation()}
+                    >
+                      <circle cx={h.pt.x} cy={h.pt.y} r={13} fill="transparent" />
+                      <rect
+                        x={h.pt.x - (isDraggingThis ? 5 : 4)}
+                        y={h.pt.y - (isDraggingThis ? 5 : 4)}
+                        width={isDraggingThis ? 10 : 8}
+                        height={isDraggingThis ? 10 : 8}
+                        rx={2}
+                        fill={isDraggingThis ? '#7C3AED' : loadStroke}
+                        stroke={colors.bg}
+                        strokeWidth={1.5}
+                      />
+                      {isDraggingThis && (
+                        <text
+                          x={h.pt.x}
+                          y={h.pt.y - 12}
+                          textAnchor="middle"
+                          fill={isDark ? '#C4B5FD' : '#6D28D9'}
+                          fontSize={10.5}
+                          fontWeight={800}
+                          className="font-mono"
+                          pointerEvents="none"
+                        >
+                          {h.label}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </>
             )}
           </g>
         );
@@ -1646,6 +1765,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
       onPointerLeave={() => {
         setCursorWorld(null);
         if (dragState) setDragState(null);
+        if (udlDragState) setUdlDragState(null);
       }}
       className={`h-auto w-full select-none rounded-lg ${
         isEditableGeometry && editTool === 'add_node' ? 'cursor-crosshair' : ''
@@ -2660,6 +2780,20 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
     setSelection({ kind: 'member', id: memberId, focusLoadId: id });
   };
 
+  const handleUpdateUdlRange = (
+    loadId: string,
+    a: number | undefined,
+    b: number | undefined
+  ) => {
+    if (!onChangeModel) return;
+    onChangeModel((prev) => ({
+      ...prev,
+      memberLoads: prev.memberLoads.map((ml) =>
+        ml.id === loadId ? { ...ml, a, b } : ml
+      ),
+    }));
+  };
+
   const fUnit = displayResult.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const mUnit = displayResult.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
   const hoveredMember = displayResult.members.find((m) => m.memberId === hoveredMemberId) ?? null;
@@ -3028,6 +3162,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
               onSetPendingStartNode={setPendingStartNodeId}
               onAddNodalLoadAt={handleAddNodalLoadAt}
               onAddMemberLoadAt={handleAddMemberLoadAt}
+              onUpdateUdlRange={handleUpdateUdlRange}
             />
           </div>
         )}
