@@ -2551,7 +2551,6 @@ function buildStandaloneDiagramSvg(
       );
     } else {
       parts.push(
-        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="#1D4ED8" stroke="#0F172A" stroke-width="1.4"/>`,
         `<text x="${(x + 10).toFixed(1)}" y="${(y - 8).toFixed(1)}" font-family="Microsoft JhengHei, sans-serif" font-size="12" font-weight="700" fill="#0F172A">${n.id}</text>`
       );
     }
@@ -3192,11 +3191,18 @@ function buildForceEnergyStepSvgString(
     );
   }
 
+  const modelNodeMap = new Map(result.model.nodes.map((mn) => [mn.id, mn]));
   for (const n of nodes) {
     const cx = toX(n.x);
     const cy = toY(n.y);
+    const mn = modelNodeMap.get(n.nodeId);
+    const isHingeJoint = mn ? getEffectiveInternalJoint(mn) === 'hinge' : false;
+    if (isHingeJoint) {
+      p.push(
+        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.4" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>`
+      );
+    }
     p.push(
-      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.2" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>`,
       `<text x="${(cx - 6).toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="end" font-family="Consolas,monospace" font-size="9" font-weight="700" fill="#1E293B">${escapeXml(n.nodeId)}</text>`
     );
   }
