@@ -1177,6 +1177,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
     text: isDark ? '#E2E8F0' : '#0F172A',
     mutedText: isDark ? '#94A3B8' : '#64748B',
     load: isDark ? '#FB7185' : '#DC2626',
+    pointLoad: isDark ? '#FBBF24' : '#D97706',
     reaction: isDark ? '#34D399' : '#059669',
     bmdPos: isDark ? '#38BDF8' : '#0284C7',
     bmdNeg: isDark ? '#F59E0B' : '#D97706',
@@ -1492,7 +1493,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         const tx = px - dirSvgX * sign * len;
         const ty = py - dirSvgY * sign * len;
         const isLoadFocused = isEditableGeometry && selection?.focusLoadId === ld.id;
-        const loadStroke = isLoadFocused ? (isDark ? '#A78BFA' : '#7C3AED') : colors.load;
+        const loadStroke = isLoadFocused ? (isDark ? '#A78BFA' : '#7C3AED') : colors.pointLoad;
         const canClickLoad =
           isEditableGeometry && (editTool === 'select' || editTool === 'add_member_load');
         return (
@@ -1521,8 +1522,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               x2={px - dirSvgX * sign * 3}
               y2={py - dirSvgY * sign * 3}
               stroke={loadStroke}
-              strokeWidth={isLoadFocused ? 3.2 : 2.2}
-              markerEnd={`url(#${uid}-load)`}
+              strokeWidth={isLoadFocused ? 3.2 : 2.4}
+              markerEnd={`url(#${uid}-${isLoadFocused ? 'load-focus' : 'point-load'})`}
             />
             {!compact && (
               <text
@@ -1975,6 +1976,28 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           orient="auto-start-reverse"
         >
           <path d="M 0 1 L 10 5 L 0 9 z" fill={colors.load} />
+        </marker>
+        <marker
+          id={`${uid}-point-load`}
+          viewBox="0 0 10 10"
+          refX="8"
+          refY="5"
+          markerWidth="6"
+          markerHeight="6"
+          orient="auto-start-reverse"
+        >
+          <path d="M 0 1 L 10 5 L 0 9 z" fill={colors.pointLoad} />
+        </marker>
+        <marker
+          id={`${uid}-load-focus`}
+          viewBox="0 0 10 10"
+          refX="8"
+          refY="5"
+          markerWidth="6"
+          markerHeight="6"
+          orient="auto-start-reverse"
+        >
+          <path d="M 0 1 L 10 5 L 0 9 z" fill={isDark ? '#A78BFA' : '#7C3AED'} />
         </marker>
         <marker
           id={`${uid}-react`}
