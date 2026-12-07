@@ -304,22 +304,28 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
             if (!nd) return null;
             const cx = toX(nd.x);
             const cy = toY(nd.y);
+            const avgX = xs.reduce((a, b) => a + b, 0) / nodes.length;
+            const cxAvg = toX(avgX);
             if (er.kind === 'support_rx') {
+              // X_k = +1 acts in +X (rightward): on right side arrow leaves node rightward; on left side arrow points into node rightward
+              const onRight = cx >= cxAvg;
+              const x1 = onRight ? cx + 8 : cx - 38;
+              const x2 = onRight ? cx + 38 : cx - 8;
               return (
                 <g key={`${er.nodeId}-rx`}>
                   <line
-                    x1={cx + 38}
+                    x1={x1}
                     y1={cy}
-                    x2={cx + 8}
+                    x2={x2}
                     y2={cy}
                     stroke="#C026D3"
                     strokeWidth={2.4}
                     markerEnd="url(#gc-red-arrow)"
                   />
                   <text
-                    x={cx + 42}
+                    x={onRight ? cx + 42 : cx - 42}
                     y={cy + 3.5}
-                    textAnchor="start"
+                    textAnchor={onRight ? 'start' : 'end'}
                     fontSize={10.5}
                     fontWeight={800}
                     fill="#C026D3"
@@ -634,22 +640,25 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
             const cx = toX(nd.x);
             const cy = toY(nd.y);
             if (activeRed.candidate.kind === 'support_rx') {
-              const side = cx >= cxAvg ? 1 : -1;
+              // X_k = +1 acts in +X (rightward): leaving node on right side, pushing into node on left side
+              const onRight = cx >= cxAvg;
+              const x1 = onRight ? cx + 7 : cx - 36;
+              const x2 = onRight ? cx + 36 : cx - 7;
               return (
                 <g>
                   <line
-                    x1={cx + side * 36}
+                    x1={x1}
                     y1={cy}
-                    x2={cx + side * 7}
+                    x2={x2}
                     y2={cy}
                     stroke="#C026D3"
                     strokeWidth={2.5}
                     markerEnd={`url(#${markerId})`}
                   />
                   <text
-                    x={cx + side * 38}
+                    x={onRight ? cx + 40 : cx - 40}
                     y={cy + 3.5}
-                    textAnchor={side > 0 ? 'start' : 'end'}
+                    textAnchor={onRight ? 'start' : 'end'}
                     fontSize={9.5}
                     fontWeight={800}
                     fill="#C026D3"

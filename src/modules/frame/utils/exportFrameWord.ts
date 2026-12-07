@@ -2812,6 +2812,8 @@ function buildJointFbdSvgString(
     `<rect width="${W}" height="${H}" fill="#FFFFFF"/>`,
     `<defs>`,
     `<marker id="unk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB"/></marker>`,
+    `<marker id="ten" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#0284C7"/></marker>`,
+    `<marker id="cmp" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#E11D48"/></marker>`,
     `<marker id="knw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B"/></marker>`,
     `<marker id="ext" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"/></marker>`,
     `<marker id="rxn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>`,
@@ -2825,10 +2827,19 @@ function buildJointFbdSvgString(
     const ey = cy - b.uy * barLen;
     const lx = Math.max(24, Math.min(W - 24, cx + b.ux * (barLen + 17)));
     const ly = Math.max(14, Math.min(H - 8, cy - b.uy * (barLen + 15) + 3));
-    const color = b.known ? '#64748B' : '#2563EB';
-    const label = b.known ? `${b.memberId}:${fmtNum(b.force, 1)}` : `${b.memberId}(?)`;
+    const isComp = b.known && b.force < -1e-5;
+    const isTens = b.known && b.force > 1e-5;
+    const color = !b.known ? '#2563EB' : isComp ? '#E11D48' : isTens ? '#0284C7' : '#64748B';
+    const mk = !b.known ? 'unk' : isComp ? 'cmp' : isTens ? 'ten' : 'knw';
+    const x1 = isComp ? ex : cx + b.ux * 5;
+    const y1 = isComp ? ey : cy - b.uy * 5;
+    const x2 = isComp ? cx + b.ux * 7 : ex;
+    const y2 = isComp ? cy - b.uy * 7 : ey;
+    const label = b.known
+      ? `${b.memberId}:${b.force > 1e-5 ? '+' : ''}${fmtNum(b.force, 1)}`
+      : `${b.memberId}(?)`;
     p.push(
-      `<line x1="${(cx + b.ux * 5).toFixed(1)}" y1="${(cy - b.uy * 5).toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${color}" stroke-width="${b.known ? 1.8 : 2.5}" marker-end="url(#${b.known ? 'knw' : 'unk'})"/>`,
+      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${color}" stroke-width="${b.known ? 2 : 2.5}" marker-end="url(#${mk})"/>`,
       `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9.5" font-weight="700" fill="${color}">${escapeXml(label)}</text>`
     );
   }
@@ -3074,10 +3085,13 @@ function buildTrussSubSystemSvgString(
       const cy = toY(nd.y);
       const lbl = `${opts.activeRedundant.symbol}=1`;
       if (opts.activeRedundant.kind === 'support_rx') {
-        const side = cx >= cxAvg ? 1 : -1;
+        // X_k = +1 acts in +X (rightward): leaving node on right side, pushing into node on left side
+        const onRight = cx >= cxAvg;
+        const x1 = onRight ? cx + 7 : cx - 36;
+        const x2 = onRight ? cx + 36 : cx - 7;
         p.push(
-          `<line x1="${(cx + side * 36).toFixed(1)}" y1="${cy.toFixed(1)}" x2="${(cx + side * 7).toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#C026D3" stroke-width="2.5" marker-end="url(#subarr)"/>`,
-          `<text x="${(cx + side * 38).toFixed(1)}" y="${(cy + 3.5).toFixed(1)}" text-anchor="${side > 0 ? 'start' : 'end'}" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="#C026D3">${escapeXml(lbl)}</text>`
+          `<line x1="${x1.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#C026D3" stroke-width="2.5" marker-end="url(#subarr)"/>`,
+          `<text x="${(onRight ? cx + 40 : cx - 40).toFixed(1)}" y="${(cy + 3.5).toFixed(1)}" text-anchor="${onRight ? 'start' : 'end'}" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="#C026D3">${escapeXml(lbl)}</text>`
         );
       } else {
         p.push(
