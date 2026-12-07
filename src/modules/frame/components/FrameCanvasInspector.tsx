@@ -1010,6 +1010,54 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
+                {ml.type === 'linear' && (
+                  <div className="col-span-2 flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-1.5 text-[11px] sm:col-span-5 dark:border-slate-800">
+                    <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      作用區間 (m)：
+                    </span>
+                    <div className="flex w-44 items-center gap-1">
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0}
+                        max={memLen || undefined}
+                        value={ml.a ?? 0}
+                        onChange={(e) => {
+                          const nextA = Math.max(0, Math.min(memLen, Number(e.target.value) || 0));
+                          const curB = ml.b ?? memLen;
+                          const isFull = nextA <= 1e-4 && curB >= memLen - 1e-4;
+                          updateMemberLoad(ml.id, {
+                            a: isFull ? undefined : nextA,
+                            b: isFull ? undefined : Math.max(curB, nextA),
+                          });
+                        }}
+                        title="線性載重起點距離 a (m)（亦可於畫布直接拖拉起點方塊）"
+                        placeholder="起點 a"
+                        className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      />
+                      <span className="shrink-0 text-[10px] text-slate-400">~</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0}
+                        max={memLen || undefined}
+                        value={ml.b ?? Number(memLen.toFixed(2))}
+                        onChange={(e) => {
+                          const nextB = Math.max(0, Math.min(memLen, Number(e.target.value) || 0));
+                          const curA = ml.a ?? 0;
+                          const isFull = curA <= 1e-4 && nextB >= memLen - 1e-4;
+                          updateMemberLoad(ml.id, {
+                            a: isFull ? undefined : Math.min(curA, nextB),
+                            b: isFull ? undefined : nextB,
+                          });
+                        }}
+                        title="線性載重終點距離 b (m)（亦可於畫布直接拖拉終點方塊）"
+                        placeholder="終點 b"
+                        className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>

@@ -1844,7 +1844,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                   const udlB =
                     ml.b !== undefined && Number.isFinite(ml.b) ? ml.b : memLenRounded;
                   const isPartialUdl =
-                    (ml.type === 'udl' || ml.type === 'uniform_moment') &&
+                    (ml.type === 'udl' || ml.type === 'linear' || ml.type === 'uniform_moment') &&
                     memLen > 1e-6 &&
                     (udlA > 1e-6 || udlB < memLen - 1e-6);
 
@@ -2014,7 +2014,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                           className="min-w-0 w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                         />
                       )}
-                      {(ml.type === 'udl' || ml.type === 'uniform_moment') && (
+                      {(ml.type === 'udl' || ml.type === 'linear' || ml.type === 'uniform_moment') && (
                         <div className="col-span-2 space-y-1">
                           <div className="grid grid-cols-2 gap-1.5">
                             <label className="flex items-center gap-1 min-w-0">
