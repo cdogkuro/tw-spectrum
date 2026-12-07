@@ -12,6 +12,7 @@ import type {
 } from '../types/frame';
 import { cleanZero, fmtNum, fmtSigned, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
 import { MathBlock, MathInline } from './MathFormula';
+import { TrussCastiglianoSection } from './TrussCastiglianoSection';
 import { TrussSolutionsSection } from './TrussSolutionsSection';
 
 interface FrameSolutionsViewProps {
@@ -37,6 +38,7 @@ const METHOD_TABS: Array<{
   { id: 'truss_joints', label: '節點法', group: '桁架專法' },
   { id: 'truss_sections', label: '剖面法', group: '桁架專法' },
   { id: 'truss_loop', label: '迴路法', group: '桁架專法' },
+  { id: 'truss_castigliano', label: '廣義卡二定理', group: '桁架專法' },
 ];
 
 type StructureCategory = 'beam_frame' | 'composite' | 'truss';
@@ -59,7 +61,7 @@ const STRUCTURE_CATEGORY_META: Array<{
   {
     id: 'truss',
     label: '桁架結構',
-    desc: '純平面桁架，啟用節點法／剖面法／迴路法、直接勁度法、結構矩陣法與能量法，停用傾角變位法與彎矩分配法',
+    desc: '純平面桁架，啟用節點法／剖面法／迴路法／廣義卡二定理、直接勁度法、結構矩陣法與能量法，停用傾角變位法與彎矩分配法',
   },
 ];
 
@@ -87,6 +89,7 @@ const CATEGORY_ALLOWED_METHODS: Record<StructureCategory, Set<FrameSolutionMetho
     'truss_joints',
     'truss_sections',
     'truss_loop',
+    'truss_castigliano',
     'direct_stiffness',
     'matrix_stiffness',
     'consistent_deformation',
@@ -892,11 +895,19 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
     }
     if (
       structureCategory === 'truss' &&
-      result.truss?.applicable &&
-      result.truss.indeterminacy > 0 &&
+      fullResult.truss?.applicable &&
+      fullResult.truss.indeterminacy > 0 &&
       (id === 'truss_joints' || id === 'truss_sections')
     ) {
-      return `目前為 ${result.truss.indeterminacy} 次靜不定桁架，無法僅用此靜定法求解，請改用迴路法或傳統結構矩陣法`;
+      return `目前為 ${fullResult.truss.indeterminacy} 次靜不定桁架，無法僅用此靜定法求解，請改用迴路法、廣義卡二定理或傳統結構矩陣法`;
+    }
+    if (
+      structureCategory === 'truss' &&
+      fullResult.truss?.applicable &&
+      fullResult.truss.indeterminacy <= 0 &&
+      id === 'truss_castigliano'
+    ) {
+      return '目前為靜定桁架（s=0），廣義卡二定理僅適用於靜不定桁架（如交叉斜桿或雙鉸支承）';
     }
     return null;
   };
@@ -3020,6 +3031,8 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
       {(method === 'truss_joints' || method === 'truss_sections' || method === 'truss_loop') && (
         <TrussSolutionsSection result={result} method={method} />
       )}
+
+      {method === 'truss_castigliano' && <TrussCastiglianoSection result={fullResult} />}
     </div>
   );
 };
