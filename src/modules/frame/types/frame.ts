@@ -42,7 +42,8 @@ export type FrameSolutionMethod =
   | 'castigliano'
   | 'truss_joints'
   | 'truss_sections'
-  | 'truss_loop';
+  | 'truss_loop'
+  | 'truss_castigliano';
 
 export interface FrameNode {
   id: string;

@@ -30,6 +30,7 @@ const TRUSS_METHOD_IDS: FrameSolutionMethod[] = [
   'truss_joints',
   'truss_sections',
   'truss_loop',
+  'truss_castigliano',
 ];
 
 export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
@@ -93,18 +94,27 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
       }
       case 'truss_joints':
         return {
-          applicable: result.truss.applicable && result.truss.joints.applicable,
-          note: !result.truss.applicable ? '非純桁架' : result.truss.indeterminacy > 0 ? '靜不定' : undefined,
+          applicable: Boolean(result.truss?.applicable && result.truss.joints.applicable),
+          note: !result.truss?.applicable ? '非純桁架' : result.truss.indeterminacy > 0 ? '靜不定' : undefined,
         };
       case 'truss_sections':
         return {
-          applicable: result.truss.applicable && result.truss.sections.applicable,
-          note: !result.truss.applicable ? '非純桁架' : result.truss.indeterminacy > 0 ? '靜不定' : undefined,
+          applicable: Boolean(result.truss?.applicable && result.truss.sections.applicable),
+          note: !result.truss?.applicable ? '非純桁架' : result.truss.indeterminacy > 0 ? '靜不定' : undefined,
         };
       case 'truss_loop':
         return {
-          applicable: result.truss.applicable && result.truss.loop.applicable,
-          note: !result.truss.applicable ? '非純桁架' : undefined,
+          applicable: Boolean(result.truss?.applicable && result.truss.loop.applicable),
+          note: !result.truss?.applicable ? '非純桁架' : undefined,
+        };
+      case 'truss_castigliano':
+        return {
+          applicable: Boolean(result.truss?.applicable && result.truss.indeterminacy > 0),
+          note: !result.truss?.applicable
+            ? '非純桁架'
+            : result.truss.indeterminacy <= 0
+              ? '靜定無贅力'
+              : undefined,
         };
     }
   };
@@ -319,7 +329,7 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
           {/* Method checkboxes */}
           {renderMethodGroup('位移法（4 種）', DISPLACEMENT_METHOD_IDS)}
           {renderMethodGroup('力法／能量法（4 種）', FORCE_METHOD_IDS)}
-          {renderMethodGroup('桁架專法（3 種）', TRUSS_METHOD_IDS)}
+          {renderMethodGroup('桁架專法（4 種）', TRUSS_METHOD_IDS)}
 
           {/* Extra report sections */}
           <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">

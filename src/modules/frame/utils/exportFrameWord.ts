@@ -109,6 +109,12 @@ export const FRAME_EXPORT_METHODS: FrameExportMethodMeta[] = [
     group: '桁架專法',
     shortDesc: '獨立封閉迴路分解、靜不定自平衡迴路柔度法與閉合檢核',
   },
+  {
+    id: 'truss_castigliano',
+    label: '廣義卡二定理',
+    group: '桁架專法',
+    shortDesc: '靜不定桁架外／內幾何贅力、支承變位、製作誤差與溫差效應求解',
+  },
 ];
 
 export interface DiagramImageAsset {
@@ -1342,7 +1348,7 @@ function appendForceMethodCore(
 function appendTrussMethodSection(
   children: Array<Paragraph | Table>,
   result: FrameAnalysisResult,
-  method: 'truss_joints' | 'truss_sections' | 'truss_loop',
+  method: 'truss_joints' | 'truss_sections' | 'truss_loop' | 'truss_castigliano',
   headingPrefix: string
 ) {
   const truss = result.truss;
@@ -1351,11 +1357,12 @@ function appendTrussMethodSection(
     truss_joints: '節點法（Method of Joints）',
     truss_sections: '剖面法（Method of Sections）',
     truss_loop: '迴路法（Loop / Circuit Method）',
+    truss_castigliano: '廣義卡氏第二定理（Generalized Castigliano’s Second Theorem）',
   };
   children.push(makeH1(`${headingPrefix}${titleMap[method]}`));
 
-  if (!truss.applicable) {
-    children.push(makeBody(truss.reason ?? '本模型非純平面桁架，無法套用桁架專法。'));
+  if (!truss?.applicable) {
+    children.push(makeBody(truss?.reason ?? '本模型非純平面桁架，無法套用桁架專法。'));
     return;
   }
 
@@ -1401,6 +1408,27 @@ function appendTrussMethodSection(
             makeBody(
               `  • N_${eq.targetMemberId} = ${fmtNum(eq.solvedForce, 2)} ${fUnit} (${eq.state}) — ${eq.description}`
             )
+          );
+        }
+      }
+    }
+  } else if (method === 'truss_castigliano') {
+    if (truss.indeterminacy <= 0) {
+      children.push(
+        makeBody('此桁架為靜定桁架（s = 0），無多餘外／內幾何贅力；溫差、誤差與支承變位不產生額外自應力。')
+      );
+    } else {
+      const indet = truss.loop.indeterminate;
+      children.push(
+        makeBody(
+          '廣義卡二諧合方程：∂U*/∂Xᵢ = Σ (Nₑ Lₑ / EₑAₑ + αΔTₑLₑ + e₀,ₑ) · nₑ,ᵢ = Σ (rₚₓ,ᵢ Δₚₓ + rₚᵧ,ᵢ Δₚᵧ)。'
+        )
+      );
+      if (indet) {
+        children.push(makeH2(`幾何贅力求解結果（共 ${indet.redundants.length} 個獨立贅力）`));
+        for (const r of indet.redundants) {
+          children.push(
+            makeBody(`  • ${r.symbol} = ${fmtNum(r.solvedValue, 3)} ${fUnit}（${r.description}）`)
           );
         }
       }
@@ -1470,6 +1498,7 @@ function appendMethodToDoc(
     case 'truss_joints':
     case 'truss_sections':
     case 'truss_loop':
+    case 'truss_castigliano':
       appendTrussMethodSection(children, result, method, headingPrefix);
       break;
   }
