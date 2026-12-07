@@ -1230,6 +1230,20 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         map.set(n.nodeId, { kind: n.internalJoint, angleDeg });
         continue;
       }
+      // Truss joint (all incident members are axial bars) or multi-member all-hinged joint:
+      // draw a single centered pin circle at the node instead of per-member offset circles.
+      if (
+        incidents.length >= 1 &&
+        (incidents.every((m) => m.isAxial) ||
+          (incidents.length >= 2 &&
+            incidents.every((m) => {
+              const rel = m.startNodeId === n.nodeId ? m.releaseStart : m.releaseEnd;
+              return rel === 'hinge';
+            })))
+      ) {
+        map.set(n.nodeId, { kind: 'hinge', angleDeg });
+        continue;
+      }
       if (incidents.length >= 2) {
         const ref = incidents[0];
         const allCollinear = incidents.every(
