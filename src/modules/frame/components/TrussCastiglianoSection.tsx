@@ -339,6 +339,375 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
     );
   };
 
+  // Render analytical sub-system SVG for N0 (external loads on primary truss) or X_k = 1 (single unit redundant)
+  const renderSubSystemSvg = (opts: {
+    mode: 'n0' | 'unit';
+    redundantIdx?: number;
+    title: string;
+    subtitle?: string;
+    compact?: boolean;
+  }) => {
+    if (!gc.applicable || result.nodes.length === 0) return null;
+    const nodes = result.nodes;
+    const members = result.members;
+    const xs = nodes.map((n) => n.x);
+    const ys = nodes.map((n) => n.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const spanX = Math.max(1e-3, maxX - minX);
+    const spanY = Math.max(1e-3, maxY - minY);
+
+    const W = 520;
+    const H = opts.compact ? 176 : 196;
+    const padX = 58;
+    const padY = 36;
+    const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+    const offX = (W - spanX * scale) / 2;
+    const offY = (H - spanY * scale) / 2;
+    const toX = (x: number) => offX + (x - minX) * scale;
+    const toY = (y: number) => offY + (maxY - y) * scale;
+    const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+    const rowMap = new Map(gc.memberRows.map((r) => [r.memberId, r]));
+
+    const allCutBarIds = new Set<string>();
+    for (const r of gc.redundants) {
+      if (r.candidate.kind === 'internal_bar') allCutBarIds.add(r.candidate.targetId);
+    }
+    const activeRed =
+      opts.mode === 'unit' && opts.redundantIdx !== undefined
+        ? gc.redundants[opts.redundantIdx]
+        : undefined;
+    const markerId =
+      opts.mode === 'n0'
+        ? 'gc-sub-load-arrow'
+        : `gc-sub-unit-arrow-${opts.redundantIdx ?? 0}`;
+
+    // Centroid for outer load placement
+    const avgX = xs.reduce((a, b) => a + b, 0) / nodes.length;
+    const avgY = ys.reduce((a, b) => a + b, 0) / nodes.length;
+    const cxAvg = toX(avgX);
+    const cyAvg = toY(avgY);
+
+    return (
+      <div className="rounded-lg border border-slate-200 bg-white/90 p-2 dark:border-slate-700 dark:bg-slate-950/70">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
+          <span className="font-bold text-slate-800 dark:text-slate-100">{opts.title}</span>
+          {opts.subtitle && (
+            <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+              {opts.subtitle}
+            </span>
+          )}
+        </div>
+        <svg viewBox={`0 0 ${W} ${H}`} className={opts.compact ? 'h-[164px] w-full' : 'h-[184px] w-full'}>
+          <defs>
+            <marker
+              id={markerId}
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path
+                d="M 0 1 L 10 5 L 0 9 z"
+                fill={opts.mode === 'n0' ? '#D97706' : '#C026D3'}
+              />
+            </marker>
+          </defs>
+
+          {/* Truss bars with N0 or n_{e,k} coloring and pill labels */}
+          {members.map((m) => {
+            const n1 = nodeMap.get(m.startNodeId);
+            const n2 = nodeMap.get(m.endNodeId);
+            if (!n1 || !n2) return null;
+            const row = rowMap.get(m.memberId);
+            const val =
+              opts.mode === 'n0'
+                ? (row?.n0 ?? 0)
+                : (row?.unitForces[opts.redundantIdx ?? 0] ?? 0);
+            const isCutBar = allCutBarIds.has(m.memberId);
+            const isActiveCutBar =
+              activeRed?.candidate.kind === 'internal_bar' &&
+              activeRed.candidate.targetId === m.memberId;
+
+            const x1 = toX(n1.x);
+            const y1 = toY(n1.y);
+            const x2 = toX(n2.x);
+            const y2 = toY(n2.y);
+            const mx = 0.5 * (x1 + x2);
+            const my = 0.5 * (y1 + y2);
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const lenPx = Math.hypot(dx, dy) || 1;
+            const ux = dx / lenPx;
+            const uy = dy / lenPx;
+
+            const absVal = Math.abs(val);
+            const strokeColor = isActiveCutBar
+              ? '#C026D3'
+              : isCutBar
+                ? '#CBD5E1'
+                : absVal < 1e-4
+                  ? '#94A3B8'
+                  : val > 0
+                    ? '#0284C7'
+                    : '#E11D48';
+
+            return (
+              <g key={m.memberId}>
+                {isActiveCutBar ? (
+                  <>
+                    {/* Draw cut internal bar as two segments with opposing unit tension arrows */}
+                    <line
+                      x1={x1}
+                      y1={y1}
+                      x2={mx - ux * 16}
+                      y2={my - uy * 16}
+                      stroke="#C026D3"
+                      strokeWidth={2.4}
+                      strokeDasharray="5 3"
+                      markerEnd={`url(#${markerId})`}
+                    />
+                    <line
+                      x1={x2}
+                      y1={y2}
+                      x2={mx + ux * 16}
+                      y2={my + uy * 16}
+                      stroke="#C026D3"
+                      strokeWidth={2.4}
+                      strokeDasharray="5 3"
+                      markerEnd={`url(#${markerId})`}
+                    />
+                  </>
+                ) : (
+                  <line
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke={strokeColor}
+                    strokeWidth={isCutBar ? 1.2 : absVal > 1e-4 ? 2.6 : 1.4}
+                    strokeDasharray={isCutBar ? '4 4' : undefined}
+                    opacity={isCutBar ? 0.55 : 1}
+                  />
+                )}
+
+                {/* Force value pill */}
+                {(absVal > 1e-4 || isActiveCutBar) && (
+                  <g>
+                    <rect
+                      x={mx - 23}
+                      y={my - 8}
+                      width={46}
+                      height={15}
+                      rx={3.5}
+                      className="fill-white/95 dark:fill-slate-900/95"
+                      stroke={strokeColor}
+                      strokeWidth={0.9}
+                    />
+                    <text
+                      x={mx}
+                      y={my + 3}
+                      textAnchor="middle"
+                      fontSize={8.5}
+                      fontWeight={700}
+                      fill={strokeColor}
+                      className="font-mono"
+                    >
+                      {isActiveCutBar
+                        ? `${activeRed.symbol}=1`
+                        : `${val > 0 ? '+' : ''}${fmtNum(val, opts.mode === 'n0' ? 1 : 2)}`}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* External nodal loads in N0 diagram */}
+          {opts.mode === 'n0' &&
+            result.model.nodalLoads.map((nl, idx) => {
+              const nd = nodeMap.get(nl.nodeId);
+              if (!nd) return null;
+              const cx = toX(nd.x);
+              const cy = toY(nd.y);
+              const parts: React.ReactNode[] = [];
+              if (Math.abs(nl.fx) > 1e-5) {
+                const dir = nl.fx > 0 ? 1 : -1;
+                const sx = cx - dir * 32;
+                parts.push(
+                  <g key={`fx-${idx}`}>
+                    <line
+                      x1={sx}
+                      y1={cy}
+                      x2={cx - dir * 6}
+                      y2={cy}
+                      stroke="#D97706"
+                      strokeWidth={2.2}
+                      markerEnd={`url(#${markerId})`}
+                    />
+                    <text
+                      x={sx}
+                      y={cy - 6}
+                      textAnchor="middle"
+                      fontSize={8.5}
+                      fontWeight={800}
+                      fill="#B45309"
+                      className="font-mono"
+                    >
+                      {fmtNum(Math.abs(nl.fx), 1)}
+                    </text>
+                  </g>
+                );
+              }
+              if (Math.abs(nl.fy) > 1e-5) {
+                // Draw on outer side away from truss centroid
+                const isTop = cy <= cyAvg;
+                const fyDown = nl.fy < 0;
+                const arrowLen = 28;
+                let yStart: number;
+                let yEnd: number;
+                if (isTop) {
+                  yStart = fyDown ? cy - arrowLen - 6 : cy - 6;
+                  yEnd = fyDown ? cy - 6 : cy - arrowLen - 6;
+                } else {
+                  yStart = fyDown ? cy + 6 : cy + arrowLen + 6;
+                  yEnd = fyDown ? cy + arrowLen + 6 : cy + 6;
+                }
+                const labelY = isTop ? Math.min(yStart, yEnd) - 4 : Math.max(yStart, yEnd) + 10;
+                parts.push(
+                  <g key={`fy-${idx}`}>
+                    <line
+                      x1={cx}
+                      y1={yStart}
+                      x2={cx}
+                      y2={yEnd}
+                      stroke="#D97706"
+                      strokeWidth={2.2}
+                      markerEnd={`url(#${markerId})`}
+                    />
+                    <text
+                      x={cx}
+                      y={labelY}
+                      textAnchor="middle"
+                      fontSize={8.5}
+                      fontWeight={800}
+                      fill="#B45309"
+                      className="font-mono"
+                    >
+                      {fmtNum(Math.abs(nl.fy), 1)}
+                    </text>
+                  </g>
+                );
+              }
+              return parts;
+            })}
+
+          {/* Active external unit redundant arrow X_k = 1 */}
+          {activeRed && activeRed.candidate.kind !== 'internal_bar' && (() => {
+            const nd = nodeMap.get(activeRed.candidate.targetId);
+            if (!nd) return null;
+            const cx = toX(nd.x);
+            const cy = toY(nd.y);
+            if (activeRed.candidate.kind === 'support_rx') {
+              const side = cx >= cxAvg ? 1 : -1;
+              return (
+                <g>
+                  <line
+                    x1={cx + side * 36}
+                    y1={cy}
+                    x2={cx + side * 7}
+                    y2={cy}
+                    stroke="#C026D3"
+                    strokeWidth={2.5}
+                    markerEnd={`url(#${markerId})`}
+                  />
+                  <text
+                    x={cx + side * 38}
+                    y={cy + 3.5}
+                    textAnchor={side > 0 ? 'start' : 'end'}
+                    fontSize={9.5}
+                    fontWeight={800}
+                    fill="#C026D3"
+                    className="font-mono"
+                  >
+                    {activeRed.symbol}=1
+                  </text>
+                </g>
+              );
+            }
+            return (
+              <g>
+                <line
+                  x1={cx}
+                  y1={cy + 34}
+                  x2={cx}
+                  y2={cy + 7}
+                  stroke="#C026D3"
+                  strokeWidth={2.5}
+                  markerEnd={`url(#${markerId})`}
+                />
+                <text
+                  x={cx}
+                  y={cy + 45}
+                  textAnchor="middle"
+                  fontSize={9.5}
+                  fontWeight={800}
+                  fill="#C026D3"
+                  className="font-mono"
+                >
+                  {activeRed.symbol}=1
+                </text>
+              </g>
+            );
+          })()}
+
+          {/* Nodes */}
+          {nodes.map((n) => {
+            const cx = toX(n.x);
+            const cy = toY(n.y);
+            return (
+              <g key={n.nodeId}>
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={3}
+                  className="fill-white stroke-slate-700 dark:fill-slate-900 dark:stroke-slate-300"
+                  strokeWidth={1.4}
+                />
+                <text
+                  x={cx - 6}
+                  y={cy - 6}
+                  textAnchor="end"
+                  fontSize={8.5}
+                  fontWeight={700}
+                  className="fill-slate-700 font-mono dark:fill-slate-300"
+                >
+                  {n.nodeId}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[9.5px] text-slate-500 dark:text-slate-400">
+          <span>
+            <span className="font-semibold text-sky-600 dark:text-sky-400">藍色 (+T)</span> ·{' '}
+            <span className="font-semibold text-rose-600 dark:text-rose-400">紅色 (-C)</span> ·{' '}
+            <span>灰線 (0)</span>
+          </span>
+          <span>
+            {opts.mode === 'n0'
+              ? `外載重作用於基本靜定桁架（單位：${fUnit}）`
+              : '僅施加單位贅力 1（其餘贅力解除）'}
+          </span>
+        </div>
+      </div>
+    );
+  };
+
   // Render final axial force & reaction diagram reflecting all effects
   const renderFinalAfdSvg = () => {
     if (!gc.applicable || result.nodes.length === 0) return null;
@@ -865,6 +1234,26 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
               <MathInline tex="\frac{\partial N_e}{\partial X_k} = n_{e,k}" />；各桿總軸向變形量{' '}
               <MathInline tex="\Delta L_e = \frac{N_e L_e}{E_e A_e} + \alpha \Delta T_e L_e + e_{0,e}" />。
             </p>
+
+            {/* Step-by-step analytical diagrams for N0 and each unit redundant X_k = 1 */}
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {renderSubSystemSvg({
+                mode: 'n0',
+                title: '圖 2.0：基本靜定系統（外載重作用）— N₀ 解析圖',
+                subtitle: '解除全部贅力',
+              })}
+              {gc.redundants.map((r, idx) => (
+                <React.Fragment key={r.symbol}>
+                  {renderSubSystemSvg({
+                    mode: 'unit',
+                    redundantIdx: idx,
+                    title: `圖 2.${idx + 1}：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— nₑ,${idx + 1} 解析圖`,
+                    subtitle: r.candidate.label,
+                  })}
+                </React.Fragment>
+              ))}
+            </div>
+
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left font-mono text-[11px]">
                 <thead>
@@ -949,10 +1338,10 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
               </table>
             </div>
 
-            {/* Explicit per-redundant term-by-term expansion formulas for verification */}
-            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+            {/* Explicit per-redundant term-by-term expansion formulas + diagram for verification */}
+            <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
               <p className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
-                逐桿代入展開計算式（供逐項訂正核對）：
+                各贅力步驟解析圖與逐桿代入展開計算式（供逐項訂正核對）：
               </p>
               {gc.redundants.map((ri, i) => {
                 const fiiTerms = gc.memberRows
@@ -982,11 +1371,18 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
                 return (
                   <div
                     key={ri.symbol}
-                    className="space-y-1 border-b border-slate-200/80 pb-2 last:border-b-0 last:pb-0 dark:border-slate-800"
+                    className="space-y-2 border-b border-slate-200/80 pb-3 last:border-b-0 last:pb-0 dark:border-slate-800"
                   >
                     <div className="font-mono text-[10.5px] font-bold text-fuchsia-700 dark:text-fuchsia-400">
-                      贅力 {ri.symbol}（{ri.candidate.label}）
+                      第 {i + 1} 個贅力 {ri.symbol}（{ri.candidate.label}）
                     </div>
+                    {renderSubSystemSvg({
+                      mode: 'unit',
+                      redundantIdx: i,
+                      title: `步驟 3.${i + 1}：取贅力 ${ri.symbol} = 1 對應解析圖`,
+                      subtitle: `∂U*/∂${ri.symbol} = δ_sup`,
+                      compact: true,
+                    })}
                     {fiiTerms.length > 0 && (
                       <MathBlock
                         tex={`f_{${i + 1}${i + 1}} = ${fiiTerms.join(' + ')} = ${fmtNum(gc.flexMatrix[i][i], 7)}\\;\\text{m/${fUnit}}`}
