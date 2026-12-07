@@ -1,10 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, GitCommitHorizontal, MousePointer2, Pencil, PlusCircle } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowDownToLine,
+  Check,
+  GitCommitHorizontal,
+  MousePointer2,
+  Pencil,
+  PlusCircle,
+  Weight,
+} from 'lucide-react';
 import type {
   FrameAnalysisResult,
   FrameModel,
   MemberEndRelease,
   MemberLoad,
+  MemberLoadType,
   MemberResult,
   NodeResult,
 } from '../types/frame';
@@ -918,6 +928,8 @@ interface SingleDiagramProps {
   onAddNodeAt?: (x: number, y: number) => void;
   onConnectNodes?: (startNodeId: string, endNodeId: string) => void;
   onSetPendingStartNode?: (nodeId: string | null) => void;
+  onAddNodalLoadAt?: (nodeId: string) => void;
+  onAddMemberLoadAt?: (memberId: string, distA: number) => void;
 }
 
 const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
@@ -944,6 +956,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
   onAddNodeAt,
   onConnectNodes,
   onSetPendingStartNode,
+  onAddNodalLoadAt,
+  onAddMemberLoadAt,
 }) => {
   const isEditableGeometry = interactive && mode === 'geometry' && !compact;
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -1224,13 +1238,34 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
             ? `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}${projSuffix}${rangeSuffix}`
             : `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}→${getLoadDisplayLabel(w2, ld.w2Expr, `${fUnit}/m`)}${projSuffix}`;
 
+        const isLoadFocused = isEditableGeometry && selection?.focusLoadId === ld.id;
+        const loadStroke = isLoadFocused ? (isDark ? '#A78BFA' : '#7C3AED') : colors.load;
+        const canClickLoad =
+          isEditableGeometry && (editTool === 'select' || editTool === 'add_member_load');
+
         return (
-          <g key={ld.id}>
+          <g
+            key={ld.id}
+            className={canClickLoad ? 'cursor-pointer' : undefined}
+            onClick={(ev) => {
+              if (!canClickLoad) return;
+              ev.stopPropagation();
+              onSelect?.({ kind: 'member', id: m.memberId, focusLoadId: ld.id });
+            }}
+          >
+            {canClickLoad && (
+              <polyline
+                points={tailPts.map((p) => `${p.x},${p.y}`).join(' ')}
+                fill="none"
+                stroke="transparent"
+                strokeWidth={16}
+              />
+            )}
             <polyline
               points={tailPts.map((p) => `${p.x},${p.y}`).join(' ')}
               fill="none"
-              stroke={colors.load}
-              strokeWidth={1.4}
+              stroke={loadStroke}
+              strokeWidth={isLoadFocused ? 2.4 : 1.4}
             />
             {arrows}
             {!compact && (
@@ -1238,9 +1273,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 x={labelPt.x - dirSvgX * 10}
                 y={labelPt.y - dirSvgY * 8}
                 textAnchor="middle"
-                fill={colors.load}
+                fill={loadStroke}
                 fontSize={11}
-                fontWeight={600}
+                fontWeight={isLoadFocused ? 800 : 600}
                 className="font-mono"
               >
                 {labelTxt}
@@ -1268,15 +1303,37 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         const len = compact ? 28 : 42;
         const tx = px - dirSvgX * sign * len;
         const ty = py - dirSvgY * sign * len;
+        const isLoadFocused = isEditableGeometry && selection?.focusLoadId === ld.id;
+        const loadStroke = isLoadFocused ? (isDark ? '#A78BFA' : '#7C3AED') : colors.load;
+        const canClickLoad =
+          isEditableGeometry && (editTool === 'select' || editTool === 'add_member_load');
         return (
-          <g key={ld.id}>
+          <g
+            key={ld.id}
+            className={canClickLoad ? 'cursor-pointer' : undefined}
+            onClick={(ev) => {
+              if (!canClickLoad) return;
+              ev.stopPropagation();
+              onSelect?.({ kind: 'member', id: m.memberId, focusLoadId: ld.id });
+            }}
+          >
+            {canClickLoad && (
+              <line
+                x1={tx}
+                y1={ty}
+                x2={px - dirSvgX * sign * 3}
+                y2={py - dirSvgY * sign * 3}
+                stroke="transparent"
+                strokeWidth={16}
+              />
+            )}
             <line
               x1={tx}
               y1={ty}
               x2={px - dirSvgX * sign * 3}
               y2={py - dirSvgY * sign * 3}
-              stroke={colors.load}
-              strokeWidth={2.2}
+              stroke={loadStroke}
+              strokeWidth={isLoadFocused ? 3.2 : 2.2}
               markerEnd={`url(#${uid}-load)`}
             />
             {!compact && (
@@ -1284,9 +1341,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 x={tx - dirSvgX * sign * 8}
                 y={ty - dirSvgY * sign * 8}
                 textAnchor="middle"
-                fill={colors.load}
+                fill={loadStroke}
                 fontSize={11}
-                fontWeight={700}
+                fontWeight={isLoadFocused ? 800 : 700}
                 className="font-mono"
               >
                 {getLoadDisplayLabel(ld.w, ld.wExpr, fUnit, true)}
@@ -1310,9 +1367,21 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         const labelPad = compact ? 4 : 8;
         const lx = midPtX + arc.labelX * ((labelDist + labelPad) / labelDist);
         const ly = midPtY + arc.labelY * ((labelDist + labelPad) / labelDist);
+        const isLoadFocused = isEditableGeometry && selection?.focusLoadId === ld.id;
+        const loadStroke = isLoadFocused ? (isDark ? '#A78BFA' : '#7C3AED') : colors.load;
+        const canClickLoad =
+          isEditableGeometry && (editTool === 'select' || editTool === 'add_member_load');
 
         return (
-          <g key={ld.id}>
+          <g
+            key={ld.id}
+            className={canClickLoad ? 'cursor-pointer' : undefined}
+            onClick={(ev) => {
+              if (!canClickLoad) return;
+              ev.stopPropagation();
+              onSelect?.({ kind: 'member', id: m.memberId, focusLoadId: ld.id });
+            }}
+          >
             {Array.from({ length: nArcs }, (_, i) => {
               const t = (i + 0.5) / nArcs;
               const px = startPt.x + (endPt.x - startPt.x) * t;
@@ -1322,8 +1391,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                   <path
                     d={arc.d}
                     fill="none"
-                    stroke={colors.load}
-                    strokeWidth={1.6}
+                    stroke={loadStroke}
+                    strokeWidth={isLoadFocused ? 2.4 : 1.6}
                     strokeLinecap="round"
                     markerEnd={`url(#${uid}-load)`}
                   />
@@ -1335,9 +1404,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 x={lx}
                 y={ly}
                 textAnchor={arc.textAnchor}
-                fill={colors.load}
+                fill={loadStroke}
                 fontSize={11}
-                fontWeight={700}
+                fontWeight={isLoadFocused ? 800 : 700}
                 className="font-mono"
               >
                 {getLoadDisplayLabel(ld.w, ld.wExpr, `${mUnit}/m`, true)} {ld.w >= 0 ? '↻' : '↺'}
@@ -1355,13 +1424,27 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
       const ccw = ld.w < 0;
       const memAngleSvg = Math.atan2(-m.sin, m.cos);
       const arc = computeAwayMomentArc([memAngleSvg, memAngleSvg + Math.PI], 15, ccw, false);
+      const isLoadFocused = isEditableGeometry && selection?.focusLoadId === ld.id;
+      const loadStroke = isLoadFocused ? (isDark ? '#A78BFA' : '#7C3AED') : colors.load;
+      const canClickLoad =
+        isEditableGeometry && (editTool === 'select' || editTool === 'add_member_load');
       return (
-        <g key={ld.id} transform={`translate(${px}, ${py})`}>
+        <g
+          key={ld.id}
+          transform={`translate(${px}, ${py})`}
+          className={canClickLoad ? 'cursor-pointer' : undefined}
+          onClick={(ev) => {
+            if (!canClickLoad) return;
+            ev.stopPropagation();
+            onSelect?.({ kind: 'member', id: m.memberId, focusLoadId: ld.id });
+          }}
+        >
+          {canClickLoad && <circle cx={0} cy={0} r={18} fill="transparent" />}
           <path
             d={arc.d}
             fill="none"
-            stroke={colors.load}
-            strokeWidth={2}
+            stroke={loadStroke}
+            strokeWidth={isLoadFocused ? 2.8 : 2}
             strokeLinecap="round"
             markerEnd={`url(#${uid}-load)`}
           />
@@ -1370,9 +1453,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               x={arc.labelX}
               y={arc.labelY}
               textAnchor={arc.textAnchor}
-              fill={colors.load}
+              fill={loadStroke}
               fontSize={11}
-              fontWeight={700}
+              fontWeight={isLoadFocused ? 800 : 700}
               className="font-mono"
             >
               {getLoadDisplayLabel(ld.w, ld.wExpr, mUnit, true)} {ld.w >= 0 ? '↻' : '↺'}
@@ -1695,7 +1778,21 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
             onMouseEnter={() => onHoverMember?.(m.memberId)}
             onMouseLeave={() => onHoverMember?.(null)}
             onClick={(ev) => {
-              if (!isEditableGeometry || editTool !== 'select') return;
+              if (!isEditableGeometry) return;
+              if (editTool === 'add_member_load') {
+                ev.stopPropagation();
+                const w = clientToWorld(ev.clientX, ev.clientY);
+                let distA = m.length / 2;
+                if (w) {
+                  const sGx = m.samples[0].gx;
+                  const sGy = m.samples[0].gy;
+                  const proj = (w.x - sGx) * m.cos + (w.y - sGy) * m.sin;
+                  distA = Math.max(0, Math.min(m.length, snapCoord(proj)));
+                }
+                onAddMemberLoadAt?.(m.memberId, distA);
+                return;
+              }
+              if (editTool !== 'select') return;
               ev.stopPropagation();
               onSelect?.({ kind: 'member', id: m.memberId });
             }}
@@ -1825,25 +1922,14 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         );
       })}
 
-      {/* Member Loads (geometry mode) */}
+      {/* Member Loads (geometry mode — each individual load has its own click target) */}
       {mode === 'geometry' &&
-        result.members.map((m) => {
-          const loads = result.model.memberLoads.filter((ld) => ld.memberId === m.memberId);
-          if (loads.length === 0) return null;
-          return (
-            <g
-              key={`ml-group-${m.memberId}`}
-              className={isEditableGeometry && editTool === 'select' ? 'cursor-pointer' : undefined}
-              onClick={(ev) => {
-                if (!isEditableGeometry || editTool !== 'select') return;
-                ev.stopPropagation();
-                onSelect?.({ kind: 'member', id: m.memberId, focusLoadId: loads[0]?.id });
-              }}
-            >
-              {renderMemberLoads(m, loads)}
-            </g>
-          );
-        })}
+        result.members.map((m) =>
+          renderMemberLoads(
+            m,
+            result.model.memberLoads.filter((ld) => ld.memberId === m.memberId)
+          )
+        )}
 
       {/* Nodal Loads (geometry mode) */}
       {mode === 'geometry' &&
@@ -1852,25 +1938,39 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           if (!node) return null;
           const pt = vp.toSvg(node.x, node.y);
           const len = compact ? 30 : 44;
+          const isLoadFocused = isEditableGeometry && selection?.focusLoadId === nl.id;
+          const loadStroke = isLoadFocused ? (isDark ? '#A78BFA' : '#7C3AED') : colors.load;
+          const canClickNodalLoad =
+            isEditableGeometry && (editTool === 'select' || editTool === 'add_nodal_load');
           return (
             <g
               key={nl.id}
-              className={isEditableGeometry && editTool === 'select' ? 'cursor-pointer' : undefined}
+              className={canClickNodalLoad ? 'cursor-pointer' : undefined}
               onClick={(ev) => {
-                if (!isEditableGeometry || editTool !== 'select') return;
+                if (!canClickNodalLoad) return;
                 ev.stopPropagation();
                 onSelect?.({ kind: 'node', id: nl.nodeId, focusLoadId: nl.id });
               }}
             >
               {Math.abs(nl.fx) > 1e-6 && (
                 <>
+                  {canClickNodalLoad && (
+                    <line
+                      x1={pt.x - Math.sign(nl.fx) * len}
+                      y1={pt.y}
+                      x2={pt.x - Math.sign(nl.fx) * 8}
+                      y2={pt.y}
+                      stroke="transparent"
+                      strokeWidth={16}
+                    />
+                  )}
                   <line
                     x1={pt.x - Math.sign(nl.fx) * len}
                     y1={pt.y}
                     x2={pt.x - Math.sign(nl.fx) * 8}
                     y2={pt.y}
-                    stroke={colors.load}
-                    strokeWidth={2.4}
+                    stroke={loadStroke}
+                    strokeWidth={isLoadFocused ? 3.2 : 2.4}
                     markerEnd={`url(#${uid}-load)`}
                   />
                   {!compact && (
@@ -1878,9 +1978,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                       x={pt.x - Math.sign(nl.fx) * (len + 6)}
                       y={pt.y - 6}
                       textAnchor={nl.fx > 0 ? 'end' : 'start'}
-                      fill={colors.load}
+                      fill={loadStroke}
                       fontSize={11.5}
-                      fontWeight={700}
+                      fontWeight={isLoadFocused ? 800 : 700}
                       className="font-mono"
                     >
                       {getLoadDisplayLabel(nl.fx, nl.fxExpr, fUnit, true)}
@@ -1890,13 +1990,23 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               )}
               {Math.abs(nl.fy) > 1e-6 && (
                 <>
+                  {canClickNodalLoad && (
+                    <line
+                      x1={pt.x}
+                      y1={pt.y + Math.sign(nl.fy) * len}
+                      x2={pt.x}
+                      y2={pt.y + Math.sign(nl.fy) * 8}
+                      stroke="transparent"
+                      strokeWidth={16}
+                    />
+                  )}
                   <line
                     x1={pt.x}
                     y1={pt.y + Math.sign(nl.fy) * len}
                     x2={pt.x}
                     y2={pt.y + Math.sign(nl.fy) * 8}
-                    stroke={colors.load}
-                    strokeWidth={2.4}
+                    stroke={loadStroke}
+                    strokeWidth={isLoadFocused ? 3.2 : 2.4}
                     markerEnd={`url(#${uid}-load)`}
                   />
                   {!compact && (
@@ -1904,9 +2014,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                       x={pt.x + 8}
                       y={pt.y + Math.sign(nl.fy) * (len - 6)}
                       textAnchor="start"
-                      fill={colors.load}
+                      fill={loadStroke}
                       fontSize={11.5}
-                      fontWeight={700}
+                      fontWeight={isLoadFocused ? 800 : 700}
                       className="font-mono"
                     >
                       {getLoadDisplayLabel(nl.fy, nl.fyExpr, fUnit, true)}
@@ -1926,11 +2036,12 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                   const arc = computeAwayMomentArc(rayAngles, 18, nl.mz < 0, false);
                   return (
                     <g transform={`translate(${pt.x}, ${pt.y})`}>
+                      {canClickNodalLoad && <circle cx={0} cy={0} r={20} fill="transparent" />}
                       <path
                         d={arc.d}
                         fill="none"
-                        stroke={colors.load}
-                        strokeWidth={2}
+                        stroke={loadStroke}
+                        strokeWidth={isLoadFocused ? 2.8 : 2}
                         strokeLinecap="round"
                         markerEnd={`url(#${uid}-load)`}
                       />
@@ -1939,9 +2050,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                           x={arc.labelX}
                           y={arc.labelY}
                           textAnchor={arc.textAnchor}
-                          fill={colors.load}
+                          fill={loadStroke}
                           fontSize={11}
-                          fontWeight={700}
+                          fontWeight={isLoadFocused ? 800 : 700}
                           className="font-mono"
                         >
                           {getLoadDisplayLabel(nl.mz, nl.mzExpr, mUnit, true)} {nl.mz >= 0 ? '↻' : '↺'}
@@ -2091,7 +2202,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               isEditableGeometry
                 ? editTool === 'select'
                   ? 'cursor-grab active:cursor-grabbing'
-                  : editTool === 'add_member'
+                  : editTool === 'add_member' || editTool === 'add_nodal_load'
                     ? 'cursor-pointer'
                     : undefined
                 : undefined
@@ -2099,6 +2210,10 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
             onPointerDown={(ev) => {
               if (!isEditableGeometry) return;
               ev.stopPropagation();
+              if (editTool === 'add_nodal_load') {
+                onAddNodalLoadAt?.(n.nodeId);
+                return;
+              }
               if (editTool === 'add_member') {
                 if (!pendingStartNodeId) {
                   onSetPendingStartNode?.(n.nodeId);
@@ -2412,6 +2527,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
   // Interactive geometry canvas editing state (defaults to OFF so non-edit view keeps clean textbook symbols)
   const [isEditingCanvas, setIsEditingCanvas] = useState(false);
   const [editTool, setEditTool] = useState<CanvasEditTool>('select');
+  const [newMemberLoadType, setNewMemberLoadType] = useState<MemberLoadType>('udl');
   const [snapStep, setSnapStep] = useState<number>(0.5);
   const [selection, setSelection] = useState<CanvasSelection>(null);
   const [pendingStartNodeId, setPendingStartNodeId] = useState<string | null>(null);
@@ -2511,6 +2627,37 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
       ],
     }));
     setSelection({ kind: 'member', id: newId });
+  };
+
+  const handleAddNodalLoadAt = (nodeId: string) => {
+    if (!onChangeModel || !activeModel) return;
+    const id = `nl-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    onChangeModel((prev) => ({
+      ...prev,
+      nodalLoads: [...prev.nodalLoads, { id, nodeId, fx: 0, fy: -20, mz: 0 }],
+    }));
+    setSelection({ kind: 'node', id: nodeId, focusLoadId: id });
+  };
+
+  const handleAddMemberLoadAt = (memberId: string, distA: number) => {
+    if (!onChangeModel || !activeModel) return;
+    const id = `ml-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const aVal = Number(distA.toFixed(2));
+    const newLoad: MemberLoad =
+      newMemberLoadType === 'point'
+        ? { id, memberId, type: 'point', direction: 'global_y', w: 20, a: aVal }
+        : newMemberLoadType === 'linear'
+          ? { id, memberId, type: 'linear', direction: 'global_y', w: 0, w2: 20 }
+          : newMemberLoadType === 'moment'
+            ? { id, memberId, type: 'moment', direction: 'global_y', w: 15, a: aVal }
+            : newMemberLoadType === 'uniform_moment'
+              ? { id, memberId, type: 'uniform_moment', direction: 'global_y', w: 10 }
+              : { id, memberId, type: 'udl', direction: 'global_y', w: 15 };
+    onChangeModel((prev) => ({
+      ...prev,
+      memberLoads: [...prev.memberLoads, newLoad],
+    }));
+    setSelection({ kind: 'member', id: memberId, focusLoadId: id });
   };
 
   const fUnit = displayResult.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
@@ -2691,6 +2838,50 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
               <GitCommitHorizontal className="h-3.5 w-3.5" />
               <span>連線桿件</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditTool('add_nodal_load');
+                setPendingStartNodeId(null);
+              }}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                editTool === 'add_nodal_load'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'border border-blue-200 bg-white text-slate-700 hover:bg-amber-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+              }`}
+            >
+              <ArrowDownToLine className="h-3.5 w-3.5" />
+              <span>節點載重</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditTool('add_member_load');
+                setPendingStartNodeId(null);
+              }}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                editTool === 'add_member_load'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'border border-blue-200 bg-white text-slate-700 hover:bg-amber-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+              }`}
+            >
+              <Weight className="h-3.5 w-3.5" />
+              <span>桿件載重</span>
+            </button>
+            {editTool === 'add_member_load' && (
+              <select
+                value={newMemberLoadType}
+                onChange={(e) => setNewMemberLoadType(e.target.value as MemberLoadType)}
+                aria-label="新增桿件載重類型"
+                className="rounded border border-amber-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-amber-900 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200"
+              >
+                <option value="udl">均佈載重</option>
+                <option value="point">集中載重 (點選位置 a)</option>
+                <option value="linear">線性／三角</option>
+                <option value="moment">集中彎矩 (點選位置 a)</option>
+                <option value="uniform_moment">均佈彎矩</option>
+              </select>
+            )}
             <label className="ml-1 inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
               <span>吸附</span>
               <select
@@ -2707,12 +2898,16 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
           </div>
           <span className="text-[11px] text-blue-800/90 dark:text-sky-300/90">
             {editTool === 'select'
-              ? '點擊節點、桿件或載重立即編輯；按住藍色方點可拖曳節點'
+              ? '點擊節點、桿件或載重箭頭立即編輯；按住藍色方點可拖曳節點'
               : editTool === 'add_node'
                 ? '點擊畫布任意格線處即可新增節點（按 Esc 返回）'
-                : pendingStartNodeId
-                  ? `已選起點 ${pendingStartNodeId}，請點擊另一節點建立桿件（按 Esc 取消）`
-                  : '請依序點擊起點與終點節點以連線新增桿件'}
+                : editTool === 'add_nodal_load'
+                  ? '點擊任一節點新增外力，或點既有節點外力箭頭直接編輯'
+                  : editTool === 'add_member_load'
+                    ? '點擊任一桿件於該位置新增載重，或點既有載重直接編輯'
+                    : pendingStartNodeId
+                      ? `已選起點 ${pendingStartNodeId}，請點擊另一節點建立桿件（按 Esc 取消）`
+                      : '請依序點擊起點與終點節點以連線新增桿件'}
           </span>
         </div>
       )}
@@ -2831,6 +3026,8 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
               onAddNodeAt={handleAddNodeAt}
               onConnectNodes={handleConnectNodes}
               onSetPendingStartNode={setPendingStartNodeId}
+              onAddNodalLoadAt={handleAddNodalLoadAt}
+              onAddMemberLoadAt={handleAddMemberLoadAt}
             />
           </div>
         )}

@@ -16,7 +16,12 @@ import type {
   SupportType,
 } from '../types/frame';
 
-export type CanvasEditTool = 'select' | 'add_node' | 'add_member';
+export type CanvasEditTool =
+  | 'select'
+  | 'add_node'
+  | 'add_member'
+  | 'add_nodal_load'
+  | 'add_member_load';
 
 export type CanvasSelection =
   | { kind: 'node'; id: string; focusLoadId?: string }
@@ -638,23 +643,17 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
 
   const addMemberLoad = (type: MemberLoadType) => {
     const id = `ml-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const midA = Number((memLen / 2).toFixed(2)) || 2;
     const newLoad: MemberLoad =
       type === 'point'
-        ? {
-            id,
-            memberId: mem.id,
-            type: 'point',
-            direction: 'global_y',
-            w: 20,
-            a: Number((memLen / 2).toFixed(2)) || 2,
-          }
-        : {
-            id,
-            memberId: mem.id,
-            type: 'udl',
-            direction: 'global_y',
-            w: 15,
-          };
+        ? { id, memberId: mem.id, type: 'point', direction: 'global_y', w: 20, a: midA }
+        : type === 'linear'
+          ? { id, memberId: mem.id, type: 'linear', direction: 'global_y', w: 0, w2: 20 }
+          : type === 'moment'
+            ? { id, memberId: mem.id, type: 'moment', direction: 'global_y', w: 15, a: midA }
+            : type === 'uniform_moment'
+              ? { id, memberId: mem.id, type: 'uniform_moment', direction: 'global_y', w: 10 }
+              : { id, memberId: mem.id, type: 'udl', direction: 'global_y', w: 15 };
     onChangeModel((prev) => ({
       ...prev,
       memberLoads: [...prev.memberLoads, newLoad],
@@ -842,23 +841,26 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
           <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
             此桿件載重（支援數字或代數 P, w）
           </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => addMemberLoad('udl')}
-              className="inline-flex items-center gap-1 rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-300"
-            >
-              <Plus className="h-3 w-3" />
-              <span>均佈載重</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => addMemberLoad('point')}
-              className="inline-flex items-center gap-1 rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-300"
-            >
-              <Plus className="h-3 w-3" />
-              <span>集中載重</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                { type: 'udl', label: '均佈' },
+                { type: 'point', label: '集中力' },
+                { type: 'linear', label: '線性/三角' },
+                { type: 'moment', label: '集中彎矩' },
+                { type: 'uniform_moment', label: '均佈彎矩' },
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.type}
+                type="button"
+                onClick={() => addMemberLoad(btn.type)}
+                className="inline-flex items-center gap-0.5 rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-300"
+              >
+                <Plus className="h-3 w-3" />
+                <span>{btn.label}</span>
+              </button>
+            ))}
           </div>
         </div>
 
