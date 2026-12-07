@@ -30,6 +30,9 @@ import type {
   MatrixStiffnessDerivation,
   MemberEndRelease,
   MomentDistributionDerivation,
+  PolySegment,
+  QueryDof,
+  RedundantSpec,
   SlopeDeflectionDerivation,
   SupportType,
   SymmetryHalfSolution,
@@ -131,6 +134,7 @@ export interface FrameWordExportOptions {
   includeSymmetry: boolean;
   includeDiagrams?: boolean;
   diagramImages?: DiagramImageAsset[];
+  stepImages?: Record<string, DiagramImageAsset>;
   documentTitle?: string;
 }
 
@@ -1100,12 +1104,37 @@ function appendMatrixStiffnessSection(
   );
 }
 
+function appendStepImage(
+  children: Array<Paragraph | Table>,
+  img?: DiagramImageAsset
+) {
+  if (!img || img.data.length === 0) return;
+  children.push(
+    makeBody(img.title, { bold: true, color: '334155' }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 40, after: 120 },
+      children: [
+        new ImageRun({
+          type: 'png',
+          data: img.data,
+          transformation: {
+            width: img.width,
+            height: img.height,
+          },
+        }),
+      ],
+    })
+  );
+}
+
 function appendForceMethodCore(
   children: Array<Paragraph | Table>,
   result: FrameAnalysisResult,
   fe: ForceEnergyDerivation,
   mode: 'consistent_deformation' | 'least_work' | 'unit_load' | 'castigliano',
-  headingPrefix: string
+  headingPrefix: string,
+  stepImages?: Record<string, DiagramImageAsset>
 ) {
   const { mUnit } = getUnits(result);
   const titleMap = {
@@ -1154,6 +1183,10 @@ function appendForceMethodCore(
     }
 
     children.push(makeH2('步驟 02：基本結構彎矩函數 M₀(x) 與單位贅力彎矩函數 mᵢ(x)'));
+    appendStepImage(children, stepImages?.['fe_m0']);
+    for (const r of fe.redundants) {
+      appendStepImage(children, stepImages?.[`fe_unit_${r.index}`]);
+    }
     const fnHeaders = [
       '桿件 (L, I/I₀)',
       'M₀(x)',
@@ -1299,6 +1332,8 @@ function appendForceMethodCore(
           : '步驟 02：M(x) 與 ∂M/∂Q 逐桿卡氏積分明細表'
       )
     );
+    appendStepImage(children, stepImages?.['fe_final']);
+    appendStepImage(children, stepImages?.['fe_query']);
     children.push(
       makeTable(
         [
@@ -1349,7 +1384,8 @@ function appendTrussMethodSection(
   children: Array<Paragraph | Table>,
   result: FrameAnalysisResult,
   method: 'truss_joints' | 'truss_sections' | 'truss_loop' | 'truss_castigliano',
-  headingPrefix: string
+  headingPrefix: string,
+  stepImages?: Record<string, DiagramImageAsset>
 ) {
   const truss = result.truss;
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
@@ -1391,7 +1427,7 @@ function appendTrussMethodSection(
     if (!truss.joints.applicable) {
       children.push(makeBody(truss.joints.reason ?? '節點法無法獨立求解此靜不定桁架。'));
     } else {
-      children.push(makeH2('步驟 02：逐點平衡詳細計算式'));
+      children.push(makeH2('步驟 02：逐點平衡詳細計算式與自由體圖'));
       for (const st of truss.joints.steps) {
         const dirTxt = st.bars
           .map(
@@ -1399,7 +1435,8 @@ function appendTrussMethodSection(
               `${b.memberId}(${fmtNum(b.ux, 3)}, ${fmtNum(b.uy, 3)}${b.known ? `, 已知=${fmtNum(b.force, 2)}` : ', 未知'})`
           )
           .join('；');
-        children.push(makeBody(`(${st.step}) 節點 ${st.nodeId} — 方向餘弦：${dirTxt}`));
+        children.push(makeBody(`(${st.step}) 節點 ${st.nodeId} — 方向餘弦：${dirTxt}`, { bold: true }));
+        appendStepImage(children, stepImages?.[`truss_joint_${st.step}`]);
         children.push(makeFormula(st.expandedFxLatex ?? st.eqFxLatex, 'ΣFx = 0'));
         children.push(makeFormula(st.expandedFyLatex ?? st.eqFyLatex, 'ΣFy = 0'));
         if (st.solveStepsLatex && st.solveStepsLatex.length > 0) {
@@ -1417,13 +1454,15 @@ function appendTrussMethodSection(
     if (!truss.sections.applicable) {
       children.push(makeBody(truss.sections.reason ?? '剖面法無法獨立求解此桁架。'));
     } else {
-      children.push(makeH2('步驟 02：各剖面自由體詳細計算式'));
+      children.push(makeH2('步驟 02：各剖面自由體解析圖與詳細計算式'));
       for (const cut of truss.sections.cuts) {
         children.push(
           makeBody(
-            `${cut.label}（取${cut.fbdSide === 'left' ? '左側' : '右側'}自由體，切斷桿件：${cut.cutMemberIds.join('、')}）`
+            `${cut.label}（取${cut.fbdSide === 'left' ? '左側' : '右側'}自由體，切斷桿件：${cut.cutMemberIds.join('、')}）`,
+            { bold: true }
           )
         );
+        appendStepImage(children, stepImages?.[`truss_section_${cut.cutIndex}`]);
         for (const eq of cut.equations) {
           children.push(makeBody(`  • 目標桿件 ${eq.targetMemberId}：${eq.description}`));
           children.push(
@@ -1452,12 +1491,14 @@ function appendTrussMethodSection(
         )
       );
       if (indet) {
-        children.push(makeH2(`步驟 02：幾何贅力與逐桿疊加計算式（共 ${indet.redundants.length} 個獨立贅力）`));
-        for (const r of indet.redundants) {
+        children.push(makeH2(`步驟 02：基本系統 N₀、各取贅力解析圖與逐桿疊加計算式（共 ${indet.redundants.length} 個獨立贅力）`));
+        appendStepImage(children, stepImages?.['truss_sub_n0']);
+        indet.redundants.forEach((r, idx) => {
+          appendStepImage(children, stepImages?.[`truss_sub_unit_${idx}`]);
           children.push(
             makeFormula(`${r.symbol} = ${fmtNum(r.solvedValue, 3)}\\;\\text{${fUnit}}`, r.description)
           );
-        }
+        });
         children.push(
           makeTable(
             ['桿件', `N₀ (${fUnit})`, '疊加計算式 N₀ + Σn·X', `最終 N (${fUnit})`],
@@ -1492,11 +1533,13 @@ function appendTrussMethodSection(
       );
     } else if (indet) {
       children.push(makeH2(`步驟 02：靜不定桁架迴路柔度法（${indet.redundants.length} 個獨立迴路冗力）`));
-      for (const r of indet.redundants) {
+      appendStepImage(children, stepImages?.['truss_sub_n0']);
+      indet.redundants.forEach((r, idx) => {
+        appendStepImage(children, stepImages?.[`truss_sub_unit_${idx}`]);
         children.push(
           makeFormula(`${r.symbol} = ${fmtNum(r.solvedValue, 3)}\\;\\text{${fUnit}}`, r.description)
         );
-      }
+      });
       children.push(
         makeTable(
           ['桿件', `N₀ (${fUnit})`, '疊加計算式 N₀ + Σn·X', `最終 N (${fUnit})`],
@@ -1577,7 +1620,8 @@ function appendMethodToDoc(
   children: Array<Paragraph | Table>,
   result: FrameAnalysisResult,
   method: FrameSolutionMethod,
-  headingPrefix: string
+  headingPrefix: string,
+  stepImages?: Record<string, DiagramImageAsset>
 ) {
   const dispDofCount = result.directStiffness.applicable
     ? result.directStiffness.dofs.length
@@ -1647,13 +1691,13 @@ function appendMethodToDoc(
     case 'least_work':
     case 'unit_load':
     case 'castigliano':
-      appendForceMethodCore(children, result, result.forceEnergy, method, headingPrefix);
+      appendForceMethodCore(children, result, result.forceEnergy, method, headingPrefix, stepImages);
       break;
     case 'truss_joints':
     case 'truss_sections':
     case 'truss_loop':
     case 'truss_castigliano':
-      appendTrussMethodSection(children, result, method, headingPrefix);
+      appendTrussMethodSection(children, result, method, headingPrefix, stepImages);
       break;
   }
 }
@@ -1708,6 +1752,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
     includeSummary,
     includeSymmetry,
     diagramImages = [],
+    stepImages,
     documentTitle,
   } = options;
   const { model, staticCheck } = result;
@@ -2077,7 +2122,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
         (h): h is SymmetryHalfSolution => Boolean(h && h.analysis.forceEnergy.applicable)
       );
       if (halves.length > 0) {
-        appendMethodToDoc(children, result, methodId, prefix);
+        appendMethodToDoc(children, result, methodId, prefix, stepImages);
         children.push(
           makeBody(
             '註：原結構靜不定度較高，以下自動附上對稱／反對稱半結構之考場可手算詳解：',
@@ -2091,7 +2136,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
       }
     }
 
-    appendMethodToDoc(children, result, methodId, prefix);
+    appendMethodToDoc(children, result, methodId, prefix, stepImages);
   });
 
   // Footer note
@@ -2658,6 +2703,673 @@ async function buildDiagramAssets(result: FrameAnalysisResult): Promise<DiagramI
   return assets;
 }
 
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function evalPolySegsWord(segs: PolySegment[], x: number): number {
+  if (!segs || segs.length === 0) return 0;
+  let seg = segs[segs.length - 1];
+  for (const s of segs) {
+    if (x >= s.x0 - 1e-9 && x <= s.x1 + 1e-9) {
+      seg = s;
+      break;
+    }
+  }
+  let val = 0;
+  let xp = 1;
+  for (let k = 0; k < seg.coeffs.length; k++) {
+    val += seg.coeffs[k] * xp;
+    xp *= x;
+  }
+  return val;
+}
+
+function buildJointFbdSvgString(
+  step: FrameAnalysisResult['truss']['joints']['steps'][number],
+  fUnit: string
+): string {
+  const W = 240;
+  const H = 180;
+  const cx = W / 2;
+  const cy = H / 2;
+  const barLen = 54;
+  const extLen = 40;
+  const p: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="#FFFFFF"/>`,
+    `<defs>`,
+    `<marker id="unk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB"/></marker>`,
+    `<marker id="knw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B"/></marker>`,
+    `<marker id="ext" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"/></marker>`,
+    `<marker id="rxn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>`,
+    `</defs>`,
+    `<line x1="14" y1="${cy}" x2="${W - 14}" y2="${cy}" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3"/>`,
+    `<line x1="${cx}" y1="14" x2="${cx}" y2="${H - 14}" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3"/>`,
+  ];
+
+  for (const b of step.bars) {
+    const ex = cx + b.ux * barLen;
+    const ey = cy - b.uy * barLen;
+    const lx = Math.max(24, Math.min(W - 24, cx + b.ux * (barLen + 17)));
+    const ly = Math.max(14, Math.min(H - 8, cy - b.uy * (barLen + 15) + 3));
+    const color = b.known ? '#64748B' : '#2563EB';
+    const label = b.known ? `${b.memberId}:${fmtNum(b.force, 1)}` : `${b.memberId}(?)`;
+    p.push(
+      `<line x1="${(cx + b.ux * 5).toFixed(1)}" y1="${(cy - b.uy * 5).toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${color}" stroke-width="${b.known ? 1.8 : 2.5}" marker-end="url(#${b.known ? 'knw' : 'unk'})"/>`,
+      `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9.5" font-weight="700" fill="${color}">${escapeXml(label)}</text>`
+    );
+  }
+
+  if (Math.abs(step.externalFx) > 1e-5) {
+    const s = step.externalFx > 0 ? 1 : -1;
+    p.push(
+      `<line x1="${cx - s * extLen}" y1="${cy}" x2="${cx - s * 6}" y2="${cy}" stroke="#D97706" stroke-width="2.2" marker-end="url(#ext)"/>`,
+      `<text x="${cx - s * (extLen + 4)}" y="${cy - 6}" text-anchor="middle" font-family="Consolas,monospace" font-size="9" font-weight="800" fill="#B45309">${escapeXml(fmtNum(Math.abs(step.externalFx), 1) + fUnit)}</text>`
+    );
+  }
+  if (Math.abs(step.externalFy) > 1e-5) {
+    const s = step.externalFy > 0 ? 1 : -1;
+    p.push(
+      `<line x1="${cx}" y1="${cy + s * extLen}" x2="${cx}" y2="${cy + s * 6}" stroke="#D97706" stroke-width="2.2" marker-end="url(#ext)"/>`,
+      `<text x="${cx + 16}" y="${cy + s * (extLen - 4)}" text-anchor="start" font-family="Consolas,monospace" font-size="9" font-weight="800" fill="#B45309">${escapeXml(fmtNum(Math.abs(step.externalFy), 1) + fUnit)}</text>`
+    );
+  }
+  if (Math.abs(step.reactionFx) > 1e-5) {
+    const s = step.reactionFx > 0 ? 1 : -1;
+    p.push(
+      `<line x1="${cx - s * extLen}" y1="${cy + 9}" x2="${cx - s * 6}" y2="${cy + 9}" stroke="#059669" stroke-width="2.2" marker-end="url(#rxn)"/>`,
+      `<text x="${cx - s * (extLen - 2)}" y="${cy + 21}" text-anchor="middle" font-family="Consolas,monospace" font-size="9" font-weight="800" fill="#047857">${escapeXml('Rx=' + fmtNum(step.reactionFx, 1))}</text>`
+    );
+  }
+  if (Math.abs(step.reactionFy) > 1e-5) {
+    const s = step.reactionFy > 0 ? 1 : -1;
+    p.push(
+      `<line x1="${cx}" y1="${cy + s * extLen}" x2="${cx}" y2="${cy + s * 6}" stroke="#059669" stroke-width="2.2" marker-end="url(#rxn)"/>`,
+      `<text x="${cx - 6}" y="${cy + s * (extLen - 2)}" text-anchor="end" font-family="Consolas,monospace" font-size="9" font-weight="800" fill="#047857">${escapeXml('Ry=' + fmtNum(step.reactionFy, 1))}</text>`
+    );
+  }
+
+  p.push(
+    `<circle cx="${cx}" cy="${cy}" r="6" fill="#FFFFFF" stroke="#0F172A" stroke-width="2"/>`,
+    `<text x="${cx}" y="${cy + 3}" text-anchor="middle" font-family="Consolas,monospace" font-size="8.5" font-weight="800" fill="#0F172A">${escapeXml(step.nodeId)}</text>`,
+    `</svg>`
+  );
+  return p.join('');
+}
+
+function buildTrussSectionSvgString(
+  result: FrameAnalysisResult,
+  cut: FrameAnalysisResult['truss']['sections']['cuts'][number]
+): string {
+  const nodes = result.nodes;
+  const members = result.members;
+  const xs = nodes.map((n) => n.x);
+  const ys = nodes.map((n) => n.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanX = Math.max(1e-3, maxX - minX);
+  const spanY = Math.max(1e-3, maxY - minY);
+  const W = 540;
+  const H = 195;
+  const padX = 48;
+  const padY = 30;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const offX = (W - spanX * scale) / 2;
+  const offY = (H - spanY * scale) / 2;
+  const toX = (x: number) => offX + (x - minX) * scale;
+  const toY = (y: number) => offY + (maxY - y) * scale;
+  const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+  const hlSet = new Set(cut.cutMemberIds);
+  const fbdSet = new Set(cut.fbdNodeIds);
+
+  const p: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="#FFFFFF"/>`,
+  ];
+  for (const m of members) {
+    const n1 = nodeMap.get(m.startNodeId);
+    const n2 = nodeMap.get(m.endNodeId);
+    if (!n1 || !n2) continue;
+    const isHl = hlSet.has(m.memberId);
+    const inFbd = fbdSet.has(m.startNodeId) && fbdSet.has(m.endNodeId);
+    const x1 = toX(n1.x);
+    const y1 = toY(n1.y);
+    const x2 = toX(n2.x);
+    const y2 = toY(n2.y);
+    p.push(
+      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${isHl ? '#D97706' : '#475569'}" stroke-width="${isHl ? 3.2 : 1.8}" opacity="${isHl ? 1 : inFbd ? 0.8 : 0.2}"/>`
+    );
+    if (isHl) {
+      p.push(
+        `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${((y1 + y2) / 2 - 6).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="10" font-weight="800" fill="#B45309">${escapeXml(m.memberId)}</text>`
+      );
+    }
+  }
+  const cxCut = toX(cut.xCut);
+  p.push(
+    `<line x1="${cxCut.toFixed(1)}" y1="10" x2="${cxCut.toFixed(1)}" y2="${H - 10}" stroke="#DC2626" stroke-width="2.2" stroke-dasharray="6 4"/>`
+  );
+  for (const n of nodes) {
+    const cx = toX(n.x);
+    const cy = toY(n.y);
+    const inFbd = fbdSet.has(n.nodeId);
+    p.push(
+      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.5" fill="#FFFFFF" stroke="#334155" stroke-width="1.5" opacity="${inFbd ? 1 : 0.25}"/>`,
+      `<text x="${(cx - 6).toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="end" font-family="Consolas,monospace" font-size="9.5" font-weight="700" fill="#1E293B" opacity="${inFbd ? 1 : 0.3}">${escapeXml(n.nodeId)}</text>`
+    );
+  }
+  p.push(`</svg>`);
+  return p.join('');
+}
+
+function buildTrussSubSystemSvgString(
+  result: FrameAnalysisResult,
+  opts: {
+    forcesByMember: Record<string, number>;
+    cutBarIds: Set<string>;
+    activeRedundant?: {
+      kind: 'internal_bar' | 'support_rx' | 'support_ry';
+      targetId: string;
+      symbol: string;
+    };
+    showLoads?: boolean;
+  }
+): string {
+  const nodes = result.nodes;
+  const members = result.members;
+  const xs = nodes.map((n) => n.x);
+  const ys = nodes.map((n) => n.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanX = Math.max(1e-3, maxX - minX);
+  const spanY = Math.max(1e-3, maxY - minY);
+
+  const W = 540;
+  const H = 205;
+  const padX = 62;
+  const padY = 38;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const offX = (W - spanX * scale) / 2;
+  const offY = (H - spanY * scale) / 2;
+  const toX = (x: number) => offX + (x - minX) * scale;
+  const toY = (y: number) => offY + (maxY - y) * scale;
+  const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+  const avgX = xs.reduce((a, b) => a + b, 0) / nodes.length;
+  const avgY = ys.reduce((a, b) => a + b, 0) / nodes.length;
+  const cxAvg = toX(avgX);
+  const cyAvg = toY(avgY);
+  const arrowColor = opts.showLoads ? '#D97706' : '#C026D3';
+
+  const p: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="#FFFFFF"/>`,
+    `<defs><marker id="subarr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${arrowColor}"/></marker></defs>`,
+  ];
+
+  for (const m of members) {
+    const n1 = nodeMap.get(m.startNodeId);
+    const n2 = nodeMap.get(m.endNodeId);
+    if (!n1 || !n2) continue;
+    const val = opts.forcesByMember[m.memberId] ?? 0;
+    const absVal = Math.abs(val);
+    const isCutBar = opts.cutBarIds.has(m.memberId);
+    const isActiveCut =
+      opts.activeRedundant?.kind === 'internal_bar' &&
+      opts.activeRedundant.targetId === m.memberId;
+
+    const x1 = toX(n1.x);
+    const y1 = toY(n1.y);
+    const x2 = toX(n2.x);
+    const y2 = toY(n2.y);
+    const mx = 0.5 * (x1 + x2);
+    const my = 0.5 * (y1 + y2);
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenPx = Math.hypot(dx, dy) || 1;
+    const ux = dx / lenPx;
+    const uy = dy / lenPx;
+
+    const color = isActiveCut
+      ? '#C026D3'
+      : isCutBar
+        ? '#CBD5E1'
+        : absVal < 1e-4
+          ? '#94A3B8'
+          : val > 0
+            ? '#0284C7'
+            : '#E11D48';
+
+    if (isActiveCut) {
+      p.push(
+        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${(mx - ux * 16).toFixed(1)}" y2="${(my - uy * 16).toFixed(1)}" stroke="#C026D3" stroke-width="2.5" stroke-dasharray="5 3" marker-end="url(#subarr)"/>`,
+        `<line x1="${x2.toFixed(1)}" y1="${y2.toFixed(1)}" x2="${(mx + ux * 16).toFixed(1)}" y2="${(my + uy * 16).toFixed(1)}" stroke="#C026D3" stroke-width="2.5" stroke-dasharray="5 3" marker-end="url(#subarr)"/>`
+      );
+    } else {
+      p.push(
+        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${color}" stroke-width="${isCutBar ? 1.2 : absVal > 1e-4 ? 2.6 : 1.4}"${isCutBar ? ' stroke-dasharray="4 4" opacity="0.55"' : ''}/>`
+      );
+    }
+
+    if (absVal > 1e-4 || isActiveCut) {
+      const txt = isActiveCut && opts.activeRedundant
+        ? `${opts.activeRedundant.symbol}=1`
+        : `${val > 0 ? '+' : ''}${fmtNum(val, opts.showLoads ? 1 : 2)}`;
+      p.push(
+        `<rect x="${(mx - 23).toFixed(1)}" y="${(my - 8).toFixed(1)}" width="46" height="15" rx="3.5" fill="#FFFFFF" stroke="${color}" stroke-width="0.9"/>`,
+        `<text x="${mx.toFixed(1)}" y="${(my + 3).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="8.8" font-weight="700" fill="${color}">${escapeXml(txt)}</text>`
+      );
+    }
+  }
+
+  if (opts.showLoads) {
+    for (const nl of result.model.nodalLoads) {
+      const nd = nodeMap.get(nl.nodeId);
+      if (!nd) continue;
+      const cx = toX(nd.x);
+      const cy = toY(nd.y);
+      if (Math.abs(nl.fx) > 1e-5) {
+        const dir = nl.fx > 0 ? 1 : -1;
+        const sx = cx - dir * 32;
+        p.push(
+          `<line x1="${sx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${(cx - dir * 6).toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#D97706" stroke-width="2.2" marker-end="url(#subarr)"/>`,
+          `<text x="${sx.toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="8.8" font-weight="800" fill="#B45309">${escapeXml(fmtNum(Math.abs(nl.fx), 1))}</text>`
+        );
+      }
+      if (Math.abs(nl.fy) > 1e-5) {
+        const isTop = cy <= cyAvg;
+        const fyDown = nl.fy < 0;
+        const len = 28;
+        const yStart = isTop ? (fyDown ? cy - len - 6 : cy - 6) : fyDown ? cy + 6 : cy + len + 6;
+        const yEnd = isTop ? (fyDown ? cy - 6 : cy - len - 6) : fyDown ? cy + len + 6 : cy + 6;
+        const ly = isTop ? Math.min(yStart, yEnd) - 4 : Math.max(yStart, yEnd) + 10;
+        p.push(
+          `<line x1="${cx.toFixed(1)}" y1="${yStart.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yEnd.toFixed(1)}" stroke="#D97706" stroke-width="2.2" marker-end="url(#subarr)"/>`,
+          `<text x="${cx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="8.8" font-weight="800" fill="#B45309">${escapeXml(fmtNum(Math.abs(nl.fy), 1))}</text>`
+        );
+      }
+    }
+  }
+
+  if (opts.activeRedundant && opts.activeRedundant.kind !== 'internal_bar') {
+    const nd = nodeMap.get(opts.activeRedundant.targetId);
+    if (nd) {
+      const cx = toX(nd.x);
+      const cy = toY(nd.y);
+      const lbl = `${opts.activeRedundant.symbol}=1`;
+      if (opts.activeRedundant.kind === 'support_rx') {
+        const side = cx >= cxAvg ? 1 : -1;
+        p.push(
+          `<line x1="${(cx + side * 36).toFixed(1)}" y1="${cy.toFixed(1)}" x2="${(cx + side * 7).toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#C026D3" stroke-width="2.5" marker-end="url(#subarr)"/>`,
+          `<text x="${(cx + side * 38).toFixed(1)}" y="${(cy + 3.5).toFixed(1)}" text-anchor="${side > 0 ? 'start' : 'end'}" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="#C026D3">${escapeXml(lbl)}</text>`
+        );
+      } else {
+        p.push(
+          `<line x1="${cx.toFixed(1)}" y1="${(cy + 34).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${(cy + 7).toFixed(1)}" stroke="#C026D3" stroke-width="2.5" marker-end="url(#subarr)"/>`,
+          `<text x="${cx.toFixed(1)}" y="${(cy + 45).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="#C026D3">${escapeXml(lbl)}</text>`
+        );
+      }
+    }
+  }
+
+  for (const n of nodes) {
+    const cx = toX(n.x);
+    const cy = toY(n.y);
+    p.push(
+      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.2" fill="#FFFFFF" stroke="#334155" stroke-width="1.5"/>`,
+      `<text x="${(cx - 6).toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="end" font-family="Consolas,monospace" font-size="9" font-weight="700" fill="#1E293B">${escapeXml(n.nodeId)}</text>`
+    );
+  }
+  p.push(`</svg>`);
+  return p.join('');
+}
+
+function buildForceEnergyStepSvgString(
+  result: FrameAnalysisResult,
+  opts: {
+    polysByMember: Record<string, PolySegment[]>;
+    accentColor: string;
+    activeRedundant?: RedundantSpec;
+    queryTarget?: { nodeId: string; dof: QueryDof; label: string };
+  }
+): string {
+  const nodes = result.nodes;
+  const members = result.members;
+  const xs = nodes.map((n) => n.x);
+  const ys = nodes.map((n) => n.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanX = Math.max(1e-3, maxX - minX);
+  const spanY = Math.max(1e-3, maxY - minY);
+
+  const W = 540;
+  const H = 215;
+  const padX = 62;
+  const padY = 44;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const offX = (W - spanX * scale) / 2;
+  const offY = (H - spanY * scale) / 2;
+  const toX = (x: number) => offX + (x - minX) * scale;
+  const toY = (y: number) => offY + (maxY - y) * scale;
+  const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+  const memberMap = new Map(members.map((m) => [m.memberId, m]));
+
+  const NSAMP = 20;
+  const memberSamples = members.map((m) => {
+    const segs = opts.polysByMember[m.memberId] ?? [];
+    const pts: Array<{ x: number; val: number }> = [];
+    for (let i = 0; i <= NSAMP; i++) {
+      const x = (m.length * i) / NSAMP;
+      pts.push({ x, val: evalPolySegsWord(segs, x) });
+    }
+    return { member: m, pts };
+  });
+
+  let maxAbsM = 0;
+  for (const ms of memberSamples) {
+    if (ms.member.isAxial) continue;
+    for (const pt of ms.pts) {
+      if (Math.abs(pt.val) > maxAbsM) maxAbsM = Math.abs(pt.val);
+    }
+  }
+  const mScale = maxAbsM > 1e-6 ? 30 / maxAbsM : 0;
+
+  const p: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="#FFFFFF"/>`,
+    `<defs><marker id="fearr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="${opts.accentColor}"/></marker></defs>`,
+  ];
+
+  for (const { member: m, pts } of memberSamples) {
+    const n1 = nodeMap.get(m.startNodeId);
+    const n2 = nodeMap.get(m.endNodeId);
+    if (!n1 || !n2) continue;
+    const x1 = toX(n1.x);
+    const y1 = toY(n1.y);
+    const x2 = toX(n2.x);
+    const y2 = toY(n2.y);
+
+    if (m.isAxial) {
+      const val = pts[0]?.val ?? 0;
+      p.push(
+        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${Math.abs(val) > 1e-4 ? opts.accentColor : '#94A3B8'}" stroke-width="2" stroke-dasharray="4 3"/>`
+      );
+      if (Math.abs(val) > 1e-4) {
+        p.push(
+          `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${((y1 + y2) / 2 - 5).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9" font-weight="700" fill="${opts.accentColor}">N=${escapeXml(fmtNum(val, 2))}</text>`
+        );
+      }
+      continue;
+    }
+
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenPx = Math.hypot(dx, dy) || 1;
+    const nx = dy / lenPx;
+    const ny = -dx / lenPx;
+
+    const polyPts: string[] = [`${x1.toFixed(1)},${y1.toFixed(1)}`];
+    let peak = pts[0];
+    for (const pt of pts) {
+      const t = m.length > 1e-9 ? pt.x / m.length : 0;
+      const bx = x1 + dx * t;
+      const by = y1 + dy * t;
+      polyPts.push(`${(bx + nx * pt.val * mScale).toFixed(1)},${(by + ny * pt.val * mScale).toFixed(1)}`);
+      if (Math.abs(pt.val) > Math.abs(peak.val)) peak = pt;
+    }
+    polyPts.push(`${x2.toFixed(1)},${y2.toFixed(1)}`);
+
+    if (mScale > 0 && Math.abs(peak.val) > 1e-4) {
+      p.push(
+        `<polygon points="${polyPts.join(' ')}" fill="${opts.accentColor}" fill-opacity="0.14" stroke="${opts.accentColor}" stroke-width="1.6"/>`
+      );
+    }
+    p.push(
+      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#334155" stroke-width="2.2"/>`
+    );
+    if (Math.abs(peak.val) > 1e-4) {
+      const peakT = m.length > 1e-9 ? peak.x / m.length : 0.5;
+      const pbx = x1 + dx * peakT;
+      const pby = y1 + dy * peakT;
+      const plx = Math.max(22, Math.min(W - 22, pbx + nx * (peak.val * mScale + (peak.val >= 0 ? 10 : -10))));
+      const ply = Math.max(14, Math.min(H - 8, pby + ny * (peak.val * mScale + (peak.val >= 0 ? 10 : -10)) + 3));
+      p.push(
+        `<text x="${plx.toFixed(1)}" y="${ply.toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9" font-weight="700" fill="${opts.accentColor}">${escapeXml(fmtNum(peak.val, 2))}</text>`
+      );
+    }
+  }
+
+  const pushArrowAt = (nodeId: string, kind: 'fx' | 'fy' | 'mz', badge: string) => {
+    const nd = nodeMap.get(nodeId);
+    if (!nd) return;
+    const cx = toX(nd.x);
+    const cy = toY(nd.y);
+    if (kind === 'fx') {
+      p.push(
+        `<line x1="${(cx - 34).toFixed(1)}" y1="${cy.toFixed(1)}" x2="${(cx - 6).toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${opts.accentColor}" stroke-width="2.5" marker-end="url(#fearr)"/>`,
+        `<text x="${(cx - 36).toFixed(1)}" y="${(cy + 3).toFixed(1)}" text-anchor="end" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
+      );
+    } else if (kind === 'fy') {
+      p.push(
+        `<line x1="${cx.toFixed(1)}" y1="${(cy + 34).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${(cy + 6).toFixed(1)}" stroke="${opts.accentColor}" stroke-width="2.5" marker-end="url(#fearr)"/>`,
+        `<text x="${cx.toFixed(1)}" y="${(cy + 45).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
+      );
+    } else {
+      p.push(
+        `<path d="M ${(cx + 13).toFixed(1)} ${(cy - 4).toFixed(1)} A 13 13 0 1 0 ${(cx - 4).toFixed(1)} ${(cy + 13).toFixed(1)}" fill="none" stroke="${opts.accentColor}" stroke-width="2.2" marker-end="url(#fearr)"/>`,
+        `<text x="${(cx + 16).toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="start" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
+      );
+    }
+  };
+
+  if (opts.activeRedundant) {
+    const r = opts.activeRedundant;
+    const sym = `${r.symbol}=1`;
+    if (r.kind === 'support_rx' || r.kind === 'spring_kx') pushArrowAt(r.targetId, 'fx', sym);
+    else if (r.kind === 'support_ry' || r.kind === 'spring_ky') pushArrowAt(r.targetId, 'fy', sym);
+    else if (r.kind === 'support_mz' || r.kind === 'spring_ktheta') pushArrowAt(r.targetId, 'mz', sym);
+    else if (r.kind === 'member_hinge_start' || r.kind === 'member_hinge_end') {
+      const m = memberMap.get(r.targetId);
+      if (m) pushArrowAt(r.kind === 'member_hinge_start' ? m.startNodeId : m.endNodeId, 'mz', sym);
+    }
+  }
+  if (opts.queryTarget) {
+    pushArrowAt(
+      opts.queryTarget.nodeId,
+      opts.queryTarget.dof === 'ux' ? 'fx' : opts.queryTarget.dof === 'uy' ? 'fy' : 'mz',
+      opts.queryTarget.label
+    );
+  }
+
+  for (const n of nodes) {
+    const cx = toX(n.x);
+    const cy = toY(n.y);
+    p.push(
+      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.2" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>`,
+      `<text x="${(cx - 6).toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="end" font-family="Consolas,monospace" font-size="9" font-weight="700" fill="#1E293B">${escapeXml(n.nodeId)}</text>`
+    );
+  }
+  p.push(`</svg>`);
+  return p.join('');
+}
+
+async function buildStepDiagramAssets(
+  result: FrameAnalysisResult,
+  selectedMethods: FrameSolutionMethod[]
+): Promise<Record<string, DiagramImageAsset>> {
+  const images: Record<string, DiagramImageAsset> = {};
+  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const needSet = new Set(selectedMethods);
+
+  // 1. Truss Method of Joints per-joint FBD
+  if (needSet.has('truss_joints') && result.truss?.applicable && result.truss.joints.applicable) {
+    for (const st of result.truss.joints.steps) {
+      const svg = buildJointFbdSvgString(st, fUnit);
+      const data = await svgStringToPngBytes(svg, 420, 315);
+      if (data && data.length > 0) {
+        images[`truss_joint_${st.step}`] = {
+          title: `圖：節點 ${st.nodeId} 自由體圖 (FBD)`,
+          data,
+          width: 240,
+          height: 180,
+        };
+      }
+    }
+  }
+
+  // 2. Truss Method of Sections per-cut FBD
+  if (needSet.has('truss_sections') && result.truss?.applicable && result.truss.sections.applicable) {
+    for (const cut of result.truss.sections.cuts) {
+      const svg = buildTrussSectionSvgString(result, cut);
+      const data = await svgStringToPngBytes(svg, 720, 260);
+      if (data && data.length > 0) {
+        images[`truss_section_${cut.cutIndex}`] = {
+          title: `圖：${cut.label} 切斷剖面自由體圖`,
+          data,
+          width: 460,
+          height: 166,
+        };
+      }
+    }
+  }
+
+  // 3. Indeterminate Truss Loop / Generalized Castigliano N0 + X_k = 1 diagrams (<= 3 indeterminacy)
+  if (
+    (needSet.has('truss_loop') || needSet.has('truss_castigliano')) &&
+    result.truss?.applicable &&
+    result.truss.indeterminacy > 0 &&
+    result.truss.indeterminacy <= 3 &&
+    result.truss.loop.indeterminate
+  ) {
+    const indet = result.truss.loop.indeterminate;
+    const cutBarIds = new Set(
+      indet.redundants.filter((r) => r.kind === 'internal_bar').map((r) => r.targetId)
+    );
+    const n0Svg = buildTrussSubSystemSvgString(result, {
+      forcesByMember: indet.primaryForces,
+      cutBarIds,
+      showLoads: true,
+    });
+    const n0Data = await svgStringToPngBytes(n0Svg, 720, 274);
+    if (n0Data && n0Data.length > 0) {
+      images['truss_sub_n0'] = {
+        title: `圖：基本靜定桁架（外載重作用）— N₀ 軸力解析圖（單位：${fUnit}）`,
+        data: n0Data,
+        width: 460,
+        height: 175,
+      };
+    }
+    for (let idx = 0; idx < indet.redundants.length; idx++) {
+      const r = indet.redundants[idx];
+      const uSvg = buildTrussSubSystemSvgString(result, {
+        forcesByMember: r.unitForces,
+        cutBarIds,
+        activeRedundant: { kind: r.kind, targetId: r.targetId, symbol: r.symbol },
+      });
+      const uData = await svgStringToPngBytes(uSvg, 720, 274);
+      if (uData && uData.length > 0) {
+        images[`truss_sub_unit_${idx}`] = {
+          title: `圖：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— nₑ,${idx + 1} 解析圖（${r.description}）`,
+          data: uData,
+          width: 460,
+          height: 175,
+        };
+      }
+    }
+  }
+
+  // 4. Frame Force / Energy methods M0, m_k (X_k=1), M, m̄ (Q=1) diagrams (<= 3 indeterminacy)
+  const fe = result.forceEnergy;
+  const forceIndetCount = fe.applicable ? fe.indeterminacy : result.staticCheck.staticIndeterminacy;
+  if (fe.applicable && forceIndetCount <= 3) {
+    if (needSet.has('consistent_deformation') || needSet.has('least_work')) {
+      const m0Svg = buildForceEnergyStepSvgString(result, {
+        polysByMember: Object.fromEntries(fe.memberFunctions.map((mf) => [mf.memberId, mf.m0Poly])),
+        accentColor: '#0284C7',
+      });
+      const m0Data = await svgStringToPngBytes(m0Svg, 720, 286);
+      if (m0Data && m0Data.length > 0) {
+        images['fe_m0'] = {
+          title: '圖：基本靜定結構（外載重作用）— M₀(x) 解析圖',
+          data: m0Data,
+          width: 460,
+          height: 183,
+        };
+      }
+      for (let idx = 0; idx < fe.redundants.length; idx++) {
+        const r = fe.redundants[idx];
+        const mkSvg = buildForceEnergyStepSvgString(result, {
+          polysByMember: Object.fromEntries(
+            fe.memberFunctions.map((mf) => [mf.memberId, mf.miPolys[idx] ?? []])
+          ),
+          accentColor: '#C026D3',
+          activeRedundant: r,
+        });
+        const mkData = await svgStringToPngBytes(mkSvg, 720, 286);
+        if (mkData && mkData.length > 0) {
+          images[`fe_unit_${r.index}`] = {
+            title: `圖：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— m_${idx + 1}(x) 解析圖（${r.description}）`,
+            data: mkData,
+            width: 460,
+            height: 183,
+          };
+        }
+      }
+    }
+
+    if (needSet.has('unit_load') || needSet.has('castigliano')) {
+      const fSvg = buildForceEnergyStepSvgString(result, {
+        polysByMember: Object.fromEntries(
+          fe.memberFunctions.map((mf) => [mf.memberId, mf.finalMPoly])
+        ),
+        accentColor: '#0284C7',
+      });
+      const fData = await svgStringToPngBytes(fSvg, 720, 286);
+      if (fData && fData.length > 0) {
+        images['fe_final'] = {
+          title: '圖：實功系統 — 最終內力 M(x) 解析圖',
+          data: fData,
+          width: 460,
+          height: 183,
+        };
+      }
+      const qSvg = buildForceEnergyStepSvgString(result, {
+        polysByMember: Object.fromEntries(
+          fe.memberFunctions.map((mf) => [mf.memberId, mf.mQueryPoly])
+        ),
+        accentColor: '#7C3AED',
+        queryTarget: {
+          nodeId: fe.query.nodeId,
+          dof: fe.query.dof,
+          label: 'Q=1',
+        },
+      });
+      const qData = await svgStringToPngBytes(qSvg, 720, 286);
+      if (qData && qData.length > 0) {
+        images['fe_query'] = {
+          title: `圖：單位虛力／虛擬廣義力系統（${fe.query.unitLoadLabel}）— m̄(x) 解析圖`,
+          data: qData,
+          width: 460,
+          height: 183,
+        };
+      }
+    }
+  }
+
+  return images;
+}
+
 function triggerBlobDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -2681,10 +3393,13 @@ export async function exportFrameWordReport(options: FrameWordExportOptions): Pr
   if (options.includeDiagrams && diagramImages.length === 0) {
     diagramImages = await buildDiagramAssets(options.result);
   }
+  const stepImages =
+    options.stepImages ?? (await buildStepDiagramAssets(options.result, options.selectedMethods));
 
   const doc = buildFrameWordDocument({
     ...options,
     diagramImages,
+    stepImages,
   });
 
   const blob = await Packer.toBlob(doc);
