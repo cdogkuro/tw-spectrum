@@ -26,6 +26,12 @@ const FORCE_METHOD_IDS: FrameSolutionMethod[] = [
   'castigliano',
 ];
 
+const TRUSS_METHOD_IDS: FrameSolutionMethod[] = [
+  'truss_joints',
+  'truss_sections',
+  'truss_loop',
+];
+
 export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
   isOpen,
   onClose,
@@ -85,6 +91,21 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
           note: hasSymFeasible ? '自動附半結構解' : '靜不定度過高',
         };
       }
+      case 'truss_joints':
+        return {
+          applicable: result.truss.applicable && result.truss.joints.applicable,
+          note: !result.truss.applicable ? '非純桁架' : result.truss.indeterminacy > 0 ? '靜不定' : undefined,
+        };
+      case 'truss_sections':
+        return {
+          applicable: result.truss.applicable && result.truss.sections.applicable,
+          note: !result.truss.applicable ? '非純桁架' : result.truss.indeterminacy > 0 ? '靜不定' : undefined,
+        };
+      case 'truss_loop':
+        return {
+          applicable: result.truss.applicable && result.truss.loop.applicable,
+          note: !result.truss.applicable ? '非純桁架' : undefined,
+        };
     }
   };
 
@@ -243,7 +264,11 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
           {/* Quick select strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
             <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-              已選擇 <span className="font-mono text-blue-700 dark:text-sky-400">{selectedMethods.length}</span> / 8 種解法
+              已選擇{' '}
+              <span className="font-mono text-blue-700 dark:text-sky-400">
+                {selectedMethods.length}
+              </span>{' '}
+              / {FRAME_EXPORT_METHODS.length} 種解法
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -269,10 +294,17 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setSelectedMethods([...TRUSS_METHOD_IDS])}
+                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-blue-300 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                全部桁架專法
+              </button>
+              <button
+                type="button"
                 onClick={() => setSelectedMethods(FRAME_EXPORT_METHODS.map((m) => m.id))}
                 className="rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
               >
-                全選 8 法
+                全選 {FRAME_EXPORT_METHODS.length} 法
               </button>
               <button
                 type="button"
@@ -287,6 +319,7 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
           {/* Method checkboxes */}
           {renderMethodGroup('位移法（4 種）', DISPLACEMENT_METHOD_IDS)}
           {renderMethodGroup('力法／能量法（4 種）', FORCE_METHOD_IDS)}
+          {renderMethodGroup('桁架專法（3 種）', TRUSS_METHOD_IDS)}
 
           {/* Extra report sections */}
           <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">

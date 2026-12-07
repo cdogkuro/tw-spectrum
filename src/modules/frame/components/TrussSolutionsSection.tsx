@@ -1,0 +1,679 @@
+import React, { useState } from 'react';
+import { AlertCircle, CheckCircle2 } from 'lucide-react';
+import type { FrameAnalysisResult } from '../types/frame';
+import { cleanZero, fmtNum, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
+import { MathBlock, MathInline } from './MathFormula';
+
+interface TrussSolutionsSectionProps {
+  result: FrameAnalysisResult;
+  method: 'truss_joints' | 'truss_sections' | 'truss_loop';
+}
+
+const StepCard: React.FC<{
+  stepNum: number;
+  title: string;
+  children: React.ReactNode;
+}> = ({ stepNum, title, children }) => (
+  <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+    <div className="flex items-baseline gap-2.5 border-b border-slate-100 pb-3 dark:border-slate-800">
+      <span className="font-mono text-xs font-bold text-blue-700 dark:text-sky-400">
+        步驟 {String(stepNum).padStart(2, '0')}
+      </span>
+      <h3 className="text-sm font-bold text-slate-950 dark:text-white">{title}</h3>
+    </div>
+    <div className="mt-3.5 space-y-3 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+      {children}
+    </div>
+  </section>
+);
+
+const StateBadge: React.FC<{ state: 'T' | 'C' | '0' }> = ({ state }) => {
+  if (state === 'T') {
+    return (
+      <span className="inline-flex rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:bg-sky-900/50 dark:text-sky-300">
+        拉力 (T)
+      </span>
+    );
+  }
+  if (state === 'C') {
+    return (
+      <span className="inline-flex rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 dark:bg-rose-900/50 dark:text-rose-300">
+        壓力 (C)
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+      零力桿 (0)
+    </span>
+  );
+};
+
+/** Compact schematic SVG for highlighting a Section Cut or a Closed Loop */
+const TrussHighlightSvg: React.FC<{
+  result: FrameAnalysisResult;
+  highlightMemberIds: Set<string>;
+  fbdNodeIds?: Set<string>;
+  cutX?: number;
+  momentCenters?: Array<{ x: number; y: number; label: string }>;
+  highlightColor?: string;
+}> = ({
+  result,
+  highlightMemberIds,
+  fbdNodeIds,
+  cutX,
+  momentCenters,
+  highlightColor = '#D97706',
+}) => {
+  const nodes = result.nodes;
+  const members = result.members;
+  if (nodes.length === 0) return null;
+
+  const xs = nodes.map((n) => n.x);
+  const ys = nodes.map((n) => n.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanX = Math.max(1e-3, maxX - minX);
+  const spanY = Math.max(1e-3, maxY - minY);
+
+  const W = 460;
+  const H = 156;
+  const padX = 36;
+  const padY = 26;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const offX = (W - spanX * scale) / 2;
+  const offY = (H - spanY * scale) / 2;
+  const toX = (x: number) => offX + (x - minX) * scale;
+  const toY = (y: number) => offY + (maxY - y) * scale;
+  const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-700 dark:bg-slate-950/60">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[152px] w-full">
+        {members.map((m) => {
+          const n1 = nodeMap.get(m.startNodeId);
+          const n2 = nodeMap.get(m.endNodeId);
+          if (!n1 || !n2) return null;
+          const isHl = highlightMemberIds.has(m.memberId);
+          const inFbd = fbdNodeIds
+            ? fbdNodeIds.has(m.startNodeId) && fbdNodeIds.has(m.endNodeId)
+            : true;
+          const x1 = toX(n1.x);
+          const y1 = toY(n1.y);
+          const x2 = toX(n2.x);
+          const y2 = toY(n2.y);
+          const mx = 0.5 * (x1 + x2);
+          const my = 0.5 * (y1 + y2);
+          return (
+            <g key={m.memberId}>
+              <line
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke={isHl ? highlightColor : 'currentColor'}
+                strokeWidth={isHl ? 3.2 : 1.6}
+                opacity={isHl ? 1 : inFbd ? 0.72 : 0.2}
+                className={isHl ? undefined : 'text-slate-600 dark:text-slate-400'}
+              />
+              {isHl && (
+                <text
+                  x={mx}
+                  y={my - 5}
+                  textAnchor="middle"
+                  fill={highlightColor}
+                  fontSize={9.5}
+                  fontWeight={800}
+                  className="font-mono"
+                >
+                  {m.memberId}
+                </text>
+              )}
+            </g>
+          );
+        })}
+
+        {cutX !== undefined && (
+          <line
+            x1={toX(cutX)}
+            y1={8}
+            x2={toX(cutX)}
+            y2={H - 8}
+            stroke="#DC2626"
+            strokeWidth={2}
+            strokeDasharray="6 4"
+          />
+        )}
+
+        {nodes.map((n) => {
+          const cx = toX(n.x);
+          const cy = toY(n.y);
+          const inFbd = fbdNodeIds ? fbdNodeIds.has(n.nodeId) : true;
+          return (
+            <g key={n.nodeId} opacity={inFbd ? 1 : 0.25}>
+              <circle
+                cx={cx}
+                cy={cy}
+                r={3.2}
+                className="fill-white stroke-slate-700 dark:fill-slate-900 dark:stroke-slate-300"
+                strokeWidth={1.4}
+              />
+              <text
+                x={cx}
+                y={cy - 6}
+                textAnchor="middle"
+                fontSize={9}
+                fontWeight={700}
+                className="fill-slate-700 font-mono dark:fill-slate-300"
+              >
+                {n.nodeId}
+              </text>
+            </g>
+          );
+        })}
+
+        {momentCenters?.map((mc, idx) => {
+          const cx = toX(mc.x);
+          const cy = toY(mc.y);
+          if (cx < 4 || cx > W - 4 || cy < 4 || cy > H - 4) return null;
+          return (
+            <g key={idx}>
+              <circle
+                cx={cx}
+                cy={cy}
+                r={6}
+                fill="none"
+                stroke="#7C3AED"
+                strokeWidth={1.8}
+                strokeDasharray="2 2"
+              />
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+};
+
+export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
+  result,
+  method,
+}) => {
+  const truss = result.truss;
+  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const [selectedCutIdx, setSelectedCutIdx] = useState(0);
+  const [selectedLoopIdx, setSelectedLoopIdx] = useState(0);
+
+  if (!truss.applicable) {
+    return (
+      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+        <div className="flex items-start gap-2.5">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <p className="font-bold">此方法僅適用於純平面桁架結構</p>
+            <p className="mt-1">{truss.reason}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const renderReactionsAndZeroBars = () => (
+    <StepCard stepNum={1} title="靜定度判別、支承反力與零力桿辨識">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="rounded-md bg-slate-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+          m = {truss.memberCount} 桿件 · j = {truss.nodeCount} 節點 · r = {truss.reactionCount} 反力
+        </span>
+        <span
+          className={`rounded-md px-2 py-1 font-mono text-[11px] font-bold ${
+            truss.indeterminacy === 0
+              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+              : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+          }`}
+        >
+          s = m + r - 2j = {truss.indeterminacy}（
+          {truss.indeterminacy === 0 ? '靜定桁架' : `${truss.indeterminacy} 次靜不定桁架`}）
+        </span>
+      </div>
+
+      <MathBlock
+        tex={`m + r - 2j = ${truss.memberCount} + ${truss.reactionCount} - 2(${truss.nodeCount}) = ${truss.indeterminacy}`}
+      />
+
+      <div>
+        <p className="mb-1.5 font-semibold text-slate-800 dark:text-slate-200">
+          支承反力（符號慣例：向右 +X、向上 +Y）
+        </p>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left font-mono text-[11px]">
+            <thead>
+              <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                <th className="py-1.5 pr-3">節點</th>
+                <th className="py-1.5 pr-3">支承形式</th>
+                <th className="py-1.5 pr-3 text-right">R_x ({fUnit})</th>
+                <th className="py-1.5 text-right">R_y ({fUnit})</th>
+              </tr>
+            </thead>
+            <tbody>
+              {truss.reactions.map((r) => (
+                <tr
+                  key={r.nodeId}
+                  className="border-b border-slate-100 dark:border-slate-800/80"
+                >
+                  <td className="py-1.5 pr-3 font-bold text-slate-900 dark:text-white">
+                    {r.nodeId}
+                  </td>
+                  <td className="py-1.5 pr-3">{r.support}</td>
+                  <td className="py-1.5 pr-3 text-right">{fmtNum(r.rx, 3)}</td>
+                  <td className="py-1.5 text-right">{fmtNum(r.ry, 3)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {truss.zeroForceMembers.length > 0 && (
+        <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3 dark:border-sky-900/50 dark:bg-sky-950/30">
+          <p className="font-bold text-sky-900 dark:text-sky-200">
+            自動辨識零力桿（共 {truss.zeroForceMembers.length} 支）
+          </p>
+          <ul className="mt-1.5 space-y-1 text-[11px] text-sky-800 dark:text-sky-300">
+            {truss.zeroForceMembers.map((zf, idx) => (
+              <li key={`${zf.memberId}-${idx}`}>
+                • <span className="font-mono font-bold">{zf.memberId}</span>（N = 0）：{zf.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </StepCard>
+  );
+
+  const renderMemberSummaryTable = (stepNum: number, maxError?: number) => (
+    <StepCard stepNum={stepNum} title="全桁架桿件軸力與伸長量總表（拉力 + / 壓力 -）">
+      {maxError !== undefined && (
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          <span>
+            與結構矩陣法（FEM）最大誤差：{maxError < 1e-6 ? '< 10⁻⁶' : fmtNum(maxError, 5)} {fUnit}
+          </span>
+        </div>
+      )}
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-left font-mono text-[11px]">
+          <thead>
+            <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400">
+              <th className="py-1.5 pr-3">桿件</th>
+              <th className="py-1.5 pr-3">端點</th>
+              <th className="py-1.5 pr-3 text-right">長度 L (m)</th>
+              <th className="py-1.5 pr-3 text-right">軸力 N ({fUnit})</th>
+              <th className="py-1.5 pr-3">拉壓性質</th>
+              <th className="py-1.5 text-right">伸長量 ΔL (mm)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {truss.memberSummary.map((ms) => (
+              <tr
+                key={ms.memberId}
+                className="border-b border-slate-100 dark:border-slate-800/80"
+              >
+                <td className="py-1.5 pr-3 font-bold text-slate-900 dark:text-white">
+                  {ms.memberId}
+                </td>
+                <td className="py-1.5 pr-3 text-slate-500 dark:text-slate-400">
+                  {ms.startNodeId} → {ms.endNodeId}
+                </td>
+                <td className="py-1.5 pr-3 text-right">{fmtNum(ms.length, 3)}</td>
+                <td className="py-1.5 pr-3 text-right font-semibold">{fmtNum(ms.force, 3)}</td>
+                <td className="py-1.5 pr-3">
+                  <StateBadge state={ms.state} />
+                </td>
+                <td className="py-1.5 text-right">{fmtNum(ms.elongation * 1000, 4)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </StepCard>
+  );
+
+  // ==================== 1. METHOD OF JOINTS (結點法) ====================
+  if (method === 'truss_joints') {
+    const jData = truss.joints;
+    return (
+      <div className="space-y-4">
+        {renderReactionsAndZeroBars()}
+        {!jData.applicable ? (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <p className="font-bold">結點法無法獨立解出此靜不定桁架</p>
+                <p className="mt-1">{jData.reason}</p>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <StepCard stepNum={2} title="結點法逐點平衡求解（假設桿件皆受拉力 N > 0，背離節點）">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                依「未知桿數 ≤ 2」原則依序挑選節點，建立 <MathInline tex="\sum F_x = 0" /> 與{' '}
+                <MathInline tex="\sum F_y = 0" /> 平衡方程求解：
+              </p>
+              {jData.reason && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-800 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-300">
+                  {jData.reason}
+                </div>
+              )}
+              <div className="space-y-3">
+                {jData.steps.map((st) => (
+                  <div
+                    key={st.nodeId}
+                    className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-950/50"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        ({st.step}) 節點 {st.nodeId}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
+                        {(Math.abs(st.externalFx) > 1e-5 || Math.abs(st.externalFy) > 1e-5) && (
+                          <span>
+                            外力 ({fmtNum(st.externalFx, 2)}, {fmtNum(st.externalFy, 2)})
+                          </span>
+                        )}
+                        {(Math.abs(st.reactionFx) > 1e-5 || Math.abs(st.reactionFy) > 1e-5) && (
+                          <span className="text-emerald-700 dark:text-emerald-400">
+                            反力 ({fmtNum(st.reactionFx, 2)}, {fmtNum(st.reactionFy, 2)})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-2 space-y-1">
+                      <MathBlock tex={st.eqFxLatex} />
+                      <MathBlock tex={st.eqFyLatex} />
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-2 dark:border-slate-800">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        求得：
+                      </span>
+                      {st.solved.map((sv) => (
+                        <span
+                          key={sv.memberId}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-slate-900 shadow-2xs ring-1 ring-slate-200 dark:bg-slate-900 dark:text-white dark:ring-slate-700"
+                        >
+                          <span>
+                            N_{sv.memberId} = {fmtNum(sv.force, 2)} {fUnit}
+                          </span>
+                          <StateBadge state={sv.state} />
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </StepCard>
+            {renderMemberSummaryTable(3, jData.maxErrorVsFem)}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  // ==================== 2. METHOD OF SECTIONS (剖面法) ====================
+  if (method === 'truss_sections') {
+    const sData = truss.sections;
+    const safeCutIdx = Math.min(selectedCutIdx, Math.max(0, sData.cuts.length - 1));
+    const activeCut = sData.cuts[safeCutIdx];
+
+    return (
+      <div className="space-y-4">
+        {renderReactionsAndZeroBars()}
+        {!sData.applicable || !activeCut ? (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <p className="font-bold">剖面法無法直接求解此桁架</p>
+                <p className="mt-1">{sData.reason}</p>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <StepCard stepNum={2} title="剖面切斷與自由體（FBD）獨立方程推導">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {sData.cuts.map((c, idx) => (
+                  <button
+                    key={c.cutIndex}
+                    type="button"
+                    onClick={() => setSelectedCutIdx(idx)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      idx === safeCutIdx
+                        ? 'bg-blue-600 text-white dark:bg-sky-600'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                <span>
+                  取<strong className="text-slate-900 dark:text-white">{activeCut.fbdSide === 'left' ? '左側' : '右側'}</strong>自由體（節點：
+                  <span className="font-mono">{activeCut.fbdNodeIds.join('、')}</span>）
+                </span>
+                <span>
+                  切斷桿件：
+                  <span className="font-mono font-bold text-amber-700 dark:text-amber-400">
+                    {activeCut.cutMemberIds.join('、')}
+                  </span>
+                </span>
+              </div>
+
+              <TrussHighlightSvg
+                result={result}
+                highlightMemberIds={new Set(activeCut.cutMemberIds)}
+                fbdNodeIds={new Set(activeCut.fbdNodeIds)}
+                cutX={activeCut.xCut}
+                momentCenters={activeCut.equations
+                  .filter((e) => e.momentCenterX !== undefined && e.momentCenterY !== undefined)
+                  .map((e) => ({
+                    x: e.momentCenterX!,
+                    y: e.momentCenterY!,
+                    label: e.momentCenterLabel ?? 'O',
+                  }))}
+              />
+
+              <div className="space-y-2.5">
+                {activeCut.equations.map((eq, idx) => (
+                  <div
+                    key={`${eq.targetMemberId}-${idx}`}
+                    className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-950/50"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        目標桿件 <span className="font-mono">{eq.targetMemberId}</span>
+                      </span>
+                      <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold">
+                        <span>
+                          {fmtNum(eq.solvedForce, 2)} {fUnit}
+                        </span>
+                        <StateBadge state={eq.state} />
+                      </div>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">
+                      {eq.description}
+                    </p>
+                    <div className="mt-1.5">
+                      <MathBlock tex={eq.eqLatex} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </StepCard>
+            {renderMemberSummaryTable(3, sData.maxErrorVsFem)}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  // ==================== 3. LOOP / CIRCUIT METHOD (迴路法) ====================
+  const lData = truss.loop;
+  const indet = lData.indeterminate;
+  const safeLoopIdx = Math.min(selectedLoopIdx, Math.max(0, lData.fundamentalLoops.length - 1));
+  const activeLoop = lData.fundamentalLoops[safeLoopIdx];
+
+  return (
+    <div className="space-y-4">
+      {renderReactionsAndZeroBars()}
+
+      {indet && (
+        <StepCard
+          stepNum={2}
+          title={`靜不定桁架迴路柔度法（${indet.redundants.length} 個獨立自平衡迴路冗力）`}
+        >
+          <p className="text-[11px] text-slate-600 dark:text-slate-400">
+            選取 {indet.redundants.length} 個獨立迴路冗力構成靜定基本桁架，分別計算外載重下之基本軸力{' '}
+            <MathInline tex="N_0" /> 與各單位自平衡迴路內力 <MathInline tex="n_{e,k}" />，再建立封閉迴路變形諧和方程：
+          </p>
+          <MathBlock tex="\sum_{j=1}^{s} f_{ij}\, X_j + \delta_{i0} = 0, \qquad f_{ij} = \sum_e \frac{n_{e,i}\,n_{e,j}\,L_e}{E_e A_e}, \qquad \delta_{i0} = \sum_e \frac{N_{e,0}\,n_{e,i}\,L_e}{E_e A_e}" />
+
+          <div className="space-y-2">
+            {indet.redundants.map((red) => (
+              <div
+                key={red.symbol}
+                className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-blue-700 dark:text-sky-400">
+                    {red.symbol} = {fmtNum(red.solvedValue, 3)} {fUnit}
+                  </span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                    {red.description}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="font-semibold text-slate-800 dark:text-slate-200">
+              迴路柔度矩陣方程 <MathInline tex="\mathbf{F}\,\mathbf{X} = -\boldsymbol{\delta}_0" />（單位：m/{fUnit} 與 m）：
+            </p>
+            <MathBlock
+              tex={`${formatMatrixLatex(indet.flexMatrix, 6)} ${formatVectorLatex(
+                indet.redundants.map((r) => r.symbol)
+              )} = ${formatVectorLatex(indet.delta0.map((d) => fmtNum(-d, 6)))}`}
+            />
+            <MathBlock
+              tex={`\\implies \\mathbf{X} = ${formatVectorLatex(
+                indet.solvedX.map((x) => fmtNum(x, 3))
+              )}\\;\\text{${fUnit}}`}
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            <span>
+              疊加後 <MathInline tex="N_e = N_{e,0} + \sum n_{e,k} X_k" /> 與 FEM 最大誤差：
+              {indet.maxErrorVsFem < 1e-6 ? '< 10⁻⁶' : fmtNum(indet.maxErrorVsFem, 5)} {fUnit}
+            </span>
+          </div>
+        </StepCard>
+      )}
+
+      <StepCard
+        stepNum={indet ? 3 : 2}
+        title={`獨立基本封閉迴路分解與位移閉合檢核（共 c = m - j + 1 = ${lData.cycleCount} 個迴路）`}
+      >
+        {lData.reason && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-800 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-300">
+            {lData.reason}
+          </div>
+        )}
+
+        <p className="text-[11px] text-slate-600 dark:text-slate-400">
+          任何平面桁架圖共有 <MathInline tex="c = m - j + 1" /> 個獨立封閉迴路；每個封閉迴路沿各桿端累積之節點位移向量必須滿足閉合條件{' '}
+          <MathInline tex="\oint_{C_r} d\mathbf{u} = \mathbf{0}" />。點選下方迴路可高亮檢視：
+        </p>
+
+        {lData.fundamentalLoops.length > 0 && activeLoop && (
+          <>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {lData.fundamentalLoops.map((lp, idx) => (
+                <button
+                  key={lp.loopIndex}
+                  type="button"
+                  onClick={() => setSelectedLoopIdx(idx)}
+                  className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                    idx === safeLoopIdx
+                      ? 'bg-violet-600 text-white dark:bg-violet-500'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {lp.label}
+                </button>
+              ))}
+            </div>
+
+            <TrussHighlightSvg
+              result={result}
+              highlightMemberIds={new Set(activeLoop.memberIds)}
+              highlightColor="#7C3AED"
+            />
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono font-bold text-slate-900 dark:text-white">
+                  {activeLoop.label}（閉合弦桿：{activeLoop.closingMemberId}）
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  閉合殘差 ({cleanZero(activeLoop.closureResidualX, 1e-9)},{' '}
+                  {cleanZero(activeLoop.closureResidualY, 1e-9)}) m
+                </span>
+              </div>
+
+              <div className="mt-2 overflow-x-auto">
+                <table className="w-full border-collapse text-left font-mono text-[11px]">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                      <th className="py-1 pr-3">迴路桿件</th>
+                      <th className="py-1 pr-3 text-right">L (m)</th>
+                      <th className="py-1 pr-3 text-right">軸力 N ({fUnit})</th>
+                      <th className="py-1 text-right">軸向伸長量 ΔL = NL/EA (mm)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeLoop.bars.map((b) => (
+                      <tr
+                        key={b.memberId}
+                        className="border-b border-slate-100 dark:border-slate-800/80"
+                      >
+                        <td className="py-1 pr-3 font-bold text-slate-900 dark:text-white">
+                          {b.memberId}
+                        </td>
+                        <td className="py-1 pr-3 text-right">{fmtNum(b.length, 3)}</td>
+                        <td className="py-1 pr-3 text-right">{fmtNum(b.force, 3)}</td>
+                        <td className="py-1 text-right">{fmtNum(b.elongation * 1000, 4)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
+      </StepCard>
+
+      {renderMemberSummaryTable(indet ? 4 : 3, indet?.maxErrorVsFem)}
+    </div>
+  );
+};

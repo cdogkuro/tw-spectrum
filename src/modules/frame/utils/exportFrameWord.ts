@@ -38,7 +38,7 @@ import type {
 export interface FrameExportMethodMeta {
   id: FrameSolutionMethod;
   label: string;
-  group: '位移法' | '力法／能量法';
+  group: '位移法' | '力法／能量法' | '桁架專法';
   shortDesc: string;
 }
 
@@ -90,6 +90,24 @@ export const FRAME_EXPORT_METHODS: FrameExportMethodMeta[] = [
     label: '卡氏第二定理',
     group: '力法／能量法',
     shortDesc: '彎矩偏導數 ∂M/∂Q、應變能微分積分明細與檢核',
+  },
+  {
+    id: 'truss_joints',
+    label: '結點法',
+    group: '桁架專法',
+    shortDesc: '桁架零力桿辨識、逐點 ΣFx=0 / ΣFy=0 平衡求解與軸力總表',
+  },
+  {
+    id: 'truss_sections',
+    label: '剖面法',
+    group: '桁架專法',
+    shortDesc: '剖面切斷自由體、力矩中心選取、獨立平衡方程與軸力總表',
+  },
+  {
+    id: 'truss_loop',
+    label: '迴路法',
+    group: '桁架專法',
+    shortDesc: '獨立封閉迴路分解、靜不定自平衡迴路柔度法與閉合檢核',
   },
 ];
 
@@ -1317,6 +1335,109 @@ function appendForceMethodCore(
   }
 }
 
+function appendTrussMethodSection(
+  children: Array<Paragraph | Table>,
+  result: FrameAnalysisResult,
+  method: 'truss_joints' | 'truss_sections' | 'truss_loop',
+  headingPrefix: string
+) {
+  const truss = result.truss;
+  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const titleMap = {
+    truss_joints: '結點法（Method of Joints）',
+    truss_sections: '剖面法（Method of Sections）',
+    truss_loop: '迴路法（Loop / Circuit Method）',
+  };
+  children.push(makeH1(`${headingPrefix}${titleMap[method]}`));
+
+  if (!truss.applicable) {
+    children.push(makeBody(truss.reason ?? '本模型非純平面桁架，無法套用桁架專法。'));
+    return;
+  }
+
+  children.push(
+    makeBody(
+      `靜定度檢核：m + r - 2j = ${truss.memberCount} + ${truss.reactionCount} - 2(${truss.nodeCount}) = ${truss.indeterminacy}（${truss.indeterminacy === 0 ? '靜定桁架' : `${truss.indeterminacy} 次靜不定桁架`}）。`
+    )
+  );
+
+  if (truss.zeroForceMembers.length > 0) {
+    children.push(
+      makeBody(
+        `自動辨識零力桿：${truss.zeroForceMembers.map((z) => z.memberId).join('、')}（共 ${truss.zeroForceMembers.length} 支）。`
+      )
+    );
+  }
+
+  if (method === 'truss_joints') {
+    if (!truss.joints.applicable) {
+      children.push(makeBody(truss.joints.reason ?? '結點法無法獨立求解此靜不定桁架。'));
+    } else {
+      children.push(makeH2('逐點平衡求解步驟'));
+      for (const st of truss.joints.steps) {
+        const solvedTxt = st.solved
+          .map((s) => `N_${s.memberId} = ${fmtNum(s.force, 2)} ${fUnit} (${s.state})`)
+          .join('；');
+        children.push(makeBody(`(${st.step}) 節點 ${st.nodeId}：${solvedTxt}`));
+      }
+    }
+  } else if (method === 'truss_sections') {
+    if (!truss.sections.applicable) {
+      children.push(makeBody(truss.sections.reason ?? '剖面法無法獨立求解此桁架。'));
+    } else {
+      children.push(makeH2('各剖面自由體求解明細'));
+      for (const cut of truss.sections.cuts) {
+        children.push(
+          makeBody(
+            `${cut.label}（取${cut.fbdSide === 'left' ? '左側' : '右側'}自由體，切斷桿件：${cut.cutMemberIds.join('、')}）`
+          )
+        );
+        for (const eq of cut.equations) {
+          children.push(
+            makeBody(
+              `  • N_${eq.targetMemberId} = ${fmtNum(eq.solvedForce, 2)} ${fUnit} (${eq.state}) — ${eq.description}`
+            )
+          );
+        }
+      }
+    }
+  } else {
+    const indet = truss.loop.indeterminate;
+    if (indet) {
+      children.push(makeH2(`靜不定桁架迴路柔度法（${indet.redundants.length} 個獨立迴路冗力）`));
+      for (const r of indet.redundants) {
+        children.push(
+          makeBody(`  • ${r.symbol} = ${fmtNum(r.solvedValue, 3)} ${fUnit}（${r.description}）`)
+        );
+      }
+    }
+    children.push(makeH2(`獨立基本封閉迴路（共 c = ${truss.loop.cycleCount} 個）`));
+    for (const lp of truss.loop.fundamentalLoops) {
+      children.push(
+        makeBody(
+          `  • ${lp.label}：桿件 ${lp.memberIds.join('、')}，位移閉合殘差 (${fmtNum(lp.closureResidualX, 6)}, ${fmtNum(lp.closureResidualY, 6)}) m`
+        )
+      );
+    }
+  }
+
+  children.push(makeH2('全桁架桿件軸力與伸長量總表'));
+  children.push(
+    makeStyledTable(
+      ['桿件', '端點', '長度 L (m)', `軸力 N (${fUnit})`, '性質', '伸長量 ΔL (mm)'],
+      truss.memberSummary.map((ms) => [
+        ms.memberId,
+        `${ms.startNodeId}→${ms.endNodeId}`,
+        fmtNum(ms.length, 3),
+        fmtNum(ms.force, 3),
+        ms.state === 'T' ? '拉力 (T)' : ms.state === 'C' ? '壓力 (C)' : '零力 (0)',
+        fmtNum(ms.elongation * 1000, 4),
+      ]),
+      [14, 16, 16, 20, 16, 18]
+    )
+  );
+}
+
 function appendMethodToDoc(
   children: Array<Paragraph | Table>,
   result: FrameAnalysisResult,
@@ -1341,6 +1462,11 @@ function appendMethodToDoc(
     case 'unit_load':
     case 'castigliano':
       appendForceMethodCore(children, result, result.forceEnergy, method, headingPrefix);
+      break;
+    case 'truss_joints':
+    case 'truss_sections':
+    case 'truss_loop':
+      appendTrussMethodSection(children, result, method, headingPrefix);
       break;
   }
 }
