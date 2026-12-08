@@ -17,6 +17,8 @@ export const EMAIL_PATTERN = '^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$';
 export const EMAIL_REGEX = new RegExp(EMAIL_PATTERN);
 export const DISPLAY_NAME_MAX_LENGTH = 100;
 export const NOTE_MAX_LENGTH = 200;
+export const USAGE_LOG_DETAIL_MAX_LENGTH = 200;
+export const USAGE_LOG_UA_MAX_LENGTH = 160;
 
 export const VERSION_PATTERN = '^v[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.\\-]+)?$';
 export const VERSION_REGEX = new RegExp(VERSION_PATTERN);

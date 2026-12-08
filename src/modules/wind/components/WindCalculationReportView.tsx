@@ -19,6 +19,7 @@ import {
   combineLoadsLinearized,
 } from '../engine/windEngine';
 import type { WindCalculationResult } from '../types/wind';
+import { logUsageEvent } from '../../../utils/usageLogger';
 import { exportWindWordReport } from '../utils/windReportExport';
 
 export interface WindCalculationReportViewProps {
@@ -130,6 +131,11 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
     setExportingWord(true);
     try {
       await exportWindWordReport(result, projectName);
+      void logUsageEvent({
+        action: 'export_word',
+        moduleId: 'wind',
+        detail: `匯出耐風 Word 報告：${projectName || result.input.location}`,
+      });
       onToast?.('已匯出風力計算報告 Word 檔 (.docx)');
     } catch {
       onToast?.('匯出 Word 報告失敗，請重試');

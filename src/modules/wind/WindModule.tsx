@@ -50,6 +50,7 @@ import {
   saveWindDraftToIndexedDB,
   saveWindRecord,
 } from './storage/windStorage';
+import { logUsageEvent } from '../../utils/usageLogger';
 import type { SavedWindRecord, WindFormState } from './types/wind';
 
 type WindActiveTab = 'analysis' | 'tables' | 'charts' | 'help' | 'saved';
@@ -366,6 +367,11 @@ export const WindModule: React.FC<WindModuleProps> = ({
       },
     };
     await saveWindRecord(record);
+    void logUsageEvent({
+      action: 'save_record',
+      moduleId: 'wind',
+      detail: `${existing ? '更新' : '儲存'}耐風專案：${name}`,
+    });
     const updatedList = await listWindRecords();
     setSavedRecords(updatedList);
     onRecordsChanged?.(updatedList);

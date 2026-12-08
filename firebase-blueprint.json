@@ -343,6 +343,79 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UsageLog": {
+      "title": "UsageLog",
+      "description": "Append-only user activity audit log entry stored at /usage_logs/{logId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the acting user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Lowercase email address of the acting user.",
+          "minLength": 5,
+          "maxLength": 254,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the acting user.",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "action": {
+          "type": "string",
+          "description": "Categorized user activity event.",
+          "enum": [
+            "login",
+            "open_module",
+            "export_word",
+            "export_pdf",
+            "export_csv",
+            "export_manual",
+            "save_record"
+          ]
+        },
+        "moduleId": {
+          "type": "string",
+          "description": "Platform module where the event occurred.",
+          "enum": ["portal", "seismic", "wind", "frame"]
+        },
+        "detail": {
+          "type": "string",
+          "description": "Short human-readable description (e.g., report title or project name).",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "userAgent": {
+          "type": "string",
+          "description": "Concise OS and browser summary.",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the event was logged."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "action",
+        "moduleId",
+        "detail",
+        "userAgent",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -369,6 +442,10 @@
     "/app_settings/module_visibility": {
       "schema": { "$ref": "#/entities/ModuleVisibilityConfig" },
       "description": "Singleton document controlling which engineering modules are published to regular users. Readable by authorized users; writable only by administrators."
+    },
+    "/usage_logs/{logId}": {
+      "schema": { "$ref": "#/entities/UsageLog" },
+      "description": "Append-only user activity audit log. Authorized users may append entries for themselves; only administrators may list, inspect, or prune entries."
     }
   }
 }

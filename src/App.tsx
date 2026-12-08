@@ -20,6 +20,7 @@ import { FrameModule } from './modules/frame/FrameModule';
 import { listFrameRecords } from './modules/frame/storage/frameStorage';
 import type { SavedFrameRecord } from './modules/frame/types/frame';
 import { exportUserManualDocx } from './utils/userManualDocx';
+import { logSessionLoginOnce, logUsageEvent } from './utils/usageLogger';
 
 type PlatformRoute = 'home' | ModuleId;
 
@@ -48,7 +49,7 @@ export default function App() {
     }
   });
 
-  const { isAdmin } = useAuth();
+  const { user, isAuthorized, isAdmin } = useAuth();
   const {
     versionInfo,
     userManual,
@@ -133,6 +134,13 @@ export default function App() {
     window.setTimeout(() => setToast(null), 2800);
   }, []);
 
+  // Log one login event per browser tab session once authorized
+  useEffect(() => {
+    if (isAuthorized && user?.uid) {
+      logSessionLoginOnce(user.uid);
+    }
+  }, [isAuthorized, user?.uid]);
+
   const handleSelectModule = useCallback(
     (moduleId: ModuleId, recordId?: string) => {
       if (!isAdmin && !publishedModules[moduleId]) {
@@ -146,6 +154,14 @@ export default function App() {
       } else if (moduleId === 'frame' && recordId) {
         setPendingFrameRecordId(recordId);
       }
+      const modMeta = getModuleById(moduleId);
+      void logUsageEvent({
+        action: 'open_module',
+        moduleId,
+        detail: recordId
+          ? `開啟${modMeta?.shortName ?? moduleId}（載入專案）`
+          : `進入${modMeta?.shortName ?? moduleId}`,
+      });
       navigateTo(moduleId);
     },
     [isAdmin, publishedModules, navigateTo, showToast]
@@ -203,13 +219,18 @@ export default function App() {
     setExportingManual(true);
     try {
       await exportUserManualDocx(userManual, versionInfo);
+      void logUsageEvent({
+        action: 'export_manual',
+        moduleId: route === 'home' ? 'portal' : route,
+        detail: `匯出使用說明書 (${versionInfo.currentVersion})`,
+      });
       showToast('已匯出使用說明書 Word 檔 (.docx)');
     } catch {
       showToast('使用說明書匯出失敗，請重試');
     } finally {
       setExportingManual(false);
     }
-  }, [exportingManual, userManual, versionInfo, showToast]);
+  }, [exportingManual, userManual, versionInfo, route, showToast]);
 
   const openContentAdmin = useCallback((initialTab: ContentAdminTab) => {
     setContentAdminInitialTab(initialTab);
