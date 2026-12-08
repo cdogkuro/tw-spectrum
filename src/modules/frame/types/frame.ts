@@ -890,6 +890,8 @@ export interface TrussSectionCut {
   cutIndex: number;
   label: string;
   xCut: number;
+  /** Optional polyline cut path in world coordinates for slanted or curved cuts */
+  cutPath?: Array<{ x: number; y: number }>;
   fbdSide: 'left' | 'right';
   fbdNodeIds: string[];
   cutMemberIds: string[];
