@@ -10,6 +10,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { APP_VERSION } from '../../../config/version';
+import { logUsageEvent } from '../../../utils/usageLogger';
 import { PERIOD_METHOD_LABELS } from '../engine/spectrumEngine';
 import { exportSpectrumCsv, renderSvgToPngBuffer } from '../storage/spectrumStorage';
 import type { SpectrumDisplayMode, SpectrumResult } from '../types/spectrum';
@@ -79,6 +80,11 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
         storyPngBytes = renderedStory?.bytes ?? null;
       }
       await exportDocxCalculationBook(reportTitle, result, pngBytes, storyPngBytes, appVersion);
+      void logUsageEvent({
+        action: 'export_word',
+        moduleId: 'seismic',
+        detail: `匯出耐震 Word 計算書：${reportTitle}`,
+      });
       setStatusMsg('已成功輸出 Word 計算書 (.docx)');
       setTimeout(() => setStatusMsg(null), 3000);
     } catch {
@@ -115,6 +121,11 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
         }
       }
       await exportPdfCalculationBook(reportTitle, result, spectrumChart, storyChart, appVersion);
+      void logUsageEvent({
+        action: 'export_pdf',
+        moduleId: 'seismic',
+        detail: `匯出耐震 PDF 計算書：${reportTitle}`,
+      });
       setStatusMsg('已成功輸出 A4 排版 PDF 計算書 (.pdf)');
       setTimeout(() => setStatusMsg(null), 3200);
     } catch {
@@ -175,7 +186,14 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
 
           <button
             type="button"
-            onClick={() => exportSpectrumCsv(reportTitle, result)}
+            onClick={() => {
+              exportSpectrumCsv(reportTitle, result);
+              void logUsageEvent({
+                action: 'export_csv',
+                moduleId: 'seismic',
+                detail: `匯出耐震反應譜 CSV：${reportTitle}`,
+              });
+            }}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
           >
             <FileSpreadsheet className="h-4 w-4" />

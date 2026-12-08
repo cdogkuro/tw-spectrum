@@ -340,6 +340,50 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUsageLog(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'action',
+          'moduleId',
+          'detail',
+          'userAgent',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'action',
+          'moduleId',
+          'detail',
+          'userAgent',
+          'createdAt'
+        ])
+        && isValidId(data.uid)
+        && isValidEmail(data.email)
+        && data.displayName is string
+        && data.displayName.size() <= 100
+        && data.action is string
+        && data.action in [
+          'login',
+          'open_module',
+          'export_word',
+          'export_pdf',
+          'export_csv',
+          'export_manual',
+          'save_record'
+        ]
+        && data.moduleId is string
+        && data.moduleId in ['portal', 'seismic', 'wind', 'frame']
+        && data.detail is string
+        && data.detail.size() <= 200
+        && data.userAgent is string
+        && data.userAgent.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection 1: /allowed_users/{emailHash} ---
     match /allowed_users/{emailHash} {
       // PII isolation: non-admin can ONLY get their own allowlist doc by email hash.
@@ -551,6 +595,30 @@ service cloud.firestore {
         && isAdmin();
 
       allow delete: if isVerifiedSignedIn() && isAdmin();
+    }
+
+    // --- Collection 5: /usage_logs/{logId} (Append-only User Activity Audit Log) ---
+    match /usage_logs/{logId} {
+      // PII & activity isolation: only administrators can inspect usage logs.
+      allow get, list: if isAdmin();
+
+      // Any authorized verified user may append a log entry for themselves only.
+      allow create: if isVerifiedSignedIn()
+        && isAuthorizedUser()
+        && isValidId(logId)
+        && isValidUsageLog(incoming())
+        && incoming().uid == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().email == request.auth.token.email.lower()
+        && incoming().createdAt == request.time;
+
+      // Immutable audit log: edits are strictly forbidden.
+      allow update: if false;
+
+      // Administrators may prune old logs.
+      allow delete: if isVerifiedSignedIn()
+        && isValidId(logId)
+        && isAdmin();
     }
   }
 }

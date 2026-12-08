@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, Check, FileDown, FileText, Loader2, X } from 'lucide-react';
 import type { FrameAnalysisResult, FrameSolutionMethod } from '../types/frame';
 import type { TrussCastiglianoConfig } from '../engine/trussCastiglianoSolver';
+import { logUsageEvent } from '../../../utils/usageLogger';
 import { exportFrameWordReport, FRAME_EXPORT_METHODS } from '../utils/exportFrameWord';
 
 interface FrameExportWordModalProps {
@@ -149,6 +150,11 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
         includeDiagrams,
         castiglianoConfig,
         documentTitle: docTitle.trim() || defaultTitle,
+      });
+      void logUsageEvent({
+        action: 'export_word',
+        moduleId: 'frame',
+        detail: `匯出結構學 Word 詳解：${docTitle.trim() || defaultTitle}`,
       });
       onExportSuccess(fileName);
       onClose();

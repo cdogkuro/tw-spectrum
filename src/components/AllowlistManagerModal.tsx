@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   Check,
+  Download,
+  Search,
   Shield,
   Trash2,
   UserCheck,
@@ -13,7 +17,10 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -35,6 +42,15 @@ import {
   isValidEmailInput,
   normalizeEmail,
 } from '../firebase';
+import {
+  USAGE_ACTION_LABELS,
+  USAGE_MODULE_LABELS,
+  type UsageAction,
+  type UsageLogDoc,
+  type UsageModuleId,
+  exportUsageLogsCsv,
+  formatUsageTimestamp,
+} from '../utils/usageLogger';
 
 interface AllowlistManagerModalProps {
   open: boolean;
@@ -42,7 +58,17 @@ interface AllowlistManagerModalProps {
   onToast: (message: string) => void;
 }
 
-type ModalTab = 'allowlist' | 'requests';
+type ModalTab = 'allowlist' | 'requests' | 'usage_logs';
+
+const ACTION_BADGE_CLASSES: Record<UsageAction, string> = {
+  login: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300',
+  open_module: 'bg-blue-100 text-blue-800 dark:bg-sky-950/70 dark:text-sky-300',
+  export_word: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300',
+  export_pdf: 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300',
+  export_csv: 'bg-teal-100 text-teal-800 dark:bg-teal-950/70 dark:text-teal-300',
+  export_manual: 'bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300',
+  save_record: 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300',
+};
 
 export const AllowlistManagerModal: React.FC<AllowlistManagerModalProps> = ({
   open,
@@ -53,6 +79,13 @@ export const AllowlistManagerModal: React.FC<AllowlistManagerModalProps> = ({
   const [tab, setTab] = useState<ModalTab>('allowlist');
   const [allowedUsers, setAllowedUsers] = useState<AllowedUserDoc[]>([]);
   const [requests, setRequests] = useState<AccessRequestDoc[]>([]);
+  const [usageLogs, setUsageLogs] = useState<UsageLogDoc[]>([]);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [logSearch, setLogSearch] = useState('');
+  const [logModuleFilter, setLogModuleFilter] = useState<'all' | UsageModuleId>('all');
+  const [logActionFilter, setLogActionFilter] = useState<'all' | UsageAction>('all');
+  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [newEmail, setNewEmail] = useState('');
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<'user' | 'admin'>('user');
@@ -134,10 +167,101 @@ export const AllowlistManagerModal: React.FC<AllowlistManagerModalProps> = ({
     };
   }, [open, isAdmin]);
 
+  // Subscribe to recent 200 usage logs when Usage Logs tab is active
+  useEffect(() => {
+    if (!open || !isAdmin || tab !== 'usage_logs') return;
+    setUsageLoading(true);
+    setUsageError(null);
+    const q = query(collection(db, 'usage_logs'), orderBy('createdAt', 'desc'), limit(200));
+    const unsubLogs = onSnapshot(
+      q,
+      (snap) => {
+        const list: UsageLogDoc[] = [];
+        snap.forEach((docSnap) => {
+          const d = docSnap.data();
+          const act = String(d.action ?? 'login') as UsageAction;
+          const mod = String(d.moduleId ?? 'portal') as UsageModuleId;
+          list.push({
+            id: docSnap.id,
+            uid: String(d.uid ?? ''),
+            email: String(d.email ?? ''),
+            displayName: String(d.displayName ?? ''),
+            action: act in USAGE_ACTION_LABELS ? act : 'login',
+            moduleId: mod in USAGE_MODULE_LABELS ? mod : 'portal',
+            detail: String(d.detail ?? ''),
+            userAgent: String(d.userAgent ?? ''),
+            createdAt: d.createdAt ?? null,
+          });
+        });
+        setUsageLogs(list);
+        setUsageLoading(false);
+      },
+      (error) => {
+        setUsageLoading(false);
+        setUsageError(
+          error instanceof Error && error.message.includes('permission')
+            ? 'Firestore 尚未部署最新的 usage_logs 安全規則（請於 Firebase 部署 firestore.rules 後重新開啟）。'
+            : `讀取使用紀錄失敗：${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    );
+
+    return () => {
+      unsubLogs();
+    };
+  }, [open, isAdmin, tab]);
+
   const pendingCount = useMemo(
     () => requests.filter((r) => r.status === 'pending').length,
     [requests]
   );
+
+  const filteredUsageLogs = useMemo(() => {
+    const kw = logSearch.trim().toLowerCase();
+    return usageLogs.filter((l) => {
+      if (logModuleFilter !== 'all' && l.moduleId !== logModuleFilter) return false;
+      if (logActionFilter !== 'all' && l.action !== logActionFilter) return false;
+      if (!kw) return true;
+      return (
+        l.email.toLowerCase().includes(kw) ||
+        l.displayName.toLowerCase().includes(kw) ||
+        l.detail.toLowerCase().includes(kw) ||
+        l.userAgent.toLowerCase().includes(kw)
+      );
+    });
+  }, [usageLogs, logSearch, logModuleFilter, logActionFilter]);
+
+  const usageStats = useMemo(() => {
+    const uniqueUsers = new Set(usageLogs.map((l) => l.email)).size;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    let todayCount = 0;
+    const modCount: Record<string, number> = {};
+    for (const l of usageLogs) {
+      if (l.createdAt && typeof l.createdAt.toDate === 'function') {
+        const d = l.createdAt.toDate();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const ds = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        if (ds === todayStr) todayCount += 1;
+      }
+      if (l.moduleId !== 'portal') {
+        modCount[l.moduleId] = (modCount[l.moduleId] ?? 0) + 1;
+      }
+    }
+    let topModule = '—';
+    let topCount = 0;
+    for (const [m, c] of Object.entries(modCount)) {
+      if (c > topCount) {
+        topCount = c;
+        topModule = USAGE_MODULE_LABELS[m as UsageModuleId] ?? m;
+      }
+    }
+    return {
+      total: usageLogs.length,
+      uniqueUsers,
+      todayCount,
+      topModule,
+    };
+  }, [usageLogs]);
 
   if (!open || !isAdmin || !user || !user.email) return null;
 
@@ -332,26 +456,67 @@ export const AllowlistManagerModal: React.FC<AllowlistManagerModalProps> = ({
     }
   };
 
+  const handleDeleteUsageLog = async (logItem: UsageLogDoc) => {
+    setBusyId(logItem.id);
+    try {
+      await deleteDoc(doc(db, 'usage_logs', logItem.id));
+      onToast('已刪除該筆使用紀錄');
+    } catch (error) {
+      onToast(
+        `刪除失敗：${error instanceof Error ? error.message : String(error)}`
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleClearFilteredLogs = async () => {
+    if (filteredUsageLogs.length === 0) return;
+    setBusyId('clear-logs');
+    try {
+      const targetIds = filteredUsageLogs.map((l) => l.id);
+      for (let i = 0; i < targetIds.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const id of targetIds.slice(i, i + 400)) {
+          batch.delete(doc(db, 'usage_logs', id));
+        }
+        await batch.commit();
+      }
+      setConfirmClearLogs(false);
+      onToast(`已清空 ${targetIds.length} 筆使用紀錄`);
+    } catch (error) {
+      onToast(
+        `清空紀錄失敗：${error instanceof Error ? error.message : String(error)}`
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div
+        className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all dark:border-slate-800 dark:bg-slate-900 ${
+          tab === 'usage_logs' ? 'max-w-4xl' : 'max-w-2xl'
+        }`}
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <Shield className="h-5 w-5 text-blue-600 dark:text-sky-400" />
             <div>
               <h2 className="text-base font-bold text-slate-950 dark:text-white">
-                授權使用者白名單管理
+                使用者管理與使用紀錄
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                僅列入名單且為啟用狀態之 Google 帳號可進入計算系統
+                管理授權白名單、審核存取申請，並查閱平台操作與報表匯出紀錄
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="關閉白名單管理"
+            aria-label="關閉使用者管理"
             className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
           >
             <X className="h-4 w-4" />
@@ -359,7 +524,7 @@ export const AllowlistManagerModal: React.FC<AllowlistManagerModalProps> = ({
         </div>
 
         {/* Tabs */}
-        <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-2.5 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-5 py-2.5 dark:border-slate-800">
           <button
             type="button"
             onClick={() => setTab('allowlist')}
@@ -386,6 +551,32 @@ export const AllowlistManagerModal: React.FC<AllowlistManagerModalProps> = ({
             {pendingCount > 0 && (
               <span className="rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
                 {pendingCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('usage_logs');
+              setConfirmClearLogs(false);
+            }}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+              tab === 'usage_logs'
+                ? 'bg-blue-600 text-white dark:bg-sky-600'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" />
+            使用紀錄
+            {usageLogs.length > 0 && (
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                  tab === 'usage_logs'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {usageLogs.length}
               </span>
             )}
           </button>
@@ -565,7 +756,7 @@ export const AllowlistManagerModal: React.FC<AllowlistManagerModalProps> = ({
                 )}
               </div>
             </div>
-          ) : (
+          ) : tab === 'requests' ? (
             <div className="space-y-3">
               {requests.length === 0 ? (
                 <div className="rounded-xl border border-slate-200 px-4 py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
@@ -651,6 +842,208 @@ export const AllowlistManagerModal: React.FC<AllowlistManagerModalProps> = ({
                   );
                 })
               )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Summary KPIs */}
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">近期紀錄筆數</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-slate-950 dark:text-white">
+                    {usageStats.total}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">活躍帳號數</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-blue-700 dark:text-sky-400">
+                    {usageStats.uniqueUsers}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">今日操作次數</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-emerald-700 dark:text-emerald-400">
+                    {usageStats.todayCount}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">最常使用模組</div>
+                  <div className="mt-1 truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {usageStats.topModule}
+                  </div>
+                </div>
+              </div>
+
+              {/* Filter & Action Toolbar */}
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                <div className="relative min-w-[180px] flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={logSearch}
+                    onChange={(e) => setLogSearch(e.target.value)}
+                    placeholder="搜尋 Email、姓名或操作說明…"
+                    className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white pr-3 pl-8 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+                <select
+                  value={logModuleFilter}
+                  onChange={(e) => setLogModuleFilter(e.target.value as 'all' | UsageModuleId)}
+                  aria-label="依模組篩選"
+                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="all">全部模組</option>
+                  <option value="portal">系統首頁</option>
+                  <option value="seismic">耐震反應譜</option>
+                  <option value="wind">耐風設計</option>
+                  <option value="frame">平面結構學</option>
+                </select>
+                <select
+                  value={logActionFilter}
+                  onChange={(e) => setLogActionFilter(e.target.value as 'all' | UsageAction)}
+                  aria-label="依動作篩選"
+                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="all">全部動作</option>
+                  {(Object.keys(USAGE_ACTION_LABELS) as UsageAction[]).map((act) => (
+                    <option key={act} value={act}>
+                      {USAGE_ACTION_LABELS[act]}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={filteredUsageLogs.length === 0}
+                  onClick={() => {
+                    exportUsageLogsCsv(filteredUsageLogs);
+                    onToast(`已匯出 ${filteredUsageLogs.length} 筆使用紀錄 CSV`);
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  匯出 CSV
+                </button>
+                {filteredUsageLogs.length > 0 && !confirmClearLogs && (
+                  <button
+                    type="button"
+                    disabled={busyId === 'clear-logs'}
+                    onClick={() => setConfirmClearLogs(true)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-300 dark:hover:bg-rose-950/50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    清空篩選紀錄
+                  </button>
+                )}
+                {confirmClearLogs && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busyId === 'clear-logs'}
+                      onClick={() => void handleClearFilteredLogs()}
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                    >
+                      確認刪除 ({filteredUsageLogs.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearLogs(false)}
+                      className="min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      取消
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Error banner (e.g., rules not yet deployed) */}
+              {usageError && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <p>{usageError}</p>
+                </div>
+              )}
+
+              {/* Activity Table */}
+              <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
+                {usageLoading ? (
+                  <div className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    正在讀取最新使用紀錄…
+                  </div>
+                ) : filteredUsageLogs.length === 0 ? (
+                  <div className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {usageLogs.length === 0
+                      ? '目前尚無使用者操作紀錄（使用者登入、開啟模組、儲存專案或匯出報告時將自動記錄）。'
+                      : '沒有符合目前篩選條件的紀錄。'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                          <th className="px-3 py-2.5 font-semibold whitespace-nowrap">時間</th>
+                          <th className="px-3 py-2.5 font-semibold whitespace-nowrap">使用者</th>
+                          <th className="px-3 py-2.5 font-semibold whitespace-nowrap">模組</th>
+                          <th className="px-3 py-2.5 font-semibold whitespace-nowrap">動作</th>
+                          <th className="px-3 py-2.5 font-semibold">詳細說明</th>
+                          <th className="px-3 py-2.5 font-semibold whitespace-nowrap">裝置</th>
+                          <th className="px-2 py-2.5 text-right font-semibold">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {filteredUsageLogs.map((logItem) => (
+                          <tr
+                            key={logItem.id}
+                            className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                          >
+                            <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap dark:text-slate-400">
+                              {formatUsageTimestamp(logItem.createdAt)}
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="max-w-[180px] truncate font-medium text-slate-900 dark:text-white">
+                                {logItem.displayName || logItem.email.split('@')[0]}
+                              </div>
+                              <div className="max-w-[180px] truncate font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
+                                {logItem.email}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                {USAGE_MODULE_LABELS[logItem.moduleId] ?? logItem.moduleId}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              <span
+                                className={`inline-flex rounded px-1.5 py-0.5 text-[10.5px] font-semibold ${ACTION_BADGE_CLASSES[logItem.action]}`}
+                              >
+                                {USAGE_ACTION_LABELS[logItem.action] ?? logItem.action}
+                              </span>
+                            </td>
+                            <td className="max-w-[220px] truncate px-3 py-2 text-[11px] text-slate-700 dark:text-slate-300" title={logItem.detail}>
+                              {logItem.detail || '—'}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[10.5px] text-slate-500 whitespace-nowrap dark:text-slate-400">
+                              {logItem.userAgent || '—'}
+                            </td>
+                            <td className="px-2 py-2 text-right">
+                              <button
+                                type="button"
+                                disabled={busyId === logItem.id}
+                                onClick={() => void handleDeleteUsageLog(logItem)}
+                                aria-label="刪除此筆紀錄"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                顯示最近 200 筆雲端操作紀錄（即時同步，篩選結果共 {filteredUsageLogs.length} 筆）。
+              </p>
             </div>
           )}
         </div>

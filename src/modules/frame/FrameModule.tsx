@@ -47,6 +47,7 @@ import {
   saveFrameDraftToIndexedDB,
   saveFrameRecord,
 } from './storage/frameStorage';
+import { logUsageEvent } from '../../utils/usageLogger';
 import type {
   DisplacementQuery,
   FrameModel,
@@ -256,6 +257,11 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
       },
     };
     await saveFrameRecord(record);
+    void logUsageEvent({
+      action: 'save_record',
+      moduleId: 'frame',
+      detail: `${existing ? '更新' : '儲存'}結構題目：${name}`,
+    });
     const updatedList = await listFrameRecords();
     setSavedRecords(updatedList);
     onRecordsChanged?.(updatedList);

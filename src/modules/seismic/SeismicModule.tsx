@@ -40,6 +40,7 @@ import {
   saveSpectrumDraftToIndexedDB,
   saveSpectrumRecord,
 } from './storage/spectrumStorage';
+import { logUsageEvent } from '../../utils/usageLogger';
 import type {
   SavedSpectrumRecord,
   SoilLayerInput,
@@ -308,6 +309,11 @@ export const SeismicModule: React.FC<SeismicModuleProps> = ({
     };
 
     await saveSpectrumRecord(record);
+    void logUsageEvent({
+      action: 'save_record',
+      moduleId: 'seismic',
+      detail: `${existing ? '更新' : '儲存'}耐震專案：${record.name}`,
+    });
     const updatedList = await listSpectrumRecords();
     setSavedRecords(updatedList);
     onRecordsChanged?.(updatedList);
