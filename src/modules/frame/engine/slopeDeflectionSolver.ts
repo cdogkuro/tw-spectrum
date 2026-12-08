@@ -23,6 +23,7 @@ import {
   solveLinearSystem,
   zeros,
 } from './matrixMath';
+import { buildMemberFemDetail } from './femDetailBuilder';
 
 /**
  * Extract exact independent inextensible sway modes of a 2D plane frame.
@@ -875,6 +876,8 @@ export function solveSlopeDeflection(
     }
   }
 
+  const femDetails = members.map((m) => buildMemberFemDetail(model, m));
+
   const solEI = nUnk === 0 ? [] : solveLinearSystem(A, b);
   if (!solEI) {
     return {
@@ -885,6 +888,7 @@ export function solveSlopeDeflection(
       unknownValuesEI: [],
       unknownValuesActual: [],
       swayModes,
+      femDetails,
       memberEquations: [],
       equilibriumEquations,
       matrixA: A,
@@ -1008,6 +1012,7 @@ export function solveSlopeDeflection(
     unknownValuesEI: solEI.map((v) => cleanZero(v, 1e-6)),
     unknownValuesActual: solEI.map((v) => cleanZero(v / model.baseEI, 1e-9)),
     swayModes,
+    femDetails,
     memberEquations,
     equilibriumEquations,
     matrixA: A,

@@ -283,6 +283,66 @@ export interface StaticCheckSummary {
   swayModeCount: number;
 }
 
+export interface MemberFemLoadStep {
+  loadId: string;
+  /** Human-readable load description */
+  label: string;
+  /** Optional inclined/projected transverse load projection formula + numerical substitution */
+  projectionLatex?: string;
+  /** Step-by-step formula + numerical substitution for raw fixed-fixed FEM^0_ij (CW+) */
+  rawIJLatex: string;
+  /** Step-by-step formula + numerical substitution for raw fixed-fixed FEM^0_ji (CW+) */
+  rawJILatex: string;
+  /** Step-by-step formula + numerical substitution for raw fixed-end shears V^0_i, V^0_j (local +y) */
+  rawShearLatex?: string;
+  rawIJ: number;
+  rawJI: number;
+  rawVi: number;
+  rawVj: number;
+  rawNi: number;
+  rawNj: number;
+}
+
+export interface MemberFemStepDetail {
+  memberId: string;
+  startNodeId: string;
+  endNodeId: string;
+  length: number;
+  cos: number;
+  sin: number;
+  isInclined: boolean;
+  isAxial?: boolean;
+  isRigid?: boolean;
+  hasLoads: boolean;
+  /** End boundary condition summary for FEM derivation */
+  boundaryLabel: string;
+  loadSteps: MemberFemLoadStep[];
+  /** Unmodified fixed-fixed raw sums (CW+ for moments, local +y for shears, local +x for axial) */
+  rawSumIJ: number;
+  rawSumJI: number;
+  rawSumVi: number;
+  rawSumVj: number;
+  rawSumNi: number;
+  rawSumNj: number;
+  /** Populated when loadSteps.length > 1: explicit superposition sum for raw FEM^0 */
+  rawSumIJLatex?: string;
+  rawSumJILatex?: string;
+  rawSumShearLatex?: string;
+  /** True when end-hinge, pin-support condensation, or shear-slide release modifies raw FEM^0 -> FEM^* */
+  releaseModified: boolean;
+  releaseReason?: string;
+  modIJLatex?: string;
+  modJILatex?: string;
+  modShearLatex?: string;
+  /** Final fixed-end moments (CW+) and local fixed-end shears/axials after release modification */
+  finalFemIJ: number;
+  finalFemJI: number;
+  finalVi: number;
+  finalVj: number;
+  finalNi: number;
+  finalNj: number;
+}
+
 export interface MatrixStiffnessDerivation {
   dofLabels: string[];
   freeDofIndices: number[];
@@ -301,6 +361,8 @@ export interface MatrixStiffnessDerivation {
   directNodalGlobal: number[];
   /** Assembled full K (for small frames) */
   KfullSize: number;
+  /** Detailed step-by-step FEM calculation per member */
+  femDetails: MemberFemStepDetail[];
   memberSummaries: Array<{
     memberId: string;
     startNodeId: string;
@@ -335,6 +397,10 @@ export interface DirectStiffnessDofSpec {
   /** Equivalent nodal force P = P_0 - P_F */
   pEq: number;
   pFormulaNote: string;
+  /** Explicit LaTeX equation showing assembly of P_F from FEM^* or V^* */
+  pFLatex?: string;
+  /** Explicit LaTeX equation showing P = P_0 - P_F */
+  pEqLatex?: string;
 }
 
 export interface DirectStiffnessUnitMemberEffect {
@@ -402,6 +468,8 @@ export interface DirectStiffnessDerivation {
   dofs: DirectStiffnessDofSpec[];
   condensedNodes: DirectStiffnessCondensedNode[];
   modifiedMembers: DirectStiffnessModifiedMember[];
+  /** Detailed step-by-step FEM^0 -> FEM^* and V^* calculation per member */
+  femDetails: MemberFemStepDetail[];
   swayModes: SwayModeInfo[];
   /** Factorized symmetric stiffness matrix S_bar such that S = EI_0 * S_bar */
   Sbar: number[][];
@@ -477,6 +545,8 @@ export interface SlopeDeflectionDerivation {
   unknownValuesEI: number[];
   unknownValuesActual: number[];
   swayModes: SwayModeInfo[];
+  /** Detailed step-by-step FEM calculation per member */
+  femDetails: MemberFemStepDetail[];
   memberEquations: SlopeDeflectionMemberEq[];
   equilibriumEquations: Array<{
     title: string;
@@ -522,6 +592,8 @@ export interface SyntheticMdJointUnknown {
   sumKRel: number;
   initialUnbalanced: number;
   externalMomentCW: number;
+  /** Explicit step-by-step LaTeX formula for U_i^0 = sum FEM_ij^0 - M_{i,ext} */
+  unbalancedLatex: string;
   solvedD: number;
   solvedThetaCW: number;
 }
@@ -544,6 +616,8 @@ export interface MomentDistributionDerivation {
   applicable: boolean;
   warning?: string;
   hasSway: boolean;
+  /** Detailed step-by-step FEM^0 calculation (including pin-leaf release) per member */
+  femDetails: MemberFemStepDetail[];
   jointStiffnessTable: Array<{
     nodeId: string;
     support: SupportType;

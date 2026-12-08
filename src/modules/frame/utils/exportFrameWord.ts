@@ -35,6 +35,7 @@ import type {
   LoadDirection,
   MatrixStiffnessDerivation,
   MemberEndRelease,
+  MemberFemStepDetail,
   MomentDistributionDerivation,
   PolySegment,
   QueryDof,
@@ -268,6 +269,8 @@ function replaceCommand1(src: string, cmd: string, formatter: (a: string) => str
 function toSuper(raw: string): string {
   const clean = raw.trim();
   if (!clean) return '';
+  if (clean === '*') return '*';
+  if (clean === '0*') return '⁰*';
   if ([...clean].every((ch) => SUPERSCRIPT_MAP[ch] !== undefined)) {
     return [...clean].map((ch) => SUPERSCRIPT_MAP[ch]).join('');
   }
@@ -292,6 +295,12 @@ export function latexToReadableText(tex: string): string {
   let s = tex.trim();
   if (s.startsWith('$$') && s.endsWith('$$')) s = s.slice(2, -2);
   else if (s.startsWith('$') && s.endsWith('$')) s = s.slice(1, -1);
+
+  // Convert bmatrix / pmatrix inline vectors/matrices cleanly
+  s = s
+    .replace(/\\begin\{[bp]matrix\}/g, '[ ')
+    .replace(/\\end\{[bp]matrix\}/g, ' ]')
+    .replace(/\s*&\s*/g, ', ');
 
   // Strip structural display wrappers
   s = s
@@ -364,6 +373,8 @@ export function latexToReadableText(tex: string): string {
     [/\\sum\b/g, 'Σ'],
     [/\\int\b/g, '∫'],
     [/\\partial\b/g, '∂'],
+    [/\\perp\b/g, '⊥'],
+    [/\\parallel\b/g, '∥'],
     [/\\times\b/g, '×'],
     [/\\cdot\b/g, '·'],
     [/\\pm\b/g, '±'],
@@ -405,7 +416,7 @@ export function latexToReadableText(tex: string): string {
   }
 
   // Single-character ^x and _x
-  s = s.replace(/\^([0-9+-])/g, (_, ch: string) => toSuper(ch));
+  s = s.replace(/\^([0-9+*-])/g, (_, ch: string) => toSuper(ch));
   s = s.replace(/_([0-9])/g, (_, ch: string) => toSub(ch));
 
   // Clean remaining braces and excessive spaces
@@ -670,13 +681,123 @@ function getUnits(result: FrameAnalysisResult) {
   return { fUnit, mUnit };
 }
 
+function appendFemDerivationDetailsWord(
+  children: Array<Paragraph | Table>,
+  femDetails: MemberFemStepDetail[],
+  mUnit: string,
+  fUnit: string,
+  opts?: { showShear?: boolean; ccwLocalSign?: boolean }
+) {
+  const activeDetails = femDetails.filter(
+    (d) =>
+      d.hasLoads ||
+      d.releaseModified ||
+      Math.abs(d.finalFemIJ) > 1e-6 ||
+      Math.abs(d.finalFemJI) > 1e-6
+  );
+  const unloadedIds = femDetails
+    .filter((d) => !activeDetails.some((a) => a.memberId === d.memberId))
+    .map((d) => d.memberId);
+
+  if (activeDetails.length === 0) {
+    children.push(
+      makeBody('各桿件均無跨內載重（僅受節點外力作用），所有桿端固端彎矩 FEM_ij = FEM_ji = 0。')
+    );
+    return;
+  }
+
+  for (const det of activeDetails) {
+    const ij = `${det.startNodeId}${det.endNodeId}`;
+    const ji = `${det.endNodeId}${det.startNodeId}`;
+    const incNote = det.isInclined
+      ? `，cosα = ${fmtNum(det.cos, 4)}，sinα = ${fmtNum(det.sin, 4)}`
+      : '';
+    children.push(
+      makeBody(
+        `▸ 桿件 ${det.memberId}（${det.startNodeId}→${det.endNodeId}，L = ${fmtNum(det.length, 3)} m${incNote}）— ${det.boundaryLabel}`,
+        { bold: true }
+      )
+    );
+
+    if (det.loadSteps.length > 0) {
+      det.loadSteps.forEach((ls, idx) => {
+        children.push(
+          makeBody(
+            `${det.loadSteps.length > 1 ? `(${idx + 1}) 基準載重項：` : '基準載重條件：'}${ls.label}`,
+            { indent: 180 }
+          )
+        );
+        if (ls.projectionLatex) {
+          children.push(makeFormula(ls.projectionLatex, '橫向載重投影'));
+        }
+        children.push(
+          makeFormula(ls.rawIJLatex, `基準 FEM_${ij}`),
+          makeFormula(ls.rawJILatex, `基準 FEM_${ji}`)
+        );
+        if ((opts?.showShear || det.releaseModified) && ls.rawShearLatex) {
+          children.push(makeFormula(ls.rawShearLatex, '基準固端剪力'));
+        }
+      });
+    } else {
+      children.push(
+        makeBody(`本桿跨內無載重（雙端固接基準 FEM⁰_${ij} = FEM⁰_${ji} = 0）。`, { indent: 180 })
+      );
+    }
+
+    if (det.loadSteps.length > 1 && det.rawSumIJLatex && det.rawSumJILatex) {
+      children.push(
+        makeBody('多載重線性疊加（雙端固接基準總和）：', { bold: true, indent: 180 }),
+        makeFormula(det.rawSumIJLatex, `疊加 FEM⁰_${ij}`),
+        makeFormula(det.rawSumJILatex, `疊加 FEM⁰_${ji}`)
+      );
+      if ((opts?.showShear || det.releaseModified) && det.rawSumShearLatex) {
+        children.push(makeFormula(det.rawSumShearLatex, '疊加固端剪力'));
+      }
+    }
+
+    if (det.releaseModified) {
+      children.push(
+        makeBody(`桿端釋放／鉸支凝縮修正：${det.releaseReason ?? ''}`, {
+          bold: true,
+          indent: 180,
+        })
+      );
+      if (det.modIJLatex) children.push(makeFormula(det.modIJLatex, `修正 FEM*_${ij}`));
+      if (det.modJILatex) children.push(makeFormula(det.modJILatex, `修正 FEM*_${ji}`));
+      if (opts?.showShear && det.modShearLatex) {
+        children.push(makeFormula(det.modShearLatex, '修正固端剪力'));
+      }
+    }
+
+    if (opts?.ccwLocalSign) {
+      const supFinal = det.releaseModified ? '^*' : '^0';
+      children.push(
+        makeFormula(
+          `M_{${det.startNodeId}}^F = -FEM_{${ij}}${supFinal} = ${fmtNum(-det.finalFemIJ, 3)}\\;\\text{${mUnit}}, \\quad M_{${det.endNodeId}}^F = -FEM_{${ji}}${supFinal} = ${fmtNum(-det.finalFemJI, 3)}\\;\\text{${mUnit}}`,
+          '局部座標 (CCW+)'
+        ),
+        makeFormula(
+          `\\{f_{\\text{FEM}}\\}_{${det.memberId}} = [${fmtNum(det.finalNi, 3)},\\; ${fmtNum(det.finalVi, 3)},\\; ${fmtNum(-det.finalFemIJ, 3)},\\; ${fmtNum(det.finalNj, 3)},\\; ${fmtNum(det.finalVj, 3)},\\; ${fmtNum(-det.finalFemJI, 3)}]^T\\;(\\text{${fUnit}, ${mUnit}})`,
+          '{f_FEM}'
+        )
+      );
+    }
+  }
+
+  if (unloadedIds.length > 0) {
+    children.push(
+      makeBody(`其餘無跨內載重桿件（桿 ${unloadedIds.join('、')}）：固端彎矩 FEM_ij = FEM_ji = 0。`)
+    );
+  }
+}
+
 function appendSlopeDeflectionSection(
   children: Array<Paragraph | Table>,
   result: FrameAnalysisResult,
   sd: SlopeDeflectionDerivation,
   headingPrefix: string
 ) {
-  const { mUnit } = getUnits(result);
+  const { fUnit, mUnit } = getUnits(result);
   children.push(makeH1(`${headingPrefix}傾角變位法（Slope-Deflection Method）`, true));
 
   if (!sd.applicable) {
@@ -704,7 +825,13 @@ function appendSlopeDeflectionSection(
     );
   }
 
-  children.push(makeH2('步驟 02：各桿件固端彎矩（FEM）'));
+  children.push(
+    makeH2('步驟 02：各桿件固端彎矩（FEM）計算過程（順時鐘為正）'),
+    makeBody(
+      '先鎖定各節點轉角與側移（θ_i = θ_j = ψ_ij = 0），逐桿列出雙端固接基準固端彎矩公式與數值代入過程（含多載重疊加與內鉸／滑接釋放修正）：'
+    )
+  );
+  appendFemDerivationDetailsWord(children, sd.femDetails, mUnit, fUnit);
   children.push(
     makeTable(
       ['桿件', '起終節點', 'L (m)', 'I/I₀', `FEM_ij (${mUnit})`, `FEM_ji (${mUnit})`, '載重公式說明'],
@@ -792,7 +919,7 @@ function appendMomentDistributionSection(
   md: MomentDistributionDerivation,
   headingPrefix: string
 ) {
-  const { mUnit } = getUnits(result);
+  const { fUnit, mUnit } = getUnits(result);
   children.push(makeH1(`${headingPrefix}綜合彎矩分配法（Synthetic Moment Distribution）`, true));
 
   if (!md.applicable) {
@@ -830,11 +957,29 @@ function appendMomentDistributionSection(
     );
   }
 
+  children.push(
+    makeH2(
+      md.swayParams.length > 0
+        ? '步驟 02：固端彎矩 FEM⁰、節點初始不平衡彎矩 U⁰ 與側移固端彎矩參數'
+        : '步驟 02：固端彎矩 FEM⁰ 計算過程與各自由節點初始不平衡彎矩 U⁰'
+    ),
+    makeBody(
+      '先鎖住所有自由節點與側移自由度，逐桿列出外載重產生之固端彎矩計算式（含遠端真實鉸端釋放修正 FEM⁰* = FEM⁰_ij − ½ FEM⁰_ji）：'
+    )
+  );
+  appendFemDerivationDetailsWord(children, md.femDetails, mUnit, fUnit);
+
+  if (md.jointUnknowns.length > 0) {
+    children.push(makeBody('各自由轉動節點初始不平衡彎矩 Uᵢ⁰ = Σ FEM⁰_ij − M_{i,外}：', { bold: true }));
+    for (const ju of md.jointUnknowns) {
+      children.push(makeFormula(ju.unbalancedLatex, `節點 ${ju.nodeId}`));
+    }
+  }
+
   if (md.swayParams.length > 0) {
-    children.push(makeH2('步驟 02：側移固端彎矩參數設定'));
     for (const sp of md.swayParams) {
       children.push(
-        makeBody(`${sp.description}：`, { bold: true }),
+        makeBody(`側移固端彎矩參數 — ${sp.description}：`, { bold: true }),
         makeFormula(sp.relationLatex, '參數定義')
       );
       if (sp.swayFemLatex.length > 0) {
@@ -959,8 +1104,22 @@ function appendDirectStiffnessSection(
     );
   }
 
+  children.push(
+    makeH2('步驟 02：束制結構修正固端彎矩 FEM*、固端力 {P_F} 與等值節點力 {P} = {P₀} − {P_F}'),
+    makeBody(
+      '令獨立自由度 {D} = {0}（零彎矩鉸端保持自由轉動並採用修正固端彎矩 FEM* 與修正剪力 V*），先逐桿計算固端彎矩與剪力：'
+    )
+  );
+  appendFemDerivationDetailsWord(children, ds.femDetails, mUnit, fUnit, {
+    showShear: ds.swayModes.length > 0,
+  });
+
   if (ds.dofs.length > 0) {
-    children.push(makeH2('步驟 02：等值節點力向量 {P} = {P₀} − {P_F}'));
+    children.push(makeBody('各獨立自由度固端束制力 P_F 與等值節點力 P = P₀ − P_F 組裝式：', { bold: true }));
+    for (const d of ds.dofs) {
+      if (d.pFLatex) children.push(makeFormula(d.pFLatex, `DOF D${d.index + 1} (P_F)`));
+      if (d.pEqLatex) children.push(makeFormula(d.pEqLatex, `DOF D${d.index + 1} (P)`));
+    }
     children.push(
       makeTable(
         ['DOF', '說明', `直接外力 P₀`, `固端束制力 P_F`, `等值載重 P`, '單位'],
@@ -1057,7 +1216,16 @@ function appendMatrixStiffnessSection(
     )
   );
 
-  children.push(makeH2('步驟 02：各桿件幾何轉換與桿端內力彙整'));
+  children.push(
+    makeH2('步驟 02：各桿件局部固端力推導、幾何轉換與桿端內力彙整'),
+    makeBody(
+      '先逐桿計算跨內載重固端彎矩與固端剪力，並換算為局部元素座標固端力向量 {f_FEM}（矩陣法局部座標彎矩以逆時針 CCW 為正，故 M^F = −FEM^CW）：'
+    )
+  );
+  appendFemDerivationDetailsWord(children, ms.femDetails, mUnit, fUnit, {
+    showShear: true,
+    ccwLocalSign: true,
+  });
   children.push(
     makeTable(
       ['桿件', '節點', 'L (m)', '傾角 α (°)', 'cosα', 'sinα', `Mi (${mUnit}, CCW+)`, `Mj (${mUnit}, CCW+)`],

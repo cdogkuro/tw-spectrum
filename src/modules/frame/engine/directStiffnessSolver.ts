@@ -6,6 +6,7 @@ import type {
   DirectStiffnessUnitCase,
   DirectStiffnessUnitMemberEffect,
   FrameModel,
+  MemberFemStepDetail,
   MemberResult,
 } from '../types/frame';
 import {
@@ -15,6 +16,7 @@ import {
   releaseHasShear,
   solveFrameDSM,
 } from './femEngine';
+import { buildMemberFemDetail } from './femDetailBuilder';
 import { cleanZero, fmtNum, solveLinearSystem, zeros } from './matrixMath';
 import {
   buildRigidKinematicReduction,
@@ -162,7 +164,19 @@ export function solveDirectStiffness(
 
   // Build modified member states (stiffness & modified FEM / modified fixed-end shears)
   const modifiedMembers: DirectStiffnessModifiedMember[] = [];
+  const femDetails: MemberFemStepDetail[] = [];
   const effHingeMap = new Map<string, { start: boolean; end: boolean }>();
+
+  const fmtSignedRes = (v: number): string => {
+    const c = cleanZero(v, 1e-7);
+    if (c === 0) return '0';
+    return c > 0 ? `+${fmtNum(c, 3)}` : fmtNum(c, 3);
+  };
+  const fmtParenVal = (v: number): string => {
+    const c = cleanZero(v, 1e-7);
+    if (c === 0) return '0';
+    return `(${fmtSignedRes(c)})`;
+  };
 
   const effMembers: EffectiveMemberState[] = members.map((m) => {
     const isShearReleased = releaseHasShear(m.releaseStart) || releaseHasShear(m.releaseEnd);
@@ -178,44 +192,21 @@ export function solveDirectStiffness(
     const femIJ0 = cleanZero(-miCCW, 1e-8);
     const femJI0 = cleanZero(-mjCCW, 1e-8);
 
-    let femIJ = femIJ0;
-    let femJI = femJI0;
-    let viMod = Vi;
-    let vjMod = Vj;
-
     const m0Start = condStart ? getExtMomentCW(m.startNodeId) : 0;
     const m0End = condEnd ? getExtMomentCW(m.endNodeId) : 0;
 
-    if (condStart && condEnd) {
-      const dMij = m0Start - femIJ0;
-      const dMji = m0End - femJI0;
-      femIJ = m0Start;
-      femJI = m0End;
-      const dVj = (dMij + dMji) / m.length;
-      vjMod = Vj + dVj;
-      viMod = Vi - dVj;
-    } else if (condStart) {
-      const dMij = m0Start - femIJ0;
-      const dMji = origHingeEnd ? 0 : 0.5 * dMij;
-      femIJ = m0Start;
-      femJI = origHingeEnd ? 0 : femJI0 + dMji;
-      const dVj = (dMij + dMji) / m.length;
-      vjMod = Vj + dVj;
-      viMod = Vi - dVj;
-    } else if (condEnd) {
-      const dMji = m0End - femJI0;
-      const dMij = origHingeStart ? 0 : 0.5 * dMji;
-      femIJ = origHingeStart ? 0 : femIJ0 + dMij;
-      femJI = m0End;
-      const dVj = (dMij + dMji) / m.length;
-      vjMod = Vj + dVj;
-      viMod = Vi - dVj;
-    }
+    const det = buildMemberFemDetail(model, m, {
+      condStart,
+      condEnd,
+      extMomentStartCW: m0Start,
+      extMomentEndCW: m0End,
+    });
+    femDetails.push(det);
 
-    femIJ = cleanZero(femIJ, 1e-8);
-    femJI = cleanZero(femJI, 1e-8);
-    viMod = cleanZero(viMod, 1e-8);
-    vjMod = cleanZero(vjMod, 1e-8);
+    const femIJ = det.finalFemIJ;
+    const femJI = det.finalFemJI;
+    const viMod = det.finalVi;
+    const vjMod = det.finalVj;
 
     if (effHingeStart || effHingeEnd) {
       const iStr = Math.abs(m.iRel - 1) < 1e-6 ? '' : `${fmtNum(m.iRel, 2)}`;
@@ -236,8 +227,8 @@ export function solveDirectStiffness(
           ? `剛性桿（EI = ∞）：起點 M=0，終點轉角與弦轉角耦合 θ_${m.endNodeId} = ψ_${m.memberId}`
           : `修正勁度：K^*_{${m.endNodeId}${m.startNodeId}} = 3(${iStr}EI)/${lStr}，側移彎矩 -3EIψ/L，側移剪力 3EI/L³`;
         femNote =
-          !m.isRigid && condStart && Math.abs(femIJ0) > 1e-6
-            ? `FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI0, 2)} - ½(${fmtNum(femIJ0, 2)}) = ${fmtNum(femJI, 2)} ${mUnit}`
+          !m.isRigid && Math.abs(det.rawSumIJ) > 1e-6
+            ? `FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(det.rawSumJI, 2)} - ½(${fmtNum(det.rawSumIJ, 2)}) = ${fmtNum(femJI, 2)} ${mUnit}`
             : `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ, 2)} ${mUnit}`;
       } else {
         reason = `終點 ${m.endNodeId} 為零彎矩端（${condEnd ? '支承／鉸端修正' : '內鉸接'}），起點 ${m.startNodeId} 剛接`;
@@ -245,8 +236,8 @@ export function solveDirectStiffness(
           ? `剛性桿（EI = ∞）：終點 M=0，起點轉角與弦轉角耦合 θ_${m.startNodeId} = ψ_${m.memberId}`
           : `修正勁度：K^*_{${m.startNodeId}${m.endNodeId}} = 3(${iStr}EI)/${lStr}，側移彎矩 -3EIψ/L，側移剪力 3EI/L³`;
         femNote =
-          !m.isRigid && condEnd && Math.abs(femJI0) > 1e-6
-            ? `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ0, 2)} - ½(${fmtNum(femJI0, 2)}) = ${fmtNum(femIJ, 2)} ${mUnit}`
+          !m.isRigid && Math.abs(det.rawSumJI) > 1e-6
+            ? `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(det.rawSumIJ, 2)} - ½(${fmtNum(det.rawSumJI, 2)}) = ${fmtNum(femIJ, 2)} ${mUnit}`
             : `FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI, 2)} ${mUnit}`;
       }
 
@@ -277,8 +268,8 @@ export function solveDirectStiffness(
       femJI0,
       femIJ,
       femJI,
-      viMod,
-      vjMod,
+      viMod: cleanZero(viMod, 1e-8),
+      vjMod: cleanZero(vjMod, 1e-8),
       niMod: Ni,
       njMod: Nj,
     };
@@ -324,27 +315,34 @@ export function solveDirectStiffness(
   const P0raw = new Array<number>(nRawDof).fill(0);
   const PFraw = new Array<number>(nRawDof).fill(0);
   const rawFormulaNotes = new Array<string>(nRawDof).fill('');
+  const rawPFLatexExprs = new Array<string>(nRawDof).fill('');
 
   freeRotNodes.forEach((nodeId, rIdx) => {
     const p0Val = getExtMomentCW(nodeId);
     let pfSum = 0;
     const femTerms: string[] = [];
+    const symParts: string[] = [];
+    const numParts: string[] = [];
     for (const em of effMembers) {
       const m = em.member;
       if (m.startNodeId === nodeId && !em.effHingeStart) {
         const f = em.femIJ;
         pfSum += f;
+        const star = em.effHingeEnd || em.isShearReleased ? '^*' : '^0';
+        symParts.push(`FEM_{${m.startNodeId}${m.endNodeId}}${star}`);
+        numParts.push(fmtParenVal(f));
         if (Math.abs(f) > 1e-6) {
-          const star = em.condEnd ? '^*' : '';
-          femTerms.push(`FEM${star}_{${m.startNodeId}${m.endNodeId}}=${fmtNum(f, 2)}`);
+          femTerms.push(`FEM${em.condEnd ? '*' : ''}_{${m.startNodeId}${m.endNodeId}}=${fmtNum(f, 2)}`);
         }
       }
       if (m.endNodeId === nodeId && !em.effHingeEnd) {
         const f = em.femJI;
         pfSum += f;
+        const star = em.effHingeStart || em.isShearReleased ? '^*' : '^0';
+        symParts.push(`FEM_{${m.endNodeId}${m.startNodeId}}${star}`);
+        numParts.push(fmtParenVal(f));
         if (Math.abs(f) > 1e-6) {
-          const star = em.condStart ? '^*' : '';
-          femTerms.push(`FEM${star}_{${m.endNodeId}${m.startNodeId}}=${fmtNum(f, 2)}`);
+          femTerms.push(`FEM${em.condStart ? '*' : ''}_{${m.endNodeId}${m.startNodeId}}=${fmtNum(f, 2)}`);
         }
       }
     }
@@ -354,6 +352,10 @@ export function solveDirectStiffness(
       femTerms.length > 0
         ? `固端彎矩加總（${femTerms.join('，')}）`
         : '連接桿端無外載重固端彎矩（P_F = 0）';
+    rawPFLatexExprs[rIdx] =
+      symParts.length > 0
+        ? `${symParts.join(' + ')} = ${numParts.join(' + ')} = ${fmtSignedRes(pfSum)}\\;\\text{${mUnit}}`
+        : `0`;
   });
 
   rawSwayModes.forEach((mode, sIdx) => {
@@ -367,6 +369,8 @@ export function solveDirectStiffness(
 
     let pfVal = 0;
     const shearTerms: string[] = [];
+    const swaySymParts: string[] = [];
+    const swayNumParts: string[] = [];
     for (const em of effMembers) {
       const m = em.member;
       const pi = mode.nodalPattern[m.startNodeId] ?? { ux: 0, uy: 0 };
@@ -381,8 +385,12 @@ export function solveDirectStiffness(
       );
       pfVal += contrib;
       if (Math.abs(contrib) > 1e-6) {
+        const isMod = em.effHingeStart || em.effHingeEnd || em.isShearReleased;
         const modTag = em.condStart || em.condEnd ? '（修正剪力）' : '';
         shearTerms.push(`桿 ${m.memberId}${modTag}: ${fmtNum(contrib, 2)}`);
+        const vSup = isMod ? '^*' : '^0';
+        swaySymParts.push(`W_{F,\\text{桿}${m.memberId}}${vSup}`);
+        swayNumParts.push(fmtParenVal(contrib));
       }
     }
 
@@ -392,6 +400,10 @@ export function solveDirectStiffness(
       shearTerms.length > 0
         ? `固端剪力／節點束制力虛功（${shearTerms.join('，')}）`
         : '桿件載重於此側移方向無固端剪力貢獻（P_F = 0）';
+    rawPFLatexExprs[dIdx] =
+      swaySymParts.length > 0
+        ? `${swaySymParts.join(' + ')} = ${swayNumParts.join(' + ')} = ${fmtSignedRes(pfVal)}\\;\\text{${fUnit}}`
+        : `0`;
   });
 
   const dofs: DirectStiffnessDofSpec[] = [];
@@ -418,6 +430,10 @@ export function solveDirectStiffness(
 
     if (fc < nRot) {
       const nodeId = freeRotNodes[fc];
+      const pFLatex = isCoupledVec
+        ? `P_{F,${k + 1}}\\;(\\theta_{${nodeId}}) = ${fmtSignedRes(pfVal)}\\;\\text{${mUnit}}`
+        : `P_{F,${k + 1}}\\;(\\theta_{${nodeId}}) = ${rawPFLatexExprs[fc]}`;
+      const pEqLatex = `P_{${k + 1}} = P_{0,${k + 1}} - P_{F,${k + 1}} = ${fmtParenVal(p0Val)} - ${fmtParenVal(pfVal)} = ${fmtSignedRes(pEq)}\\;\\text{${mUnit}}`;
       dofs.push({
         index: k,
         kind: 'rotation',
@@ -433,9 +449,15 @@ export function solveDirectStiffness(
         pFormulaNote: isCoupledVec
           ? `廣義節點彎矩與固端彎矩耦合合成（P_F = ${fmtNum(pfVal, 2)}）`
           : rawFormulaNotes[fc],
+        pFLatex,
+        pEqLatex,
       });
     } else {
       const sm = swayModeByBasisCol.get(k)!;
+      const pFLatex = isCoupledVec
+        ? `P_{F,${k + 1}}\\;( ${sm.symbol} ) = ${fmtSignedRes(pfVal)}\\;\\text{${fUnit}}`
+        : `P_{F,${k + 1}}\\;( ${sm.symbol} ) = ${rawPFLatexExprs[fc]}`;
+      const pEqLatex = `P_{${k + 1}} = P_{0,${k + 1}} - P_{F,${k + 1}} = ${fmtParenVal(p0Val)} - ${fmtParenVal(pfVal)} = ${fmtSignedRes(pEq)}\\;\\text{${fUnit}}`;
       dofs.push({
         index: k,
         kind: 'sway',
@@ -449,6 +471,8 @@ export function solveDirectStiffness(
         pFormulaNote: isCoupledVec
           ? `廣義側移虛功與剛性桿耦合節點力矩合成（P_F = ${fmtNum(pfVal, 2)}）`
           : rawFormulaNotes[fc],
+        pFLatex,
+        pEqLatex,
       });
     }
   });
@@ -717,6 +741,7 @@ export function solveDirectStiffness(
       dofs,
       condensedNodes,
       modifiedMembers,
+      femDetails,
       swayModes,
       Sbar,
       P0,
@@ -871,6 +896,7 @@ export function solveDirectStiffness(
     dofs,
     condensedNodes,
     modifiedMembers,
+    femDetails,
     swayModes,
     Sbar,
     P0,
