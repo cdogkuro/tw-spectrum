@@ -27,6 +27,7 @@ import {
   trimPoly,
   zeros,
 } from './matrixMath';
+import { buildMemberFemDetail } from './femDetailBuilder';
 
 export interface FemCoreOutput {
   nodes: NodeResult[];
@@ -1767,6 +1768,12 @@ export function solveFrameDSM(
     swayModeCount: effectiveSwayModeCount,
   };
 
+  const effectiveModelForFem =
+    activeMemberLoads === model.memberLoads
+      ? model
+      : { ...model, memberLoads: activeMemberLoads };
+  const femDetails = memberResults.map((mr) => buildMemberFemDetail(effectiveModelForFem, mr));
+
   const matrixDerivation: MatrixStiffnessDerivation = {
     dofLabels,
     freeDofIndices,
@@ -1779,6 +1786,7 @@ export function solveFrameDSM(
     memberEquivGlobal,
     directNodalGlobal,
     KfullSize: nDof,
+    femDetails,
     memberSummaries: assembledMembers.map((am, idx) => ({
       memberId: am.member.id,
       startNodeId: am.member.startNodeId,

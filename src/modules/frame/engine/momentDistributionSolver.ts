@@ -1,5 +1,6 @@
 import type {
   FrameModel,
+  MemberFemStepDetail,
   MemberResult,
   MomentDistributionDerivation,
   SyntheticMdColumn,
@@ -14,6 +15,7 @@ import {
   releaseHasShear,
   solveFrameDSM,
 } from './femEngine';
+import { buildMemberFemDetail } from './femDetailBuilder';
 import { cleanZero, fmtNum, solveLinearSystem, zeros } from './matrixMath';
 import {
   buildRigidKinematicReduction,
@@ -370,32 +372,25 @@ export function solveMomentDistribution(
   // 1. Load fixed-end moments FEM^0 (CW+ convention, with pin-leaf release)
   const fem0: Record<string, number> = {};
   for (const e of ends) fem0[e.key] = 0;
+  const femDetails: MemberFemStepDetail[] = [];
 
   for (const m of members) {
     const startKey = `${m.startNodeId}${m.endNodeId}`;
     const endKey = `${m.endNodeId}${m.startNodeId}`;
     const startDesc = endByKey.get(startKey);
     const endDesc = endByKey.get(endKey);
+    const condStart = Boolean(startDesc?.isHingedAtThisEnd && !m.hingeStart);
+    const condEnd = Boolean(endDesc?.isHingedAtThisEnd && !m.hingeEnd);
 
-    let fIJ = cleanZero(-m.femLocal[2], 1e-8);
-    let fJI = cleanZero(-m.femLocal[5], 1e-8);
+    const det = buildMemberFemDetail(model, m, {
+      condStart,
+      condEnd,
+      skipRigidPinCarryOver: true,
+    });
+    femDetails.push(det);
 
-    // If start end is a modified pin leaf (not already condensed as internal hinge), release it into far end
-    if (startDesc?.isHingedAtThisEnd && !m.hingeStart) {
-      if (!endDesc?.isHingedAtThisEnd && !m.isRigid) {
-        fJI -= 0.5 * fIJ;
-      }
-      fIJ = 0;
-    }
-    if (endDesc?.isHingedAtThisEnd && !m.hingeEnd) {
-      if (!startDesc?.isHingedAtThisEnd && !m.isRigid) {
-        fIJ -= 0.5 * fJI;
-      }
-      fJI = 0;
-    }
-
-    fem0[startKey] = cleanZero(fIJ, 1e-8);
-    fem0[endKey] = cleanZero(fJI, 1e-8);
+    fem0[startKey] = det.finalFemIJ;
+    fem0[endKey] = det.finalFemJI;
   }
 
   // External direct nodal moments in CW+ convention (nl.mz is CW+)
@@ -504,14 +499,42 @@ export function solveMomentDistribution(
   ];
 
   // 3a. Joint total-distribution equilibrium equations
+  const mUnit = model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+  const fmtSignedRes = (v: number): string => {
+    const c = cleanZero(v, 1e-7);
+    if (c === 0) return '0';
+    return c > 0 ? `+${fmtNum(c, 3)}` : fmtNum(c, 3);
+  };
+  const fmtParenVal = (v: number): string => {
+    const c = cleanZero(v, 1e-7);
+    if (c === 0) return '0';
+    return `(${fmtSignedRes(c)})`;
+  };
+
   const initialUnbalMap: Record<string, number> = {};
+  const initialUnbalLatexMap: Record<string, string> = {};
   for (let i = 0; i < nJ; i++) {
     const jId = freeJointIds[i];
     const jEnds = ends.filter((e) => e.nodeId === jId);
+    const mEnds = jEnds.filter((e) => !e.isSpring);
     const extCW = extJointMomentsCW[jId] ?? 0;
     const sumFem0 = jEnds.reduce((acc, e) => acc + (fem0[e.key] ?? 0), 0);
     const U0 = cleanZero(sumFem0 - extCW, 1e-8);
     initialUnbalMap[jId] = U0;
+
+    const symFemParts = mEnds.map(
+      (e) => `FEM_{${e.key}}^{${e.isPinModified || e.isHingedAtThisEnd ? '0*' : '0'}}`
+    );
+    const numFemParts = mEnds.map((e) => fmtParenVal(fem0[e.key] ?? 0));
+    const hasExt = Math.abs(extCW) > 1e-6;
+    const symExpr =
+      (symFemParts.length > 0 ? symFemParts.join(' + ') : '0') +
+      (hasExt ? ` - M_{${jId},\\text{外}}` : '');
+    const numExpr =
+      (numFemParts.length > 0 ? numFemParts.join(' + ') : '0') +
+      (hasExt ? ` - ${fmtParenVal(extCW)}` : '');
+    initialUnbalLatexMap[jId] =
+      `U_{${jId}}^0 = ${symExpr} = ${numExpr} = ${fmtSignedRes(U0)}\\;\\text{${mUnit}}`;
 
     A[i][i] = 1;
     b[i] = cleanZero(-U0, 1e-8);
@@ -664,6 +687,7 @@ export function solveMomentDistribution(
           ? '此結構含剛性桿（EI = ∞）閉合迴路或滑接耦合，傳統彎矩分配傳遞係數不適用，請參閱傾角變位法、直接勁度法或結構矩陣法。'
           : '綜合彎矩分配聯立方程式矩陣奇異，無法求解，請確認結構邊界條件或參考結構矩陣法。',
         hasSway: nS > 0,
+        femDetails,
         jointStiffnessTable,
         jointUnknowns: [],
         swayParams: [],
@@ -731,6 +755,7 @@ export function solveMomentDistribution(
       sumKRel: cleanZero(sumK, 1e-6),
       initialUnbalanced: cleanZero(initialUnbalMap[id] ?? 0, 1e-6),
       externalMomentCW: cleanZero(extJointMomentsCW[id] ?? 0, 1e-6),
+      unbalancedLatex: initialUnbalLatexMap[id] ?? '',
       solvedD: cleanZero(dVal, 1e-6),
       solvedThetaCW: cleanZero(thetaCW, 1e-9),
     };
@@ -938,6 +963,7 @@ export function solveMomentDistribution(
         warning:
           '此結構含多根剛性桿（EI = ∞）形成剛性超靜定迴路或剛體耦合，傳統彎矩分配傳遞係數（COF = 1/2）不適用，請參閱傾角變位法、直接勁度法或傳統結構矩陣法。',
         hasSway: nS > 0,
+        femDetails,
         jointStiffnessTable,
         jointUnknowns: [],
         swayParams: [],
@@ -1074,6 +1100,7 @@ export function solveMomentDistribution(
     applicable: true,
     warning,
     hasSway: nS > 0,
+    femDetails,
     jointStiffnessTable,
     jointUnknowns,
     swayParams,

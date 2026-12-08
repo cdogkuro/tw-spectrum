@@ -5,6 +5,7 @@ import type {
   DisplacementQuery,
   FrameAnalysisResult,
   FrameSolutionMethod,
+  MemberFemStepDetail,
   PolySegment,
   QueryDof,
   RedundantSpec,
@@ -1311,6 +1312,170 @@ const ForceEnergyStepDiagramSvg: React.FC<{
   );
 };
 
+interface MemberFemDerivationBlockProps {
+  femDetails: MemberFemStepDetail[];
+  mUnit: string;
+  fUnit?: string;
+  showShear?: boolean;
+  ccwLocalSign?: boolean;
+}
+
+const MemberFemDerivationBlock: React.FC<MemberFemDerivationBlockProps> = ({
+  femDetails,
+  mUnit,
+  fUnit = 'kN',
+  showShear = false,
+  ccwLocalSign = false,
+}) => {
+  const activeDetails = femDetails.filter(
+    (d) =>
+      d.hasLoads ||
+      d.releaseModified ||
+      Math.abs(d.finalFemIJ) > 1e-6 ||
+      Math.abs(d.finalFemJI) > 1e-6
+  );
+  const unloadedIds = femDetails
+    .filter((d) => !activeDetails.some((a) => a.memberId === d.memberId))
+    .map((d) => d.memberId);
+
+  if (activeDetails.length === 0) {
+    return (
+      <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-300">
+        各桿件均無跨內載重（僅受節點外力作用），所有桿端固端彎矩{' '}
+        <MathInline tex="FEM_{ij} = FEM_{ji} = 0" />。
+      </div>
+    );
+  }
+
+  const fmtZeroSigned = (v: number): string => {
+    const c = cleanZero(v, 1e-7);
+    if (c === 0) return '0';
+    return fmtSigned(c, 3);
+  };
+
+  return (
+    <div className="space-y-3">
+      {activeDetails.map((det) => {
+        const ij = `${det.startNodeId}${det.endNodeId}`;
+        const ji = `${det.endNodeId}${det.startNodeId}`;
+        const supFinal = det.releaseModified ? '^*' : '^0';
+        return (
+          <div
+            key={det.memberId}
+            className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-slate-950/40"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                <span className="font-mono font-bold text-blue-700 dark:text-sky-400">
+                  桿件 {det.memberId}（{det.startNodeId} → {det.endNodeId}）
+                </span>
+                <span className="font-mono text-slate-600 dark:text-slate-300">
+                  L = {fmtNum(det.length, 3)} m
+                  {det.isInclined
+                    ? ` · cos α = ${fmtNum(det.cos, 4)} · sin α = ${fmtNum(det.sin, 4)}`
+                    : ''}
+                </span>
+              </div>
+              <span
+                className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                  det.releaseModified
+                    ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
+                    : 'bg-slate-200/70 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                {det.boundaryLabel}
+              </span>
+            </div>
+
+            {det.loadSteps.length > 0 ? (
+              <div className="space-y-2">
+                {det.loadSteps.map((ls, idx) => (
+                  <div
+                    key={ls.loadId || idx}
+                    className="space-y-1 rounded-md bg-white/80 p-2.5 ring-1 ring-slate-200/70 dark:bg-slate-900/70 dark:ring-slate-800"
+                  >
+                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      {det.loadSteps.length > 1
+                        ? `(${idx + 1}) 雙端固接基準載重項：`
+                        : '雙端固接基準固端彎矩（順時針 CW+）：'}
+                      <span className="ml-1 font-normal text-slate-600 dark:text-slate-300">
+                        {ls.label}
+                      </span>
+                    </div>
+                    {ls.projectionLatex && (
+                      <div className="pt-0.5">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          局部橫向載重分量投影：
+                        </div>
+                        <MathBlock tex={ls.projectionLatex} />
+                      </div>
+                    )}
+                    <MathBlock tex={ls.rawIJLatex} />
+                    <MathBlock tex={ls.rawJILatex} />
+                    {(showShear || det.releaseModified) && ls.rawShearLatex && (
+                      <MathBlock tex={ls.rawShearLatex} />
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                本桿跨內無分佈或集中載重（雙端固接基準 <MathInline tex={`FEM_{${ij}}^0 = FEM_{${ji}}^0 = 0`} />）。
+              </div>
+            )}
+
+            {det.loadSteps.length > 1 && det.rawSumIJLatex && det.rawSumJILatex && (
+              <div className="space-y-1 rounded-md border border-slate-200 bg-white/90 p-2.5 dark:border-slate-800 dark:bg-slate-900/80">
+                <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  多載重線性疊加（雙端固接基準總和）：
+                </div>
+                <MathBlock tex={det.rawSumIJLatex} />
+                <MathBlock tex={det.rawSumJILatex} />
+                {(showShear || det.releaseModified) && det.rawSumShearLatex && (
+                  <MathBlock tex={det.rawSumShearLatex} />
+                )}
+              </div>
+            )}
+
+            {det.releaseModified && (
+              <div className="space-y-1 rounded-md border border-blue-200/80 bg-blue-50/50 p-2.5 dark:border-sky-800/60 dark:bg-sky-950/30">
+                <div className="text-[11px] font-semibold text-blue-950 dark:text-sky-100">
+                  桿端釋放／鉸支凝縮修正：{det.releaseReason}
+                </div>
+                {det.modIJLatex && <MathBlock tex={det.modIJLatex} />}
+                {det.modJILatex && <MathBlock tex={det.modJILatex} />}
+                {showShear && det.modShearLatex && <MathBlock tex={det.modShearLatex} />}
+              </div>
+            )}
+
+            {ccwLocalSign && (
+              <div className="space-y-1 rounded-md border border-indigo-200/70 bg-indigo-50/40 p-2.5 dark:border-indigo-800/50 dark:bg-indigo-950/25">
+                <div className="text-[11px] font-semibold text-indigo-950 dark:text-indigo-200">
+                  換算為局部元素座標固端力向量（矩陣法彎矩逆時針 CCW ↺ 為正，
+                  <MathInline tex="M^F = -FEM^{\text{CW}}" />）：
+                </div>
+                <MathBlock
+                  tex={`M_{${det.startNodeId}}^F = -FEM_{${ij}}${supFinal} = ${fmtZeroSigned(-det.finalFemIJ)}\\;\\text{${mUnit}},\\qquad M_{${det.endNodeId}}^F = -FEM_{${ji}}${supFinal} = ${fmtZeroSigned(-det.finalFemJI)}\\;\\text{${mUnit}}`}
+                />
+                <MathBlock
+                  tex={`\\{f_{\\text{FEM}}\\}_{${det.memberId}} = \\begin{bmatrix} N_{${det.startNodeId}}^F & V_{${det.startNodeId}}^F & M_{${det.startNodeId}}^F & N_{${det.endNodeId}}^F & V_{${det.endNodeId}}^F & M_{${det.endNodeId}}^F \\end{bmatrix}^T = \\begin{bmatrix} ${fmtNum(det.finalNi, 3)} & ${fmtNum(det.finalVi, 3)} & ${fmtNum(-det.finalFemIJ, 3)} & ${fmtNum(det.finalNj, 3)} & ${fmtNum(det.finalVj, 3)} & ${fmtNum(-det.finalFemJI, 3)} \\end{bmatrix}^T\\;(\\text{${fUnit}, ${mUnit}})`}
+                />
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {unloadedIds.length > 0 && (
+        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+          其餘無跨內載重桿件（桿 {unloadedIds.join('、')}）：固端彎矩{' '}
+          <MathInline tex="FEM_{ij} = FEM_{ji} = 0" />。
+        </div>
+      )}
+    </div>
+  );
+};
+
 type SolutionScope = 'sym' | 'anti' | 'superpose' | 'full';
 
 export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
@@ -2036,13 +2201,22 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                 )}
               </StepCard>
 
-              <StepCard stepNum={2} title="各桿件固端彎矩（FEM）計算">
+              <StepCard stepNum={2} title="各桿件固端彎矩（FEM）計算（順時針 CW 為正）">
+                <p>
+                  先假設各節點轉角與側移均受鎖定（<MathInline tex="\theta_i = \theta_j = \psi_{ij} = 0" />
+                  ），依各桿跨內載重列出雙端固接基準固端彎矩公式並代入數值（若桿端設有內鉸或剪力滑接，則併列靜力釋放修正過程）：
+                </p>
+                <MemberFemDerivationBlock
+                  femDetails={sd.femDetails}
+                  mUnit={mUnit}
+                  fUnit={fUnit}
+                />
                 <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
                       <tr>
                         <th className="px-3 py-2 font-medium">桿件</th>
-                        <th className="px-3 py-2 font-medium">載重與公式說明</th>
+                        <th className="px-3 py-2 font-medium">載重與邊界說明</th>
                         <th className="px-3 py-2 text-right font-medium">FEMᵢⱼ ({mUnit})</th>
                         <th className="px-3 py-2 text-right font-medium">FEMⱼᵢ ({mUnit})</th>
                       </tr>
@@ -2234,23 +2408,28 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
             }
           >
             <p>
-              先鎖住所有自由節點與側移自由度，計算外載重產生之固端彎矩{' '}
-              <MathInline tex="FEM_{ij}^0" />（遠端真實鉸端已先釋放修正{' '}
+              先鎖住所有自由節點與側移自由度，逐桿計算外載重產生之固端彎矩{' '}
+              <MathInline tex="FEM_{ij}^0" />（遠端真實鉸端先釋放修正{' '}
               <MathInline tex="FEM_{ij}^{0*} = FEM_{ij}^0 - \frac{1}{2}FEM_{ji}^0" />
-              ），並求各自由轉動節點之初始不平衡彎矩{' '}
+              ）：
+            </p>
+            <MemberFemDerivationBlock femDetails={md.femDetails} mUnit={mUnit} fUnit={fUnit} />
+            <p className="pt-1">
+              再求各自由轉動節點之初始不平衡彎矩{' '}
               <MathInline tex="U_i^0 = \sum_j FEM_{ij}^0 - M_{i,\text{外}}^{\text{CW}}" />：
             </p>
             {md.jointUnknowns.length > 0 ? (
-              <div className="flex flex-wrap gap-x-5 gap-y-1.5 rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50">
+              <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
                 {md.jointUnknowns.map((ju) => (
-                  <span key={ju.nodeId} className="inline-flex items-center gap-1.5 font-mono text-xs">
-                    <MathInline tex={`U_{${ju.nodeId}}^0 = ${fmtNum(ju.initialUnbalanced, 3)}\\;\\text{${mUnit}}`} />
-                    {Math.abs(ju.externalMomentCW) > 1e-6 && (
-                      <span className="text-[11px] text-slate-500">
-                        （含外加節點彎矩 {fmtNum(ju.externalMomentCW, 2)}）
-                      </span>
-                    )}
-                  </span>
+                  <div
+                    key={ju.nodeId}
+                    className="border-b border-slate-200/70 pb-1.5 last:border-b-0 last:pb-0 dark:border-slate-800"
+                  >
+                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      自由節點 {ju.nodeId}：
+                    </div>
+                    <MathBlock tex={ju.unbalancedLatex} />
+                  </div>
                 ))}
               </div>
             ) : (
@@ -2519,15 +2698,37 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                 )}
               </StepCard>
 
-              <StepCard stepNum={2} title="束制結構修正固端力 {P_F} 與等值節點力向量 {P} = {P_0} − {P_F}">
+              <StepCard stepNum={2} title="束制結構修正固端彎矩 FEM*、固端束制力 {P_F} 與等值節點力 {P} = {P_0} − {P_F}">
                 <p>
                   令獨立自由度 <MathInline tex="\{D\}=\{0\}" />（零彎矩鉸端保持自由轉動並採用修正固端彎矩{' '}
-                  <MathInline tex="FEM^*" /> 與修正剪力 <MathInline tex="V^*" />），計算節點外力{' '}
-                  <MathInline tex="\{P_0\}" /> 與固端束制力 <MathInline tex="\{P_F\}" />，得等值節點力向量{' '}
-                  <MathInline tex="\{P\} = \{P_0\} - \{P_F\}" />：
+                  <MathInline tex="FEM^*" /> 與修正剪力 <MathInline tex="V^*" />），先逐桿計算固端彎矩與剪力：
                 </p>
+                <MemberFemDerivationBlock
+                  femDetails={ds.femDetails}
+                  mUnit={mUnit}
+                  fUnit={fUnit}
+                  showShear={ds.swayModes.length > 0}
+                />
                 {ds.dofs.length > 0 && (
                   <>
+                    <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-950/40">
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        各獨立自由度固端束制力 <MathInline tex="P_{F,k}" /> 與等值節點力{' '}
+                        <MathInline tex="P_k = P_{0,k} - P_{F,k}" /> 計算式：
+                      </div>
+                      {ds.dofs.map((d) => (
+                        <div
+                          key={d.index}
+                          className="space-y-1 border-b border-slate-200/70 pb-2 last:border-b-0 last:pb-0 dark:border-slate-800"
+                        >
+                          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            自由度 D{d.index + 1}（<MathInline tex={d.symbol} />：{d.description}）：
+                          </div>
+                          {d.pFLatex && <MathBlock tex={d.pFLatex} />}
+                          {d.pEqLatex && <MathBlock tex={d.pEqLatex} />}
+                        </div>
+                      ))}
+                    </div>
                     <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
                       <table className="w-full border-collapse text-left text-xs">
                         <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
@@ -2840,9 +3041,21 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
             />
           </StepCard>
 
-          <StepCard stepNum={2} title="各桿件局部／整體勁度矩陣與固端力向量">
+          <StepCard stepNum={2} title="各桿件局部固端力推導與局部／整體勁度矩陣">
             <p>
-              每根桿件計算局部勁度矩陣 <MathInline tex="[k_{\text{loc}}]" /> 與座標轉換矩陣{' '}
+              先依各桿件跨內載重計算固端彎矩與固端剪力，並換算為局部元素座標固端力向量{' '}
+              <MathInline tex="\{f_{\text{FEM}}\}" />（傳統結構矩陣法採局部座標逆時針 CCW ↺ 為正，故{' '}
+              <MathInline tex="M^F = -FEM^{\text{CW}}" />）：
+            </p>
+            <MemberFemDerivationBlock
+              femDetails={dsm.femDetails}
+              mUnit={mUnit}
+              fUnit={fUnit}
+              showShear
+              ccwLocalSign
+            />
+            <p className="pt-1">
+              每根桿件建立局部勁度矩陣 <MathInline tex="[k_{\text{loc}}]" /> 與座標轉換矩陣{' '}
               <MathInline tex="[T]" />，轉換至整體座標{' '}
               <MathInline tex="[k_{\text{glob}}] = [T]^T [k_{\text{loc}}] [T]" />（點擊可展開完整 6×6 矩陣）：
             </p>
