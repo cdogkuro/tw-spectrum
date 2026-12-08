@@ -1720,9 +1720,15 @@ function appendTrussMethodSection(
     } else {
       children.push(makeH2('步驟 02：各剖面自由體解析圖與詳細計算式'));
       for (const cut of truss.sections.cuts) {
+        const fbdLabel =
+          cut.fbdNodeIds.length === 1
+            ? `局部自由體（節點 ${cut.fbdNodeIds[0]}）`
+            : cut.fbdSide === 'left'
+              ? '左側自由體'
+              : '右側自由體';
         children.push(
           makeBody(
-            `${cut.label}（取${cut.fbdSide === 'left' ? '左側' : '右側'}自由體，切斷桿件：${cut.cutMemberIds.join('、')}）`,
+            `${cut.label}（取${fbdLabel}，切斷桿件：${cut.cutMemberIds.join('、')}）`,
             { bold: true }
           )
         );
@@ -3081,10 +3087,19 @@ function buildTrussSectionSvgString(
       );
     }
   }
-  const cxCut = toX(cut.xCut);
-  p.push(
-    `<line x1="${cxCut.toFixed(1)}" y1="10" x2="${cxCut.toFixed(1)}" y2="${H - 10}" stroke="#DC2626" stroke-width="2.2" stroke-dasharray="6 4"/>`
-  );
+  if (cut.cutPath && cut.cutPath.length >= 2) {
+    const pts = cut.cutPath
+      .map((pt) => `${toX(pt.x).toFixed(1)},${toY(pt.y).toFixed(1)}`)
+      .join(' ');
+    p.push(
+      `<polyline points="${pts}" fill="none" stroke="#DC2626" stroke-width="2.2" stroke-dasharray="6 4"/>`
+    );
+  } else {
+    const cxCut = toX(cut.xCut);
+    p.push(
+      `<line x1="${cxCut.toFixed(1)}" y1="10" x2="${cxCut.toFixed(1)}" y2="${H - 10}" stroke="#DC2626" stroke-width="2.2" stroke-dasharray="6 4"/>`
+    );
+  }
   for (const n of nodes) {
     const cx = toX(n.x);
     const cy = toY(n.y);

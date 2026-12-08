@@ -123,6 +123,7 @@ const TrussHighlightSvg: React.FC<{
   highlightMemberIds: Set<string>;
   fbdNodeIds?: Set<string>;
   cutX?: number;
+  cutPath?: Array<{ x: number; y: number }>;
   momentCenters?: Array<{ x: number; y: number; label: string }>;
   highlightColor?: string;
 }> = ({
@@ -130,6 +131,7 @@ const TrussHighlightSvg: React.FC<{
   highlightMemberIds,
   fbdNodeIds,
   cutX,
+  cutPath,
   momentCenters,
   highlightColor = '#D97706',
 }) => {
@@ -205,16 +207,26 @@ const TrussHighlightSvg: React.FC<{
           );
         })}
 
-        {cutX !== undefined && (
-          <line
-            x1={toX(cutX)}
-            y1={8}
-            x2={toX(cutX)}
-            y2={H - 8}
+        {cutPath && cutPath.length >= 2 ? (
+          <polyline
+            points={cutPath.map((pt) => `${toX(pt.x).toFixed(1)},${toY(pt.y).toFixed(1)}`).join(' ')}
+            fill="none"
             stroke="#DC2626"
             strokeWidth={2}
             strokeDasharray="6 4"
           />
+        ) : (
+          cutX !== undefined && (
+            <line
+              x1={toX(cutX)}
+              y1={8}
+              x2={toX(cutX)}
+              y2={H - 8}
+              stroke="#DC2626"
+              strokeWidth={2}
+              strokeDasharray="6 4"
+            />
+          )
         )}
 
         {nodes.map((n) => {
@@ -1149,7 +1161,15 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
                 <span>
-                  取<strong className="text-slate-900 dark:text-white">{activeCut.fbdSide === 'left' ? '左側' : '右側'}</strong>自由體（節點：
+                  取
+                  <strong className="text-slate-900 dark:text-white">
+                    {activeCut.fbdNodeIds.length === 1
+                      ? '局部'
+                      : activeCut.fbdSide === 'left'
+                        ? '左側'
+                        : '右側'}
+                  </strong>
+                  自由體（節點：
                   <span className="font-mono">{activeCut.fbdNodeIds.join('、')}</span>）
                 </span>
                 <span>
@@ -1165,6 +1185,7 @@ export const TrussSolutionsSection: React.FC<TrussSolutionsSectionProps> = ({
                 highlightMemberIds={new Set(activeCut.cutMemberIds)}
                 fbdNodeIds={new Set(activeCut.fbdNodeIds)}
                 cutX={activeCut.xCut}
+                cutPath={activeCut.cutPath}
                 momentCenters={activeCut.equations
                   .filter((e) => e.momentCenterX !== undefined && e.momentCenterY !== undefined)
                   .map((e) => ({
