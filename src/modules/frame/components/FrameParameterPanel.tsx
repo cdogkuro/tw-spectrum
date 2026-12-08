@@ -1058,6 +1058,11 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                 onChange={(e) => {
                   const next = e.target.value as TrussType;
                   setTrussType(next);
+                  if (next === 'k_truss' && (trussPanels < 4 || trussPanels % 2 !== 0)) {
+                    setTrussPanels(Math.min(8, Math.max(4, Math.round(trussPanels / 2) * 2)));
+                  } else if (next === 'pitched' && trussPanels % 2 !== 0) {
+                    setTrussPanels(Math.min(8, Math.max(2, Math.round(trussPanels / 2) * 2)));
+                  }
                   if (next === 'cantilever') {
                     setTrussLoadLocation('tip');
                   } else if (trussLoadLocation === 'tip') {
@@ -1069,6 +1074,7 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                 <option value="pratt">普拉特桁架 (Pratt，靜定)</option>
                 <option value="howe">豪式桁架 (Howe，靜定)</option>
                 <option value="warren">華倫桁架 (Warren，靜定)</option>
+                <option value="k_truss">K 型桁架 (K-Truss，靜定)</option>
                 <option value="pitched">山型屋頂桁架 (Pitched Roof，靜定)</option>
                 <option value="cantilever">懸臂桁架 (Cantilever，靜定)</option>
                 <option value="x_braced">交叉斜桿桁架 (X-Braced，靜不定)</option>
@@ -1220,12 +1226,16 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {trussType === 'pitched' ? '格數（偶數 2～8）' : '格數（2～8）'}
+                  {trussType === 'k_truss'
+                    ? '格數（偶數 4～8）'
+                    : trussType === 'pitched'
+                      ? '格數（偶數 2～8）'
+                      : '格數（2～8）'}
                 </span>
                 <NumericInput
-                  min={2}
+                  min={trussType === 'k_truss' ? 4 : 2}
                   max={8}
-                  step={trussType === 'pitched' ? 2 : 1}
+                  step={trussType === 'pitched' || trussType === 'k_truss' ? 2 : 1}
                   integer
                   value={trussPanels}
                   fallbackValue={4}

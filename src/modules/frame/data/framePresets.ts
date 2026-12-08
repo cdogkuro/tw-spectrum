@@ -520,13 +520,20 @@ export function generateContinuousBeam(params: BeamBuilderParams): FrameModel {
   };
 }
 
-export type TrussType = 'pratt' | 'howe' | 'warren' | 'x_braced' | 'pitched' | 'cantilever';
+export type TrussType =
+  | 'pratt'
+  | 'howe'
+  | 'warren'
+  | 'k_truss'
+  | 'x_braced'
+  | 'pitched'
+  | 'cantilever';
 
 export type TrussLoadLocation = 'bottom' | 'top' | 'mid_bottom' | 'tip';
 
 export interface TrussBuilderParams {
   trussType: TrussType;
-  /** Number of panels (2~8; pitched roof automatically snaps to even 2, 4, 6, 8) */
+  /** Number of panels (2~8; pitched snaps to even 2~8, k_truss snaps to even 4~8) */
   panels: number;
   /** Width of each panel a (m) */
   panelWidth: number;
@@ -550,6 +557,7 @@ const TRUSS_TYPE_LABELS: Record<TrussType, string> = {
   pratt: '普拉特桁架 (Pratt)',
   howe: '豪式桁架 (Howe)',
   warren: '華倫桁架 (Warren)',
+  k_truss: 'K 型桁架 (K-Truss)',
   x_braced: '交叉斜桿桁架 (X-Braced)',
   pitched: '山型屋頂桁架 (Pitched Roof)',
   cantilever: '懸臂桁架 (Cantilever)',
@@ -558,9 +566,11 @@ const TRUSS_TYPE_LABELS: Record<TrussType, string> = {
 export function generateTruss(params: TrussBuilderParams): FrameModel {
   const rawPanels = Math.max(2, Math.min(8, Math.round(params.panels)));
   const n =
-    params.trussType === 'pitched'
-      ? Math.min(8, Math.max(2, Math.round(rawPanels / 2) * 2))
-      : rawPanels;
+    params.trussType === 'k_truss'
+      ? Math.min(8, Math.max(4, Math.round(rawPanels / 2) * 2))
+      : params.trussType === 'pitched'
+        ? Math.min(8, Math.max(2, Math.round(rawPanels / 2) * 2))
+        : rawPanels;
   const a = Math.max(0.5, params.panelWidth);
   const H = Math.max(0.5, params.height);
   const chordA = Math.max(0.1, params.chordARel);
@@ -663,6 +673,66 @@ export function generateTruss(params: TrussBuilderParams): FrameModel {
         addBar(topLeft, bottomIds[i + 1], webA);
       } else {
         addBar(bottomIds[i], topRight, webA);
+      }
+    }
+  } else if (params.trussType === 'k_truss') {
+    // Classic symmetric bridge K-truss (even panels n = 4, 6, 8; statically determinate m + 3 = 2j)
+    const half = n / 2;
+    const midMap = new Map<number, string>();
+    // Bottom chord: A, B, ... at x = i*a, y = 0
+    for (let i = 0; i <= n; i++) {
+      const id = nodeLabel(nodeIdx++);
+      const support: SupportType =
+        i === 0
+          ? 'pin'
+          : i === n
+            ? params.supportMode === 'pin_pin'
+              ? 'pin'
+              : 'roller_x'
+            : 'free';
+      nodes.push({ id, x: round3(i * a), y: 0, support });
+      bottomIds.push(id);
+    }
+    // Interior parallel top chord nodes at i = 1..n-1, y = H
+    for (let i = 1; i < n; i++) {
+      const id = nodeLabel(nodeIdx++);
+      nodes.push({ id, x: round3(i * a), y: round3(H), support: 'free' });
+      topIds.push(id);
+    }
+    // Mid-height K-joint nodes at i = 1..n-1 (excluding center vertical i = half), y = H/2
+    for (let i = 1; i < n; i++) {
+      if (i === half) continue;
+      const id = nodeLabel(nodeIdx++);
+      nodes.push({ id, x: round3(i * a), y: round3(H / 2), support: 'free' });
+      midMap.set(i, id);
+    }
+    // Bottom chords
+    for (let i = 0; i < n; i++) addBar(bottomIds[i], bottomIds[i + 1], chordA);
+    // Inclined end posts + parallel top chords
+    addBar(bottomIds[0], topIds[0], chordA);
+    for (let i = 0; i < topIds.length - 1; i++) addBar(topIds[i], topIds[i + 1], chordA);
+    addBar(topIds[topIds.length - 1], bottomIds[n], chordA);
+    // Verticals (split at mid-height K-nodes except full center vertical)
+    for (let i = 1; i < n; i++) {
+      const tId = topIds[i - 1];
+      const mId = midMap.get(i);
+      if (mId) {
+        addBar(bottomIds[i], mId, webA);
+        addBar(mId, tId, webA);
+      } else {
+        addBar(bottomIds[i], tId, webA);
+      }
+    }
+    // Symmetric K-diagonals in interior panels i = 1..n-2
+    for (let i = 1; i <= n - 2; i++) {
+      if (i < half) {
+        const mId = midMap.get(i)!;
+        addBar(mId, topIds[i], webA);
+        addBar(mId, bottomIds[i + 1], webA);
+      } else {
+        const mId = midMap.get(i + 1)!;
+        addBar(topIds[i - 1], mId, webA);
+        addBar(bottomIds[i], mId, webA);
       }
     }
   } else {
