@@ -464,7 +464,7 @@ function solveMethodOfSections(
       return sL !== eL;
     });
 
-    if (cutBars.length < 2 || cutBars.length > 3) continue;
+    if (cutBars.length < 2 || cutBars.length > 4) continue;
 
     const cutKey = cutBars
       .map((m) => m.memberId)
@@ -526,8 +526,221 @@ function solveMethodOfSections(
 
     const equations: TrussSectionEquation[] = [];
     const solvedInCut = new Map<string, number>();
+    let isKTrussCut = false;
 
-    if (barGeoms.length === 3) {
+    if (barGeoms.length === 4) {
+      // K-Truss 4-bar section cut:
+      // 2 K-diagonals meeting at a mid-height K-joint M (where all other bars at M are purely vertical
+      // and M has no horizontal support restraint) + 2 horizontal parallel chords.
+      // Step 1: Joint M horizontal equilibrium (ΣFx = 0) links the two K-diagonals (N_d2 = -ratio * N_d1 - Fx_M / v2x).
+      // Step 2: Section vertical equilibrium (ΣFy = 0) isolates both K-diagonals directly.
+      // Step 3: Section moment equilibrium about the vertical-stem chord joints isolates top & bottom chords.
+      let kMatch: {
+        kNode: NodeResult;
+        d1: CutBarGeom;
+        d2: CutBarGeom;
+        c1: CutBarGeom;
+        c2: CutBarGeom;
+        v1x: number;
+        v2x: number;
+        fxM: number;
+      } | null = null;
+
+      outerK: for (let a = 0; a < 4; a++) {
+        for (let b = a + 1; b < 4; b++) {
+          const gA = barGeoms[a];
+          const gB = barGeoms[b];
+          // Both diagonals must be inclined (non-zero ux and uy) with opposite vertical slopes
+          if (
+            Math.abs(gA.ux) < 1e-4 ||
+            Math.abs(gA.uy) < 1e-4 ||
+            Math.abs(gB.ux) < 1e-4 ||
+            Math.abs(gB.uy) < 1e-4 ||
+            gA.uy * gB.uy >= -1e-6
+          ) {
+            continue;
+          }
+          // Find shared endpoint node M between gA and gB
+          const mA = gA.member;
+          const mB = gB.member;
+          let sharedId: string | null = null;
+          if (mA.startNodeId === mB.startNodeId || mA.startNodeId === mB.endNodeId) {
+            sharedId = mA.startNodeId;
+          } else if (mA.endNodeId === mB.startNodeId || mA.endNodeId === mB.endNodeId) {
+            sharedId = mA.endNodeId;
+          }
+          if (!sharedId) continue;
+          const kNode = nodeMap.get(sharedId);
+          if (!kNode) continue;
+          // K-joint M must have no horizontal support restraint
+          if (getSupportRestraints(kNode.support)[0]) continue;
+          // Every other bar incident to K-joint M in the truss must be purely vertical (ux = 0)
+          const otherAtM = members.filter(
+            (mb) =>
+              mb.memberId !== mA.memberId &&
+              mb.memberId !== mB.memberId &&
+              (mb.startNodeId === sharedId || mb.endNodeId === sharedId)
+          );
+          const allOtherVertical = otherAtM.every((mb) => {
+            const n1 = nodeMap.get(mb.startNodeId);
+            const n2 = nodeMap.get(mb.endNodeId);
+            return n1 && n2 && Math.abs(n1.x - n2.x) < 1e-3;
+          });
+          if (!allOtherVertical) continue;
+
+          // Remaining 2 cut bars must be horizontal chords (uy = 0) at different heights
+          const chords = barGeoms.filter((_, idx) => idx !== a && idx !== b);
+          if (
+            chords.length !== 2 ||
+            Math.abs(chords[0].uy) > 1e-4 ||
+            Math.abs(chords[1].uy) > 1e-4 ||
+            Math.abs(chords[0].py - chords[1].py) < 1e-3
+          ) {
+            continue;
+          }
+          // Order d1 as upper diagonal (higher other-end y), d2 as lower diagonal
+          const otherAY =
+            nodeMap.get(mA.startNodeId === sharedId ? mA.endNodeId : mA.startNodeId)!.y;
+          const otherBY =
+            nodeMap.get(mB.startNodeId === sharedId ? mB.endNodeId : mB.startNodeId)!.y;
+          const [d1, d2] = otherAY >= otherBY ? [gA, gB] : [gB, gA];
+          // Order c1 as top chord (higher y), c2 as bottom chord (lower y)
+          const [c1, c2] = chords[0].py >= chords[1].py ? [chords[0], chords[1]] : [chords[1], chords[0]];
+
+          // Unit vectors leaving K-joint M along d1 and d2
+          const mInFbd = fbdSet.has(sharedId);
+          const v1x = mInFbd ? d1.ux : -d1.ux;
+          const v2x = mInFbd ? d2.ux : -d2.ux;
+          if (Math.abs(v2x) < 1e-4) continue;
+          const fxM = loadMap.get(sharedId)?.fx ?? 0;
+
+          kMatch = { kNode, d1, d2, c1, c2, v1x, v2x, fxM };
+          break outerK;
+        }
+      }
+
+      if (kMatch) {
+        const { kNode, d1, d2, c1, c2, v1x, v2x, fxM } = kMatch;
+        const ratio = v1x / v2x;
+        const denom = d1.uy - d2.uy * ratio;
+        if (Math.abs(denom) > 1e-4) {
+          isKTrussCut = true;
+          const isSymUnloadedM = Math.abs(ratio - 1) < 1e-4 && Math.abs(fxM) < 1e-4;
+          const effFy = sumExtFy - (d2.uy * fxM) / v2x;
+          const nD1 = cleanZero(-effFy / denom, 1e-4);
+          const nD2 = cleanZero(-ratio * nD1 - fxM / v2x, 1e-4);
+          solvedInCut.set(d1.member.memberId, nD1);
+          solvedInCut.set(d2.member.memberId, nD2);
+
+          const fyTerms: string[] = [];
+          for (const f of fbdExtForces) {
+            const fy = cleanZero(f.fy, 1e-4);
+            if (fy !== 0) fyTerms.push(formatConstTerm(fy, false));
+          }
+          if (Math.abs(fxM) > 1e-4) {
+            const subTerm = cleanZero(-(d2.uy * fxM) / v2x, 1e-4);
+            if (subTerm !== 0) fyTerms.push(formatConstTerm(subTerm, false));
+          }
+
+          // 1. Upper K-diagonal d1 via K-joint ΣFx = 0 + section ΣFy = 0
+          const relTex = isSymUnloadedM
+            ? `N_{${d2.member.memberId}} = -N_{${d1.member.memberId}}`
+            : `N_{${d2.member.memberId}} = -(${fmtNum(ratio, 3)})\\,N_{${d1.member.memberId}}${Math.abs(fxM) > 1e-4 ? ` - (${fmtNum(fxM / v2x, 2)})` : ''}`;
+          equations.push({
+            targetMemberId: d1.member.memberId,
+            equationType: 'fy',
+            description: isSymUnloadedM
+              ? `K 型剖面法：先由 K 節點 ${kNode.nodeId} 水平平衡（ΣFx = 0，豎桿無水平分力）得 N_${d2.member.memberId} = −N_${d1.member.memberId}，代入剖面 ΣFy = 0（兩弦桿水平無豎向分力）直接求得上斜腹桿 N_${d1.member.memberId}。`
+              : `K 型剖面法：由 K 節點 ${kNode.nodeId} 之 ΣFx = 0 建立兩斜腹桿關係，代入剖面 ΣFy = 0 直接求得 N_${d1.member.memberId}。`,
+            eqLatex: `\\text{節點 }${kNode.nodeId}\\;(\\sum F_x=0):\\; ${relTex};\\quad \\sum F_y = 0:\\; ${buildLinearEqLatex(
+              [{ coeff: denom, symbol: `N_{${d1.member.memberId}}` }],
+              effFy
+            )} \\implies N_{${d1.member.memberId}} = ${fmtNum(nD1, 2)}`,
+            expandedEqLatex: `\\sum F_y = 0:\\quad (${fmtNum(d1.uy, 3)} - (${fmtNum(d2.uy, 3)})\\cdot ${fmtNum(ratio, 3)})\\,N_{${d1.member.memberId}}${fyTerms.join('')} = 0 \\implies N_{${d1.member.memberId}} = \\frac{-(${fmtNum(effFy, 2)})}{${fmtNum(denom, 3)}} = ${fmtNum(nD1, 2)}`,
+            solvedForce: nD1,
+            state: forceState(nD1),
+          });
+
+          // 2. Lower K-diagonal d2 from K-joint ΣFx = 0
+          equations.push({
+            targetMemberId: d2.member.memberId,
+            equationType: 'fx',
+            description: isSymUnloadedM
+              ? `由 K 節點 ${kNode.nodeId} 之水平力平衡 ΣFx = 0（兩 K 斜桿等值反向、一拉一壓）直接求得下斜腹桿 N_${d2.member.memberId}。`
+              : `將 N_${d1.member.memberId} 代入 K 節點 ${kNode.nodeId} 之 ΣFx = 0 求得下斜腹桿 N_${d2.member.memberId}。`,
+            eqLatex: `\\text{節點 }${kNode.nodeId}\\;(\\sum F_x=0):\\quad ${relTex} \\implies N_{${d2.member.memberId}} = ${fmtNum(nD2, 2)}`,
+            expandedEqLatex: isSymUnloadedM
+              ? `N_{${d2.member.memberId}} = -N_{${d1.member.memberId}} = -(${fmtNum(nD1, 2)}) = ${fmtNum(nD2, 2)}`
+              : `N_{${d2.member.memberId}} = -(${fmtNum(ratio, 3)})(${fmtNum(nD1, 2)}) - (${fmtNum(fxM / v2x, 2)}) = ${fmtNum(nD2, 2)}`,
+            solvedForce: nD2,
+            state: forceState(nD2),
+          });
+
+          // 3 & 4. Top chord c1 (moment about bottom-stem joint at x = kNode.x, y = c2.py)
+          //    and Bottom chord c2 (moment about top-stem joint at x = kNode.x, y = c1.py)
+          const chordPairs: Array<{ target: CutBarGeom; elim: CutBarGeom }> = [
+            { target: c1, elim: c2 },
+            { target: c2, elim: c1 },
+          ];
+          for (const { target, elim } of chordPairs) {
+            const ox = kNode.x;
+            const oy = elim.py;
+            const arm = (target.px - ox) * target.uy - (target.py - oy) * target.ux;
+            if (Math.abs(arm) > 1e-3) {
+              const mExt = sumExtMomentAbout(ox, oy);
+              const armD1 = (d1.px - ox) * d1.uy - (d1.py - oy) * d1.ux;
+              const armD2 = (d2.px - ox) * d2.uy - (d2.py - oy) * d2.ux;
+              const mDiag = cleanZero(armD1 * nD1 + armD2 * nD2, 1e-4);
+              const totalRhs = mExt + mDiag;
+              const nVal = cleanZero(-totalRhs / arm, 1e-4);
+              solvedInCut.set(target.member.memberId, nVal);
+
+              const matchedNode = nodes.find((nd) => Math.hypot(nd.x - ox, nd.y - oy) < 1e-2);
+              const centerLabel = matchedNode
+                ? `節點 ${matchedNode.nodeId}`
+                : `交點 (${fmtNum(ox, 2)}, ${fmtNum(oy, 2)})`;
+              const mSym = matchedNode ? `M_{${matchedNode.nodeId}}` : 'M_O';
+              const extTerms: string[] = [];
+              for (const f of fbdExtForces) {
+                const dx = cleanZero(f.x - ox, 1e-4);
+                const dy = cleanZero(f.y - oy, 1e-4);
+                const fy = cleanZero(f.fy, 1e-4);
+                const fx = cleanZero(f.fx, 1e-4);
+                if (Math.abs(dx * fy) > 1e-4) {
+                  extTerms.push(` + (${fmtNum(dx, 2)})(${fmtNum(fy, 2)})`);
+                }
+                if (Math.abs(dy * fx) > 1e-4) {
+                  extTerms.push(` - (${fmtNum(dy, 2)})(${fmtNum(fx, 2)})`);
+                }
+              }
+              if (Math.abs(mDiag) > 1e-4) {
+                extTerms.push(formatConstTerm(mDiag, false));
+              }
+              const expandedEqLatex = `\\sum ${mSym} = 0:\\quad (${fmtNum(arm, 3)})\\,N_{${target.member.memberId}}${extTerms.join('')} = 0 \\implies N_{${target.member.memberId}} = \\frac{-(${fmtNum(totalRhs, 2)})}{${fmtNum(arm, 3)}} = ${fmtNum(nVal, 2)}`;
+
+              equations.push({
+                targetMemberId: target.member.memberId,
+                equationType: 'moment',
+                momentCenterLabel: centerLabel,
+                momentCenterX: ox,
+                momentCenterY: oy,
+                description:
+                  Math.abs(mDiag) < 1e-4
+                    ? `對 K 豎桿端點（${centerLabel}）取力矩平衡：${elim.member.memberId} 通過該點且兩 K 斜桿 ${d1.member.memberId}、${d2.member.memberId} 交於 ${kNode.nodeId} 水平分力互消、合力矩為零，直接求得 N_${target.member.memberId}。`
+                    : `對 K 豎桿端點（${centerLabel}）取力矩平衡並代入已解斜桿力，消去 ${elim.member.memberId} 直接求得 N_${target.member.memberId}。`,
+                eqLatex: `\\sum ${mSym} = 0:\\quad ${buildLinearEqLatex(
+                  [{ coeff: arm, symbol: `N_{${target.member.memberId}}` }],
+                  totalRhs
+                )} \\implies N_{${target.member.memberId}} = ${fmtNum(nVal, 2)}`,
+                expandedEqLatex,
+                solvedForce: nVal,
+                state: forceState(nVal),
+              });
+            }
+          }
+        }
+      }
+    } else if (barGeoms.length === 3) {
       // Try single-unknown isolation for each of the 3 bars
       for (let t = 0; t < 3; t++) {
         const target = barGeoms[t];
@@ -630,42 +843,12 @@ function solveMethodOfSections(
     }
 
     // Fallback for 2-bar cuts or any remaining unsolved bar in a 3-bar cut
-    for (const bg of barGeoms) {
-      if (solvedInCut.has(bg.member.memberId)) continue;
-      // Check if only 1 unsolved remains -> use sum Fx or sum Fy
-      const remaining = barGeoms.filter((g) => !solvedInCut.has(g.member.memberId));
-      if (remaining.length === 1) {
-        let kFx = sumExtFx;
-        let kFy = sumExtFy;
-        for (const g of barGeoms) {
-          const v = solvedInCut.get(g.member.memberId);
-          if (v !== undefined) {
-            kFx += g.ux * v;
-            kFy += g.uy * v;
-          }
-        }
-        const useX = Math.abs(bg.ux) >= Math.abs(bg.uy);
-        const coeff = useX ? bg.ux : bg.uy;
-        if (Math.abs(coeff) > 1e-4) {
-          const rhs = useX ? kFx : kFy;
-          const nVal = cleanZero(-rhs / coeff, 1e-4);
-          solvedInCut.set(bg.member.memberId, nVal);
-          equations.push({
-            targetMemberId: bg.member.memberId,
-            equationType: useX ? 'fx' : 'fy',
-            description: `代入已解得桿力，由 ${useX ? 'ΣFx = 0' : 'ΣFy = 0'} 求得 N_${bg.member.memberId}。`,
-            eqLatex: `\\sum ${useX ? 'F_x' : 'F_y'} = 0:\\quad ${buildLinearEqLatex(
-              [{ coeff, symbol: `N_{${bg.member.memberId}}` }],
-              rhs
-            )} \\implies N_{${bg.member.memberId}} = ${fmtNum(nVal, 2)}`,
-            solvedForce: nVal,
-            state: forceState(nVal),
-          });
-        }
-      } else if (remaining.length === 2) {
-        const [g1, g2] = remaining;
-        const det2 = g1.ux * g2.uy - g1.uy * g2.ux;
-        if (Math.abs(det2) > 1e-4) {
+    if (barGeoms.length <= 3) {
+      for (const bg of barGeoms) {
+        if (solvedInCut.has(bg.member.memberId)) continue;
+        // Check if only 1 unsolved remains -> use sum Fx or sum Fy
+        const remaining = barGeoms.filter((g) => !solvedInCut.has(g.member.memberId));
+        if (remaining.length === 1) {
           let kFx = sumExtFx;
           let kFy = sumExtFy;
           for (const g of barGeoms) {
@@ -675,40 +858,72 @@ function solveMethodOfSections(
               kFy += g.uy * v;
             }
           }
-          const n1 = cleanZero((-kFx * g2.uy - -kFy * g2.ux) / det2, 1e-4);
-          const n2 = cleanZero((g1.ux * -kFy - g1.uy * -kFx) / det2, 1e-4);
-          solvedInCut.set(g1.member.memberId, n1);
-          solvedInCut.set(g2.member.memberId, n2);
-          equations.push({
-            targetMemberId: g1.member.memberId,
-            equationType: 'fx',
-            description: `由剖面自由體之 ΣFx = 0 與 ΣFy = 0 聯立求解 N_${g1.member.memberId}。`,
-            eqLatex: `\\sum F_x = 0:\\quad ${buildLinearEqLatex(
-              [
-                { coeff: g1.ux, symbol: `N_{${g1.member.memberId}}` },
-                { coeff: g2.ux, symbol: `N_{${g2.member.memberId}}` },
-              ],
-              kFx
-            )} \\implies N_{${g1.member.memberId}} = ${fmtNum(n1, 2)}`,
-            solvedForce: n1,
-            state: forceState(n1),
-          });
-          equations.push({
-            targetMemberId: g2.member.memberId,
-            equationType: 'fy',
-            description: `由剖面自由體之 ΣFy = 0 聯立求解 N_${g2.member.memberId}。`,
-            eqLatex: `\\sum F_y = 0:\\quad ${buildLinearEqLatex(
-              [
-                { coeff: g1.uy, symbol: `N_{${g1.member.memberId}}` },
-                { coeff: g2.uy, symbol: `N_{${g2.member.memberId}}` },
-              ],
-              kFy
-            )} \\implies N_{${g2.member.memberId}} = ${fmtNum(n2, 2)}`,
-            solvedForce: n2,
-            state: forceState(n2),
-          });
+          const useX = Math.abs(bg.ux) >= Math.abs(bg.uy);
+          const coeff = useX ? bg.ux : bg.uy;
+          if (Math.abs(coeff) > 1e-4) {
+            const rhs = useX ? kFx : kFy;
+            const nVal = cleanZero(-rhs / coeff, 1e-4);
+            solvedInCut.set(bg.member.memberId, nVal);
+            equations.push({
+              targetMemberId: bg.member.memberId,
+              equationType: useX ? 'fx' : 'fy',
+              description: `代入已解得桿力，由 ${useX ? 'ΣFx = 0' : 'ΣFy = 0'} 求得 N_${bg.member.memberId}。`,
+              eqLatex: `\\sum ${useX ? 'F_x' : 'F_y'} = 0:\\quad ${buildLinearEqLatex(
+                [{ coeff, symbol: `N_{${bg.member.memberId}}` }],
+                rhs
+              )} \\implies N_{${bg.member.memberId}} = ${fmtNum(nVal, 2)}`,
+              solvedForce: nVal,
+              state: forceState(nVal),
+            });
+          }
+        } else if (remaining.length === 2) {
+          const [g1, g2] = remaining;
+          const det2 = g1.ux * g2.uy - g1.uy * g2.ux;
+          if (Math.abs(det2) > 1e-4) {
+            let kFx = sumExtFx;
+            let kFy = sumExtFy;
+            for (const g of barGeoms) {
+              const v = solvedInCut.get(g.member.memberId);
+              if (v !== undefined) {
+                kFx += g.ux * v;
+                kFy += g.uy * v;
+              }
+            }
+            const n1 = cleanZero((-kFx * g2.uy - -kFy * g2.ux) / det2, 1e-4);
+            const n2 = cleanZero((g1.ux * -kFy - g1.uy * -kFx) / det2, 1e-4);
+            solvedInCut.set(g1.member.memberId, n1);
+            solvedInCut.set(g2.member.memberId, n2);
+            equations.push({
+              targetMemberId: g1.member.memberId,
+              equationType: 'fx',
+              description: `由剖面自由體之 ΣFx = 0 與 ΣFy = 0 聯立求解 N_${g1.member.memberId}。`,
+              eqLatex: `\\sum F_x = 0:\\quad ${buildLinearEqLatex(
+                [
+                  { coeff: g1.ux, symbol: `N_{${g1.member.memberId}}` },
+                  { coeff: g2.ux, symbol: `N_{${g2.member.memberId}}` },
+                ],
+                kFx
+              )} \\implies N_{${g1.member.memberId}} = ${fmtNum(n1, 2)}`,
+              solvedForce: n1,
+              state: forceState(n1),
+            });
+            equations.push({
+              targetMemberId: g2.member.memberId,
+              equationType: 'fy',
+              description: `由剖面自由體之 ΣFy = 0 聯立求解 N_${g2.member.memberId}。`,
+              eqLatex: `\\sum F_y = 0:\\quad ${buildLinearEqLatex(
+                [
+                  { coeff: g1.uy, symbol: `N_{${g1.member.memberId}}` },
+                  { coeff: g2.uy, symbol: `N_{${g2.member.memberId}}` },
+                ],
+                kFy
+              )} \\implies N_{${g2.member.memberId}} = ${fmtNum(n2, 2)}`,
+              solvedForce: n2,
+              state: forceState(n2),
+            });
+          }
+          break;
         }
-        break;
       }
     }
 
@@ -721,7 +936,9 @@ function solveMethodOfSections(
       }
       cuts.push({
         cutIndex: cuts.length + 1,
-        label: `剖面 ${cuts.length + 1}-${cuts.length + 1}（x = ${fmtNum(xCut, 2)} m）`,
+        label: isKTrussCut
+          ? `剖面 ${cuts.length + 1}-${cuts.length + 1}（K 型 4 桿，x = ${fmtNum(xCut, 2)} m）`
+          : `剖面 ${cuts.length + 1}-${cuts.length + 1}（x = ${fmtNum(xCut, 2)} m）`,
         xCut,
         fbdSide,
         fbdNodeIds: fbdNodes.map((n) => n.nodeId),
@@ -735,7 +952,7 @@ function solveMethodOfSections(
     applicable: cuts.length > 0,
     reason:
       cuts.length === 0
-        ? '此桁架未找到僅切過 2～3 支獨立桿件的垂直剖面，請使用節點法或傳統結構矩陣法。'
+        ? '此桁架未找到可直接求解之 2～3 桿垂直剖面（或 K 型 4 桿剖面），請使用節點法或傳統結構矩陣法。'
         : undefined,
     cuts,
     maxErrorVsFem,
