@@ -466,6 +466,40 @@ function solveMethodOfSections(
   }
   const solvedDiagInfo = new Map<string, SolvedDiagMeta>();
 
+  const buildPanelShearLatex = (forces: Array<{ fy: number }>, totalFy: number): string => {
+    const terms: string[] = [];
+    for (const f of forces) {
+      const fy = cleanZero(f.fy, 1e-4);
+      if (fy === 0) continue;
+      if (terms.length === 0) {
+        terms.push(fmtNum(fy, 2));
+      } else {
+        terms.push(fy > 0 ? ` + ${fmtNum(fy, 2)}` : ` - ${fmtNum(Math.abs(fy), 2)}`);
+      }
+    }
+    const vClean = cleanZero(totalFy, 1e-4);
+    if (terms.length === 0) return 'V = 0';
+    if (terms.length === 1) return `V = ${fmtNum(vClean, 2)}`;
+    return `V = ${terms.join('')} = ${fmtNum(vClean, 2)}`;
+  };
+
+  const buildShearFormulaLatex = (
+    memberId: string,
+    forces: Array<{ fy: number }>,
+    totalFy: number,
+    barLen: number,
+    height: number,
+    nVal: number
+  ): string => {
+    const shearStep = buildPanelShearLatex(forces, totalFy);
+    const absV = Math.abs(cleanZero(totalFy, 1e-4));
+    if (Math.abs(nVal) < 1e-4) {
+      return `${shearStep};\\quad N_{${memberId}} = 0\\times\\frac{${fmtNum(barLen, 3)}}{${fmtNum(height, 2)}} = 0`;
+    }
+    const signStr = nVal > 0 ? '+' : '-';
+    return `${shearStep};\\quad N_{${memberId}} = ${signStr}|V|\\cdot\\frac{L}{H} = ${signStr}${fmtNum(absV, 2)}\\times\\frac{${fmtNum(barLen, 3)}}{${fmtNum(height, 2)}} = ${fmtNum(nVal, 2)}`;
+  };
+
   for (let i = 0; i < uniqueXs.length - 1; i++) {
     const xCut = 0.5 * (uniqueXs[i] + uniqueXs[i + 1]);
     const leftNodes = nodes.filter((n) => n.x < xCut);
@@ -674,7 +708,7 @@ function solveMethodOfSections(
             H > 1e-3 &&
             Math.abs(Math.abs(nD1) - (Math.abs(sumExtFy) * d1.member.length) / H) < 1e-3;
 
-          // 1. Upper diagonal d1 via joint M ΣFx = 0 + section ΣFy = 0 (Formula 2.2)
+          // 1. Upper diagonal d1 via panel shear V + joint M ΣFx = 0 (Formula 2.2)
           const relTex = isSymUnloadedM
             ? `N_{${d2.member.memberId}} = -N_{${d1.member.memberId}}`
             : `N_{${d2.member.memberId}} = -(${fmtNum(ratio, 3)})\\,N_{${d1.member.memberId}}${Math.abs(fxM) > 1e-4 ? ` - (${fmtNum(fxM / v2x, 2)})` : ''}`;
@@ -682,16 +716,32 @@ function solveMethodOfSections(
             targetMemberId: d1.member.memberId,
             equationType: 'fy',
             description: matchesDiagRule22
-              ? `先由節點 ${kNode.nodeId} 水平平衡（ΣFx = 0，豎桿無水平分力）得 N_${d2.member.memberId} = −N_${d1.member.memberId}，代入剖面 ΣFy = 0（斜桿公式：|內力| = |格間剪力| × 桿件長 / 桁高，|V| = ${fmtNum(Math.abs(sumExtFy), 2)}、L = ${fmtNum(d1.member.length, 3)} m、H = ${fmtNum(H, 2)} m）直接求得上斜腹桿 N_${d1.member.memberId}。`
+              ? `先求格間剪力 V = ${fmtNum(cleanZero(sumExtFy, 1e-4), 2)}，再由節點 ${kNode.nodeId} 水平平衡（ΣFx = 0）得 N_${d2.member.memberId} = −N_${d1.member.memberId}（兩支斜腹桿共同承擔剪力），依斜桿公式（斜桿內力 = 格間剪力 × 斜桿長 / 桁高，L = ${fmtNum(d1.member.length, 3)} m、H = ${fmtNum(H, 2)} m）求得上斜腹桿 N_${d1.member.memberId}。`
               : isSymUnloadedM
                 ? `先由節點 ${kNode.nodeId} 水平平衡（ΣFx = 0，豎桿無水平分力）得 N_${d2.member.memberId} = −N_${d1.member.memberId}，代入剖面 ΣFy = 0 直接求得上斜腹桿 N_${d1.member.memberId}。`
                 : `由節點 ${kNode.nodeId} 之 ΣFx = 0 建立兩支斜腹桿關係，代入剖面 ΣFy = 0 直接求得 N_${d1.member.memberId}。`,
-            eqLatex: `\\text{節點 }${kNode.nodeId}\\;(\\sum F_x=0):\\; ${relTex};\\quad \\sum F_y = 0:\\; ${buildLinearEqLatex(
-              [{ coeff: denom, symbol: `N_{${d1.member.memberId}}` }],
-              effFy
-            )} \\implies N_{${d1.member.memberId}} = ${fmtNum(nD1, 2)}`,
+            eqLatex: matchesDiagRule22
+              ? buildShearFormulaLatex(
+                  d1.member.memberId,
+                  fbdExtForces,
+                  sumExtFy,
+                  d1.member.length,
+                  H,
+                  nD1
+                )
+              : `\\text{節點 }${kNode.nodeId}\\;(\\sum F_x=0):\\; ${relTex};\\quad \\sum F_y = 0:\\; ${buildLinearEqLatex(
+                  [{ coeff: denom, symbol: `N_{${d1.member.memberId}}` }],
+                  effFy
+                )} \\implies N_{${d1.member.memberId}} = ${fmtNum(nD1, 2)}`,
             expandedEqLatex: matchesDiagRule22
-              ? `\\sum F_y = 0:\\quad (${fmtNum(d1.uy, 3)} - (${fmtNum(d2.uy, 3)}))\\,N_{${d1.member.memberId}}${fyTerms.join('')} = 0 \\implies |N_{${d1.member.memberId}}| = |V|\\cdot\\frac{L}{H} = ${fmtNum(Math.abs(sumExtFy), 2)}\\times\\frac{${fmtNum(d1.member.length, 3)}}{${fmtNum(H, 2)}} \\implies N_{${d1.member.memberId}} = ${fmtNum(nD1, 2)}`
+              ? buildShearFormulaLatex(
+                  d1.member.memberId,
+                  fbdExtForces,
+                  sumExtFy,
+                  d1.member.length,
+                  H,
+                  nD1
+                )
               : `\\sum F_y = 0:\\quad (${fmtNum(d1.uy, 3)} - (${fmtNum(d2.uy, 3)})\\cdot ${fmtNum(ratio, 3)})\\,N_{${d1.member.memberId}}${fyTerms.join('')} = 0 \\implies N_{${d1.member.memberId}} = \\frac{-(${fmtNum(effFy, 2)})}{${fmtNum(denom, 3)}} = ${fmtNum(nD1, 2)}`,
             solvedForce: nD1,
             state: forceState(nD1),
@@ -702,7 +752,7 @@ function solveMethodOfSections(
             targetMemberId: d2.member.memberId,
             equationType: 'fx',
             description: isSymUnloadedM
-              ? `由節點 ${kNode.nodeId} 之水平力平衡 ΣFx = 0（兩支斜腹桿等值反向、一拉一壓）直接求得下斜腹桿 N_${d2.member.memberId}。`
+              ? `由節點 ${kNode.nodeId} 之水平力平衡 ΣFx = 0（兩支斜腹桿等值反向、一拉一壓，同由 |V| × L / H 決定）求得下斜腹桿 N_${d2.member.memberId}。`
               : `將 N_${d1.member.memberId} 代入節點 ${kNode.nodeId} 之 ΣFx = 0 求得下斜腹桿 N_${d2.member.memberId}。`,
             eqLatex: `\\text{節點 }${kNode.nodeId}\\;(\\sum F_x=0):\\quad ${relTex} \\implies N_{${d2.member.memberId}} = ${fmtNum(nD2, 2)}`,
             expandedEqLatex: isSymUnloadedM
@@ -876,24 +926,75 @@ function solveMethodOfSections(
               });
             }
             const expandedEqLatex = matchesDiagRule22
-              ? `${eqHead}:\\quad (${fmtNum(proj, 3)})\\,N_{${target.member.memberId}}${fTerms.join('')} = 0 \\implies |N_{${target.member.memberId}}| = |V|\\cdot\\frac{L}{H} = ${fmtNum(Math.abs(fExt), 2)}\\times\\frac{${fmtNum(target.member.length, 3)}}{${fmtNum(panelH, 2)}} \\implies N_{${target.member.memberId}} = ${fmtNum(nVal, 2)}`
+              ? buildShearFormulaLatex(
+                  target.member.memberId,
+                  fbdExtForces,
+                  fExt,
+                  target.member.length,
+                  panelH,
+                  nVal
+                )
               : `${eqHead}:\\quad (${fmtNum(proj, 3)})\\,N_{${target.member.memberId}}${fTerms.join('')} = 0 \\implies N_{${target.member.memberId}} = \\frac{-(${fmtNum(fExt, 2)})}{${fmtNum(proj, 3)}} = ${fmtNum(nVal, 2)}`;
             equations.push({
               targetMemberId: target.member.memberId,
               equationType: isVerticalEq ? 'fy' : 'fx',
               description: matchesDiagRule22
-                ? `${b1.member.memberId} 與 ${b2.member.memberId} 為平行水平弦桿，由剖面 ΣFy = 0（斜桿公式：|內力| = |格間剪力| × 桿件長 / 桁高，|V| = ${fmtNum(Math.abs(fExt), 2)}、L = ${fmtNum(target.member.length, 3)} m、H = ${fmtNum(panelH, 2)} m）直接求得 N_${target.member.memberId}。`
+                ? `${b1.member.memberId} 與 ${b2.member.memberId} 為平行水平弦桿，先求格間剪力 V = ${fmtNum(cleanZero(fExt, 1e-4), 2)}，再依斜桿公式（斜桿內力 = 格間剪力 × 斜桿長 / 桁高，L = ${fmtNum(target.member.length, 3)} m、H = ${fmtNum(panelH, 2)} m）求得 N_${target.member.memberId}。`
                 : `${b1.member.memberId} 與 ${b2.member.memberId} 互相平行，取垂直該方向之力平衡（${isVerticalEq ? 'ΣFy = 0' : 'ΣFx = 0'}）直接求 N_${target.member.memberId}。`,
-              eqLatex: `${eqHead}:\\quad ${buildLinearEqLatex(
-                [{ coeff: proj, symbol: `N_{${target.member.memberId}}` }],
-                fExt
-              )} \\implies N_{${target.member.memberId}} = ${fmtNum(nVal, 2)}`,
+              eqLatex: matchesDiagRule22
+                ? expandedEqLatex
+                : `${eqHead}:\\quad ${buildLinearEqLatex(
+                    [{ coeff: proj, symbol: `N_{${target.member.memberId}}` }],
+                    fExt
+                  )} \\implies N_{${target.member.memberId}} = ${fmtNum(nVal, 2)}`,
               expandedEqLatex,
               solvedForce: nVal,
               state: forceState(nVal),
             });
             continue;
           }
+        }
+      }
+    } else if (barGeoms.length === 2) {
+      // 2-bar end-panel cut with 1 horizontal chord + 1 inclined diagonal spanning height H:
+      // Compute panel shear V first, then N_diag = ±|V| * L / H, leaving horizontal chord for ΣFx = 0.
+      const [gA, gB] = barGeoms;
+      const gHoriz = Math.abs(gA.uy) < 1e-4 ? gA : Math.abs(gB.uy) < 1e-4 ? gB : null;
+      const gDiag = gHoriz === gA ? gB : gHoriz === gB ? gA : null;
+      if (gHoriz && gDiag && Math.abs(gDiag.ux) > 1e-4 && Math.abs(gDiag.uy) > 1e-4) {
+        const nS = nodeMap.get(gDiag.member.startNodeId)!;
+        const nE = nodeMap.get(gDiag.member.endNodeId)!;
+        const diagH = Math.abs(nS.y - nE.y);
+        const nDiag = cleanZero(-sumExtFy / gDiag.uy, 1e-4);
+        if (
+          diagH > 1e-3 &&
+          Math.abs(Math.abs(nDiag) - (Math.abs(sumExtFy) * gDiag.member.length) / diagH) < 1e-3
+        ) {
+          solvedInCut.set(gDiag.member.memberId, nDiag);
+          solvedDiagInfo.set(gDiag.member.memberId, {
+            force: nDiag,
+            panelShear: Math.abs(sumExtFy),
+            trussHeight: diagH,
+            isKDiag: false,
+            cutX: xCut,
+          });
+          const formulaTex = buildShearFormulaLatex(
+            gDiag.member.memberId,
+            fbdExtForces,
+            sumExtFy,
+            gDiag.member.length,
+            diagH,
+            nDiag
+          );
+          equations.push({
+            targetMemberId: gDiag.member.memberId,
+            equationType: 'fy',
+            description: `${gHoriz.member.memberId} 為水平弦桿（無豎向分力），先求格間剪力 V = ${fmtNum(cleanZero(sumExtFy, 1e-4), 2)}，再依斜桿公式（斜桿內力 = 格間剪力 × 斜桿長 / 桁高，L = ${fmtNum(gDiag.member.length, 3)} m、H = ${fmtNum(diagH, 2)} m）求得斜桿 N_${gDiag.member.memberId}。`,
+            eqLatex: formulaTex,
+            expandedEqLatex: formulaTex,
+            solvedForce: nDiag,
+            state: forceState(nDiag),
+          });
         }
       }
     }
@@ -1110,17 +1211,12 @@ function solveMethodOfSections(
 
             const extF = fNodes.map((n) => {
               const ext = loadMap.get(n.nodeId) ?? { fx: 0, fy: 0 };
-              return { fy: ext.fy + cleanZero(n.rx ? 0 : 0, 1e-5) + cleanZero(n.ry, 1e-5) };
+              return { fy: ext.fy + cleanZero(n.ry, 1e-5) };
             });
             const sFy = extF.reduce((acc, f) => acc + f.fy, 0);
             const nVal = cleanZero(-sFy / vUy, 1e-4);
             maxErrorVsFem = Math.max(maxErrorVsFem, Math.abs(nVal - (vBar.samples[0]?.N ?? 0)));
 
-            const fyTerms: string[] = [];
-            for (const f of extF) {
-              const fy = cleanZero(f.fy, 1e-4);
-              if (fy !== 0) fyTerms.push(formatConstTerm(fy, false));
-            }
             const cutPath = botOnLeft
               ? [
                   { x: xv - delta, y: maxY + 0.14 * trussHeight },
@@ -1131,15 +1227,20 @@ function solveMethodOfSections(
                   { x: xv - delta, y: minY - 0.14 * trussHeight },
                 ];
 
+            const shearFormulaTex = buildShearFormulaLatex(
+              vBar.memberId,
+              extF,
+              sFy,
+              Lv,
+              trussHeight,
+              nVal
+            );
             const eq: TrussSectionEquation = {
               targetMemberId: vBar.memberId,
               equationType: 'fy',
-              description: `採斜剖面切過 ${otherTwo[0].memberId}、${otherTwo[1].memberId}（兩水平弦桿無豎向分力）與垂直腹桿 ${vBar.memberId}，由 ΣFy = 0（垂直腹桿公式：|內力| = |格間剪力| × 桿件長 / 桁高，|V| = ${fmtNum(Math.abs(sFy), 2)}、L = H = ${fmtNum(Lv, 2)} m）直接求得 N_${vBar.memberId}。`,
-              eqLatex: `\\sum F_y = 0:\\quad ${buildLinearEqLatex(
-                [{ coeff: vUy, symbol: `N_{${vBar.memberId}}` }],
-                sFy
-              )} \\implies N_{${vBar.memberId}} = ${fmtNum(nVal, 2)}`,
-              expandedEqLatex: `\\sum F_y = 0:\\quad (${fmtNum(vUy, 0)})\\,N_{${vBar.memberId}}${fyTerms.join('')} = 0 \\implies |N_{${vBar.memberId}}| = |V|\\cdot\\frac{L}{H} = ${fmtNum(Math.abs(sFy), 2)}\\times\\frac{${fmtNum(Lv, 2)}}{${fmtNum(trussHeight, 2)}} \\implies N_{${vBar.memberId}} = ${fmtNum(nVal, 2)}`,
+              description: `採斜剖面切過 ${otherTwo[0].memberId}、${otherTwo[1].memberId}（兩水平弦桿無豎向分力）與垂直腹桿 ${vBar.memberId}，先求格間剪力 V = ${fmtNum(cleanZero(sFy, 1e-4), 2)}，再依垂直腹桿公式（內力 = 格間剪力 × 桿件長 / 桁高，L = H = ${fmtNum(Lv, 2)} m）求得 N_${vBar.memberId}。`,
+              eqLatex: shearFormulaTex,
+              expandedEqLatex: shearFormulaTex,
               solvedForce: nVal,
               state: forceState(nVal),
             };
