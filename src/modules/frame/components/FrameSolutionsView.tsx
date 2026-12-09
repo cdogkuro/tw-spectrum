@@ -24,6 +24,7 @@ import type { TrussCastiglianoConfig } from '../engine/trussCastiglianoSolver';
 interface FrameSolutionsViewProps {
   result: FrameAnalysisResult;
   onChangeDisplacementQuery: (query: DisplacementQuery) => void;
+  onChangeCustomRedundants?: (ids: string[] | undefined) => void;
   activeMethod?: FrameSolutionMethod;
   onChangeActiveMethod?: (method: FrameSolutionMethod) => void;
   castiglianoConfig?: TrussCastiglianoConfig;
@@ -1481,6 +1482,7 @@ type SolutionScope = 'sym' | 'anti' | 'superpose' | 'full';
 export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
   result: fullResult,
   onChangeDisplacementQuery,
+  onChangeCustomRedundants,
   activeMethod,
   onChangeActiveMethod,
   castiglianoConfig,
@@ -1493,7 +1495,14 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
     onChangeActiveMethod?.(next);
   };
   const [expandedMatrixMembers, setExpandedMatrixMembers] = useState<Record<string, boolean>>({});
+  const [pendingCustomRedundants, setPendingCustomRedundants] = useState<string[] | null>(null);
   const symmetry = fullResult.symmetry;
+
+  // Reset in-progress multi-redundant selection when structure topology or indeterminacy changes
+  const redundantTopoKey = `${fullResult.nodes.map((n) => `${n.nodeId}:${n.support}`).join(',')}|${fullResult.members.map((m) => m.memberId).join(',')}|${fullResult.forceEnergy.indeterminacy}`;
+  useEffect(() => {
+    setPendingCustomRedundants(null);
+  }, [redundantTopoKey]);
 
   const getDefaultScope = (): SolutionScope => {
     if (!symmetry?.isSymmetric) return 'full';
@@ -1690,6 +1699,203 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
         </label>
       </div>
     </div>
+    );
+  };
+
+  const renderRedundantSelector = () => {
+    const r = fe.indeterminacy;
+    if (r <= 0 || !onChangeCustomRedundants) return null;
+
+    if (isHalfView) {
+      return (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
+          <span>
+            目前為對稱／反對稱半結構檢視（自動選取贅力）；若需自行指定贅力，請切換至「完整結構」。
+          </span>
+          <button
+            type="button"
+            onClick={() => setScope('full')}
+            className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            切換至完整結構
+          </button>
+        </div>
+      );
+    }
+
+    const avail = fe.availableRedundants ?? [];
+    if (avail.length === 0) return null;
+
+    const committedIds = fe.isCustomRedundants
+      ? (fullResult.model.customRedundantIds ?? [])
+      : fe.redundants.map((red) => red.id);
+    const activeIds = pendingCustomRedundants ?? committedIds;
+    const isPending = pendingCustomRedundants !== null;
+    const isCustomOrPending = Boolean(fe.isCustomRedundants) || isPending;
+
+    const supportCands = avail.filter((c) => c.category === 'support');
+    const springCands = avail.filter((c) => c.category === 'spring');
+    const internalCands = avail.filter((c) => c.category === 'internal');
+    const candById = new Map(avail.map((c) => [c.id, c]));
+
+    const handleClickCandidate = (id: string) => {
+      if (r === 1) {
+        setPendingCustomRedundants(null);
+        onChangeCustomRedundants([id]);
+        return;
+      }
+
+      const cur = pendingCustomRedundants ?? committedIds;
+      if (cur.includes(id)) {
+        // Deselect -> enter pending mode so user can pick replacement(s)
+        const next = cur.filter((x) => x !== id);
+        setPendingCustomRedundants(next);
+        return;
+      }
+
+      // If not currently in pending mode (already had r items selected), start fresh with this click as X_1
+      const base = pendingCustomRedundants !== null ? pendingCustomRedundants : [];
+      const next = [...base, id];
+      if (next.length >= r) {
+        const finalIds = next.slice(0, r);
+        setPendingCustomRedundants(null);
+        onChangeCustomRedundants(finalIds);
+      } else {
+        setPendingCustomRedundants(next);
+      }
+    };
+
+    const handleResetAuto = () => {
+      setPendingCustomRedundants(null);
+      onChangeCustomRedundants(undefined);
+    };
+
+    const handleClearSelection = () => {
+      setPendingCustomRedundants([]);
+    };
+
+    const renderGroup = (
+      title: string,
+      items: typeof avail,
+      titleColor: string,
+      selectedBtnClass: string
+    ) => {
+      if (items.length === 0) return null;
+      return (
+        <div>
+          <div className={`mb-1.5 text-[11px] font-bold ${titleColor}`}>{title}</div>
+          <div className="flex flex-wrap gap-1.5">
+            {items.map((c) => {
+              const selIdx = activeIds.indexOf(c.id);
+              const selected = selIdx >= 0;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  title={c.description}
+                  onClick={() => handleClickCandidate(c.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                    selected
+                      ? selectedBtnClass
+                      : 'border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {selected && (
+                    <span className="rounded bg-white/25 px-1 py-0.5 font-mono text-[10px] leading-none font-bold">
+                      X{selIdx + 1}
+                    </span>
+                  )}
+                  <MathInline tex={c.label} />
+                  <span className="opacity-85">({c.shortLabel})</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <div className="space-y-2.5 rounded-xl border border-indigo-200 bg-indigo-50/50 px-4 py-3 text-xs dark:border-indigo-800/70 dark:bg-indigo-950/25">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-indigo-950 dark:text-indigo-100">
+              贅力選取（需選 {r} 個獨立贅力，點選即重算）
+            </span>
+            {isPending ? (
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-bold text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
+                選取中：已選 {activeIds.length} / {r} 個（請再點選 {r - activeIds.length} 個）
+              </span>
+            ) : fe.isCustomRedundants ? (
+              <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10.5px] font-bold text-white dark:bg-indigo-500">
+                手動自訂
+              </span>
+            ) : (
+              <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10.5px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                自動選取
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {r >= 2 && (
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                清空重選
+              </button>
+            )}
+            {isCustomOrPending && (
+              <button
+                type="button"
+                onClick={handleResetAuto}
+                className="rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-700 dark:bg-slate-900 dark:text-indigo-300 dark:hover:bg-indigo-950/60"
+              >
+                恢復自動選取
+              </button>
+            )}
+          </div>
+        </div>
+
+        {activeIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300">
+            <span className="font-semibold text-slate-500 dark:text-slate-400">目前贅力：</span>
+            {activeIds.map((id, idx) => {
+              const info = candById.get(id);
+              return (
+                <span
+                  key={id}
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 font-semibold text-indigo-900 dark:border-indigo-800 dark:bg-slate-900 dark:text-indigo-200"
+                >
+                  <MathInline tex={`X_${idx + 1} = ${info?.label ?? id}`} />
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="space-y-2.5 rounded-lg border border-indigo-200/70 bg-white/80 p-3 dark:border-indigo-900/60 dark:bg-slate-950/40">
+          {renderGroup(
+            '外贅力（支承反力）',
+            supportCands,
+            'text-fuchsia-700 dark:text-fuchsia-400',
+            'bg-fuchsia-600 text-white shadow-xs hover:bg-fuchsia-700'
+          )}
+          {renderGroup(
+            '彈性支承（彈簧反力）',
+            springCands,
+            'text-emerald-700 dark:text-emerald-400',
+            'bg-emerald-600 text-white shadow-xs hover:bg-emerald-700'
+          )}
+          {renderGroup(
+            '內贅力（桿端內鉸接／軸力桿）',
+            internalCands,
+            'text-blue-700 dark:text-sky-400',
+            'bg-blue-600 text-white shadow-xs hover:bg-blue-700 dark:bg-sky-600 dark:hover:bg-sky-500'
+          )}
+        </div>
+      </div>
     );
   };
 
@@ -3216,6 +3422,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
       {/* ================= 4. 諧合變位法 ================= */}
       {effectiveScope !== 'superpose' && method === 'consistent_deformation' && (
         <div className="space-y-4">
+          {renderRedundantSelector()}
           {fe.warning && (
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -3458,6 +3665,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
       {/* ================= 5. 最小功法 ================= */}
       {effectiveScope !== 'superpose' && method === 'least_work' && (
         <div className="space-y-4">
+          {renderRedundantSelector()}
           {fe.warning && (
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />

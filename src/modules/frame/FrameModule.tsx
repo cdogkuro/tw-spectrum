@@ -211,6 +211,15 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
     setModel((prev) => ({ ...prev, displacementQuery: query }));
   };
 
+  const handleChangeCustomRedundants = (customRedundantIds: string[] | undefined) => {
+    hasUserMutatedRef.current = true;
+    setModel((prev) => ({
+      ...prev,
+      customRedundantIds:
+        customRedundantIds && customRedundantIds.length > 0 ? customRedundantIds : undefined,
+    }));
+  };
+
   const handleResetDefaults = () => {
     hasUserMutatedRef.current = true;
     setModel(DEFAULT_FRAME_MODEL);
@@ -524,6 +533,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
                   <FrameSolutionsView
                     result={result}
                     onChangeDisplacementQuery={handleChangeDisplacementQuery}
+                    onChangeCustomRedundants={handleChangeCustomRedundants}
                     activeMethod={activeSolutionMethod}
                     onChangeActiveMethod={setActiveSolutionMethod}
                     castiglianoConfig={castiglianoConfig}
