@@ -3111,7 +3111,8 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
   onChangeModel,
 }) => {
   const [mode, setMode] = useState<DiagramMode>('geometry');
-  const [tensionSideBmd, setTensionSideBmd] = useState(false);
+  // 本模組彎矩圖一律繪於壓力側
+  const tensionSideBmd = false;
   const [showReactions, setShowReactions] = useState(true);
   const [showDeformLabels, setShowDeformLabels] = useState(true);
   const [deformSymbolic, setDeformSymbolic] = useState(false);
@@ -3395,13 +3396,9 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
             </button>
           )}
           {(effectiveMode === 'bmd' || effectiveMode === 'overview') && (
-            <button
-              type="button"
-              onClick={() => setTensionSideBmd((v) => !v)}
-              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            >
-              彎矩繪側：{tensionSideBmd ? '受拉側' : '受壓側（預設）'}
-            </button>
+            <span className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              彎矩圖：繪於壓力側
+            </span>
           )}
           {effectiveMode !== 'overview' && result && (
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600 dark:text-slate-300">
