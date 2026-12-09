@@ -147,6 +147,8 @@ export interface FrameModel {
   displacementQuery: DisplacementQuery;
   /** Optional preview numeric values for symbolic load variables (default: 1 for each symbol) */
   symbolicValues?: Record<string, number>;
+  /** Optional user-selected redundant keys (`${kind}:${targetId}`) for Force / Least Work Method */
+  customRedundantIds?: string[];
 }
 
 /** Polynomial c[0] + c[1]*x + c[2]*x^2 + c[3]*x^3 over local x in [x0, x1] */
@@ -661,6 +663,8 @@ export interface MomentDistributionDerivation {
 }
 
 export interface RedundantSpec {
+  /** Stable canonical key: `${kind}:${targetId}` */
+  id: string;
   index: number;
   symbol: string;
   label: string;
@@ -679,6 +683,21 @@ export interface RedundantSpec {
   unit: string;
   solvedValue: number;
   /** Elastic spring stiffness k if this redundant is a released spring or released axial bar (EA/L) */
+  springStiffness?: number;
+}
+
+export interface RedundantCandidateInfo {
+  /** Stable canonical key: `${kind}:${targetId}` */
+  id: string;
+  kind: RedundantSpec['kind'];
+  targetId: string;
+  /** LaTeX label, e.g. M_A, H_C, V_B, M_{AB}, N_{AD} */
+  label: string;
+  /** Short human-readable description for selector UI */
+  shortLabel: string;
+  description: string;
+  category: 'support' | 'spring' | 'internal';
+  unit: string;
   springStiffness?: number;
 }
 
@@ -731,6 +750,10 @@ export interface ForceEnergyDerivation {
   indeterminacy: number;
   axialRedundantNotes: string[];
   redundants: RedundantSpec[];
+  /** All candidate releases available for user-selected redundants */
+  availableRedundants: RedundantCandidateInfo[];
+  /** Whether the current solution uses user-selected redundants instead of auto-selection */
+  isCustomRedundants?: boolean;
   primaryStructureNote: string;
   memberFunctions: ForceEnergyMemberFunctions[];
   /** Flexibility matrix delta_ij * EI_0 */

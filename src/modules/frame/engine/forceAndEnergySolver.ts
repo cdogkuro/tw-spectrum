@@ -7,6 +7,7 @@ import type {
   MemberResult,
   PolySegment,
   QueryDof,
+  RedundantCandidateInfo,
   RedundantSpec,
 } from '../types/frame';
 import {
@@ -33,7 +34,9 @@ interface CandidateRelease {
   kind: RedundantSpec['kind'];
   targetId: string;
   label: string;
+  shortLabel: string;
   description: string;
+  category: 'support' | 'spring' | 'internal';
   unit: string;
   priority: number;
   springStiffness?: number;
@@ -125,7 +128,9 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
         kind: 'spring_ktheta',
         targetId: n.id,
         label: `M_{s,${n.id}}`,
+        shortLabel: `節點 ${n.id} 抗彎彈簧`,
         description: `切開節點 ${n.id} 抗彎彈簧（k_θ = ${fmtNum(kt, 1)}），以彈簧彎矩為贅力`,
+        category: 'spring',
         unit: mU,
         priority: 0,
         springStiffness: kt,
@@ -136,7 +141,9 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
         kind: 'spring_kx',
         targetId: n.id,
         label: `R_{sx,${n.id}}`,
+        shortLabel: `節點 ${n.id} 水平彈簧`,
         description: `切開節點 ${n.id} 水平軸力彈簧（k_x = ${fmtNum(kx, 1)}），以彈簧力為贅力`,
+        category: 'spring',
         unit: fU,
         priority: 0,
         springStiffness: kx,
@@ -147,7 +154,9 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
         kind: 'spring_ky',
         targetId: n.id,
         label: `R_{sy,${n.id}}`,
+        shortLabel: `節點 ${n.id} 垂直彈簧`,
         description: `切開節點 ${n.id} 垂直軸力彈簧（k_y = ${fmtNum(ky, 1)}），以彈簧力為贅力`,
+        category: 'spring',
         unit: fU,
         priority: 0,
         springStiffness: ky,
@@ -163,7 +172,9 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
         kind: 'support_mz',
         targetId: n.id,
         label: `M_${n.id}`,
+        shortLabel: `節點 ${n.id} 固定端彎矩`,
         description: `釋放節點 ${n.id} 固定端彎矩反力（改為鉸支承）`,
+        category: 'support',
         unit: mU,
         priority: 1,
       });
@@ -178,7 +189,9 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
         kind: 'support_rx',
         targetId: n.id,
         label: `H_${n.id}`,
+        shortLabel: `節點 ${n.id} 水平反力`,
         description: `釋放節點 ${n.id} 水平支承反力（改為水平滾支承）`,
+        category: 'support',
         unit: fU,
         priority: 2,
       });
@@ -193,7 +206,9 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
         kind: 'support_ry',
         targetId: n.id,
         label: `V_${n.id}`,
+        shortLabel: `節點 ${n.id} 垂直反力`,
         description: `釋放節點 ${n.id} 垂直支承反力`,
+        category: 'support',
         unit: fU,
         priority: 3,
       });
@@ -216,7 +231,9 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
           kind: 'member_axial',
           targetId: m.id,
           label: `N_{${m.id}}`,
+          shortLabel: `軸力桿 ${m.id} 軸力`,
           description: `剖切軸力桿 ${m.id}（釋放軸力，計軸向柔度 L/EA）`,
+          category: 'internal',
           unit: fU,
           priority: 4,
           springStiffness: L > 1e-9 ? EA / L : undefined,
@@ -230,7 +247,9 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
         kind: 'member_hinge_start',
         targetId: m.id,
         label: `M_{${m.startNodeId}${m.endNodeId}}`,
+        shortLabel: `桿 ${m.id} ${m.startNodeId}端內鉸`,
         description: `於桿件 ${m.id} 之 ${m.startNodeId} 端插入內鉸接`,
+        category: 'internal',
         unit: mU,
         priority: prio,
       });
@@ -240,7 +259,9 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
         kind: 'member_hinge_end',
         targetId: m.id,
         label: `M_{${m.endNodeId}${m.startNodeId}}`,
+        shortLabel: `桿 ${m.id} ${m.endNodeId}端內鉸`,
         description: `於桿件 ${m.id} 之 ${m.endNodeId} 端插入內鉸接`,
+        category: 'internal',
         unit: mU,
         priority: prio,
       });
@@ -541,13 +562,19 @@ export function solveForceAndEnergy(
   const queryDof: QueryDof = model.displacementQuery.dof;
   const queryMeta = getQueryLabels(model, queryNodeId, queryDof);
 
-  const emptyFailure = (warning: string): ForceEnergyDerivation => ({
+  const emptyFailure = (
+    warning: string,
+    availableRedundants: RedundantCandidateInfo[] = [],
+    isCustomRedundants = false
+  ): ForceEnergyDerivation => ({
     applicable: false,
     warning,
     isStaticallyDeterminate: flexuralIndeterminacy === 0,
     indeterminacy: flexuralIndeterminacy,
     axialRedundantNotes: [],
     redundants: [],
+    availableRedundants,
+    isCustomRedundants,
     primaryStructureNote: '',
     memberFunctions: [],
     deltaMatrixEI: [],
@@ -598,6 +625,28 @@ export function solveForceAndEnergy(
   const axialRedundantNotes: string[] = [];
   const usedCandidateKeys = new Set<string>();
   const candKey = (c: CandidateRelease) => `${c.kind}:${c.targetId}`;
+  const candidateByKey = new Map(candidates.map((c) => [candKey(c), c]));
+  const toCandidateInfo = (c: CandidateRelease): RedundantCandidateInfo => ({
+    id: candKey(c),
+    kind: c.kind,
+    targetId: c.targetId,
+    label: c.label,
+    shortLabel: c.shortLabel,
+    description: c.description,
+    category: c.category,
+    unit: c.unit,
+    springStiffness: c.springStiffness,
+  });
+
+  // Check if user specified a valid-length set of custom redundants matching current topology
+  const rawCustomIds = Array.from(new Set(model.customRedundantIds ?? []));
+  const validCustomIds = rawCustomIds.filter((id) => candidateByKey.has(id));
+  const useCustom =
+    flexuralIndeterminacy > 0 &&
+    rawCustomIds.length > 0 &&
+    validCustomIds.length === rawCustomIds.length &&
+    validCustomIds.length === flexuralIndeterminacy;
+  const customSet = new Set(useCustom ? validCustomIds : []);
 
   const isSupportLikeRelease = (kind: RedundantSpec['kind']): boolean =>
     kind === 'support_rx' ||
@@ -619,13 +668,16 @@ export function solveForceAndEnergy(
   // Phase 1: Decouple purely-axial over-restraints (support translational over-restraints AND internal diagonal/truss axial redundants)
   // A restraint/member-axial constraint is purely axial if releasing it keeps the structure stable AND applying a unit axial force produces zero bending moment everywhere!
   if (axialIndeterminacy > 0) {
-    const transCandidates = candidates.filter(
-      (c) =>
-        c.kind === 'support_rx' ||
-        c.kind === 'support_ry' ||
-        c.kind === 'spring_kx' ||
-        c.kind === 'spring_ky'
-    );
+    const transCandidates = candidates
+      .filter(
+        (c) =>
+          c.kind === 'support_rx' ||
+          c.kind === 'support_ry' ||
+          c.kind === 'spring_kx' ||
+          c.kind === 'spring_ky'
+      )
+      // Defer user-selected custom redundants so Phase 1 prefers releasing other axial over-restraints first
+      .sort((a, b) => Number(customSet.has(candKey(a))) - Number(customSet.has(candKey(b))));
     for (const cand of transCandidates) {
       if (axialRedundantNotes.length >= axialIndeterminacy) break;
       const cur = restraints.get(cand.targetId)!;
@@ -731,7 +783,79 @@ export function solveForceAndEnergy(
     return false;
   };
 
-  if (flexuralIndeterminacy > 0) {
+  // Expose candidate pool for UI selection (exclude restraints already consumed by Phase 1 axial decoupling unless selected by user)
+  const availableRedundants: RedundantCandidateInfo[] = candidates
+    .filter((c) => !usedCandidateKeys.has(candKey(c)) || customSet.has(candKey(c)))
+    .map(toCandidateInfo);
+
+  if (flexuralIndeterminacy > 0 && useCustom) {
+    const customCandidates = validCustomIds.map((id) => candidateByKey.get(id)!);
+    const chosenLabels = customCandidates.map((c) => c.shortLabel).join('、');
+
+    for (const cand of customCandidates) {
+      if (usedCandidateKeys.has(candKey(cand))) {
+        return emptyFailure(
+          `所選贅力「${cand.shortLabel}」屬純軸向多餘束制（不產生彎曲應變能），已於基本結構中先行解除，請改選其他贅力。`,
+          availableRedundants,
+          true
+        );
+      }
+      if (isSupportLikeRelease(cand.kind)) {
+        const cur = restraints.get(cand.targetId)!;
+        const idx = releaseDofIdx(cand.kind);
+        if (!cur[idx]) {
+          return emptyFailure(
+            `所選贅力「${cand.shortLabel}」目前無對應支承束制可釋放，請改選其他贅力。`,
+            availableRedundants,
+            true
+          );
+        }
+        const nextR: [boolean, boolean, boolean] = [cur[0], cur[1], cur[2]];
+        nextR[idx] = false;
+        restraints.set(cand.targetId, nextR);
+      } else if (cand.kind === 'member_axial') {
+        const curRel = releases.get(cand.targetId)!;
+        releases.set(cand.targetId, { start: addAxialRelease(curRel.start), end: curRel.end });
+      } else {
+        const curRel = releases.get(cand.targetId)!;
+        const nextRel =
+          cand.kind === 'member_hinge_start'
+            ? { start: addMomentRelease(curRel.start), end: curRel.end }
+            : { start: curRel.start, end: addMomentRelease(curRel.end) };
+        releases.set(cand.targetId, nextRel);
+      }
+    }
+
+    if (!isPrimaryStable(forceModel, restraints, releases)) {
+      return emptyFailure(
+        `所選贅力組合（${chosenLabels}）釋放後基本結構將成為不穩定機構（靜不穩定），無法建立靜定基本結構，請改選其他贅力組合。`,
+        availableRedundants,
+        true
+      );
+    }
+
+    for (const cand of customCandidates) {
+      try {
+        const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, releases, cand);
+        const hasSelfCompliance = cand.springStiffness !== undefined && cand.springStiffness > 0;
+        if (!hasUnitComplianceWork(unitRes, hasSelfCompliance)) {
+          return emptyFailure(
+            `所選贅力「${cand.shortLabel}」於基本結構中不產生彎曲、軸力桿或彈簧應變能（屬純軸向或剛體束制），無法作為彎曲贅力，請改選其他贅力。`,
+            availableRedundants,
+            true
+          );
+        }
+      } catch {
+        return emptyFailure(
+          `所選贅力組合（${chosenLabels}）無法求解單位贅力狀態，請改選其他贅力組合。`,
+          availableRedundants,
+          true
+        );
+      }
+      chosenReleases.push(cand);
+      usedCandidateKeys.add(candKey(cand));
+    }
+  } else if (flexuralIndeterminacy > 0) {
     for (const cand of candidates) {
       if (chosenReleases.length >= flexuralIndeterminacy) break;
       if (usedCandidateKeys.has(candKey(cand))) continue;
@@ -807,11 +931,15 @@ export function solveForceAndEnergy(
     if (chosenReleases.length < flexuralIndeterminacy) {
       if (sawRigidOnlyRedundant) {
         return emptyFailure(
-          '此結構含有全剛性桿（EI = ∞）構成之超靜定閉合迴路（剛體彎曲應變能為 0，柔度係數 δ = 0，單憑剛體假設無法由力法／能量法唯一決定剛性迴路內力），請參考傳統結構矩陣法之極限剛度解答。'
+          '此結構含有全剛性桿（EI = ∞）構成之超靜定閉合迴路（剛體彎曲應變能為 0，柔度係數 δ = 0，單憑剛體假設無法由力法／能量法唯一決定剛性迴路內力），請參考傳統結構矩陣法之極限剛度解答。',
+          availableRedundants,
+          false
         );
       }
       return emptyFailure(
-        `此結構靜不定度為 ${flexuralIndeterminacy} 次，自動釋放支承、內鉸接與軸力桿仍不足以形成靜定基本結構（可能含多層閉合框架需剖切桿件），建議使用位移法（傾角變位法、彎矩分配法或結構矩陣法）。`
+        `此結構靜不定度為 ${flexuralIndeterminacy} 次，自動釋放支承、內鉸接與軸力桿仍不足以形成靜定基本結構（可能含多層閉合框架需剖切桿件），建議使用位移法（傾角變位法、彎矩分配法或結構矩陣法）。`,
+        availableRedundants,
+        false
       );
     }
   }
@@ -976,15 +1104,20 @@ export function solveForceAndEnergy(
     const sol = solveLinearSystem(deltaMatrixEI, negDelta0);
     if (!sol) {
       return emptyFailure(
-        dsmMembers.some((m) => m.isRigid)
-          ? '此結構含有剛性桿（EI = ∞）構成之剛體超靜定迴路，導致柔度矩陣 [δ] 奇異，請參考傾角變位法、直接勁度法或傳統結構矩陣法。'
-          : '柔度矩陣 [δ] 奇異，無法求解贅力，請改用位移法。'
+        useCustom
+          ? `所選贅力組合（${chosenReleases.map((c) => c.shortLabel).join('、')}）線性相依（柔度矩陣 [δ] 奇異），請改選獨立的贅力組合。`
+          : dsmMembers.some((m) => m.isRigid)
+            ? '此結構含有剛性桿（EI = ∞）構成之剛體超靜定迴路，導致柔度矩陣 [δ] 奇異，請參考傾角變位法、直接勁度法或傳統結構矩陣法。'
+            : '柔度矩陣 [δ] 奇異，無法求解贅力，請改用位移法。',
+        availableRedundants,
+        useCustom
       );
     }
     solvedX = sol.map((v) => cleanZero(v, 1e-6));
   }
 
   const redundants: RedundantSpec[] = chosenReleases.map((rel, idx) => ({
+    id: candKey(rel),
     index: idx,
     symbol: `X_${idx + 1}`,
     label: rel.label,
@@ -1176,7 +1309,7 @@ export function solveForceAndEnergy(
       ? axialRedundantNotes.length > 0
         ? `不計軸向變形（扣除 ${axialRedundantNotes.length} 個純軸向束制）後，本結構為彎曲靜定結構（r = 0），直接由靜力平衡即可求得全部彎矩函數 M(x)。`
         : '本結構本身即為靜定結構（靜不定度 r = 0），無須釋放任何贅力，直接由靜力平衡即可求得全部彎矩函數 M(x)。'
-      : `選取 ${r} 個彎曲贅力（${redundants
+      : `${useCustom ? '依使用者自訂選取' : '自動選取'} ${r} 個彎曲贅力（${redundants
           .map((red) => `${red.symbol} = ${red.label}`)
           .join('、')}），釋放對應束制後形成穩定之靜定基本結構。`;
 
@@ -1195,6 +1328,8 @@ export function solveForceAndEnergy(
     indeterminacy: r,
     axialRedundantNotes,
     redundants,
+    availableRedundants,
+    isCustomRedundants: useCustom,
     primaryStructureNote,
     memberFunctions,
     deltaMatrixEI,
