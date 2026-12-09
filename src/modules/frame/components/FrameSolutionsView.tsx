@@ -948,22 +948,41 @@ const HalfStructureDiagramSvg: React.FC<{
   );
 };
 
-function evalPolySegments(segs: PolySegment[], x: number): number {
-  if (!segs || segs.length === 0) return 0;
-  let seg = segs[segs.length - 1];
-  for (const s of segs) {
-    if (x >= s.x0 - 1e-9 && x <= s.x1 + 1e-9) {
-      seg = s;
-      break;
-    }
-  }
+function evalPolyCoeffs(coeffs: number[], x: number): number {
   let val = 0;
   let xp = 1;
-  for (let k = 0; k < seg.coeffs.length; k++) {
-    val += seg.coeffs[k] * xp;
+  for (let k = 0; k < coeffs.length; k++) {
+    val += coeffs[k] * xp;
     xp *= x;
   }
   return val;
+}
+
+function samplePolySegments(
+  segs: PolySegment[],
+  length: number
+): Array<{ x: number; val: number }> {
+  if (!segs || segs.length === 0) {
+    return [
+      { x: 0, val: 0 },
+      { x: length, val: 0 },
+    ];
+  }
+  const majorSegs = segs.filter((s) => s.x1 - s.x0 > 1e-4);
+  const activeSegs = majorSegs.length > 0 ? majorSegs : segs;
+  const pts: Array<{ x: number; val: number }> = [];
+  for (const seg of activeSegs) {
+    const plotX0 = seg.x0 < 1e-4 ? 0 : seg.x0;
+    const plotX1 = length - seg.x1 < 1e-4 ? length : seg.x1;
+    const steps = Math.max(2, Math.ceil(((seg.x1 - seg.x0) / Math.max(length, 1e-6)) * 24));
+    for (let k = 0; k <= steps; k++) {
+      const ratio = k / steps;
+      const xEval = seg.x0 + (seg.x1 - seg.x0) * ratio;
+      const xPlot = plotX0 + (plotX1 - plotX0) * ratio;
+      pts.push({ x: xPlot, val: evalPolyCoeffs(seg.coeffs, xEval) });
+    }
+  }
+  return pts;
 }
 
 /** Analytical step diagram SVG for Force / Energy methods (M0, m_k with X_k=1, M, or m̄ with Q=1) */
@@ -1015,16 +1034,10 @@ const ForceEnergyStepDiagramSvg: React.FC<{
   const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
   const isPureTruss = Boolean(result.truss?.applicable);
 
-  // Sample polynomials to find max absolute bending moment for scaling
-  const NSAMP = 20;
+  // Sample polynomials segment-by-segment (preserving exact peaks at breakpoints & internal hinge releases)
   const memberSamples = members.map((m) => {
     const segs = polysByMember[m.memberId] ?? [];
-    const pts: Array<{ x: number; val: number }> = [];
-    for (let i = 0; i <= NSAMP; i++) {
-      const x = (m.length * i) / NSAMP;
-      pts.push({ x, val: evalPolySegments(segs, x) });
-    }
-    return { member: m, pts };
+    return { member: m, pts: samplePolySegments(segs, m.length) };
   });
 
   let maxAbsM = 0;
@@ -1039,15 +1052,15 @@ const ForceEnergyStepDiagramSvg: React.FC<{
 
   const renderForceArrowAtNode = (
     nodeId: string,
-    kind: 'fx' | 'fy' | 'mz_cw' | 'mz_ccw',
+    kind: 'fx' | 'fy' | 'mz_ccw' | 'mz_cw',
     badge: string
   ) => {
     const nd = nodeMap.get(nodeId);
     if (!nd) return null;
     const cx = toX(nd.x);
     const cy = toY(nd.y);
+    const onRight = cx >= cxAvg;
     if (kind === 'fx') {
-      const onRight = cx >= cxAvg;
       const x1 = onRight ? cx + 7 : cx - 34;
       const x2 = onRight ? cx + 34 : cx - 7;
       return (
@@ -1070,24 +1083,31 @@ const ForceEnergyStepDiagramSvg: React.FC<{
       );
     }
     if (kind === 'mz_ccw') {
-      // Counter-clockwise (CCW+) moment arc in SVG y-down coordinates (sweep-flag = 0)
-      // Matches solveUnitRedundantOnPrimary (mz = -1 => +1 CCW) so compression-side BMD aligns with arrow direction
+      // Counter-clockwise (CCW ↺) moment arc in SVG y-down coordinates (sweep-flag = 0), matching support_mz / spring_ktheta (NodeResult.mz CCW+)
       return (
         <g>
           <path
-            d={`M ${cx - 9} ${cy + 9} A 13 13 0 1 0 ${cx - 9} ${cy - 9}`}
+            d={`M ${cx + 11} ${cy - 7} A 13 13 0 1 0 ${cx - 5} ${cy + 12}`}
             fill="none"
             stroke={accentColor}
             strokeWidth={2.2}
             markerEnd={`url(#${uid}-arr)`}
           />
-          <text x={cx + 15} y={cy - 10} textAnchor="start" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
+          <text
+            x={onRight ? cx + 16 : cx - 16}
+            y={cy - 10}
+            textAnchor={onRight ? 'start' : 'end'}
+            fontSize={9.5}
+            fontWeight={800}
+            fill={accentColor}
+            className="font-mono"
+          >
             {badge}
           </text>
         </g>
       );
     }
-    // Clockwise (CW+) moment arc in SVG y-down coordinates (sweep-flag = 1, for Q=1 unit CW rotation)
+    // Clockwise (CW ↻) moment arc in SVG y-down coordinates (sweep-flag = 1), matching Q=1 unit CW rotation query
     return (
       <g>
         <path
@@ -1097,7 +1117,15 @@ const ForceEnergyStepDiagramSvg: React.FC<{
           strokeWidth={2.2}
           markerEnd={`url(#${uid}-arr)`}
         />
-        <text x={cx + 15} y={cy - 10} textAnchor="start" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
+        <text
+          x={onRight ? cx + 16 : cx - 16}
+          y={cy - 10}
+          textAnchor={onRight ? 'start' : 'end'}
+          fontSize={9.5}
+          fontWeight={800}
+          fill={accentColor}
+          className="font-mono"
+        >
           {badge}
         </text>
       </g>
@@ -1262,20 +1290,115 @@ const ForceEnergyStepDiagramSvg: React.FC<{
             return renderForceArrowAtNode(activeRedundant.targetId, 'fy', sym);
           }
           if (activeRedundant.kind === 'support_mz' || activeRedundant.kind === 'spring_ktheta') {
-            return renderForceArrowAtNode(activeRedundant.targetId, 'mz_ccw', sym);
+            return renderForceArrowAtNode(activeRedundant.targetId, 'mz_ccw', `${sym} (↺)`);
           }
           if (
             activeRedundant.kind === 'member_hinge_start' ||
             activeRedundant.kind === 'member_hinge_end'
           ) {
             const m = memberMap.get(activeRedundant.targetId);
-            const nd = m
-              ? nodeMap.get(
-                  activeRedundant.kind === 'member_hinge_start' ? m.startNodeId : m.endNodeId
-                )
-              : undefined;
-            if (!nd) return null;
-            return renderForceArrowAtNode(nd.nodeId, 'mz_ccw', sym);
+            if (!m) return null;
+            const nStart = nodeMap.get(m.startNodeId);
+            const nEnd = nodeMap.get(m.endNodeId);
+            if (!nStart || !nEnd) return null;
+            const x1 = toX(nStart.x);
+            const y1 = toY(nStart.y);
+            const x2 = toX(nEnd.x);
+            const y2 = toY(nEnd.y);
+            const isStart = activeRedundant.kind === 'member_hinge_start';
+            const hx = isStart ? x1 : x2;
+            const hy = isStart ? y1 : y2;
+            const dx = isStart ? x2 - x1 : x1 - x2;
+            const dy = isStart ? y2 - y1 : y1 - y2;
+            const len = Math.hypot(dx, dy) || 1;
+            const dirX = dx / len;
+            const dirY = dy / len;
+            // Opposing unit couples across the internal hinge:
+            // +1 CCW (↺) on released member side, +1 CW (↻) on joint side
+            const mx = hx + dirX * 14;
+            const my = hy + dirY * 14;
+            const jx = hx - dirX * 12;
+            const jy = hy - dirY * 12;
+            const lx = Math.max(24, Math.min(W - 24, hx));
+            const ly = Math.max(14, Math.min(H - 8, hy - 18));
+            return (
+              <g>
+                <path
+                  d={`M ${(mx + 6.5).toFixed(1)} ${(my - 4.7).toFixed(1)} A 8 8 0 1 0 ${(mx - 3.1).toFixed(1)} ${(my + 7.4).toFixed(1)}`}
+                  fill="none"
+                  stroke={accentColor}
+                  strokeWidth={2}
+                  markerEnd={`url(#${uid}-arr)`}
+                />
+                <path
+                  d={`M ${(jx - 6.5).toFixed(1)} ${(jy - 4.7).toFixed(1)} A 8 8 0 1 1 ${(jx + 3.1).toFixed(1)} ${(jy + 7.4).toFixed(1)}`}
+                  fill="none"
+                  stroke={accentColor}
+                  strokeWidth={2}
+                  markerEnd={`url(#${uid}-arr)`}
+                />
+                <text
+                  x={lx}
+                  y={ly}
+                  textAnchor="middle"
+                  fontSize={9}
+                  fontWeight={800}
+                  fill={accentColor}
+                  className="font-mono"
+                >
+                  {sym}
+                </text>
+              </g>
+            );
+          }
+          if (activeRedundant.kind === 'member_axial') {
+            const m = memberMap.get(activeRedundant.targetId);
+            if (!m) return null;
+            const nStart = nodeMap.get(m.startNodeId);
+            const nEnd = nodeMap.get(m.endNodeId);
+            if (!nStart || !nEnd) return null;
+            const x1 = toX(nStart.x);
+            const y1 = toY(nStart.y);
+            const x2 = toX(nEnd.x);
+            const y2 = toY(nEnd.y);
+            const mx = 0.5 * (x1 + x2);
+            const my = 0.5 * (y1 + y2);
+            const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+            const ux = (x2 - x1) / len;
+            const uy = (y2 - y1) / len;
+            return (
+              <g>
+                <line
+                  x1={mx - ux * 24}
+                  y1={my - uy * 24}
+                  x2={mx - ux * 5}
+                  y2={my - uy * 5}
+                  stroke={accentColor}
+                  strokeWidth={2.2}
+                  markerEnd={`url(#${uid}-arr)`}
+                />
+                <line
+                  x1={mx + ux * 24}
+                  y1={my + uy * 24}
+                  x2={mx + ux * 5}
+                  y2={my + uy * 5}
+                  stroke={accentColor}
+                  strokeWidth={2.2}
+                  markerEnd={`url(#${uid}-arr)`}
+                />
+                <text
+                  x={mx}
+                  y={my - 12}
+                  textAnchor="middle"
+                  fontSize={9}
+                  fontWeight={800}
+                  fill={accentColor}
+                  className="font-mono"
+                >
+                  {sym}
+                </text>
+              </g>
+            );
           }
           return null;
         })()}
@@ -1285,7 +1408,7 @@ const ForceEnergyStepDiagramSvg: React.FC<{
           renderForceArrowAtNode(
             queryTarget.nodeId,
             queryTarget.dof === 'ux' ? 'fx' : queryTarget.dof === 'uy' ? 'fy' : 'mz_cw',
-            queryTarget.label
+            queryTarget.dof === 'theta' ? `${queryTarget.label} (↻)` : queryTarget.label
           )}
 
         {/* Supports & Nodes (NO circles on rigid frame joints; only hinges / truss pins!) */}

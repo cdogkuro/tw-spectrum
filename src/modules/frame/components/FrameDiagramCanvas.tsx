@@ -1266,6 +1266,18 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
     return map;
   }, [result.nodes, result.members]);
 
+  const globalMaxDistLoad = useMemo(() => {
+    let peak = 0;
+    for (const ld of result.model.memberLoads) {
+      if (ld.type === 'udl') {
+        peak = Math.max(peak, Math.abs(ld.w));
+      } else if (ld.type === 'linear') {
+        peak = Math.max(peak, Math.abs(ld.w), Math.abs(ld.w2 ?? 0));
+      }
+    }
+    return peak > 1e-6 ? peak : 1;
+  }, [result.model.memberLoads]);
+
   const diagMaxPx = compact ? 34 : 56;
   const uid = `arrow-${mode}-${compact ? 'c' : 'f'}`;
 
@@ -1280,7 +1292,6 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
       if (ld.type === 'udl' || ld.type === 'linear') {
         const w1 = ld.w;
         const w2 = ld.type === 'linear' ? (ld.w2 ?? 0) : ld.w;
-        const maxW = Math.max(Math.abs(w1), Math.abs(w2), 1e-6);
         const udlIv =
           m.length > 1e-6
             ? getUdlInterval(ld, m.length)
@@ -1291,7 +1302,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         const tEnd = m.length > 1e-6 ? udlIv.b / m.length : 1;
         const baseArrows = compact ? 5 : 7;
         const nArrows = Math.max(2, Math.round(baseArrows * Math.max(0.28, tEnd - tStart)));
-        const maxArrowLen = compact ? 22 : 32;
+        const maxArrowLen = compact ? 26 : 38;
+        const minUdlArrowLen = compact ? 7 : 8;
 
         // Determine arrow direction in SVG coordinates (tip touches member)
         let dirSvgX = 0;
@@ -1333,19 +1345,25 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           const wVal = w1 + (w2 - w1) * frac;
           const px = startPt.x + (endPt.x - startPt.x) * t;
           const py = startPt.y + (endPt.y - startPt.y) * t;
-          const len = (Math.abs(wVal) / maxW) * maxArrowLen;
+          const rawLen = (Math.abs(wVal) / globalMaxDistLoad) * maxArrowLen;
+          const effLen =
+            ld.type === 'udl'
+              ? Math.max(rawLen, minUdlArrowLen)
+              : Math.abs(wVal) > 1e-6
+                ? rawLen
+                : 0;
           const sign = wVal >= 0 ? 1 : -1;
-          let tx = px - dirSvgX * sign * Math.max(len, 6);
-          let ty = py - dirSvgY * sign * Math.max(len, 6);
+          let tx = px - dirSvgX * sign * effLen;
+          let ty = py - dirSvgY * sign * effLen;
           if (isYProj) {
             tx = px;
-            ty = sign >= 0 ? topY - Math.max(len, 10) : botY + Math.max(len, 10);
+            ty = sign >= 0 ? topY - Math.max(effLen, 8) : botY + Math.max(effLen, 8);
           } else if (isXProj) {
-            tx = sign >= 0 ? leftX - Math.max(len, 10) : rightX + Math.max(len, 10);
+            tx = sign >= 0 ? leftX - Math.max(effLen, 8) : rightX + Math.max(effLen, 8);
             ty = py;
           }
           tailPts.push({ x: tx, y: ty });
-          if (Math.abs(wVal) > 1e-6) {
+          if (Math.abs(wVal) > 1e-6 && (effLen >= 4.5 || isYProj || isXProj)) {
             arrows.push(
               <line
                 key={i}
@@ -1363,6 +1381,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
 
         const midIdx = Math.floor(nArrows / 2);
         const labelPt = tailPts[midIdx];
+        const midSign = w1 + w2 >= 0 ? 1 : -1;
         const projSuffix =
           ld.direction === 'global_y_proj' || ld.direction === 'global_x_proj' ? ' (投影)' : '';
         const rangeSuffix = udlIv.isPartial
@@ -1405,8 +1424,8 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
             {arrows}
             {!compact && (
               <text
-                x={labelPt.x - dirSvgX * 10}
-                y={labelPt.y - dirSvgY * 8}
+                x={labelPt.x - dirSvgX * midSign * 10}
+                y={labelPt.y - dirSvgY * midSign * 8 + (dirSvgY * midSign < 0 ? 4 : 0)}
                 textAnchor="middle"
                 fill={loadStroke}
                 fontSize={11}
@@ -3111,8 +3130,7 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
   onChangeModel,
 }) => {
   const [mode, setMode] = useState<DiagramMode>('geometry');
-  // 本模組彎矩圖一律繪於壓力側
-  const tensionSideBmd = false;
+  const [tensionSideBmd, setTensionSideBmd] = useState(false);
   const [showReactions, setShowReactions] = useState(true);
   const [showDeformLabels, setShowDeformLabels] = useState(true);
   const [deformSymbolic, setDeformSymbolic] = useState(false);
@@ -3396,9 +3414,13 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
             </button>
           )}
           {(effectiveMode === 'bmd' || effectiveMode === 'overview') && (
-            <span className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-              彎矩圖：繪於壓力側
-            </span>
+            <button
+              type="button"
+              onClick={() => setTensionSideBmd((v) => !v)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              彎矩繪側：{tensionSideBmd ? '受拉側' : '受壓側（預設）'}
+            </button>
           )}
           {effectiveMode !== 'overview' && result && (
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600 dark:text-slate-300">

@@ -2583,261 +2583,6 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
  * Generates a clean white-background SVG string of the frame (structure / moment / shear)
  * directly from FrameAnalysisResult so diagrams can be embedded into Word regardless of active tab.
  */
-/**
- * Render all originally applied external nodal loads and member loads as SVG elements.
- * Supports all 5 member load types (point, udl, linear, moment, uniform_moment) and all 5 load directions.
- */
-function renderExternalLoadsSvgString(
-  result: FrameAnalysisResult,
-  toX: (x: number) => number,
-  toY: (y: number) => number,
-  opts: { markerId: string; compact?: boolean }
-): string {
-  const { fUnit, mUnit } = getUnits(result);
-  const compact = Boolean(opts.compact);
-  const arrowLen = compact ? 24 : 34;
-  const udlLen = compact ? 20 : 28;
-  const fontSize = compact ? 8.5 : 10.5;
-  const strokeW = compact ? 1.8 : 2.2;
-  const loadColor = '#EA580C';
-  const loadFill = 'rgba(234,88,12,0.12)';
-  const parts: string[] = [];
-
-  const nodeMap = new Map(result.model.nodes.map((n) => [n.id, n]));
-  const memberMap = new Map(result.members.map((m) => [m.memberId, m]));
-  const xs = result.model.nodes.map((n) => n.x);
-  const ys = result.model.nodes.map((n) => n.y);
-  const cyAvg = ys.length > 0 ? toY(ys.reduce((a, b) => a + b, 0) / ys.length) : 0;
-  const cxAvg = xs.length > 0 ? toX(xs.reduce((a, b) => a + b, 0) / xs.length) : 0;
-
-  const fmtLoadText = (val: number, expr: string | undefined, unit: string): string => {
-    const cleanExpr = expr?.trim();
-    if (cleanExpr) return cleanExpr.replace(/^-/, '');
-    return `${fmtNum(Math.abs(val), 1)}${compact ? '' : ` ${unit}`}`;
-  };
-
-  // 1. Nodal loads (fx: right+, fy: up+, mz: CW+)
-  for (const nl of result.model.nodalLoads) {
-    const nd = nodeMap.get(nl.nodeId);
-    if (!nd) continue;
-    const cx = toX(nd.x);
-    const cy = toY(nd.y);
-
-    if (Math.abs(nl.fx) > 1e-6) {
-      const dir = nl.fx > 0 ? 1 : -1;
-      const onRight = cx > cxAvg + 1;
-      // Draw arrow outside structure where possible while preserving exact force direction
-      let x1: number;
-      let x2: number;
-      if ((dir > 0 && !onRight) || (dir < 0 && onRight)) {
-        // Pointing into the node from outside
-        x1 = cx - dir * (arrowLen + 6);
-        x2 = cx - dir * 6;
-      } else {
-        // Pulling away from the node toward outside
-        x1 = cx + dir * 6;
-        x2 = cx + dir * (arrowLen + 6);
-      }
-      const lblX = (x1 + x2) / 2;
-      const txt = fmtLoadText(nl.fx, nl.fxExpr, fUnit);
-      parts.push(
-        `<line x1="${x1.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${loadColor}" stroke-width="${strokeW}" marker-end="url(#${opts.markerId})"/>`,
-        `<text x="${lblX.toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}">${escapeXml(txt)}</text>`
-      );
-    }
-
-    if (Math.abs(nl.fy) > 1e-6) {
-      const fyDown = nl.fy < 0;
-      const isTop = cy <= cyAvg + 1;
-      let y1: number;
-      let y2: number;
-      if (isTop) {
-        y1 = fyDown ? cy - arrowLen - 6 : cy - 6;
-        y2 = fyDown ? cy - 6 : cy - arrowLen - 6;
-      } else {
-        y1 = fyDown ? cy + 6 : cy + arrowLen + 6;
-        y2 = fyDown ? cy + arrowLen + 6 : cy + 6;
-      }
-      const ly = isTop ? Math.min(y1, y2) - 4 : Math.max(y1, y2) + fontSize + 2;
-      const txt = fmtLoadText(nl.fy, nl.fyExpr, fUnit);
-      parts.push(
-        `<line x1="${cx.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${loadColor}" stroke-width="${strokeW}" marker-end="url(#${opts.markerId})"/>`,
-        `<text x="${cx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}">${escapeXml(txt)}</text>`
-      );
-    }
-
-    if (Math.abs(nl.mz) > 1e-6) {
-      const rArc = compact ? 11 : 14;
-      const isCw = nl.mz > 0;
-      const dPath = isCw
-        ? `M ${(cx - rArc * 0.78).toFixed(1)} ${(cy - rArc * 0.62).toFixed(1)} A ${rArc} ${rArc} 0 1 1 ${(cx - rArc * 0.7).toFixed(1)} ${(cy + rArc * 0.7).toFixed(1)}`
-        : `M ${(cx - rArc * 0.7).toFixed(1)} ${(cy + rArc * 0.7).toFixed(1)} A ${rArc} ${rArc} 0 1 0 ${(cx - rArc * 0.7).toFixed(1)} ${(cy - rArc * 0.7).toFixed(1)}`;
-      const txt = fmtLoadText(nl.mz, nl.mzExpr, mUnit);
-      parts.push(
-        `<path d="${dPath}" fill="none" stroke="${loadColor}" stroke-width="${strokeW}" marker-end="url(#${opts.markerId})"/>`,
-        `<text x="${(cx + rArc + 3).toFixed(1)}" y="${(cy - rArc + 2).toFixed(1)}" text-anchor="start" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}">${escapeXml(txt)}</text>`
-      );
-    }
-  }
-
-  // 2. Member loads
-  for (const ml of result.model.memberLoads) {
-    const m = memberMap.get(ml.memberId);
-    if (!m) continue;
-    const ni = nodeMap.get(m.startNodeId);
-    const nj = nodeMap.get(m.endNodeId);
-    if (!ni || !nj) continue;
-    const x1 = toX(ni.x);
-    const y1 = toY(ni.y);
-    const x2 = toX(nj.x);
-    const y2 = toY(nj.y);
-    const L = Math.max(m.length, 1e-6);
-
-    // SVG unit direction vector for positive w
-    let dirX = 0;
-    let dirY = 1;
-    if (ml.direction === 'global_y' || ml.direction === 'global_y_proj') {
-      dirX = 0;
-      dirY = 1;
-    } else if (ml.direction === 'global_x' || ml.direction === 'global_x_proj') {
-      dirX = 1;
-      dirY = 0;
-    } else {
-      // local_perp: global local -y is (+sin, -cos) => SVG y-down is (+sin, +cos)
-      dirX = m.sin;
-      dirY = m.cos;
-    }
-
-    const ptAt = (s: number) => {
-      const t = Math.max(0, Math.min(1, s / L));
-      return { x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t };
-    };
-
-    if (ml.type === 'point') {
-      if (Math.abs(ml.w) < 1e-6) continue;
-      const sign = ml.w >= 0 ? 1 : -1;
-      const vx = dirX * sign;
-      const vy = dirY * sign;
-      const pos = ptAt(ml.a ?? L / 2);
-      const sx = pos.x - vx * arrowLen;
-      const sy = pos.y - vy * arrowLen;
-      const ex = pos.x - vx * 3;
-      const ey = pos.y - vy * 3;
-      const txt = fmtLoadText(ml.w, ml.wExpr, fUnit);
-      parts.push(
-        `<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${loadColor}" stroke-width="${strokeW}" marker-end="url(#${opts.markerId})"/>`,
-        `<text x="${(sx - vx * 5).toFixed(1)}" y="${(sy - vy * 5 + (vy > 0 ? -1 : 4)).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}">${escapeXml(txt)}</text>`
-      );
-    } else if (ml.type === 'udl') {
-      if (Math.abs(ml.w) < 1e-6) continue;
-      const a = Math.max(0, Math.min(L, ml.a ?? 0));
-      const b = Math.max(a, Math.min(L, ml.b ?? L));
-      if (b - a < 1e-6) continue;
-      const sign = ml.w >= 0 ? 1 : -1;
-      const vx = dirX * sign;
-      const vy = dirY * sign;
-      const pA = ptAt(a);
-      const pB = ptAt(b);
-      const topA = { x: pA.x - vx * udlLen, y: pA.y - vy * udlLen };
-      const topB = { x: pB.x - vx * udlLen, y: pB.y - vy * udlLen };
-      parts.push(
-        `<polygon points="${pA.x.toFixed(1)},${pA.y.toFixed(1)} ${topA.x.toFixed(1)},${topA.y.toFixed(1)} ${topB.x.toFixed(1)},${topB.y.toFixed(1)} ${pB.x.toFixed(1)},${pB.y.toFixed(1)}" fill="${loadFill}" stroke="none"/>`,
-        `<line x1="${topA.x.toFixed(1)}" y1="${topA.y.toFixed(1)}" x2="${topB.x.toFixed(1)}" y2="${topB.y.toFixed(1)}" stroke="${loadColor}" stroke-width="1.3"/>`
-      );
-      const nArrows = compact ? 5 : 7;
-      for (let k = 0; k < nArrows; k++) {
-        const frac = nArrows === 1 ? 0.5 : k / (nArrows - 1);
-        const bp = ptAt(a + (b - a) * frac);
-        parts.push(
-          `<line x1="${(bp.x - vx * udlLen).toFixed(1)}" y1="${(bp.y - vy * udlLen).toFixed(1)}" x2="${(bp.x - vx * 2.5).toFixed(1)}" y2="${(bp.y - vy * 2.5).toFixed(1)}" stroke="${loadColor}" stroke-width="1.3" marker-end="url(#${opts.markerId})"/>`
-        );
-      }
-      const midTopX = (topA.x + topB.x) / 2 - vx * 6;
-      const midTopY = (topA.y + topB.y) / 2 - vy * 6;
-      const txt = fmtLoadText(ml.w, ml.wExpr, `${fUnit}/m`);
-      parts.push(
-        `<text x="${midTopX.toFixed(1)}" y="${(midTopY + (vy > 0 ? 0 : 4)).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}">${escapeXml(txt)}</text>`
-      );
-    } else if (ml.type === 'linear') {
-      const w1 = ml.w;
-      const w2 = ml.w2 ?? 0;
-      const maxW = Math.max(Math.abs(w1), Math.abs(w2));
-      if (maxW < 1e-6) continue;
-      const a = Math.max(0, Math.min(L, ml.a ?? 0));
-      const b = Math.max(a, Math.min(L, ml.b ?? L));
-      if (b - a < 1e-6) continue;
-      const pA = ptAt(a);
-      const pB = ptAt(b);
-      const h1 = (w1 / maxW) * udlLen;
-      const h2 = (w2 / maxW) * udlLen;
-      const topA = { x: pA.x - dirX * h1, y: pA.y - dirY * h1 };
-      const topB = { x: pB.x - dirX * h2, y: pB.y - dirY * h2 };
-      parts.push(
-        `<polygon points="${pA.x.toFixed(1)},${pA.y.toFixed(1)} ${topA.x.toFixed(1)},${topA.y.toFixed(1)} ${topB.x.toFixed(1)},${topB.y.toFixed(1)} ${pB.x.toFixed(1)},${pB.y.toFixed(1)}" fill="${loadFill}" stroke="${loadColor}" stroke-width="1.2"/>`
-      );
-      const nArrows = compact ? 5 : 7;
-      for (let k = 0; k < nArrows; k++) {
-        const frac = nArrows === 1 ? 0.5 : k / (nArrows - 1);
-        const wHere = w1 + (w2 - w1) * frac;
-        if (Math.abs(wHere) < maxW * 0.12) continue;
-        const hHere = (wHere / maxW) * udlLen;
-        const sgn = wHere >= 0 ? 1 : -1;
-        const bp = ptAt(a + (b - a) * frac);
-        parts.push(
-          `<line x1="${(bp.x - dirX * hHere).toFixed(1)}" y1="${(bp.y - dirY * hHere).toFixed(1)}" x2="${(bp.x - dirX * sgn * 2.5).toFixed(1)}" y2="${(bp.y - dirY * sgn * 2.5).toFixed(1)}" stroke="${loadColor}" stroke-width="1.2" marker-end="url(#${opts.markerId})"/>`
-        );
-      }
-      if (Math.abs(w1) > 1e-6) {
-        const sgn = w1 >= 0 ? 1 : -1;
-        parts.push(
-          `<text x="${(topA.x - dirX * sgn * 6).toFixed(1)}" y="${(topA.y - dirY * sgn * 6).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}">${escapeXml(fmtLoadText(w1, ml.wExpr, `${fUnit}/m`))}</text>`
-        );
-      }
-      if (Math.abs(w2) > 1e-6) {
-        const sgn = w2 >= 0 ? 1 : -1;
-        parts.push(
-          `<text x="${(topB.x - dirX * sgn * 6).toFixed(1)}" y="${(topB.y - dirY * sgn * 6).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}">${escapeXml(fmtLoadText(w2, ml.w2Expr, `${fUnit}/m`))}</text>`
-        );
-      }
-    } else if (ml.type === 'moment') {
-      if (Math.abs(ml.w) < 1e-6) continue;
-      const pos = ptAt(ml.a ?? L / 2);
-      const rArc = compact ? 10 : 13;
-      const isCw = ml.w > 0;
-      const dPath = isCw
-        ? `M ${(pos.x - rArc * 0.78).toFixed(1)} ${(pos.y - rArc * 0.62).toFixed(1)} A ${rArc} ${rArc} 0 1 1 ${(pos.x - rArc * 0.7).toFixed(1)} ${(pos.y + rArc * 0.7).toFixed(1)}`
-        : `M ${(pos.x - rArc * 0.7).toFixed(1)} ${(pos.y + rArc * 0.7).toFixed(1)} A ${rArc} ${rArc} 0 1 0 ${(pos.x - rArc * 0.7).toFixed(1)} ${(pos.y - rArc * 0.7).toFixed(1)}`;
-      const txt = fmtLoadText(ml.w, ml.wExpr, mUnit);
-      parts.push(
-        `<path d="${dPath}" fill="none" stroke="${loadColor}" stroke-width="${strokeW}" marker-end="url(#${opts.markerId})"/>`,
-        `<text x="${pos.x.toFixed(1)}" y="${(pos.y - rArc - 4).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}">${escapeXml(txt)}</text>`
-      );
-    } else if (ml.type === 'uniform_moment') {
-      if (Math.abs(ml.w) < 1e-6) continue;
-      const a = Math.max(0, Math.min(L, ml.a ?? 0));
-      const b = Math.max(a, Math.min(L, ml.b ?? L));
-      const rArc = compact ? 7 : 9;
-      const isCw = ml.w > 0;
-      for (let k = 0; k < 3; k++) {
-        const pos = ptAt(a + (b - a) * ((k + 0.5) / 3));
-        const dPath = isCw
-          ? `M ${(pos.x - rArc * 0.78).toFixed(1)} ${(pos.y - rArc * 0.62).toFixed(1)} A ${rArc} ${rArc} 0 1 1 ${(pos.x - rArc * 0.7).toFixed(1)} ${(pos.y + rArc * 0.7).toFixed(1)}`
-          : `M ${(pos.x - rArc * 0.7).toFixed(1)} ${(pos.y + rArc * 0.7).toFixed(1)} A ${rArc} ${rArc} 0 1 0 ${(pos.x - rArc * 0.7).toFixed(1)} ${(pos.y - rArc * 0.7).toFixed(1)}`;
-        parts.push(
-          `<path d="${dPath}" fill="none" stroke="${loadColor}" stroke-width="1.4" marker-end="url(#${opts.markerId})"/>`
-        );
-      }
-      const midPos = ptAt((a + b) / 2);
-      const txt = fmtLoadText(ml.w, ml.wExpr, `${mUnit}/m`);
-      parts.push(
-        `<text x="${midPos.x.toFixed(1)}" y="${(midPos.y - rArc - 5).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}">${escapeXml(txt)}</text>`
-      );
-    }
-  }
-
-  return parts.join('');
-}
-
 function buildStandaloneDiagramSvg(
   result: FrameAnalysisResult,
   mode: 'structure' | 'moment' | 'shear' | 'axial'
@@ -2878,7 +2623,7 @@ function buildStandaloneDiagramSvg(
 
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
-    `<defs><marker id="word-react-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker><marker id="word-load-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#EA580C"/></marker></defs>`,
+    `<defs><marker id="word-react-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker></defs>`,
     `<rect x="0" y="0" width="${W}" height="${H}" fill="#FFFFFF"/>`,
     `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" fill="none" stroke="#E2E8F0" stroke-width="1"/>`,
   ];
@@ -2886,11 +2631,11 @@ function buildStandaloneDiagramSvg(
   // Title caption inside diagram
   const cap =
     mode === 'structure'
-      ? `結構簡圖、外載重與支承（單位：${fUnit}, ${mUnit}）`
+      ? `結構簡圖與支承（單位：${fUnit}, ${mUnit}）`
       : mode === 'axial'
         ? `桁架軸力圖 AFD 與支承反力標註（單位：${fUnit}）`
         : mode === 'moment'
-          ? `彎矩圖 BMD（單位：${mUnit}，繪於壓力側）`
+          ? `彎矩圖 BMD（單位：${mUnit}，繪於受壓側／壓力區）`
           : `剪力圖 SFD（單位：${fUnit}）`;
   parts.push(
     `<text x="16" y="24" font-family="Microsoft JhengHei, sans-serif" font-size="13" font-weight="700" fill="#1E3A8A">${cap}</text>`
@@ -3276,15 +3021,6 @@ function buildStandaloneDiagramSvg(
     }
   }
 
-  // Render originally applied external loads in structure mode
-  if (mode === 'structure') {
-    const extLoadsSvg = renderExternalLoadsSvgString(result, toX, toY, {
-      markerId: 'word-load-arrow',
-      compact: false,
-    });
-    if (extLoadsSvg) parts.push(extLoadsSvg);
-  }
-
   parts.push('</svg>');
   return parts.join('');
 }
@@ -3332,12 +3068,12 @@ async function buildDiagramAssets(result: FrameAnalysisResult): Promise<DiagramI
   const configs: Array<{ mode: 'structure' | 'moment' | 'shear' | 'axial'; title: string }> =
     result.truss.applicable
       ? [
-          { mode: 'structure', title: '2.1 桁架幾何、外載重與支承簡圖' },
+          { mode: 'structure', title: '2.1 桁架幾何與支承簡圖' },
           { mode: 'axial', title: '2.2 桁架軸力圖（AFD）與支承反力標註' },
         ]
       : [
-          { mode: 'structure', title: '2.1 結構幾何、外載重與支承簡圖' },
-          { mode: 'moment', title: '2.2 彎矩圖（BMD，繪於壓力側）' },
+          { mode: 'structure', title: '2.1 結構幾何與支承簡圖' },
+          { mode: 'moment', title: '2.2 彎矩圖（BMD，繪於受壓側）' },
           { mode: 'shear', title: '2.3 剪力圖（SFD）' },
         ];
   const assets: DiagramImageAsset[] = [];
@@ -3365,22 +3101,41 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function evalPolySegsWord(segs: PolySegment[], x: number): number {
-  if (!segs || segs.length === 0) return 0;
-  let seg = segs[segs.length - 1];
-  for (const s of segs) {
-    if (x >= s.x0 - 1e-9 && x <= s.x1 + 1e-9) {
-      seg = s;
-      break;
-    }
-  }
+function evalPolyCoeffsWord(coeffs: number[], x: number): number {
   let val = 0;
   let xp = 1;
-  for (let k = 0; k < seg.coeffs.length; k++) {
-    val += seg.coeffs[k] * xp;
+  for (let k = 0; k < coeffs.length; k++) {
+    val += coeffs[k] * xp;
     xp *= x;
   }
   return val;
+}
+
+function samplePolySegmentsWord(
+  segs: PolySegment[],
+  length: number
+): Array<{ x: number; val: number }> {
+  if (!segs || segs.length === 0) {
+    return [
+      { x: 0, val: 0 },
+      { x: length, val: 0 },
+    ];
+  }
+  const majorSegs = segs.filter((s) => s.x1 - s.x0 > 1e-4);
+  const activeSegs = majorSegs.length > 0 ? majorSegs : segs;
+  const pts: Array<{ x: number; val: number }> = [];
+  for (const seg of activeSegs) {
+    const plotX0 = seg.x0 < 1e-4 ? 0 : seg.x0;
+    const plotX1 = length - seg.x1 < 1e-4 ? length : seg.x1;
+    const steps = Math.max(2, Math.ceil(((seg.x1 - seg.x0) / Math.max(length, 1e-6)) * 24));
+    for (let k = 0; k <= steps; k++) {
+      const ratio = k / steps;
+      const xEval = seg.x0 + (seg.x1 - seg.x0) * ratio;
+      const xPlot = plotX0 + (plotX1 - plotX0) * ratio;
+      pts.push({ x: xPlot, val: evalPolyCoeffsWord(seg.coeffs, xEval) });
+    }
+  }
+  return pts;
 }
 
 function buildJointFbdSvgString(
@@ -3967,7 +3722,6 @@ function buildForceEnergyStepSvgString(
     redundants?: RedundantSpec[];
     activeRedundant?: RedundantSpec;
     queryTarget?: { nodeId: string; dof: QueryDof; label: string };
-    showExternalLoads?: boolean;
   }
 ): string {
   const nodes = result.nodes;
@@ -3997,15 +3751,9 @@ function buildForceEnergyStepSvgString(
   const modelNodeMap = new Map(result.model.nodes.map((mn) => [mn.id, mn]));
   const isPureTruss = Boolean(result.truss?.applicable);
 
-  const NSAMP = 20;
   const memberSamples = members.map((m) => {
     const segs = opts.polysByMember[m.memberId] ?? [];
-    const pts: Array<{ x: number; val: number }> = [];
-    for (let i = 0; i <= NSAMP; i++) {
-      const x = (m.length * i) / NSAMP;
-      pts.push({ x, val: evalPolySegsWord(segs, x) });
-    }
-    return { member: m, pts };
+    return { member: m, pts: samplePolySegmentsWord(segs, m.length) };
   });
 
   let maxAbsM = 0;
@@ -4020,7 +3768,7 @@ function buildForceEnergyStepSvgString(
   const p: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
     `<rect width="${W}" height="${H}" fill="#FFFFFF"/>`,
-    `<defs><marker id="fearr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="${opts.accentColor}"/></marker><marker id="feloadarr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#EA580C"/></marker></defs>`,
+    `<defs><marker id="fearr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="${opts.accentColor}"/></marker></defs>`,
   ];
 
   for (const { member: m, pts } of memberSamples) {
@@ -4107,14 +3855,14 @@ function buildForceEnergyStepSvgString(
     }
   }
 
-  const pushArrowAt = (nodeId: string, kind: 'fx' | 'fy' | 'mz_cw' | 'mz_ccw', badge: string) => {
+  const pushArrowAt = (nodeId: string, kind: 'fx' | 'fy' | 'mz_ccw' | 'mz_cw', badge: string) => {
     const nd = nodeMap.get(nodeId);
     if (!nd) return;
     const cx = toX(nd.x);
     const cy = toY(nd.y);
+    const onRight = cx >= cxAvg;
     if (kind === 'fx') {
       // Positive +X always points rightward (leaving node on right side, pushing into node on left side)
-      const onRight = cx >= cxAvg;
       const ax1 = onRight ? cx + 7 : cx - 35;
       const ax2 = onRight ? cx + 35 : cx - 7;
       p.push(
@@ -4127,45 +3875,82 @@ function buildForceEnergyStepSvgString(
         `<text x="${cx.toFixed(1)}" y="${(cy + 49).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
       );
     } else if (kind === 'mz_ccw') {
-      // Counter-clockwise (CCW+) moment arc in SVG y-down coordinates (sweep-flag = 0)
-      // Matches solveUnitRedundantOnPrimary (mz = -1 => +1 CCW) so compression-side BMD aligns with arrow direction
+      // Counter-clockwise (CCW ↺) moment arc in SVG y-down coordinates (sweep-flag = 0), matching support_mz / spring_ktheta
       p.push(
-        `<path d="M ${(cx - 9).toFixed(1)} ${(cy + 9).toFixed(1)} A 13 13 0 1 0 ${(cx - 9).toFixed(1)} ${(cy - 9).toFixed(1)}" fill="none" stroke="${opts.accentColor}" stroke-width="2.2" marker-end="url(#fearr)"/>`,
-        `<text x="${(cx + 16).toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="start" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
+        `<path d="M ${(cx + 11).toFixed(1)} ${(cy - 7).toFixed(1)} A 13 13 0 1 0 ${(cx - 5).toFixed(1)} ${(cy + 12).toFixed(1)}" fill="none" stroke="${opts.accentColor}" stroke-width="2.2" marker-end="url(#fearr)"/>`,
+        `<text x="${(onRight ? cx + 16 : cx - 16).toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="${onRight ? 'start' : 'end'}" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
       );
     } else {
-      // Clockwise (CW+) moment arc in SVG y-down coordinates (sweep-flag = 1)
+      // Clockwise (CW ↻) moment arc in SVG y-down coordinates (sweep-flag = 1), matching Q=1 unit CW rotation query
       p.push(
-        `<path d="M ${(cx - 10).toFixed(1)} ${(cy - 8).toFixed(1)} A 13 13 0 1 1 ${(cx - 9).toFixed(1)} ${(cy + 9).toFixed(1)}" fill="none" stroke="${opts.accentColor}" stroke-width="2.2" marker-end="url(#fearr)"/>`,
-        `<text x="${(cx + 16).toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="start" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
+        `<path d="M ${(cx - 11).toFixed(1)} ${(cy - 7).toFixed(1)} A 13 13 0 1 1 ${(cx + 5).toFixed(1)} ${(cy + 12).toFixed(1)}" fill="none" stroke="${opts.accentColor}" stroke-width="2.2" marker-end="url(#fearr)"/>`,
+        `<text x="${(onRight ? cx + 16 : cx - 16).toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="${onRight ? 'start' : 'end'}" font-family="Consolas,monospace" font-size="9.5" font-weight="800" fill="${opts.accentColor}">${escapeXml(badge)}</text>`
       );
     }
   };
-
-  if (opts.showExternalLoads) {
-    const extLoadsSvg = renderExternalLoadsSvgString(result, toX, toY, {
-      markerId: 'feloadarr',
-      compact: true,
-    });
-    if (extLoadsSvg) p.push(extLoadsSvg);
-  }
 
   if (opts.activeRedundant) {
     const r = opts.activeRedundant;
     const sym = `${r.symbol}=1`;
     if (r.kind === 'support_rx' || r.kind === 'spring_kx') pushArrowAt(r.targetId, 'fx', sym);
     else if (r.kind === 'support_ry' || r.kind === 'spring_ky') pushArrowAt(r.targetId, 'fy', sym);
-    else if (r.kind === 'support_mz' || r.kind === 'spring_ktheta') pushArrowAt(r.targetId, 'mz_ccw', sym);
+    else if (r.kind === 'support_mz' || r.kind === 'spring_ktheta') pushArrowAt(r.targetId, 'mz_ccw', `${sym} (↺)`);
     else if (r.kind === 'member_hinge_start' || r.kind === 'member_hinge_end') {
       const m = memberMap.get(r.targetId);
-      if (m) pushArrowAt(r.kind === 'member_hinge_start' ? m.startNodeId : m.endNodeId, 'mz_ccw', sym);
+      const nStart = m ? nodeMap.get(m.startNodeId) : undefined;
+      const nEnd = m ? nodeMap.get(m.endNodeId) : undefined;
+      if (m && nStart && nEnd) {
+        const x1 = toX(nStart.x);
+        const y1 = toY(nStart.y);
+        const x2 = toX(nEnd.x);
+        const y2 = toY(nEnd.y);
+        const isStart = r.kind === 'member_hinge_start';
+        const hx = isStart ? x1 : x2;
+        const hy = isStart ? y1 : y2;
+        const dx = isStart ? x2 - x1 : x1 - x2;
+        const dy = isStart ? y2 - y1 : y1 - y2;
+        const len = Math.hypot(dx, dy) || 1;
+        const dirX = dx / len;
+        const dirY = dy / len;
+        const mx = hx + dirX * 14;
+        const my = hy + dirY * 14;
+        const jx = hx - dirX * 12;
+        const jy = hy - dirY * 12;
+        const lx = Math.max(24, Math.min(W - 24, hx));
+        const ly = Math.max(14, Math.min(H - 8, hy - 18));
+        p.push(
+          `<path d="M ${(mx + 6.5).toFixed(1)} ${(my - 4.7).toFixed(1)} A 8 8 0 1 0 ${(mx - 3.1).toFixed(1)} ${(my + 7.4).toFixed(1)}" fill="none" stroke="${opts.accentColor}" stroke-width="2" marker-end="url(#fearr)"/>`,
+          `<path d="M ${(jx - 6.5).toFixed(1)} ${(jy - 4.7).toFixed(1)} A 8 8 0 1 1 ${(jx + 3.1).toFixed(1)} ${(jy + 7.4).toFixed(1)}" fill="none" stroke="${opts.accentColor}" stroke-width="2" marker-end="url(#fearr)"/>`,
+          `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9" font-weight="800" fill="${opts.accentColor}">${escapeXml(sym)}</text>`
+        );
+      }
+    } else if (r.kind === 'member_axial') {
+      const m = memberMap.get(r.targetId);
+      const nStart = m ? nodeMap.get(m.startNodeId) : undefined;
+      const nEnd = m ? nodeMap.get(m.endNodeId) : undefined;
+      if (m && nStart && nEnd) {
+        const x1 = toX(nStart.x);
+        const y1 = toY(nStart.y);
+        const x2 = toX(nEnd.x);
+        const y2 = toY(nEnd.y);
+        const mx = 0.5 * (x1 + x2);
+        const my = 0.5 * (y1 + y2);
+        const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+        const ux = (x2 - x1) / len;
+        const uy = (y2 - y1) / len;
+        p.push(
+          `<line x1="${(mx - ux * 24).toFixed(1)}" y1="${(my - uy * 24).toFixed(1)}" x2="${(mx - ux * 5).toFixed(1)}" y2="${(my - uy * 5).toFixed(1)}" stroke="${opts.accentColor}" stroke-width="2.2" marker-end="url(#fearr)"/>`,
+          `<line x1="${(mx + ux * 24).toFixed(1)}" y1="${(my + uy * 24).toFixed(1)}" x2="${(mx + ux * 5).toFixed(1)}" y2="${(my + uy * 5).toFixed(1)}" stroke="${opts.accentColor}" stroke-width="2.2" marker-end="url(#fearr)"/>`,
+          `<text x="${mx.toFixed(1)}" y="${(my - 12).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9" font-weight="800" fill="${opts.accentColor}">${escapeXml(sym)}</text>`
+        );
+      }
     }
   }
   if (opts.queryTarget) {
     pushArrowAt(
       opts.queryTarget.nodeId,
       opts.queryTarget.dof === 'ux' ? 'fx' : opts.queryTarget.dof === 'uy' ? 'fy' : 'mz_cw',
-      opts.queryTarget.label
+      opts.queryTarget.dof === 'theta' ? `${opts.queryTarget.label} (↻)` : opts.queryTarget.label
     );
   }
 
@@ -4460,12 +4245,11 @@ async function buildStepDiagramAssets(
         polysByMember: Object.fromEntries(fe.memberFunctions.map((mf) => [mf.memberId, mf.m0Poly])),
         accentColor: '#0284C7',
         redundants: fe.redundants,
-        showExternalLoads: true,
       });
       const m0Data = await svgStringToPngBytes(m0Svg, 720, 298);
       if (m0Data && m0Data.length > 0) {
         images['fe_m0'] = {
-          title: '圖：基本靜定結構（外載重作用）— M₀(x) 解析圖（彎矩繪於壓力側）',
+          title: '圖：基本靜定結構（外載重作用）— M₀(x) 解析圖',
           data: m0Data,
           width: 460,
           height: 190,
@@ -4484,7 +4268,7 @@ async function buildStepDiagramAssets(
         const mkData = await svgStringToPngBytes(mkSvg, 720, 298);
         if (mkData && mkData.length > 0) {
           images[`fe_unit_${r.index}`] = {
-            title: `圖：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— m_${idx + 1}(x) 解析圖（${r.description}，彎矩繪於壓力側）`,
+            title: `圖：取第 ${idx + 1} 個贅力（${r.symbol} = 1）— m_${idx + 1}(x) 解析圖（${r.description}）`,
             data: mkData,
             width: 460,
             height: 190,
@@ -4499,12 +4283,11 @@ async function buildStepDiagramAssets(
           fe.memberFunctions.map((mf) => [mf.memberId, mf.finalMPoly])
         ),
         accentColor: '#0284C7',
-        showExternalLoads: true,
       });
       const fData = await svgStringToPngBytes(fSvg, 720, 298);
       if (fData && fData.length > 0) {
         images['fe_final'] = {
-          title: '圖：實功系統 — 最終內力 M(x) 解析圖（彎矩繪於壓力側）',
+          title: '圖：實功系統 — 最終內力 M(x) 解析圖',
           data: fData,
           width: 460,
           height: 190,
