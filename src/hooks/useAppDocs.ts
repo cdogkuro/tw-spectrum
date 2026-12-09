@@ -166,6 +166,9 @@ function parseModuleVisibilityDoc(data: Record<string, unknown>): PublishedModul
       typeof raw.seismic === 'boolean' ? raw.seismic : DEFAULT_PUBLISHED_MODULES.seismic,
     wind: typeof raw.wind === 'boolean' ? raw.wind : DEFAULT_PUBLISHED_MODULES.wind,
     frame: typeof raw.frame === 'boolean' ? raw.frame : DEFAULT_PUBLISHED_MODULES.frame,
+    fem3d: typeof raw.fem3d === 'boolean' ? raw.fem3d : DEFAULT_PUBLISHED_MODULES.fem3d,
+    dynamics:
+      typeof raw.dynamics === 'boolean' ? raw.dynamics : DEFAULT_PUBLISHED_MODULES.dynamics,
   };
 }
 
@@ -177,7 +180,9 @@ export function sanitizeModuleVisibilityPayload(draft: PublishedModulesMap): {
   if (
     typeof draft.seismic !== 'boolean' ||
     typeof draft.wind !== 'boolean' ||
-    typeof draft.frame !== 'boolean'
+    typeof draft.frame !== 'boolean' ||
+    typeof draft.fem3d !== 'boolean' ||
+    typeof draft.dynamics !== 'boolean'
   ) {
     return { valid: false, error: '模組上架狀態格式不正確，須為布林值。' };
   }
@@ -187,6 +192,8 @@ export function sanitizeModuleVisibilityPayload(draft: PublishedModulesMap): {
       seismic: draft.seismic,
       wind: draft.wind,
       frame: draft.frame,
+      fem3d: draft.fem3d,
+      dynamics: draft.dynamics,
     },
   };
 }

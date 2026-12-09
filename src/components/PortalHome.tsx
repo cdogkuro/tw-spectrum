@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRight,
   BookOpen,
+  Box,
   Compass,
   Eye,
   EyeOff,
@@ -13,6 +14,7 @@ import {
   Moon,
   Shield,
   Sun,
+  Waves,
   Wind,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
@@ -24,6 +26,8 @@ import { PLATFORM_MODULES, type ModuleId } from '../modules/registry';
 import type { SavedSpectrumRecord } from '../modules/seismic/types/spectrum';
 import type { SavedWindRecord } from '../modules/wind/types/wind';
 import type { SavedFrameRecord } from '../modules/frame/types/frame';
+import type { SavedFem3DRecord } from '../modules/fem3d/types/fem3d';
+import type { SavedDynamicsRecord } from '../modules/dynamics/types/dynamics';
 
 export interface PortalHomeProps {
   isDark: boolean;
@@ -35,6 +39,8 @@ export interface PortalHomeProps {
   savedSeismicRecords: SavedSpectrumRecord[];
   savedWindRecords: SavedWindRecord[];
   savedFrameRecords: SavedFrameRecord[];
+  savedFem3DRecords: SavedFem3DRecord[];
+  savedDynamicsRecords: SavedDynamicsRecord[];
   versionInfo: VersionInfoContent;
   onOpenVersionModal: () => void;
   onOpenAllowlistModal: () => void;
@@ -70,6 +76,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   savedSeismicRecords,
   savedWindRecords,
   savedFrameRecords,
+  savedFem3DRecords,
+  savedDynamicsRecords,
   versionInfo,
   onOpenVersionModal,
   onOpenAllowlistModal,
@@ -106,7 +114,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   const totalSavedCount =
     (visibleModuleIdSet.has('seismic') ? savedSeismicRecords.length : 0) +
     (visibleModuleIdSet.has('wind') ? savedWindRecords.length : 0) +
-    (visibleModuleIdSet.has('frame') ? savedFrameRecords.length : 0);
+    (visibleModuleIdSet.has('frame') ? savedFrameRecords.length : 0) +
+    (visibleModuleIdSet.has('fem3d') ? savedFem3DRecords.length : 0) +
+    (visibleModuleIdSet.has('dynamics') ? savedDynamicsRecords.length : 0);
 
   const recentRecords = useMemo(() => {
     const seismicItems = visibleModuleIdSet.has('seismic')
@@ -142,10 +152,47 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           updatedAt: rec.updatedAt,
         }))
       : [];
-    return [...seismicItems, ...windItems, ...frameItems]
+    const fem3dItems = visibleModuleIdSet.has('fem3d')
+      ? savedFem3DRecords.map((rec) => ({
+          id: rec.id,
+          moduleId: 'fem3d' as ModuleId,
+          moduleLabel: '04 · 3D 有限元素與反應譜',
+          name: rec.name,
+          siteLabel: `${rec.summary.locationLabel} · ${rec.summary.nodeCount}N/${rec.summary.elementCount}E`,
+          metricLabel: `T1 ${rec.summary.t1Sec.toFixed(3)}s · Vx ${
+            rec.summary.unitSystem === 'tf-m'
+              ? `${(rec.summary.baseShearXKN / 9.80665).toFixed(1)} tf`
+              : `${rec.summary.baseShearXKN.toFixed(1)} kN`
+          }`,
+          updatedAt: rec.updatedAt,
+        }))
+      : [];
+    const dynamicsItems = visibleModuleIdSet.has('dynamics')
+      ? savedDynamicsRecords.map((rec) => ({
+          id: rec.id,
+          moduleId: 'dynamics' as ModuleId,
+          moduleLabel: '05 · 結構動力與反應譜',
+          name: rec.name,
+          siteLabel: `${rec.summary.locationLabel} · ${rec.summary.storyCount}F 剪力屋架`,
+          metricLabel: `T1 ${rec.summary.t1Sec.toFixed(3)}s · CQC ${
+            rec.summary.unitSystem === 'tf-m'
+              ? `${(rec.summary.vCqcKN / 9.80665).toFixed(1)} tf`
+              : `${rec.summary.vCqcKN.toFixed(1)} kN`
+          }`,
+          updatedAt: rec.updatedAt,
+        }))
+      : [];
+    return [...seismicItems, ...windItems, ...frameItems, ...fem3dItems, ...dynamicsItems]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 8);
-  }, [savedSeismicRecords, savedWindRecords, savedFrameRecords, visibleModuleIdSet]);
+  }, [
+    savedSeismicRecords,
+    savedWindRecords,
+    savedFrameRecords,
+    savedFem3DRecords,
+    savedDynamicsRecords,
+    visibleModuleIdSet,
+  ]);
 
   const handleQuickToggleModule = async (moduleId: ModuleId) => {
     if (!isAdmin || togglingModuleId) return;
@@ -528,7 +575,11 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                     ? savedSeismicRecords.length
                     : mod.id === 'wind'
                       ? savedWindRecords.length
-                      : savedFrameRecords.length;
+                      : mod.id === 'frame'
+                        ? savedFrameRecords.length
+                        : mod.id === 'fem3d'
+                          ? savedFem3DRecords.length
+                          : savedDynamicsRecords.length;
                 return (
                   <article
                     key={mod.id}
@@ -577,6 +628,10 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                             <Wind className="h-5 w-5" />
                           ) : mod.id === 'frame' ? (
                             <Compass className="h-5 w-5" />
+                          ) : mod.id === 'fem3d' ? (
+                            <Box className="h-5 w-5" />
+                          ) : mod.id === 'dynamics' ? (
+                            <Waves className="h-5 w-5" />
                           ) : (
                             <Activity className="h-5 w-5" />
                           )}
@@ -713,6 +768,18 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                     <dt className="text-slate-500 dark:text-slate-400">第 03 模組（平面剛架）</dt>
                     <dd className="font-mono text-slate-700 dark:text-slate-300">
                       src/modules/frame/
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-4">
+                    <dt className="text-slate-500 dark:text-slate-400">第 04 模組（3D 有限元素）</dt>
+                    <dd className="font-mono text-slate-700 dark:text-slate-300">
+                      src/modules/fem3d/
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-4">
+                    <dt className="text-slate-500 dark:text-slate-400">第 05 模組（結構動力學）</dt>
+                    <dd className="font-mono text-slate-700 dark:text-slate-300">
+                      src/modules/dynamics/
                     </dd>
                   </div>
                 </dl>

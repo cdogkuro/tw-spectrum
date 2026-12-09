@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, RotateCcw } from 'lucide-react';
 import type { FrameAnalysisResult, SupportType } from '../types/frame';
 import { getSupportRestraints } from '../engine/femEngine';
 import { cleanZero, fmtNum, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
+import { getLoadDisplayLabel } from '../engine/symbolicLoad';
 import {
   solveTrussGeneralizedCastigliano,
   type RedundantPreference,
@@ -291,10 +292,10 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
     const spanY = Math.max(1e-3, maxY - minY);
 
     const W = 560;
-    const H = 212;
-    const padX = 68;
-    const padTop = 30;
-    const padBot = 54;
+    const H = 228;
+    const padX = 72;
+    const padTop = 44;
+    const padBot = 58;
     const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
     const offX = (W - spanX * scale) / 2;
     const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
@@ -302,6 +303,8 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
     const toY = (y: number) => offY + (maxY - y) * scale;
     const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
     const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
+    const cyAvg = toY(ys.reduce((a, b) => a + b, 0) / nodes.length);
+    const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
 
     const cutBarSymbols = new Map<string, string>();
     const extRedundants: Array<{ nodeId: string; kind: 'support_rx' | 'support_ry'; symbol: string }> = [];
@@ -327,11 +330,14 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
           <span className="font-semibold text-slate-700 dark:text-slate-200">
             基本靜定桁架與幾何贅力配置圖（解除贅力後支承已同步轉換）
           </span>
-          <span className="text-fuchsia-700 dark:text-fuchsia-400">
-            ┅ 紫紅虛線／箭頭：選取之幾何贅力 Xᵢ
-          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-amber-700 dark:text-amber-400">→ 琥珀箭頭：外載重</span>
+            <span className="text-fuchsia-700 dark:text-fuchsia-400">
+              ┅ 紫紅虛線／箭頭：選取之幾何贅力 Xᵢ
+            </span>
+          </div>
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} className="h-[196px] w-full">
+        <svg viewBox={`0 0 ${W} ${H}`} className="h-[208px] w-full">
           <defs>
             <marker
               id="gc-red-arrow"
@@ -343,6 +349,17 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
               orient="auto-start-reverse"
             >
               <path d="M 0 1 L 10 5 L 0 9 z" fill="#C026D3" />
+            </marker>
+            <marker
+              id="gc-pri-load-arrow"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706" />
             </marker>
           </defs>
           {members.map((m) => {
@@ -434,13 +451,104 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
             );
           })}
 
+          {/* External nodal loads on primary truss */}
+          {result.model.nodalLoads.map((nl, idx) => {
+            const nd = nodeMap.get(nl.nodeId);
+            if (!nd) return null;
+            const cx = toX(nd.x);
+            const cy = toY(nd.y);
+            const parts: React.ReactNode[] = [];
+            if (Math.abs(nl.fx) > 1e-5) {
+              const onRight = cx >= cxAvg;
+              const fxRight = nl.fx > 0;
+              const arrowLen = 30;
+              const x1 = onRight
+                ? fxRight
+                  ? cx + 6
+                  : cx + arrowLen + 6
+                : fxRight
+                  ? cx - arrowLen - 6
+                  : cx - 6;
+              const x2 = onRight
+                ? fxRight
+                  ? cx + arrowLen + 6
+                  : cx + 6
+                : fxRight
+                  ? cx - 6
+                  : cx - arrowLen - 6;
+              const lx = onRight ? cx + arrowLen + 10 : cx - arrowLen - 10;
+              parts.push(
+                <g key={`pri-fx-${idx}`}>
+                  <line
+                    x1={x1}
+                    y1={cy}
+                    x2={x2}
+                    y2={cy}
+                    stroke="#D97706"
+                    strokeWidth={2.2}
+                    markerEnd="url(#gc-pri-load-arrow)"
+                  />
+                  <text
+                    x={Math.max(22, Math.min(W - 22, lx))}
+                    y={cy - 5}
+                    textAnchor={onRight ? 'start' : 'end'}
+                    fontSize={9}
+                    fontWeight={800}
+                    fill="#B45309"
+                    className="font-mono"
+                  >
+                    {getLoadDisplayLabel(nl.fx, nl.fxExpr, fUnit, true)}
+                  </text>
+                </g>
+              );
+            }
+            if (Math.abs(nl.fy) > 1e-5) {
+              const isTop = cy <= cyAvg;
+              const fyDown = nl.fy < 0;
+              const arrowLen = 28;
+              let y1: number;
+              let y2: number;
+              if (isTop) {
+                y1 = fyDown ? cy - arrowLen - 6 : cy - 6;
+                y2 = fyDown ? cy - 6 : cy - arrowLen - 6;
+              } else {
+                y1 = fyDown ? cy + 6 : cy + arrowLen + 6;
+                y2 = fyDown ? cy + arrowLen + 6 : cy + 6;
+              }
+              const ly = isTop ? Math.min(y1, y2) - 4 : Math.max(y1, y2) + 11;
+              parts.push(
+                <g key={`pri-fy-${idx}`}>
+                  <line
+                    x1={cx}
+                    y1={y1}
+                    x2={cx}
+                    y2={y2}
+                    stroke="#D97706"
+                    strokeWidth={2.2}
+                    markerEnd="url(#gc-pri-load-arrow)"
+                  />
+                  <text
+                    x={Math.max(24, Math.min(W - 24, cx))}
+                    y={Math.max(12, Math.min(H - 6, ly))}
+                    textAnchor="middle"
+                    fontSize={9}
+                    fontWeight={800}
+                    fill="#B45309"
+                    className="font-mono"
+                  >
+                    {getLoadDisplayLabel(nl.fy, nl.fyExpr, fUnit, true)}
+                  </text>
+                </g>
+              );
+            }
+            return parts;
+          })}
+
           {extRedundants.map((er) => {
             const nd = nodeMap.get(er.nodeId);
             if (!nd) return null;
             const cx = toX(nd.x);
             const cy = toY(nd.y);
-            const avgX = xs.reduce((a, b) => a + b, 0) / nodes.length;
-            const cxAvg = toX(avgX);
             if (er.kind === 'support_rx') {
               // X_k = +1 acts in +X (rightward): on right side arrow leaves node rightward; on left side arrow points into node rightward
               const onRight = cx >= cxAvg;
@@ -704,6 +812,7 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
               if (!nd) return null;
               const cx = toX(nd.x);
               const cy = toY(nd.y);
+              const fUnitSub = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
               const parts: React.ReactNode[] = [];
               if (Math.abs(nl.fx) > 1e-5) {
                 const dir = nl.fx > 0 ? 1 : -1;
@@ -728,7 +837,7 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
                       fill="#B45309"
                       className="font-mono"
                     >
-                      {fmtNum(Math.abs(nl.fx), 1)}
+                      {getLoadDisplayLabel(nl.fx, nl.fxExpr, fUnitSub, true)}
                     </text>
                   </g>
                 );
@@ -768,7 +877,7 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
                       fill="#B45309"
                       className="font-mono"
                     >
-                      {fmtNum(Math.abs(nl.fy), 1)}
+                      {getLoadDisplayLabel(nl.fy, nl.fyExpr, fUnitSub, true)}
                     </text>
                   </g>
                 );

@@ -1,4 +1,4 @@
-export type ModuleId = 'seismic' | 'wind' | 'frame';
+export type ModuleId = 'seismic' | 'wind' | 'frame' | 'fem3d' | 'dynamics';
 
 export interface PlatformModuleMeta {
   id: ModuleId;
@@ -71,6 +71,43 @@ export const PLATFORM_MODULES: PlatformModuleMeta[] = [
       '結構矩陣法（直接勁度法）：局部／整體勁度矩陣、等值力與桿端力',
       '諧合變位法與最小功法：自動選取靜定基本結構、解析積分與贅力求解',
       '單位力法與卡氏第二定理：即時指定任意節點位移／轉角推導與交叉檢核',
+      '剪力牆與深樑分析：剛性樓板側向載重／扭轉分配、Timoshenko 剪力變形與壓拉桿（STM）檢核',
+    ],
+    status: 'active',
+  },
+  {
+    id: 'fem3d',
+    code: '04',
+    name: '3D 空間結構有限元素與反應譜分析系統',
+    shortName: '3D 有限元素分析',
+    codeStandard: '3D 空間剛架 FEM・模態特徵值・台灣耐震反應譜 (§3.6)',
+    folderPath: 'src/modules/fem3d/',
+    description:
+      '採用 3D 空間 6 自由度梁柱有限元素、Guyan 動力靜力縮聚與 Jacobi 特徵值求解器，直接串接台灣耐震設計反應譜執行 CQC／SRSS 模態組合、100%+30% 正交地震力組合與規範 §3.6 動力基底剪力標定，並提供互動式 3D 振形動畫與內力色階雲圖。',
+    capabilities: [
+      '3D 參數化多層鋼構／RC 建築建模與偏心斜撐、退縮不規則範本庫',
+      '6-DOF 空間梁柱有限元素剛度組裝與 Guyan 動力縮聚模態特徵值分析',
+      '無縫串接台灣全臺震區、臺北盆地與地盤分類設計反應譜 (CQC / SRSS)',
+      '耐震規範 §3.6 動力基底剪力標定 (0.8V / 0.9V)、90% 有效質量與 5‰ 層間變位檢核',
+      '互動式 Three.js 3D 結構視窗：振形動態播放、變形雲圖、點選檢視 6 軸桿端內力',
+    ],
+    status: 'active',
+  },
+  {
+    id: 'dynamics',
+    code: '05',
+    name: '結構動力學與振態反應譜分析系統',
+    shortName: '結構動力與反應譜',
+    codeStandard: '結構動力學・多層剪力屋架 [M]/[K]・串聯 01＋03 模組',
+    folderPath: 'src/modules/dynamics/',
+    description:
+      '專為多層剪力屋架設計之結構動力學與振態疊加分析引擎，支援直接匯入 03 號模組剛架勁度與 01 號模組台灣耐震反應譜，自動組裝質量矩陣 [M] 與勁度矩陣 [K]、求解自然頻率、互動振形動畫、振態參與係數 Γ_n、正交性驗證及 SRSS／CQC 動力地震力組合。',
+    capabilities: [
+      '即時串聯 01 號模組台灣耐震反應譜參數與 03 號模組平面剛架凝聚勁度',
+      '自動組裝 N×N 質量矩陣 [M] 與三對角勁度矩陣 [K]（支援直接 k_i 與柱 12EI/h³）',
+      '精確特徵值分解：自然頻率、週期、振形正交性 [Φ]ᵀ[M][Φ] 與 KaTeX 矩陣詳解',
+      '互動式單階／多階並排振形動畫，即時觀察軟弱層與高階鞭梢振動行為',
+      'Der Kiureghian CQC 相關係數矩陣 [ρ_ij]、SRSS／CQC／01 靜力法與規範 §3.6 檢核',
     ],
     status: 'active',
   },

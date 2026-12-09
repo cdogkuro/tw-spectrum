@@ -329,11 +329,13 @@ service cloud.firestore {
           'updatedAt'
         ])
         && data.publishedModules is map
-        && data.publishedModules.keys().hasAll(['seismic', 'wind', 'frame'])
-        && data.publishedModules.keys().hasOnly(['seismic', 'wind', 'frame'])
+        && data.publishedModules.keys().hasAll(['seismic', 'wind', 'frame', 'fem3d', 'dynamics'])
+        && data.publishedModules.keys().hasOnly(['seismic', 'wind', 'frame', 'fem3d', 'dynamics'])
         && data.publishedModules.seismic is bool
         && data.publishedModules.wind is bool
         && data.publishedModules.frame is bool
+        && data.publishedModules.fem3d is bool
+        && data.publishedModules.dynamics is bool
         && isValidId(data.updatedByUid)
         && data.updatedByUid == request.auth.uid
         && data.createdAt is timestamp
@@ -376,7 +378,7 @@ service cloud.firestore {
           'save_record'
         ]
         && data.moduleId is string
-        && data.moduleId in ['portal', 'seismic', 'wind', 'frame']
+        && data.moduleId in ['portal', 'seismic', 'wind', 'frame', 'fem3d', 'dynamics']
         && data.detail is string
         && data.detail.size() <= 200
         && data.userAgent is string

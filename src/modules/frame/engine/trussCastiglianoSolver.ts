@@ -19,12 +19,16 @@ export interface RedundantCandidate {
 export interface TrussCastiglianoEffects {
   /** Thermal expansion coefficient alpha (1/°C), default 1.2e-5 (steel) */
   alpha: number;
-  /** Prescribed support displacements per nodeId in mm (dx: right+, dy: up+, settlement is negative) */
-  supportDisplacementsMm: Record<string, { dx: number; dy: number }>;
+  /** Prescribed support displacements per nodeId: dx/dy in mm (right+/up+), thetaMrad in mrad (CCW+, beams/frames) */
+  supportDisplacementsMm: Record<string, { dx: number; dy: number; thetaMrad?: number }>;
   /** Fabrication length error per memberId in mm (too long +, too short -) */
   memberErrorsMm: Record<string, number>;
-  /** Temperature change per memberId in °C (heating +, cooling -) */
+  /** Uniform average temperature change per memberId in °C (heating +, cooling -) */
   memberTempC: Record<string, number>;
+  /** Section temperature gradient ΔT_g = T_bottom - T_top in °C (positive = bottom hotter -> positive curvature) */
+  memberTempGradC?: Record<string, number>;
+  /** Section depth h per memberId in m (default 0.5 m when ΔT_g is non-zero) */
+  memberDepthM?: Record<string, number>;
 }
 
 export interface TrussCastiglianoConfig {
@@ -41,6 +45,8 @@ export const DEFAULT_TRUSS_CASTIGLIANO_CONFIG: TrussCastiglianoConfig = {
     supportDisplacementsMm: {},
     memberErrorsMm: {},
     memberTempC: {},
+    memberTempGradC: {},
+    memberDepthM: {},
   },
 };
 

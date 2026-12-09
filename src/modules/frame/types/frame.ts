@@ -782,6 +782,18 @@ export interface ForceEnergyDerivation {
     memberDetails: MemberIntegralDetail[];
   };
   endMoments: Record<string, { mij: number; mji: number }>;
+  /** Support reactions on the statically determinate primary structure under external loads (M0 state) */
+  primarySupportReactions?: Record<string, { rx: number; ry: number; mz: number }>;
+  /** Unit support reactions on the primary structure under each unit redundant X_k = 1 */
+  unitSupportReactions?: Array<Record<string, { rx: number; ry: number; mz: number }>>;
+  /** Member end moments (CW+ convention) on the primary structure under external loads (M0 state) */
+  primaryMemberEndMoments?: Record<string, { mij: number; mji: number }>;
+  /** Unit member end moments (CW+ convention) on the primary structure under each unit redundant X_k = 1 */
+  unitMemberEndMoments?: Array<Record<string, { mij: number; mji: number }>>;
+  /** Member axial force polynomials N_0(x) (tension+) on the primary structure under external loads */
+  primaryAxialPolys?: Record<string, PolySegment[]>;
+  /** Unit member axial force polynomials n_k(x) (tension+) on the primary structure under X_k = 1 */
+  unitAxialPolys?: Array<Record<string, PolySegment[]>>;
 }
 
 export type SymmetryLoadKind =

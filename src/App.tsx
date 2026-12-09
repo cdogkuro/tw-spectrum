@@ -19,6 +19,12 @@ import type { SavedWindRecord } from './modules/wind/types/wind';
 import { FrameModule } from './modules/frame/FrameModule';
 import { listFrameRecords } from './modules/frame/storage/frameStorage';
 import type { SavedFrameRecord } from './modules/frame/types/frame';
+import { Fem3DModule } from './modules/fem3d/Fem3DModule';
+import { listFem3DRecords } from './modules/fem3d/storage/fem3dStorage';
+import type { SavedFem3DRecord } from './modules/fem3d/types/fem3d';
+import { DynamicsModule } from './modules/dynamics/DynamicsModule';
+import { listDynamicsRecords } from './modules/dynamics/storage/dynamicsStorage';
+import type { SavedDynamicsRecord } from './modules/dynamics/types/dynamics';
 import { exportUserManualDocx } from './utils/userManualDocx';
 import { logSessionLoginOnce, logUsageEvent } from './utils/usageLogger';
 
@@ -37,9 +43,13 @@ export default function App() {
   const [pendingSeismicRecordId, setPendingSeismicRecordId] = useState<string | null>(null);
   const [pendingWindRecordId, setPendingWindRecordId] = useState<string | null>(null);
   const [pendingFrameRecordId, setPendingFrameRecordId] = useState<string | null>(null);
+  const [pendingFem3DRecordId, setPendingFem3DRecordId] = useState<string | null>(null);
+  const [pendingDynamicsRecordId, setPendingDynamicsRecordId] = useState<string | null>(null);
   const [savedSeismicRecords, setSavedSeismicRecords] = useState<SavedSpectrumRecord[]>([]);
   const [savedWindRecords, setSavedWindRecords] = useState<SavedWindRecord[]>([]);
   const [savedFrameRecords, setSavedFrameRecords] = useState<SavedFrameRecord[]>([]);
+  const [savedFem3DRecords, setSavedFem3DRecords] = useState<SavedFem3DRecord[]>([]);
+  const [savedDynamicsRecords, setSavedDynamicsRecords] = useState<SavedDynamicsRecord[]>([]);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -89,6 +99,8 @@ export default function App() {
     listSpectrumRecords().then(setSavedSeismicRecords).catch(() => {});
     listWindRecords().then(setSavedWindRecords).catch(() => {});
     listFrameRecords().then(setSavedFrameRecords).catch(() => {});
+    listFem3DRecords().then(setSavedFem3DRecords).catch(() => {});
+    listDynamicsRecords().then(setSavedDynamicsRecords).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -153,6 +165,10 @@ export default function App() {
         setPendingWindRecordId(recordId);
       } else if (moduleId === 'frame' && recordId) {
         setPendingFrameRecordId(recordId);
+      } else if (moduleId === 'fem3d' && recordId) {
+        setPendingFem3DRecordId(recordId);
+      } else if (moduleId === 'dynamics' && recordId) {
+        setPendingDynamicsRecordId(recordId);
       }
       const modMeta = getModuleById(moduleId);
       void logUsageEvent({
@@ -214,6 +230,14 @@ export default function App() {
     setPendingFrameRecordId(null);
   }, []);
 
+  const handleConsumeInitialFem3DRecord = useCallback(() => {
+    setPendingFem3DRecordId(null);
+  }, []);
+
+  const handleConsumeInitialDynamicsRecord = useCallback(() => {
+    setPendingDynamicsRecordId(null);
+  }, []);
+
   const handleExportUserManual = useCallback(async () => {
     if (exportingManual) return;
     setExportingManual(true);
@@ -265,6 +289,8 @@ export default function App() {
           savedSeismicRecords={savedSeismicRecords}
           savedWindRecords={savedWindRecords}
           savedFrameRecords={savedFrameRecords}
+          savedFem3DRecords={savedFem3DRecords}
+          savedDynamicsRecords={savedDynamicsRecords}
           versionInfo={versionInfo}
           onOpenVersionModal={() => setVersionModalOpen(true)}
           onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
@@ -303,6 +329,38 @@ export default function App() {
           exportingManual={exportingManual}
           showToast={showToast}
           onRecordsChanged={setSavedFrameRecords}
+        />
+      ) : effectiveRoute === 'fem3d' ? (
+        <Fem3DModule
+          isDark={isDark}
+          onToggleDark={handleToggleDark}
+          onBackHome={handleBackHome}
+          initialRecordId={pendingFem3DRecordId}
+          onConsumeInitialRecord={handleConsumeInitialFem3DRecord}
+          versionInfo={versionInfo}
+          onOpenVersionModal={() => setVersionModalOpen(true)}
+          onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
+          onOpenContentAdmin={openContentAdmin}
+          onExportManual={() => void handleExportUserManual()}
+          exportingManual={exportingManual}
+          showToast={showToast}
+          onRecordsChanged={setSavedFem3DRecords}
+        />
+      ) : effectiveRoute === 'dynamics' ? (
+        <DynamicsModule
+          isDark={isDark}
+          onToggleDark={handleToggleDark}
+          onBackHome={handleBackHome}
+          initialRecordId={pendingDynamicsRecordId}
+          onConsumeInitialRecord={handleConsumeInitialDynamicsRecord}
+          versionInfo={versionInfo}
+          onOpenVersionModal={() => setVersionModalOpen(true)}
+          onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
+          onOpenContentAdmin={openContentAdmin}
+          onExportManual={() => void handleExportUserManual()}
+          exportingManual={exportingManual}
+          showToast={showToast}
+          onRecordsChanged={setSavedDynamicsRecords}
         />
       ) : (
         <SeismicModule

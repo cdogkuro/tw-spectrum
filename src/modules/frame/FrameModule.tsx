@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   BookOpen,
   CheckSquare,
+  Columns3,
   Compass,
   Database,
   FileDown,
@@ -29,6 +30,7 @@ import { FrameParameterPanel } from './components/FrameParameterPanel';
 import { FrameSavedRecordsView } from './components/FrameSavedRecordsView';
 import { FrameSolutionsView } from './components/FrameSolutionsView';
 import { FrameSummaryTablesView } from './components/FrameSummaryTablesView';
+import { ShearWallDeepBeamView } from './components/ShearWallDeepBeamView';
 import { DEFAULT_FRAME_MODEL } from './data/framePresets';
 import { runFrameAnalysis } from './engine/frameSolver';
 import {
@@ -55,7 +57,7 @@ import type {
   SavedFrameRecord,
 } from './types/frame';
 
-type FrameActiveTab = 'diagrams' | 'solutions' | 'compare' | 'saved';
+type FrameActiveTab = 'diagrams' | 'solutions' | 'compare' | 'wall_deep_beam' | 'saved';
 
 export interface FrameModuleProps {
   isDark: boolean;
@@ -347,6 +349,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
                 { id: 'diagrams', label: '內力與變位圖' },
                 { id: 'solutions', label: '考題詳解（12法）' },
                 { id: 'compare', label: '方法對照檢核' },
+                { id: 'wall_deep_beam', label: '剪力牆與深樑' },
                 { id: 'saved', label: `已儲存題庫（${savedRecords.length}）` },
               ] as Array<{ id: FrameActiveTab; label: string }>
             ).map((tab) => (
@@ -489,7 +492,14 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
         </div>
 
         {/* Main Content Area */}
-        {activeTab === 'saved' ? (
+        {activeTab === 'wall_deep_beam' ? (
+          <ShearWallDeepBeamView
+            unitSystem={model.unitSystem}
+            onChangeUnitSystem={(unit) =>
+              handleModelChange((prev) => ({ ...prev, unitSystem: unit }))
+            }
+          />
+        ) : activeTab === 'saved' ? (
           <FrameSavedRecordsView
             records={savedRecords}
             activeRecordId={activeRecordId}
@@ -553,12 +563,13 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
         aria-label="行動版分頁導覽"
         className="no-print fixed right-0 bottom-0 left-0 z-30 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-sm md:hidden dark:border-slate-800 dark:bg-slate-950/95"
       >
-        <div className="grid grid-cols-4">
+        <div className="grid grid-cols-5">
           {(
             [
               { id: 'diagrams', label: '內力變位', Icon: Layers },
               { id: 'solutions', label: '12法詳解', Icon: FileText },
               { id: 'compare', label: '對照檢核', Icon: CheckSquare },
+              { id: 'wall_deep_beam', label: '剪力牆深樑', Icon: Columns3 },
               { id: 'saved', label: '題庫', Icon: Database },
             ] as const
           ).map(({ id, label, Icon }) => {

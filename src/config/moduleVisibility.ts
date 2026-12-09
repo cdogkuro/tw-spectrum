@@ -6,4 +6,6 @@ export const DEFAULT_PUBLISHED_MODULES: PublishedModulesMap = {
   seismic: true,
   wind: true,
   frame: true,
+  fem3d: true,
+  dynamics: true,
 };

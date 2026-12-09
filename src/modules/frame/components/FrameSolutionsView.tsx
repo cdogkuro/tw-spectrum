@@ -4,6 +4,7 @@ import type {
   DirectStiffnessUnitCase,
   DisplacementQuery,
   FrameAnalysisResult,
+  FrameModel,
   FrameSolutionMethod,
   MemberFemStepDetail,
   PolySegment,
@@ -14,9 +15,11 @@ import type {
   SyntheticMdColumn,
   SyntheticMdTableRow,
 } from '../types/frame';
-import { getEffectiveInternalJoint, getSupportRestraints } from '../engine/femEngine';
+import { getEffectiveInternalJoint, getSupportRestraints, getUdlInterval } from '../engine/femEngine';
 import { cleanZero, fmtNum, fmtSigned, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
+import { getLoadDisplayLabel } from '../engine/symbolicLoad';
 import { MathBlock, MathInline } from './MathFormula';
+import { FrameCastiglianoSection } from './FrameCastiglianoSection';
 import { TrussCastiglianoSection } from './TrussCastiglianoSection';
 import { TrussSolutionsSection } from './TrussSolutionsSection';
 import type { TrussCastiglianoConfig } from '../engine/trussCastiglianoSolver';
@@ -44,10 +47,10 @@ const METHOD_TABS: Array<{
   { id: 'least_work', label: '最小功法', group: '力法／能量法' },
   { id: 'unit_load', label: '單位力法', group: '力法／能量法' },
   { id: 'castigliano', label: '卡氏第二定理', group: '力法／能量法' },
+  { id: 'truss_castigliano', label: '廣義卡二定理', group: '力法／能量法' },
   { id: 'truss_joints', label: '節點法', group: '桁架專法' },
   { id: 'truss_sections', label: '剖面法', group: '桁架專法' },
   { id: 'truss_loop', label: '迴路法', group: '桁架專法' },
-  { id: 'truss_castigliano', label: '廣義卡二定理', group: '桁架專法' },
 ];
 
 type StructureCategory = 'beam_frame' | 'composite' | 'truss';
@@ -60,17 +63,17 @@ const STRUCTURE_CATEGORY_META: Array<{
   {
     id: 'beam_frame',
     label: '樑、剛架結構',
-    desc: '一般梁與平面剛架（承受彎矩與剪力），停用純桁架專法',
+    desc: '一般梁與平面剛架（承受彎矩與剪力），啟用位移法、力法與能量法（含廣義卡二定理），停用純桁架專法',
   },
   {
     id: 'composite',
     label: '複合結構',
-    desc: '梁／剛架與桁架軸力桿混接，停用彎矩分配法與純桁架專法',
+    desc: '梁／剛架與桁架軸力桿混接，啟用傾角變位法、直接勁度法、矩陣法與力法／能量法（含廣義卡二定理），停用彎矩分配法與純桁架專法',
   },
   {
     id: 'truss',
     label: '桁架結構',
-    desc: '純平面桁架，啟用節點法／剖面法／迴路法／廣義卡二定理、直接勁度法、結構矩陣法與能量法，停用傾角變位法與彎矩分配法',
+    desc: '純平面桁架，啟用節點法／剖面法／迴路法、直接勁度法、結構矩陣法與能量法（含廣義卡二定理），停用傾角變位法與彎矩分配法',
   },
 ];
 
@@ -84,6 +87,7 @@ const CATEGORY_ALLOWED_METHODS: Record<StructureCategory, Set<FrameSolutionMetho
     'least_work',
     'unit_load',
     'castigliano',
+    'truss_castigliano',
   ]),
   composite: new Set<FrameSolutionMethod>([
     'slope_deflection',
@@ -93,6 +97,7 @@ const CATEGORY_ALLOWED_METHODS: Record<StructureCategory, Set<FrameSolutionMetho
     'least_work',
     'unit_load',
     'castigliano',
+    'truss_castigliano',
   ]),
   truss: new Set<FrameSolutionMethod>([
     'truss_joints',
@@ -759,6 +764,486 @@ const SyntheticMdTable: React.FC<{
   );
 };
 
+/** Reusable SVG overlay rendering all nodal & member external loads (UDL, linear, point, moment, uniform_moment) */
+const ModelExternalLoadsSvg: React.FC<{
+  model: FrameModel;
+  toX: (x: number) => number;
+  toY: (y: number) => number;
+  viewW: number;
+  viewH: number;
+  uid: string;
+  compact?: boolean;
+  isPureTruss?: boolean;
+}> = ({ model, toX, toY, viewW, viewH, uid, compact = false, isPureTruss = false }) => {
+  if (model.nodalLoads.length === 0 && model.memberLoads.length === 0) return null;
+
+  const fUnit = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const mUnit = model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+  const nodeMap = new Map(model.nodes.map((n) => [n.id, n]));
+  const memberMap = new Map(model.members.map((m) => [m.id, m]));
+  const loadColor = '#D97706';
+  const pointColor = '#EA580C';
+  const fontSize = compact ? 8.2 : 8.8;
+  const clampX = (x: number) => Math.max(20, Math.min(viewW - 20, x));
+  const clampY = (y: number) => Math.max(11, Math.min(viewH - 5, y));
+
+  let maxDistW = 0;
+  for (const ld of model.memberLoads) {
+    if (ld.type === 'udl') maxDistW = Math.max(maxDistW, Math.abs(ld.w));
+    else if (ld.type === 'linear') maxDistW = Math.max(maxDistW, Math.abs(ld.w), Math.abs(ld.w2 ?? 0));
+  }
+  if (maxDistW < 1e-6) maxDistW = 1;
+
+  const maxDistLen = compact ? 18 : 22;
+  const minUdlLen = compact ? 7 : 8;
+  const pointLen = compact ? 22 : 28;
+  const nodalLen = compact ? 22 : 28;
+
+  return (
+    <g>
+      <defs>
+        <marker
+          id={`${uid}-ld`}
+          viewBox="0 0 10 10"
+          refX="8"
+          refY="5"
+          markerWidth="5.5"
+          markerHeight="5.5"
+          orient="auto"
+        >
+          <path d="M 0 1 L 10 5 L 0 9 z" fill={loadColor} />
+        </marker>
+        <marker
+          id={`${uid}-pt`}
+          viewBox="0 0 10 10"
+          refX="8"
+          refY="5"
+          markerWidth="5.8"
+          markerHeight="5.8"
+          orient="auto"
+        >
+          <path d="M 0 1 L 10 5 L 0 9 z" fill={pointColor} />
+        </marker>
+      </defs>
+
+      {/* Member loads */}
+      {model.memberLoads.map((ld) => {
+        const mem = memberMap.get(ld.memberId);
+        if (!mem) return null;
+        const ni = nodeMap.get(mem.startNodeId);
+        const nj = nodeMap.get(mem.endNodeId);
+        if (!ni || !nj) return null;
+        const L = Math.hypot(nj.x - ni.x, nj.y - ni.y);
+        if (L < 1e-6) return null;
+        const cos = (nj.x - ni.x) / L;
+        const sin = (nj.y - ni.y) / L;
+        const x1 = toX(ni.x);
+        const y1 = toY(ni.y);
+        const x2 = toX(nj.x);
+        const y2 = toY(nj.y);
+
+        if (ld.type === 'udl' || ld.type === 'linear') {
+          const w1 = ld.w;
+          const w2 = ld.type === 'linear' ? (ld.w2 ?? 0) : ld.w;
+          if (Math.abs(w1) < 1e-6 && Math.abs(w2) < 1e-6) return null;
+          const iv = getUdlInterval(ld, L);
+          if (iv.b - iv.a <= 1e-6) return null;
+          const tStart = iv.a / L;
+          const tEnd = iv.b / L;
+          const nArrows = Math.max(2, Math.round((compact ? 4 : 5) * Math.max(0.3, tEnd - tStart)));
+
+          let dirSvgX = 0;
+          let dirSvgY = 1;
+          if (ld.direction === 'global_x' || ld.direction === 'global_x_proj') {
+            dirSvgX = 1;
+            dirSvgY = 0;
+          } else if (ld.direction === 'local_perp') {
+            dirSvgX = sin;
+            dirSvgY = cos;
+          }
+
+          const isInclined = Math.abs(cos) > 1e-4 && Math.abs(sin) > 1e-4;
+          const isYProj = ld.direction === 'global_y_proj' && isInclined;
+          const isXProj = ld.direction === 'global_x_proj' && isInclined;
+          const sxA = x1 + (x2 - x1) * tStart;
+          const syA = y1 + (y2 - y1) * tStart;
+          const sxB = x1 + (x2 - x1) * tEnd;
+          const syB = y1 + (y2 - y1) * tEnd;
+          const topY = Math.min(syA, syB);
+          const botY = Math.max(syA, syB);
+          const leftX = Math.min(sxA, sxB);
+          const rightX = Math.max(sxA, sxB);
+
+          const tailPts: Array<{ x: number; y: number }> = [];
+          const arrowEls: React.ReactNode[] = [];
+          for (let i = 0; i <= nArrows; i++) {
+            const frac = i / nArrows;
+            const t = tStart + (tEnd - tStart) * frac;
+            const wVal = w1 + (w2 - w1) * frac;
+            const px = x1 + (x2 - x1) * t;
+            const py = y1 + (y2 - y1) * t;
+            const rawLen = (Math.abs(wVal) / maxDistW) * maxDistLen;
+            const effLen =
+              ld.type === 'udl'
+                ? Math.max(rawLen, minUdlLen)
+                : Math.abs(wVal) > 1e-6
+                  ? rawLen
+                  : 0;
+            const sign = wVal >= 0 ? 1 : -1;
+            let tx = px - dirSvgX * sign * effLen;
+            let ty = py - dirSvgY * sign * effLen;
+            if (isYProj) {
+              tx = px;
+              ty = sign >= 0 ? topY - Math.max(effLen, 7) : botY + Math.max(effLen, 7);
+            } else if (isXProj) {
+              tx = sign >= 0 ? leftX - Math.max(effLen, 7) : rightX + Math.max(effLen, 7);
+              ty = py;
+            }
+            tailPts.push({ x: tx, y: ty });
+            if (Math.abs(wVal) > 1e-6 && (effLen >= 4 || isYProj || isXProj)) {
+              arrowEls.push(
+                <line
+                  key={i}
+                  x1={tx}
+                  y1={ty}
+                  x2={px - dirSvgX * sign * 2.5}
+                  y2={py - dirSvgY * sign * 2.5}
+                  stroke={loadColor}
+                  strokeWidth={1.25}
+                  markerEnd={`url(#${uid}-ld)`}
+                />
+              );
+            }
+          }
+          const midPt = tailPts[Math.floor(nArrows / 2)];
+          const midSign = w1 + w2 >= 0 ? 1 : -1;
+          const projSuffix =
+            ld.direction === 'global_y_proj' || ld.direction === 'global_x_proj' ? '(投影)' : '';
+          const rangeSuffix = iv.isPartial ? `[${fmtNum(iv.a, 1)}~${fmtNum(iv.b, 1)}m]` : '';
+          const labelTxt =
+            ld.type === 'udl'
+              ? `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}${projSuffix}${rangeSuffix}`
+              : `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}→${getLoadDisplayLabel(w2, ld.w2Expr, `${fUnit}/m`)}${projSuffix}${rangeSuffix}`;
+
+          return (
+            <g key={`ml-${ld.id}`}>
+              <polyline
+                points={tailPts.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ')}
+                fill="none"
+                stroke={loadColor}
+                strokeWidth={1.3}
+              />
+              {arrowEls}
+              <text
+                x={clampX(midPt.x - dirSvgX * midSign * 7)}
+                y={clampY(midPt.y - dirSvgY * midSign * 6 + (dirSvgY * midSign < 0 ? 5 : 0))}
+                textAnchor="middle"
+                fontSize={fontSize}
+                fontWeight={700}
+                fill={loadColor}
+                strokeWidth={2.8}
+                strokeLinejoin="round"
+                className="font-mono [paint-order:stroke] stroke-white/90 dark:stroke-slate-950/90"
+              >
+                {labelTxt}
+              </text>
+            </g>
+          );
+        }
+
+        if (ld.type === 'point') {
+          if (Math.abs(ld.w) < 1e-6) return null;
+          const a = Math.max(0, Math.min(L, ld.a ?? L / 2));
+          const t = a / L;
+          const px = x1 + (x2 - x1) * t;
+          const py = y1 + (y2 - y1) * t;
+          const sign = ld.w >= 0 ? 1 : -1;
+          let dirSvgX = 0;
+          let dirSvgY = 1;
+          if (ld.direction === 'global_x' || ld.direction === 'global_x_proj') {
+            dirSvgX = 1;
+            dirSvgY = 0;
+          } else if (ld.direction === 'local_perp') {
+            dirSvgX = sin;
+            dirSvgY = cos;
+          }
+          const tx = px - dirSvgX * sign * pointLen;
+          const ty = py - dirSvgY * sign * pointLen;
+          return (
+            <g key={`ml-${ld.id}`}>
+              <line
+                x1={tx}
+                y1={ty}
+                x2={px - dirSvgX * sign * 2.5}
+                y2={py - dirSvgY * sign * 2.5}
+                stroke={pointColor}
+                strokeWidth={2}
+                markerEnd={`url(#${uid}-pt)`}
+              />
+              <text
+                x={clampX(tx - dirSvgX * sign * 7)}
+                y={clampY(ty - dirSvgY * sign * 6 + (dirSvgY * sign < 0 ? 5 : 0))}
+                textAnchor="middle"
+                fontSize={fontSize}
+                fontWeight={800}
+                fill={pointColor}
+                strokeWidth={2.8}
+                strokeLinejoin="round"
+                className="font-mono [paint-order:stroke] stroke-white/90 dark:stroke-slate-950/90"
+              >
+                {getLoadDisplayLabel(ld.w, ld.wExpr, fUnit, true)}
+              </text>
+            </g>
+          );
+        }
+
+        if (ld.type === 'uniform_moment') {
+          if (Math.abs(ld.w) < 1e-6) return null;
+          const iv = getUdlInterval(ld, L);
+          if (iv.b - iv.a <= 1e-6) return null;
+          const tStart = iv.a / L;
+          const tEnd = iv.b / L;
+          const sxA = x1 + (x2 - x1) * tStart;
+          const syA = y1 + (y2 - y1) * tStart;
+          const sxB = x1 + (x2 - x1) * tEnd;
+          const syB = y1 + (y2 - y1) * tEnd;
+          const segPx = Math.hypot(sxB - sxA, syB - syA);
+          const nArcs = Math.max(2, Math.min(12, Math.round(segPx / 18)));
+          const isCW = ld.w >= 0;
+          const r = 6.5;
+          const midX = 0.5 * (sxA + sxB);
+          const midY = 0.5 * (syA + syB);
+          return (
+            <g key={`ml-${ld.id}`}>
+              <line
+                x1={sxA}
+                y1={syA - 9}
+                x2={sxB}
+                y2={syB - 9}
+                stroke={loadColor}
+                strokeOpacity={0.45}
+                strokeWidth={1}
+                strokeDasharray="3 2"
+              />
+              {Array.from({ length: nArcs }, (_, i) => {
+                const frac = (i + 0.5) / nArcs;
+                const ax = sxA + (sxB - sxA) * frac;
+                const ay = syA + (syB - syA) * frac;
+                const d = isCW
+                  ? `M ${(ax - r * 0.8).toFixed(1)} ${(ay - r * 0.55).toFixed(1)} A ${r} ${r} 0 1 1 ${(ax + r * 0.45).toFixed(1)} ${(ay + r * 0.85).toFixed(1)}`
+                  : `M ${(ax + r * 0.8).toFixed(1)} ${(ay - r * 0.55).toFixed(1)} A ${r} ${r} 0 1 0 ${(ax - r * 0.45).toFixed(1)} ${(ay + r * 0.85).toFixed(1)}`;
+                return (
+                  <path
+                    key={i}
+                    d={d}
+                    fill="none"
+                    stroke={loadColor}
+                    strokeWidth={1.35}
+                    markerEnd={`url(#${uid}-ld)`}
+                  />
+                );
+              })}
+              <text
+                x={clampX(midX)}
+                y={clampY(midY - 12)}
+                textAnchor="middle"
+                fontSize={fontSize}
+                fontWeight={700}
+                fill={loadColor}
+                strokeWidth={2.8}
+                strokeLinejoin="round"
+                className="font-mono [paint-order:stroke] stroke-white/90 dark:stroke-slate-950/90"
+              >
+                {getLoadDisplayLabel(ld.w, ld.wExpr, `${mUnit}/m`, true)} {isCW ? '↻' : '↺'}
+              </text>
+            </g>
+          );
+        }
+
+        // Concentrated moment on member (ld.w is CW+)
+        if (Math.abs(ld.w) < 1e-6) return null;
+        const a = Math.max(0, Math.min(L, ld.a ?? L / 2));
+        const t = a / L;
+        const px = x1 + (x2 - x1) * t;
+        const py = y1 + (y2 - y1) * t;
+        const isCW = ld.w >= 0;
+        const r = 10;
+        const d = isCW
+          ? `M ${(px - 8.2).toFixed(1)} ${(py - 5.6).toFixed(1)} A ${r} ${r} 0 1 1 ${(px + 4.2).toFixed(1)} ${(py + 9.1).toFixed(1)}`
+          : `M ${(px + 8.2).toFixed(1)} ${(py - 5.6).toFixed(1)} A ${r} ${r} 0 1 0 ${(px - 4.2).toFixed(1)} ${(py + 9.1).toFixed(1)}`;
+        return (
+          <g key={`ml-${ld.id}`}>
+            <path
+              d={d}
+              fill="none"
+              stroke={loadColor}
+              strokeWidth={1.8}
+              markerEnd={`url(#${uid}-ld)`}
+            />
+            <text
+              x={clampX(px)}
+              y={clampY(py - 14)}
+              textAnchor="middle"
+              fontSize={fontSize}
+              fontWeight={700}
+              fill={loadColor}
+              strokeWidth={2.8}
+              strokeLinejoin="round"
+              className="font-mono [paint-order:stroke] stroke-white/90 dark:stroke-slate-950/90"
+            >
+              {getLoadDisplayLabel(ld.w, ld.wExpr, mUnit, true)} {isCW ? '↻' : '↺'}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* Nodal loads */}
+      {model.nodalLoads.map((nl) => {
+        const nd = nodeMap.get(nl.nodeId);
+        if (!nd) return null;
+        const sx = toX(nd.x);
+        const sy = toY(nd.y);
+
+        let sumDx = 0;
+        let sumDy = 0;
+        if (isPureTruss) {
+          for (const m of model.members) {
+            if (m.startNodeId !== nd.id && m.endNodeId !== nd.id) continue;
+            const other = nodeMap.get(m.startNodeId === nd.id ? m.endNodeId : m.startNodeId);
+            if (!other) continue;
+            const dL = Math.hypot(other.x - nd.x, other.y - nd.y) || 1;
+            sumDx += (other.x - nd.x) / dL;
+            sumDy += (other.y - nd.y) / dL;
+          }
+        }
+
+        let fx1 = sx - Math.sign(nl.fx) * nodalLen;
+        let fx2 = sx - Math.sign(nl.fx) * 5.5;
+        let fxLabelX = sx - Math.sign(nl.fx) * (nodalLen + 4);
+        let fxAnchor: 'start' | 'end' = nl.fx > 0 ? 'end' : 'start';
+        if (isPureTruss && Math.abs(nl.fx) > 1e-6) {
+          const openSideX = sumDx > 0.1 ? -1 : sumDx < -0.1 ? 1 : -Math.sign(nl.fx);
+          if (openSideX < 0) {
+            fx1 = nl.fx > 0 ? sx - nodalLen : sx - 5.5;
+            fx2 = nl.fx > 0 ? sx - 5.5 : sx - nodalLen;
+            fxLabelX = sx - nodalLen - 4;
+            fxAnchor = 'end';
+          } else {
+            fx1 = nl.fx > 0 ? sx + 5.5 : sx + nodalLen;
+            fx2 = nl.fx > 0 ? sx + nodalLen : sx + 5.5;
+            fxLabelX = sx + nodalLen + 4;
+            fxAnchor = 'start';
+          }
+        }
+
+        let fy1 = sy + Math.sign(nl.fy) * nodalLen;
+        let fy2 = sy + Math.sign(nl.fy) * 5.5;
+        let fyLabelX = sx;
+        let fyLabelY = sy + Math.sign(nl.fy) * (nodalLen + 8) + (nl.fy < 0 ? 0 : 4);
+        if (isPureTruss && Math.abs(nl.fy) > 1e-6) {
+          const openSideSvgY = sumDy > 0.1 ? 1 : sumDy < -0.1 ? -1 : Math.sign(nl.fy);
+          if (openSideSvgY > 0) {
+            fy1 = nl.fy < 0 ? sy + 5.5 : sy + nodalLen;
+            fy2 = nl.fy < 0 ? sy + nodalLen : sy + 5.5;
+            fyLabelY = sy + nodalLen + 10;
+          } else {
+            fy1 = nl.fy < 0 ? sy - nodalLen : sy - 5.5;
+            fy2 = nl.fy < 0 ? sy - 5.5 : sy - nodalLen;
+            fyLabelY = sy - nodalLen - 5;
+          }
+        }
+
+        const mzCW = nl.mz >= 0;
+        const rM = 11;
+        const mzPath = mzCW
+          ? `M ${(sx - 9).toFixed(1)} ${(sy - 6.2).toFixed(1)} A ${rM} ${rM} 0 1 1 ${(sx + 4.5).toFixed(1)} ${(sy + 10).toFixed(1)}`
+          : `M ${(sx + 9).toFixed(1)} ${(sy - 6.2).toFixed(1)} A ${rM} ${rM} 0 1 0 ${(sx - 4.5).toFixed(1)} ${(sy + 10).toFixed(1)}`;
+
+        return (
+          <g key={`nl-${nl.id}`}>
+            {Math.abs(nl.fx) > 1e-6 && (
+              <>
+                <line
+                  x1={fx1}
+                  y1={sy}
+                  x2={fx2}
+                  y2={sy}
+                  stroke={loadColor}
+                  strokeWidth={2}
+                  markerEnd={`url(#${uid}-ld)`}
+                />
+                <text
+                  x={clampX(fxLabelX)}
+                  y={clampY(sy - 5)}
+                  textAnchor={fxAnchor}
+                  fontSize={fontSize}
+                  fontWeight={800}
+                  fill={loadColor}
+                  strokeWidth={2.8}
+                  strokeLinejoin="round"
+                  className="font-mono [paint-order:stroke] stroke-white/90 dark:stroke-slate-950/90"
+                >
+                  {getLoadDisplayLabel(nl.fx, nl.fxExpr, fUnit, true)}
+                </text>
+              </>
+            )}
+            {Math.abs(nl.fy) > 1e-6 && (
+              <>
+                <line
+                  x1={sx}
+                  y1={fy1}
+                  x2={sx}
+                  y2={fy2}
+                  stroke={loadColor}
+                  strokeWidth={2}
+                  markerEnd={`url(#${uid}-ld)`}
+                />
+                <text
+                  x={clampX(fyLabelX)}
+                  y={clampY(fyLabelY)}
+                  textAnchor="middle"
+                  fontSize={fontSize}
+                  fontWeight={800}
+                  fill={loadColor}
+                  strokeWidth={2.8}
+                  strokeLinejoin="round"
+                  className="font-mono [paint-order:stroke] stroke-white/90 dark:stroke-slate-950/90"
+                >
+                  {getLoadDisplayLabel(nl.fy, nl.fyExpr, fUnit, true)}
+                </text>
+              </>
+            )}
+            {Math.abs(nl.mz) > 1e-6 && (
+              <>
+                <path
+                  d={mzPath}
+                  fill="none"
+                  stroke={loadColor}
+                  strokeWidth={1.9}
+                  markerEnd={`url(#${uid}-ld)`}
+                />
+                <text
+                  x={clampX(sx + 14)}
+                  y={clampY(sy - 10)}
+                  textAnchor="start"
+                  fontSize={fontSize}
+                  fontWeight={800}
+                  fill={loadColor}
+                  strokeWidth={2.8}
+                  strokeLinejoin="round"
+                  className="font-mono [paint-order:stroke] stroke-white/90 dark:stroke-slate-950/90"
+                >
+                  {getLoadDisplayLabel(nl.mz, nl.mzExpr, mUnit, true)} {mzCW ? '↻' : '↺'}
+                </text>
+              </>
+            )}
+          </g>
+        );
+      })}
+    </g>
+  );
+};
+
 const HalfStructureDiagramSvg: React.FC<{
   half: SymmetryHalfSolution;
   axisX: number;
@@ -778,25 +1263,28 @@ const HalfStructureDiagramSvg: React.FC<{
   const spanX = Math.max(maxX - minX, 1);
   const spanY = Math.max(maxY - minY, 1);
 
-  const W = 250;
-  const H = 152;
-  const padX = 36;
-  const padY = 26;
-  const scale = Math.min((W - 2 * padX) / spanX, (H - 2 * padY) / spanY);
+  const W = 290;
+  const H = 182;
+  const padX = 50;
+  const padTop = 44;
+  const padBot = 34;
+  const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   const toX = (x: number) => W / 2 + (x - cx) * scale;
-  const toY = (y: number) => H / 2 - (y - cy) * scale;
+  const toY = (y: number) => padTop + (H - padTop - padBot) / 2 - (y - cy) * scale;
 
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const halfStiffSet = new Set(half.halfStiffnessMemberIds);
   const cutSet = new Set(half.cutNodeIds);
   const axSvgX = toX(axisX);
+  const isPureTruss = members.length > 0 && members.every((m) => m.isAxial);
+  const uid = `half-${half.title.length}-${forForceMethod ? 'f' : 'd'}-${nodes.length}`;
 
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
-      className="h-36 w-full max-w-[260px] shrink-0 rounded-lg border border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-950/60"
+      className="h-44 w-full max-w-[300px] shrink-0 rounded-lg border border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-950/60"
       role="img"
       aria-label={`${half.title}簡圖`}
     >
@@ -811,7 +1299,7 @@ const HalfStructureDiagramSvg: React.FC<{
         strokeDasharray="5 3"
       />
       <text
-        x={Math.min(W - 26, axSvgX + 4)}
+        x={Math.min(W - 28, axSvgX + 4)}
         y={16}
         className="fill-rose-600 font-mono text-[9px] font-bold dark:fill-rose-400"
       >
@@ -819,131 +1307,137 @@ const HalfStructureDiagramSvg: React.FC<{
       </text>
 
       {/* Members */}
-      {(() => {
-        const isPureTruss = members.length > 0 && members.every((m) => m.isAxial);
-        return members.map((m) => {
-          const ni = nodeMap.get(m.startNodeId);
-          const nj = nodeMap.get(m.endNodeId);
-          if (!ni || !nj) return null;
-          const x1 = toX(ni.x);
-          const y1 = toY(ni.y);
-          const x2 = toX(nj.x);
-          const y2 = toY(nj.y);
-          const lenPx = Math.hypot(x2 - x1, y2 - y1) || 1;
-          const ux = (x2 - x1) / lenPx;
-          const uy = (y2 - y1) / lenPx;
-          const startNodeHinge = getEffectiveInternalJoint(ni) === 'hinge';
-          const endNodeHinge = getEffectiveInternalJoint(nj) === 'hinge';
-          const isHalfStiff = halfStiffSet.has(m.id);
-          const isSlideBeam = m.releaseEnd === 'slide_shear';
-          return (
-            <g key={m.id}>
-              <line
-                x1={x1}
-                y1={y1}
-                x2={x2}
-                y2={y2}
-                className="stroke-slate-800 dark:stroke-slate-200"
-                strokeWidth={m.isRigid ? 3.8 : 2.4}
-                strokeLinecap="round"
+      {members.map((m) => {
+        const ni = nodeMap.get(m.startNodeId);
+        const nj = nodeMap.get(m.endNodeId);
+        if (!ni || !nj) return null;
+        const x1 = toX(ni.x);
+        const y1 = toY(ni.y);
+        const x2 = toX(nj.x);
+        const y2 = toY(nj.y);
+        const lenPx = Math.hypot(x2 - x1, y2 - y1) || 1;
+        const ux = (x2 - x1) / lenPx;
+        const uy = (y2 - y1) / lenPx;
+        const startNodeHinge = getEffectiveInternalJoint(ni) === 'hinge';
+        const endNodeHinge = getEffectiveInternalJoint(nj) === 'hinge';
+        const isHalfStiff = halfStiffSet.has(m.id);
+        const isSlideBeam = m.releaseEnd === 'slide_shear';
+        return (
+          <g key={m.id}>
+            <line
+              x1={x1}
+              y1={y1}
+              x2={x2}
+              y2={y2}
+              className="stroke-slate-800 dark:stroke-slate-200"
+              strokeWidth={m.isRigid ? 3.8 : 2.4}
+              strokeLinecap="round"
+            />
+            {!isPureTruss && m.releaseStart === 'hinge' && !startNodeHinge && (
+              <circle
+                cx={x1 + ux * 5.5}
+                cy={y1 + uy * 5.5}
+                r={2.8}
+                className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
+                strokeWidth={1.4}
               />
-              {!isPureTruss && m.releaseStart === 'hinge' && !startNodeHinge && (
-                <circle
-                  cx={x1 + ux * 5.5}
-                  cy={y1 + uy * 5.5}
-                  r={2.8}
-                  className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
-                  strokeWidth={1.4}
-                />
-              )}
-              {!isPureTruss && m.releaseEnd === 'hinge' && !endNodeHinge && (
-                <circle
-                  cx={x2 - ux * 5.5}
-                  cy={y2 - uy * 5.5}
-                  r={2.8}
-                  className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
-                  strokeWidth={1.4}
-                />
-              )}
-              {m.isRigid ? (
-                <text
-                  x={(x1 + x2) / 2}
-                  y={(y1 + y2) / 2 - 7}
-                  textAnchor="middle"
-                  className="fill-amber-700 font-mono text-[8.5px] font-bold dark:fill-amber-400"
-                >
-                  EI=∞
-                </text>
-              ) : (
-                <>
-                  {isHalfStiff && (
-                    <text
-                      x={(x1 + x2) / 2 - 18}
-                      y={(y1 + y2) / 2 + 3}
-                      className="fill-amber-700 font-mono text-[9px] font-bold dark:fill-amber-400"
-                    >
-                      ½I
-                    </text>
-                  )}
-                  {isSlideBeam && (
-                    <text
-                      x={(x1 + x2) / 2}
-                      y={(y1 + y2) / 2 - 7}
-                      textAnchor="middle"
-                      className="fill-blue-700 font-mono text-[8.5px] font-bold dark:fill-sky-400"
-                    >
-                      K=2EI/L
-                    </text>
-                  )}
-                </>
-              )}
-            </g>
-          );
-        });
-      })()}
+            )}
+            {!isPureTruss && m.releaseEnd === 'hinge' && !endNodeHinge && (
+              <circle
+                cx={x2 - ux * 5.5}
+                cy={y2 - uy * 5.5}
+                r={2.8}
+                className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
+                strokeWidth={1.4}
+              />
+            )}
+            {m.isRigid ? (
+              <text
+                x={(x1 + x2) / 2}
+                y={(y1 + y2) / 2 + 12}
+                textAnchor="middle"
+                className="fill-amber-700 font-mono text-[8.5px] font-bold dark:fill-amber-400"
+              >
+                EI=∞
+              </text>
+            ) : (
+              <>
+                {isHalfStiff && (
+                  <text
+                    x={(x1 + x2) / 2 - 18}
+                    y={(y1 + y2) / 2 + 3}
+                    className="fill-amber-700 font-mono text-[9px] font-bold dark:fill-amber-400"
+                  >
+                    ½I
+                  </text>
+                )}
+                {isSlideBeam && (
+                  <text
+                    x={(x1 + x2) / 2}
+                    y={(y1 + y2) / 2 + 12}
+                    textAnchor="middle"
+                    className="fill-blue-700 font-mono text-[8.5px] font-bold dark:fill-sky-400"
+                  >
+                    K=2EI/L
+                  </text>
+                )}
+              </>
+            )}
+          </g>
+        );
+      })}
+
+      {/* External loads on half-structure */}
+      <ModelExternalLoadsSvg
+        model={model}
+        toX={toX}
+        toY={toY}
+        viewW={W}
+        viewH={H}
+        uid={uid}
+        compact
+        isPureTruss={isPureTruss}
+      />
 
       {/* Nodes & boundary supports */}
-      {(() => {
-        const isPureTruss = members.length > 0 && members.every((m) => m.isAxial);
-        return nodes.map((n) => {
-          const sx = toX(n.x);
-          const sy = toY(n.y);
-          const isCut = cutSet.has(n.id);
-          const isHingeNode = isPureTruss || getEffectiveInternalJoint(n) === 'hinge';
+      {nodes.map((n) => {
+        const sx = toX(n.x);
+        const sy = toY(n.y);
+        const isCut = cutSet.has(n.id);
+        const isHingeNode = isPureTruss || getEffectiveInternalJoint(n) === 'hinge';
 
-          return (
-            <g key={n.id}>
-              <FrameSupportGlyph
-                support={n.support}
+        return (
+          <g key={n.id}>
+            <FrameSupportGlyph
+              support={n.support}
+              cx={sx}
+              cy={sy}
+              cxAvg={toX(cx)}
+              highlight={isCut}
+            />
+            {isHingeNode && (
+              <circle
                 cx={sx}
                 cy={sy}
-                cxAvg={toX(cx)}
-                highlight={isCut}
+                r={3.2}
+                className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
+                strokeWidth={1.5}
               />
-              {isHingeNode && (
-                <circle
-                  cx={sx}
-                  cy={sy}
-                  r={3.2}
-                  className="fill-white stroke-blue-600 dark:fill-slate-950 dark:stroke-sky-400"
-                  strokeWidth={1.5}
-                />
-              )}
-              <text
-                x={sx + (isCut ? 10 : n.x >= cx ? 6 : -13)}
-                y={sy + (n.y >= cy ? -7 : 15)}
-                className={`font-mono text-[10px] font-bold ${
-                  isCut
-                    ? 'fill-blue-700 dark:fill-sky-400'
-                    : 'fill-slate-700 dark:fill-slate-300'
-                }`}
-              >
-                {n.id}
-              </text>
-            </g>
-          );
-        });
-      })()}
+            )}
+            <text
+              x={sx + (isCut ? 10 : n.x >= cx ? 6 : -13)}
+              y={sy + (n.y >= cy ? 13 : 15)}
+              className={`font-mono text-[10px] font-bold ${
+                isCut
+                  ? 'fill-blue-700 dark:fill-sky-400'
+                  : 'fill-slate-700 dark:fill-slate-300'
+              }`}
+            >
+              {n.id}
+            </text>
+          </g>
+        );
+      })}
     </svg>
   );
 };
@@ -1018,10 +1512,11 @@ const ForceEnergyStepDiagramSvg: React.FC<{
   const spanX = Math.max(1e-3, maxX - minX);
   const spanY = Math.max(1e-3, maxY - minY);
 
+  const showExternalLoads = !activeRedundant && !queryTarget;
   const W = 460;
-  const H = 208;
-  const padX = 62;
-  const padTop = 36;
+  const H = showExternalLoads ? 222 : 208;
+  const padX = showExternalLoads ? 68 : 62;
+  const padTop = showExternalLoads ? 48 : 36;
   const padBot = 52;
   const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const offX = (W - spanX * scale) / 2;
@@ -1402,6 +1897,19 @@ const ForceEnergyStepDiagramSvg: React.FC<{
           }
           return null;
         })()}
+
+        {/* Actual external loads on primary / real-load structure (M0(x) and M(x) diagrams) */}
+        {showExternalLoads && (
+          <ModelExternalLoadsSvg
+            model={result.model}
+            toX={toX}
+            toY={toY}
+            viewW={W}
+            viewH={H}
+            uid={uid}
+            isPureTruss={isPureTruss}
+          />
+        )}
 
         {/* Active unit virtual load Q = 1 for Unit Load / Castigliano */}
         {queryTarget &&
@@ -2251,7 +2759,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                   <HalfStructureDiagramSvg
                     half={activeHalf}
                     axisX={symmetry.axisX}
-                    forForceMethod={isForceMethod || isEnergyDispMethod}
+                    forForceMethod={
+                      isForceMethod ||
+                      isEnergyDispMethod ||
+                      (method === 'truss_castigliano' && !result.truss?.applicable)
+                    }
                   />
                   <div className="min-w-0 flex-1 space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
                     <div className="font-bold text-slate-950 dark:text-white">
@@ -4283,12 +4795,24 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
         <TrussSolutionsSection result={result} method={method} />
       )}
 
-      {method === 'truss_castigliano' && (
-        <TrussCastiglianoSection
-          result={fullResult}
-          initialConfig={castiglianoConfig}
-          onConfigChange={onChangeCastiglianoConfig}
-        />
+      {effectiveScope !== 'superpose' && method === 'truss_castigliano' && (
+        result.truss?.applicable ? (
+          <TrussCastiglianoSection
+            result={fullResult}
+            initialConfig={castiglianoConfig}
+            onConfigChange={onChangeCastiglianoConfig}
+          />
+        ) : (
+          <FrameCastiglianoSection
+            result={result}
+            initialConfig={castiglianoConfig}
+            onConfigChange={onChangeCastiglianoConfig}
+            renderRedundantSelector={renderRedundantSelector}
+            renderStepDiagram={(props) => (
+              <ForceEnergyStepDiagramSvg result={result} {...props} />
+            )}
+          />
+        )
       )}
     </div>
   );

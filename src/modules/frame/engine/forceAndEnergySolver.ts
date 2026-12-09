@@ -1321,6 +1321,69 @@ export function solveForceAndEnergy(
     warnings.push(`目前彎曲靜不定度 r = ${r} 次較高，系統仍已完整求得解析柔度矩陣與贅力，實務或手算上建議搭配位移法檢核。`);
   }
 
+  const primarySupportReactions: Record<string, { rx: number; ry: number; mz: number }> = {};
+  for (const pn of primary0.nodes) {
+    primarySupportReactions[pn.nodeId] = {
+      rx: cleanZero(pn.rx, 1e-8),
+      ry: cleanZero(pn.ry, 1e-8),
+      mz: cleanZero(pn.mz, 1e-8),
+    };
+  }
+  const unitSupportReactions: Array<Record<string, { rx: number; ry: number; mz: number }>> =
+    unitResultsList.map((ur) => {
+      const rec: Record<string, { rx: number; ry: number; mz: number }> = {};
+      for (const un of ur.nodes) {
+        rec[un.nodeId] = {
+          rx: cleanZero(un.rx, 1e-8),
+          ry: cleanZero(un.ry, 1e-8),
+          mz: cleanZero(un.mz, 1e-8),
+        };
+      }
+      return rec;
+    });
+
+  const primaryMemberEndMoments: Record<string, { mij: number; mji: number }> = {};
+  const primaryAxialPolys: Record<string, PolySegment[]> = {};
+  for (let mIdx = 0; mIdx < dsmMembers.length; mIdx++) {
+    const m = dsmMembers[mIdx];
+    primaryMemberEndMoments[m.memberId] = {
+      mij: cleanZero(-primary0.members[mIdx].endForcesLocal[2], 1e-8),
+      mji: cleanZero(-primary0.members[mIdx].endForcesLocal[5], 1e-8),
+    };
+    primaryAxialPolys[m.memberId] = n0Polys[mIdx];
+  }
+
+  const unitMemberEndMoments: Array<Record<string, { mij: number; mji: number }>> =
+    chosenReleases.map((rel, i) => {
+      const rec: Record<string, { mij: number; mji: number }> = {};
+      for (let mIdx = 0; mIdx < dsmMembers.length; mIdx++) {
+        const m = dsmMembers[mIdx];
+        const mij =
+          rel.kind === 'member_hinge_start' && rel.targetId === m.memberId
+            ? -1
+            : cleanZero(-unitMembersList[i][mIdx].endForcesLocal[2], 1e-8);
+        const mji =
+          rel.kind === 'member_hinge_end' && rel.targetId === m.memberId
+            ? -1
+            : cleanZero(-unitMembersList[i][mIdx].endForcesLocal[5], 1e-8);
+        rec[m.memberId] = { mij, mji };
+      }
+      return rec;
+    });
+
+  const unitAxialPolys: Array<Record<string, PolySegment[]>> = chosenReleases.map((rel, i) => {
+    const rec: Record<string, PolySegment[]> = {};
+    for (let mIdx = 0; mIdx < dsmMembers.length; mIdx++) {
+      const m = dsmMembers[mIdx];
+      if (rel.kind === 'member_axial' && rel.targetId === m.memberId) {
+        rec[m.memberId] = [{ x0: 0, x1: m.length, coeffs: [1] }];
+      } else {
+        rec[m.memberId] = niPolysList[i][mIdx];
+      }
+    }
+    return rec;
+  });
+
   return {
     applicable: true,
     warning: warnings.length > 0 ? warnings.join(' ') : undefined,
@@ -1349,5 +1412,11 @@ export function solveForceAndEnergy(
       memberDetails: queryDetails,
     },
     endMoments,
+    primarySupportReactions,
+    unitSupportReactions,
+    primaryMemberEndMoments,
+    unitMemberEndMoments,
+    primaryAxialPolys,
+    unitAxialPolys,
   };
 }

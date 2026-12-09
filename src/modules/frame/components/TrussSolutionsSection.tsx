@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import type { FrameAnalysisResult, SupportType } from '../types/frame';
 import { getSupportRestraints } from '../engine/femEngine';
 import { cleanZero, fmtNum, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
+import { getLoadDisplayLabel } from '../engine/symbolicLoad';
 import { MathBlock, MathInline } from './MathFormula';
 
 function resolveTrussPrimarySupport(
@@ -149,10 +150,10 @@ const TrussHighlightSvg: React.FC<{
   const spanY = Math.max(1e-3, maxY - minY);
 
   const W = 460;
-  const H = 176;
-  const padX = 42;
-  const padTop = 24;
-  const padBot = 40;
+  const H = 198;
+  const padX = 56;
+  const padTop = 38;
+  const padBot = 46;
   const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const offX = (W - spanX * scale) / 2;
   const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
@@ -160,10 +161,25 @@ const TrussHighlightSvg: React.FC<{
   const toY = (y: number) => offY + (maxY - y) * scale;
   const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
   const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
+  const cyAvg = toY(ys.reduce((a, b) => a + b, 0) / nodes.length);
+  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
 
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-700 dark:bg-slate-950/60">
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-[168px] w-full">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[184px] w-full">
+        <defs>
+          <marker
+            id="truss-hl-load-arrow"
+            viewBox="0 0 10 10"
+            refX="8"
+            refY="5"
+            markerWidth="5.5"
+            markerHeight="5.5"
+            orient="auto"
+          >
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706" />
+          </marker>
+        </defs>
         {members.map((m) => {
           const n1 = nodeMap.get(m.startNodeId);
           const n2 = nodeMap.get(m.endNodeId);
@@ -228,6 +244,100 @@ const TrussHighlightSvg: React.FC<{
             />
           )
         )}
+
+        {/* External nodal loads (active FBD loads full opacity, outside FBD dimmed) */}
+        {result.model.nodalLoads.map((nl, idx) => {
+          const nd = nodeMap.get(nl.nodeId);
+          if (!nd) return null;
+          const cx = toX(nd.x);
+          const cy = toY(nd.y);
+          const inFbd = fbdNodeIds ? fbdNodeIds.has(nl.nodeId) : true;
+          const parts: React.ReactNode[] = [];
+          if (Math.abs(nl.fx) > 1e-5) {
+            const onRight = cx >= cxAvg;
+            const fxRight = nl.fx > 0;
+            const arrowLen = 26;
+            const x1 = onRight
+              ? fxRight
+                ? cx + 6
+                : cx + arrowLen + 6
+              : fxRight
+                ? cx - arrowLen - 6
+                : cx - 6;
+            const x2 = onRight
+              ? fxRight
+                ? cx + arrowLen + 6
+                : cx + 6
+              : fxRight
+                ? cx - 6
+                : cx - arrowLen - 6;
+            const lx = onRight ? cx + arrowLen + 9 : cx - arrowLen - 9;
+            parts.push(
+              <g key={`hl-fx-${idx}`} opacity={inFbd ? 1 : 0.22}>
+                <line
+                  x1={x1}
+                  y1={cy}
+                  x2={x2}
+                  y2={cy}
+                  stroke="#D97706"
+                  strokeWidth={2}
+                  markerEnd="url(#truss-hl-load-arrow)"
+                />
+                <text
+                  x={Math.max(20, Math.min(W - 20, lx))}
+                  y={cy - 4}
+                  textAnchor={onRight ? 'start' : 'end'}
+                  fontSize={8.5}
+                  fontWeight={800}
+                  fill="#B45309"
+                  className="font-mono"
+                >
+                  {getLoadDisplayLabel(nl.fx, nl.fxExpr, fUnit, true)}
+                </text>
+              </g>
+            );
+          }
+          if (Math.abs(nl.fy) > 1e-5) {
+            const isTop = cy <= cyAvg;
+            const fyDown = nl.fy < 0;
+            const arrowLen = 24;
+            let y1: number;
+            let y2: number;
+            if (isTop) {
+              y1 = fyDown ? cy - arrowLen - 6 : cy - 6;
+              y2 = fyDown ? cy - 6 : cy - arrowLen - 6;
+            } else {
+              y1 = fyDown ? cy + 6 : cy + arrowLen + 6;
+              y2 = fyDown ? cy + arrowLen + 6 : cy + 6;
+            }
+            const ly = isTop ? Math.min(y1, y2) - 4 : Math.max(y1, y2) + 10;
+            parts.push(
+              <g key={`hl-fy-${idx}`} opacity={inFbd ? 1 : 0.22}>
+                <line
+                  x1={cx}
+                  y1={y1}
+                  x2={cx}
+                  y2={y2}
+                  stroke="#D97706"
+                  strokeWidth={2}
+                  markerEnd="url(#truss-hl-load-arrow)"
+                />
+                <text
+                  x={Math.max(20, Math.min(W - 20, cx))}
+                  y={Math.max(11, Math.min(H - 5, ly))}
+                  textAnchor="middle"
+                  fontSize={8.5}
+                  fontWeight={800}
+                  fill="#B45309"
+                  className="font-mono"
+                >
+                  {getLoadDisplayLabel(nl.fy, nl.fyExpr, fUnit, true)}
+                </text>
+              </g>
+            );
+          }
+          return parts;
+        })}
 
         {nodes.map((n) => {
           const cx = toX(n.x);

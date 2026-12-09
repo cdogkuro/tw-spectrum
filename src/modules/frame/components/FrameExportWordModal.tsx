@@ -27,13 +27,13 @@ const FORCE_METHOD_IDS: FrameSolutionMethod[] = [
   'least_work',
   'unit_load',
   'castigliano',
+  'truss_castigliano',
 ];
 
 const TRUSS_METHOD_IDS: FrameSolutionMethod[] = [
   'truss_joints',
   'truss_sections',
   'truss_loop',
-  'truss_castigliano',
 ];
 
 export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
@@ -112,11 +112,17 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
           note: !result.truss?.applicable ? '非純桁架' : undefined,
         };
       case 'truss_castigliano':
+        if (result.truss?.applicable) {
+          return {
+            applicable: result.truss.indeterminacy > 0,
+            note: result.truss.indeterminacy <= 0 ? '靜定無贅力' : undefined,
+          };
+        }
         return {
-          applicable: Boolean(result.truss?.applicable && result.truss.indeterminacy > 0),
-          note: !result.truss?.applicable
-            ? '非純桁架'
-            : result.truss.indeterminacy <= 0
+          applicable: Boolean(result.forceEnergy.applicable && result.forceEnergy.indeterminacy > 0),
+          note: !result.forceEnergy.applicable
+            ? '靜不定度過高'
+            : result.forceEnergy.indeterminacy <= 0
               ? '靜定無贅力'
               : undefined,
         };
@@ -338,8 +344,8 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
 
           {/* Method checkboxes */}
           {renderMethodGroup('位移法（4 種）', DISPLACEMENT_METHOD_IDS)}
-          {renderMethodGroup('力法／能量法（4 種）', FORCE_METHOD_IDS)}
-          {renderMethodGroup('桁架專法（4 種）', TRUSS_METHOD_IDS)}
+          {renderMethodGroup('力法／能量法（5 種）', FORCE_METHOD_IDS)}
+          {renderMethodGroup('桁架專法（3 種）', TRUSS_METHOD_IDS)}
 
           {/* Extra report sections */}
           <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">

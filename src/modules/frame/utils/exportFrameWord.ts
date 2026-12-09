@@ -22,11 +22,13 @@ import {
   pickDiagramAnnotationIndices,
 } from '../engine/femEngine';
 import { cleanZero, fmtNum } from '../engine/matrixMath';
+import { getLoadDisplayLabel } from '../engine/symbolicLoad';
 import {
   DEFAULT_TRUSS_CASTIGLIANO_CONFIG,
   solveTrussGeneralizedCastigliano,
   type TrussCastiglianoConfig,
 } from '../engine/trussCastiglianoSolver';
+import { solveFrameGeneralizedCastigliano } from '../engine/frameCastiglianoSolver';
 import type {
   DirectStiffnessDerivation,
   ForceEnergyDerivation,
@@ -122,8 +124,8 @@ export const FRAME_EXPORT_METHODS: FrameExportMethodMeta[] = [
   {
     id: 'truss_castigliano',
     label: '廣義卡二定理',
-    group: '桁架專法',
-    shortDesc: '靜不定桁架外／內幾何贅力、支承變位、製作誤差與溫差效應求解',
+    group: '力法／能量法',
+    shortDesc: '梁／剛架／桁架廣義卡二定理：支承變位、斷面溫差梯度、均勻溫升與製作誤差求解',
   },
 ];
 
@@ -288,7 +290,7 @@ function toSub(raw: string): string {
 
 /**
  * Converts LaTeX expressions emitted by the frame solvers into clean, readable
- * Unicode math text for Word documents.
+ * Unicode math text for Word documents, guaranteeing no raw `\` commands leak.
  */
 export function latexToReadableText(tex: string): string {
   if (!tex) return '';
@@ -296,22 +298,47 @@ export function latexToReadableText(tex: string): string {
   if (s.startsWith('$$') && s.endsWith('$$')) s = s.slice(2, -2);
   else if (s.startsWith('$') && s.endsWith('$')) s = s.slice(1, -1);
 
-  // Convert bmatrix / pmatrix inline vectors/matrices cleanly
+  // Convert \begin{cases} ... \end{cases} into readable piecewise form: "expr1 (cond1)；expr2 (cond2)"
+  s = s.replace(/\\begin\{cases\}([\s\S]*?)\\end\{cases\}/g, (_, body: string) => {
+    const rows = body
+      .split(/\\\\/)
+      .map((row) => row.trim())
+      .filter(Boolean)
+      .map((row) => {
+        const parts = row.split('&').map((p) => p.trim());
+        if (parts.length >= 2) {
+          const expr = parts[0].replace(/[,，;；]\s*$/, '').trim();
+          const cond = parts.slice(1).join(' ').trim();
+          return cond ? `${expr} (${cond})` : expr;
+        }
+        return parts[0];
+      });
+    return rows.join('；');
+  });
+
+  // Convert matrix & alignment environments cleanly
   s = s
     .replace(/\\begin\{[bp]matrix\}/g, '[ ')
     .replace(/\\end\{[bp]matrix\}/g, ' ]')
+    .replace(/\\begin\{vmatrix\}/g, '| ')
+    .replace(/\\end\{vmatrix\}/g, ' |')
+    .replace(/\\begin\{matrix\}/g, '[ ')
+    .replace(/\\end\{matrix\}/g, ' ]')
+    .replace(/\\begin\{array\}\{[^}]*\}/g, '[ ')
+    .replace(/\\end\{array\}/g, ' ]')
+    .replace(/\\begin\{[a-zA-Z*]+\}/g, '')
+    .replace(/\\end\{[a-zA-Z*]+\}/g, '')
     .replace(/\s*&\s*/g, ', ');
 
-  // Strip structural display wrappers
+  // Strip structural display wrappers & delimiter sizing modifiers (using (?![A-Za-z]) so _ does not break matching)
   s = s
-    .replace(/\\displaystyle\b/g, '')
-    .replace(/\\textstyle\b/g, '')
-    .replace(/\\left\b/g, '')
-    .replace(/\\right\b/g, '')
-    .replace(/\\qquad/g, '   ')
-    .replace(/\\quad/g, '  ')
-    .replace(/\\[,;:!]/g, ' ')
-    .replace(/\\\\/g, ' ; ');
+    .replace(/\\(?:left|right)\./g, '')
+    .replace(/\\(?:left|right|Big[lr]?|big[lr]?|Bigg[lr]?|bigg[lr]?)(?![A-Za-z])/g, '')
+    .replace(/\\(?:displaystyle|textstyle|scriptstyle|limits|nolimits)(?![A-Za-z])/g, '')
+    .replace(/\\qquad(?![A-Za-z])/g, '   ')
+    .replace(/\\quad(?![A-Za-z])/g, '  ')
+    .replace(/\\[,;:! ]/g, ' ')
+    .replace(/\\\\/g, ' ； ');
 
   // Handle \underbrace{A}_{B}
   let guard = 0;
@@ -332,6 +359,26 @@ export function latexToReadableText(tex: string): string {
     s = s.slice(0, idx) + replacement + s.slice(endIdx + 1);
   }
 
+  // Unwrap text/style single-argument commands before and after fractions
+  const unwrapTextCommands = (src: string): string => {
+    let out = src;
+    out = replaceCommand1(out, '\\text', (a) => a);
+    out = replaceCommand1(out, '\\mathrm', (a) => a);
+    out = replaceCommand1(out, '\\mathbf', (a) => a);
+    out = replaceCommand1(out, '\\boldsymbol', (a) => a);
+    out = replaceCommand1(out, '\\mathit', (a) => a);
+    out = replaceCommand1(out, '\\textbf', (a) => a);
+    out = replaceCommand1(out, '\\operatorname', (a) => a);
+    out = replaceCommand1(out, '\\boxed', (a) => `[ ${a} ]`);
+    out = replaceCommand1(out, '\\sqrt', (a) => `√(${a})`);
+    out = replaceCommand1(out, '\\bar', (a) => `${a}̄`);
+    out = replaceCommand1(out, '\\overline', (a) => `${a}̄`);
+    out = replaceCommand1(out, '\\hat', (a) => `${a}̂`);
+    out = replaceCommand1(out, '\\vec', (a) => `${a}⃗`);
+    return out;
+  };
+  s = unwrapTextCommands(s);
+
   // Handle fractions
   const formatFrac = (num: string, den: string): string => {
     const n = num.trim();
@@ -343,56 +390,62 @@ export function latexToReadableText(tex: string): string {
   s = replaceCommand2(s, '\\dfrac', formatFrac);
   s = replaceCommand2(s, '\\tfrac', formatFrac);
   s = replaceCommand2(s, '\\frac', formatFrac);
+  s = unwrapTextCommands(s);
 
-  // Handle single-argument wrappers
-  s = replaceCommand1(s, '\\text', (a) => a);
-  s = replaceCommand1(s, '\\mathrm', (a) => a);
-  s = replaceCommand1(s, '\\mathbf', (a) => a);
-  s = replaceCommand1(s, '\\textbf', (a) => a);
-  s = replaceCommand1(s, '\\operatorname', (a) => a);
-  s = replaceCommand1(s, '\\boxed', (a) => `[ ${a} ]`);
-  s = replaceCommand1(s, '\\sqrt', (a) => `√(${a})`);
-  s = replaceCommand1(s, '\\bar', (a) => `${a}̄`);
-  s = replaceCommand1(s, '\\overline', (a) => `${a}̄`);
-  s = replaceCommand1(s, '\\hat', (a) => `${a}̂`);
-
-  // Replace Greek letters & operators
+  // Replace Greek letters, arrows & math operators (use (?![A-Za-z]) because \b fails before underscore _!)
   const symbolMap: Array<[RegExp, string]> = [
-    [/\\theta\b/g, 'θ'],
-    [/\\Delta\b/g, 'Δ'],
-    [/\\delta\b/g, 'δ'],
-    [/\\psi\b/g, 'ψ'],
-    [/\\alpha\b/g, 'α'],
-    [/\\beta\b/g, 'β'],
-    [/\\gamma\b/g, 'γ'],
-    [/\\phi\b/g, 'φ'],
-    [/\\varphi\b/g, 'φ'],
-    [/\\lambda\b/g, 'λ'],
-    [/\\mu\b/g, 'μ'],
-    [/\\Sigma\b/g, 'Σ'],
-    [/\\sum\b/g, 'Σ'],
-    [/\\int\b/g, '∫'],
-    [/\\partial\b/g, '∂'],
-    [/\\perp\b/g, '⊥'],
-    [/\\parallel\b/g, '∥'],
-    [/\\times\b/g, '×'],
-    [/\\cdot\b/g, '·'],
-    [/\\pm\b/g, '±'],
-    [/\\mp\b/g, '∓'],
-    [/\\leq?\b/g, '≤'],
-    [/\\geq?\b/g, '≥'],
-    [/\\neq?\b/g, '≠'],
-    [/\\approx\b/g, '≈'],
-    [/\\Rightarrow\b/g, '⇒'],
-    [/\\rightarrow\b/g, '→'],
-    [/\\to\b/g, '→'],
-    [/\\infty\b/g, '∞'],
-    [/\\circ\b/g, '°'],
-    [/\\cos\b/g, 'cos'],
-    [/\\sin\b/g, 'sin'],
-    [/\\tan\b/g, 'tan'],
-    [/\\{/g, '{'],
-    [/\\}/g, '}'],
+    [/\\theta(?![A-Za-z])/g, 'θ'],
+    [/\\Delta(?![A-Za-z])/g, 'Δ'],
+    [/\\delta(?![A-Za-z])/g, 'δ'],
+    [/\\psi(?![A-Za-z])/g, 'ψ'],
+    [/\\alpha(?![A-Za-z])/g, 'α'],
+    [/\\beta(?![A-Za-z])/g, 'β'],
+    [/\\gamma(?![A-Za-z])/g, 'γ'],
+    [/\\phi(?![A-Za-z])/g, 'φ'],
+    [/\\varphi(?![A-Za-z])/g, 'φ'],
+    [/\\lambda(?![A-Za-z])/g, 'λ'],
+    [/\\mu(?![A-Za-z])/g, 'μ'],
+    [/\\sigma(?![A-Za-z])/g, 'σ'],
+    [/\\varepsilon(?![A-Za-z])/g, 'ε'],
+    [/\\epsilon(?![A-Za-z])/g, 'ε'],
+    [/\\kappa(?![A-Za-z])/g, 'κ'],
+    [/\\pi(?![A-Za-z])/g, 'π'],
+    [/\\omega(?![A-Za-z])/g, 'ω'],
+    [/\\Omega(?![A-Za-z])/g, 'Ω'],
+    [/\\Sigma(?![A-Za-z])/g, 'Σ'],
+    [/\\sum(?![A-Za-z])/g, 'Σ'],
+    [/\\int(?![A-Za-z])/g, '∫'],
+    [/\\partial(?![A-Za-z])/g, '∂'],
+    [/\\perp(?![A-Za-z])/g, '⊥'],
+    [/\\parallel(?![A-Za-z])/g, '∥'],
+    [/\\times(?![A-Za-z])/g, '×'],
+    [/\\cdot(?![A-Za-z])/g, '·'],
+    [/\\pm(?![A-Za-z])/g, '±'],
+    [/\\mp(?![A-Za-z])/g, '∓'],
+    [/\\leq?(?![A-Za-z])/g, '≤'],
+    [/\\geq?(?![A-Za-z])/g, '≥'],
+    [/\\neq?(?![A-Za-z])/g, '≠'],
+    [/\\approx(?![A-Za-z])/g, '≈'],
+    [/\\equiv(?![A-Za-z])/g, '≡'],
+    [/\\implies(?![A-Za-z])/g, '⇒'],
+    [/\\Rightarrow(?![A-Za-z])/g, '⇒'],
+    [/\\iff(?![A-Za-z])/g, '⇔'],
+    [/\\rightarrow(?![A-Za-z])/g, '→'],
+    [/\\leftarrow(?![A-Za-z])/g, '←'],
+    [/\\uparrow(?![A-Za-z])/g, '↑'],
+    [/\\downarrow(?![A-Za-z])/g, '↓'],
+    [/\\circlearrowright(?![A-Za-z])/g, '↻'],
+    [/\\circlearrowleft(?![A-Za-z])/g, '↺'],
+    [/\\to(?![A-Za-z])/g, '→'],
+    [/\\in(?![A-Za-z])/g, '∈'],
+    [/\\infty(?![A-Za-z])/g, '∞'],
+    [/\\circ(?![A-Za-z])/g, '°'],
+    [/\\(?:cdots|ldots|dots)(?![A-Za-z])/g, '…'],
+    [/\\cos(?![A-Za-z])/g, 'cos'],
+    [/\\sin(?![A-Za-z])/g, 'sin'],
+    [/\\tan(?![A-Za-z])/g, 'tan'],
+    [/\\\{/g, '{'],
+    [/\\\}/g, '}'],
     [/\\%/g, '%'],
   ];
   for (const [re, rep] of symbolMap) {
@@ -419,9 +472,30 @@ export function latexToReadableText(tex: string): string {
   s = s.replace(/\^([0-9+*-])/g, (_, ch: string) => toSuper(ch));
   s = s.replace(/_([0-9])/g, (_, ch: string) => toSub(ch));
 
-  // Clean remaining braces and excessive spaces
-  s = s.replace(/[{}]/g, '').replace(/\s{2,}/g, ' ').trim();
+  // Safety net: remove any remaining unrecognized \command or stray backslash, clean braces & extra spaces
+  s = s
+    .replace(/\\[A-Za-z]+/g, '')
+    .replace(/\\/g, '')
+    .replace(/[{}]/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
   return s;
+}
+
+/**
+ * Sanitizes general Word paragraph / table text so any embedded LaTeX commands
+ * (e.g., \theta_C, \Delta_{Cx}, \rightarrow, \begin{cases}) are converted to clean Unicode
+ * while preserving leading indentation spaces and plain prose.
+ */
+function sanitizeWordText(text: string): string {
+  if (!text) return '';
+  if (!text.includes('\\') && !text.includes('_{') && !text.includes('^{')) {
+    return text;
+  }
+  const match = text.match(/^(\s*)([\s\S]*)$/);
+  const leading = match ? match[1] : '';
+  const body = match ? match[2] : text;
+  return leading + latexToReadableText(body);
 }
 
 function makeTitle(text: string): Paragraph {
@@ -430,7 +504,7 @@ function makeTitle(text: string): Paragraph {
     spacing: { before: 40, after: 100 },
     children: [
       new TextRun({
-        text,
+        text: sanitizeWordText(text),
         bold: true,
         size: 32,
         color: '0F172A',
@@ -446,7 +520,7 @@ function makeSubtitle(text: string): Paragraph {
     spacing: { before: 0, after: 180 },
     children: [
       new TextRun({
-        text,
+        text: sanitizeWordText(text),
         size: 18,
         color: '475569',
         font: FONT_ZH,
@@ -465,7 +539,7 @@ function makeH1(text: string, pageBreakBefore = false): Paragraph {
     },
     children: [
       new TextRun({
-        text,
+        text: sanitizeWordText(text),
         bold: true,
         size: 26,
         color: '1E3A8A',
@@ -481,7 +555,7 @@ function makeH2(text: string): Paragraph {
     spacing: { before: 180, after: 80 },
     children: [
       new TextRun({
-        text,
+        text: sanitizeWordText(text),
         bold: true,
         size: 22,
         color: '1D4ED8',
@@ -500,7 +574,7 @@ function makeBody(
     indent: options?.indent ? { left: options.indent } : undefined,
     children: [
       new TextRun({
-        text,
+        text: sanitizeWordText(text),
         size: 19,
         bold: options?.bold,
         color: options?.color ?? '1E293B',
@@ -515,7 +589,7 @@ function makeFormula(text: string, label?: string): Paragraph {
   if (label) {
     runs.push(
       new TextRun({
-        text: `${label}：`,
+        text: `${sanitizeWordText(label)}：`,
         bold: true,
         size: 18,
         color: '1E3A8A',
@@ -551,7 +625,7 @@ function makeWarning(text: string): Paragraph {
     },
     children: [
       new TextRun({
-        text: `⚠ ${text}`,
+        text: `⚠ ${sanitizeWordText(text)}`,
         size: 19,
         bold: true,
         color: 'B45309',
@@ -571,7 +645,7 @@ function makeCallout(text: string, variant: 'note' | 'warning' = 'note'): Paragr
     },
     children: [
       new TextRun({
-        text,
+        text: sanitizeWordText(text),
         size: 19,
         color: '4C1D95',
         font: FONT_ZH,
@@ -604,7 +678,7 @@ function makeTable(
               alignment: AlignmentType.CENTER,
               children: [
                 new TextRun({
-                  text: h,
+                  text: sanitizeWordText(h),
                   bold: true,
                   size: fontSize,
                   color: 'FFFFFF',
@@ -632,7 +706,7 @@ function makeTable(
                 alignment: colIdx === 0 ? AlignmentType.LEFT : AlignmentType.RIGHT,
                 children: [
                   new TextRun({
-                    text: cellText,
+                    text: sanitizeWordText(cellText),
                     bold: isLast,
                     size: fontSize,
                     color: isLast ? '1E3A8A' : '0F172A',
@@ -1565,6 +1639,7 @@ function appendTrussMethodSection(
 ) {
   const truss = result.truss;
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const mUnit = result.model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
   const titleMap = {
     truss_joints: '節點法（Method of Joints）',
     truss_sections: '剖面法（Method of Sections）',
@@ -1572,6 +1647,110 @@ function appendTrussMethodSection(
     truss_castigliano: '廣義卡氏第二定理（Generalized Castigliano’s Second Theorem）',
   };
   children.push(makeH1(`${headingPrefix}${titleMap[method]}`));
+
+  // Beam / Frame / Composite Generalized Castigliano pipeline when model is not a pure truss
+  if (method === 'truss_castigliano' && !truss?.applicable) {
+    const cfg = castiglianoConfig ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG;
+    const gc = solveFrameGeneralizedCastigliano(result, cfg.effects);
+    const fe = result.forceEnergy;
+    if (!gc.applicable) {
+      children.push(makeWarning(gc.reason ?? '廣義卡氏第二定理無法求解目前梁／剛架設定。'));
+      return;
+    }
+
+    const fmtDisp = (val: number) => {
+      const c = cleanZero(val, 1e-11);
+      if (c === 0) return '0';
+      if (Math.abs(c) < 1e-3 || Math.abs(c) >= 1e5) return c.toExponential(3);
+      return fmtNum(c, 5);
+    };
+
+    children.push(
+      makeH2('步驟 01：廣義卡氏第二定理原理與靜定基本結構設定'),
+      makeFormula(
+        'Σ ∫ [M(x)/EI] m_i(x) dx + Σ ∫ (α·ΔT_g/h) m_i(x) dx + Σ ∫ (N/EA + α·ΔT_m) n_i(x) dx + Σ n̄_i·e₀ = Δ_sup,i'
+      ),
+      makeFormula('[δ]{X} = {Δ_sup} - {Δ_0} - {Δ_T,彎曲} - {Δ_T,軸向} - {Δ_e}'),
+      makeBody(fe.primaryStructureNote)
+    );
+    for (const red of gc.redundants) {
+      children.push(
+        makeBody(`  • ${red.symbol} = ${latexToReadableText(red.label)}：${red.description}`, {
+          indent: 180,
+        })
+      );
+    }
+
+    children.push(makeH2('步驟 02：基本靜定結構 M₀(x) 與單位贅力 m_i(x) 解析圖'));
+    appendStepImage(children, stepImages?.['fe_m0']);
+    for (const red of gc.redundants) {
+      appendStepImage(children, stepImages?.[`fe_unit_${red.index}`]);
+    }
+
+    children.push(
+      makeH2('步驟 03：廣義柔度矩陣、各項變位向量與贅力求解'),
+      makeBody(
+        `參考彎曲勁度 EI₀ = ${fmtNum(result.model.baseEI, 1)} ${mUnit}·m，熱膨脹係數 α = ${cfg.effects.alpha} /°C`
+      ),
+      makeTable(
+        [
+          '贅力',
+          '外載重 Δ₀',
+          '彎曲溫差 Δ_T,彎',
+          '軸向溫升 Δ_T,軸',
+          '製作誤差 Δ_e',
+          '支承變位 Δ_sup',
+          '右端項 RHS',
+          '求解值 X',
+        ],
+        gc.redundants.map((red, i) => [
+          `${red.symbol} (${latexToReadableText(red.label)})`,
+          fmtDisp(gc.deltaLoad[i]),
+          fmtDisp(gc.deltaTempBend[i]),
+          fmtDisp(gc.deltaTempAxial[i]),
+          fmtDisp(gc.deltaError[i]),
+          fmtDisp(gc.deltaSupport[i]),
+          fmtDisp(gc.rhs[i]),
+          `${fmtNum(red.generalizedValue, 3)} ${red.unit}`,
+        ]),
+        { compact: true }
+      )
+    );
+
+    children.push(makeH2('步驟 04：疊加最終內力、廣義彎矩圖（BMD）與桿端彎矩總表'));
+    appendStepImage(children, stepImages?.['fe_gc_final']);
+    children.push(
+      makeTable(
+        ['桿件', '最終彎矩／軸力式', `M_ij (${mUnit})`, `M_ji (${mUnit})`, `極值 |M|max (${mUnit})`],
+        gc.memberRows.map((row) => [
+          row.memberId,
+          latexToReadableText(row.finalMLatex),
+          row.isAxial ? '—' : fmtNum(row.mij, 3),
+          row.isAxial ? '—' : fmtNum(row.mji, 3),
+          row.isAxial ? `N=${fmtNum(row.axialForce, 3)} ${fUnit}` : fmtNum(row.maxAbsM, 3),
+        ]),
+        { compact: true }
+      )
+    );
+
+    children.push(
+      makeH2('步驟 05：最終支承反力總表與靜力平衡檢核'),
+      makeTable(
+        ['支承節點', `Rx (${fUnit})`, `Ry (${fUnit})`, `Mz (${mUnit}, CCW+)`],
+        gc.finalReactions.map((rRow) => [
+          rRow.hasSpring ? `${rRow.nodeId} (彈性支承)` : rRow.nodeId,
+          fmtNum(rRow.rx, 3),
+          fmtNum(rRow.ry, 3),
+          fmtNum(rRow.mz, 3),
+        ]),
+        { compact: true }
+      ),
+      makeBody(
+        `整體靜力平衡檢核：ΣFx = ${fmtNum(gc.equilibriumResidual.sumFx, 4)} ${fUnit}，ΣFy = ${fmtNum(gc.equilibriumResidual.sumFy, 4)} ${fUnit}，ΣMz = ${fmtNum(gc.equilibriumResidual.sumMz, 4)} ${mUnit}`
+      )
+    );
+    return;
+  }
 
   if (!truss?.applicable) {
     children.push(makeBody(truss?.reason ?? '本模型非純平面桁架，無法套用桁架專法。'));
@@ -2631,7 +2810,7 @@ function buildStandaloneDiagramSvg(
   // Title caption inside diagram
   const cap =
     mode === 'structure'
-      ? `結構簡圖與支承（單位：${fUnit}, ${mUnit}）`
+      ? `結構幾何、支承與外載重簡圖（單位：${fUnit}, ${mUnit}）`
       : mode === 'axial'
         ? `桁架軸力圖 AFD 與支承反力標註（單位：${fUnit}）`
         : mode === 'moment'
@@ -3021,8 +3200,307 @@ function buildStandaloneDiagramSvg(
     }
   }
 
+  // Draw all external nodal & member loads on the original structure diagram
+  if (mode === 'structure') {
+    parts.push(
+      renderExternalLoadsSvgString(
+        result.model,
+        toX,
+        toY,
+        W,
+        H,
+        'word-struct',
+        Boolean(result.truss?.applicable),
+        false
+      )
+    );
+  }
+
   parts.push('</svg>');
   return parts.join('');
+}
+
+function renderExternalLoadsSvgString(
+  model: FrameAnalysisResult['model'],
+  toX: (x: number) => number,
+  toY: (y: number) => number,
+  viewW: number,
+  viewH: number,
+  uid: string,
+  isPureTruss: boolean,
+  compact: boolean
+): string {
+  if (model.nodalLoads.length === 0 && model.memberLoads.length === 0) return '';
+  const fUnit = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const mUnit = model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+  const nodeMap = new Map(model.nodes.map((n) => [n.id, n]));
+  const memberMap = new Map(model.members.map((m) => [m.id, m]));
+  const loadColor = '#D97706';
+  const pointColor = '#EA580C';
+  const fontSize = compact ? 8.8 : 11;
+  const clampX = (x: number) => Math.max(24, Math.min(viewW - 24, x));
+  const clampY = (y: number) => Math.max(14, Math.min(viewH - 6, y));
+
+  let maxDistW = 0;
+  for (const ld of model.memberLoads) {
+    if (ld.type === 'udl') maxDistW = Math.max(maxDistW, Math.abs(ld.w));
+    else if (ld.type === 'linear') maxDistW = Math.max(maxDistW, Math.abs(ld.w), Math.abs(ld.w2 ?? 0));
+  }
+  if (maxDistW < 1e-6) maxDistW = 1;
+
+  const maxDistLen = compact ? 22 : 34;
+  const minUdlLen = compact ? 8 : 10;
+  const pointLen = compact ? 26 : 38;
+  const nodalLen = compact ? 26 : 38;
+
+  const out: string[] = [
+    `<defs>`,
+    `<marker id="${uid}-ld" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="${loadColor}"/></marker>`,
+    `<marker id="${uid}-pt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pointColor}"/></marker>`,
+    `</defs>`,
+  ];
+
+  const haloStyle = 'paint-order="stroke" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"';
+
+  for (const ld of model.memberLoads) {
+    const mem = memberMap.get(ld.memberId);
+    if (!mem) continue;
+    const ni = nodeMap.get(mem.startNodeId);
+    const nj = nodeMap.get(mem.endNodeId);
+    if (!ni || !nj) continue;
+    const L = Math.hypot(nj.x - ni.x, nj.y - ni.y);
+    if (L < 1e-6) continue;
+    const cos = (nj.x - ni.x) / L;
+    const sin = (nj.y - ni.y) / L;
+    const x1 = toX(ni.x);
+    const y1 = toY(ni.y);
+    const x2 = toX(nj.x);
+    const y2 = toY(nj.y);
+
+    if (ld.type === 'udl' || ld.type === 'linear') {
+      const w1 = ld.w;
+      const w2 = ld.type === 'linear' ? (ld.w2 ?? 0) : ld.w;
+      if (Math.abs(w1) < 1e-6 && Math.abs(w2) < 1e-6) continue;
+      const iv = getUdlInterval(ld, L);
+      if (iv.b - iv.a <= 1e-6) continue;
+      const tStart = iv.a / L;
+      const tEnd = iv.b / L;
+      const nArrows = Math.max(2, Math.round((compact ? 5 : 7) * Math.max(0.3, tEnd - tStart)));
+
+      let dirSvgX = 0;
+      let dirSvgY = 1;
+      if (ld.direction === 'global_x' || ld.direction === 'global_x_proj') {
+        dirSvgX = 1;
+        dirSvgY = 0;
+      } else if (ld.direction === 'local_perp') {
+        dirSvgX = sin;
+        dirSvgY = cos;
+      }
+      const isInclined = Math.abs(cos) > 1e-4 && Math.abs(sin) > 1e-4;
+      const isYProj = ld.direction === 'global_y_proj' && isInclined;
+      const isXProj = ld.direction === 'global_x_proj' && isInclined;
+      const sxA = x1 + (x2 - x1) * tStart;
+      const syA = y1 + (y2 - y1) * tStart;
+      const sxB = x1 + (x2 - x1) * tEnd;
+      const syB = y1 + (y2 - y1) * tEnd;
+      const topY = Math.min(syA, syB);
+      const botY = Math.max(syA, syB);
+      const leftX = Math.min(sxA, sxB);
+      const rightX = Math.max(sxA, sxB);
+
+      const tailPts: Array<{ x: number; y: number }> = [];
+      for (let i = 0; i <= nArrows; i++) {
+        const frac = i / nArrows;
+        const t = tStart + (tEnd - tStart) * frac;
+        const wVal = w1 + (w2 - w1) * frac;
+        const px = x1 + (x2 - x1) * t;
+        const py = y1 + (y2 - y1) * t;
+        const rawLen = (Math.abs(wVal) / maxDistW) * maxDistLen;
+        const effLen =
+          ld.type === 'udl'
+            ? Math.max(rawLen, minUdlLen)
+            : Math.abs(wVal) > 1e-6
+              ? rawLen
+              : 0;
+        const sign = wVal >= 0 ? 1 : -1;
+        let tx = px - dirSvgX * sign * effLen;
+        let ty = py - dirSvgY * sign * effLen;
+        if (isYProj) {
+          tx = px;
+          ty = sign >= 0 ? topY - Math.max(effLen, 8) : botY + Math.max(effLen, 8);
+        } else if (isXProj) {
+          tx = sign >= 0 ? leftX - Math.max(effLen, 8) : rightX + Math.max(effLen, 8);
+          ty = py;
+        }
+        tailPts.push({ x: tx, y: ty });
+        if (Math.abs(wVal) > 1e-6 && (effLen >= 4 || isYProj || isXProj)) {
+          out.push(
+            `<line x1="${tx.toFixed(1)}" y1="${ty.toFixed(1)}" x2="${(px - dirSvgX * sign * 2.5).toFixed(1)}" y2="${(py - dirSvgY * sign * 2.5).toFixed(1)}" stroke="${loadColor}" stroke-width="1.35" marker-end="url(#${uid}-ld)"/>`
+          );
+        }
+      }
+      out.push(
+        `<polyline points="${tailPts.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ')}" fill="none" stroke="${loadColor}" stroke-width="1.4"/>`
+      );
+      const midPt = tailPts[Math.floor(nArrows / 2)];
+      const midSign = w1 + w2 >= 0 ? 1 : -1;
+      const projSuffix =
+        ld.direction === 'global_y_proj' || ld.direction === 'global_x_proj' ? '(投影)' : '';
+      const rangeSuffix = iv.isPartial ? `[${fmtNum(iv.a, 1)}~${fmtNum(iv.b, 1)}m]` : '';
+      const labelTxt =
+        ld.type === 'udl'
+          ? `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}${projSuffix}${rangeSuffix}`
+          : `${getLoadDisplayLabel(w1, ld.wExpr, `${fUnit}/m`)}→${getLoadDisplayLabel(w2, ld.w2Expr, `${fUnit}/m`)}${projSuffix}${rangeSuffix}`;
+      out.push(
+        `<text x="${clampX(midPt.x - dirSvgX * midSign * 8).toFixed(1)}" y="${clampY(midPt.y - dirSvgY * midSign * 7 + (dirSvgY * midSign < 0 ? 5 : 0)).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}" ${haloStyle}>${escapeXml(labelTxt)}</text>`
+      );
+    } else if (ld.type === 'point') {
+      if (Math.abs(ld.w) < 1e-6) continue;
+      const a = Math.max(0, Math.min(L, ld.a ?? L / 2));
+      const t = a / L;
+      const px = x1 + (x2 - x1) * t;
+      const py = y1 + (y2 - y1) * t;
+      const sign = ld.w >= 0 ? 1 : -1;
+      let dirSvgX = 0;
+      let dirSvgY = 1;
+      if (ld.direction === 'global_x' || ld.direction === 'global_x_proj') {
+        dirSvgX = 1;
+        dirSvgY = 0;
+      } else if (ld.direction === 'local_perp') {
+        dirSvgX = sin;
+        dirSvgY = cos;
+      }
+      const tx = px - dirSvgX * sign * pointLen;
+      const ty = py - dirSvgY * sign * pointLen;
+      out.push(
+        `<line x1="${tx.toFixed(1)}" y1="${ty.toFixed(1)}" x2="${(px - dirSvgX * sign * 2.5).toFixed(1)}" y2="${(py - dirSvgY * sign * 2.5).toFixed(1)}" stroke="${pointColor}" stroke-width="2.1" marker-end="url(#${uid}-pt)"/>`,
+        `<text x="${clampX(tx - dirSvgX * sign * 8).toFixed(1)}" y="${clampY(ty - dirSvgY * sign * 7 + (dirSvgY * sign < 0 ? 5 : 0)).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="800" fill="${pointColor}" ${haloStyle}>${escapeXml(getLoadDisplayLabel(ld.w, ld.wExpr, fUnit, true))}</text>`
+      );
+    } else if (ld.type === 'uniform_moment') {
+      if (Math.abs(ld.w) < 1e-6) continue;
+      const iv = getUdlInterval(ld, L);
+      if (iv.b - iv.a <= 1e-6) continue;
+      const tStart = iv.a / L;
+      const tEnd = iv.b / L;
+      const sxA = x1 + (x2 - x1) * tStart;
+      const syA = y1 + (y2 - y1) * tStart;
+      const sxB = x1 + (x2 - x1) * tEnd;
+      const syB = y1 + (y2 - y1) * tEnd;
+      const segPx = Math.hypot(sxB - sxA, syB - syA);
+      const nArcs = Math.max(2, Math.min(12, Math.round(segPx / 18)));
+      const isCW = ld.w >= 0;
+      const r = compact ? 6.5 : 8;
+      out.push(
+        `<line x1="${sxA.toFixed(1)}" y1="${(syA - 10).toFixed(1)}" x2="${sxB.toFixed(1)}" y2="${(syB - 10).toFixed(1)}" stroke="${loadColor}" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 2"/>`
+      );
+      for (let i = 0; i < nArcs; i++) {
+        const frac = (i + 0.5) / nArcs;
+        const ax = sxA + (sxB - sxA) * frac;
+        const ay = syA + (syB - syA) * frac;
+        const d = isCW
+          ? `M ${(ax - r * 0.8).toFixed(1)} ${(ay - r * 0.55).toFixed(1)} A ${r} ${r} 0 1 1 ${(ax + r * 0.45).toFixed(1)} ${(ay + r * 0.85).toFixed(1)}`
+          : `M ${(ax + r * 0.8).toFixed(1)} ${(ay - r * 0.55).toFixed(1)} A ${r} ${r} 0 1 0 ${(ax - r * 0.45).toFixed(1)} ${(ay + r * 0.85).toFixed(1)}`;
+        out.push(`<path d="${d}" fill="none" stroke="${loadColor}" stroke-width="1.4" marker-end="url(#${uid}-ld)"/>`);
+      }
+      out.push(
+        `<text x="${clampX(0.5 * (sxA + sxB)).toFixed(1)}" y="${clampY(0.5 * (syA + syB) - 13).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}" ${haloStyle}>${escapeXml(`${getLoadDisplayLabel(ld.w, ld.wExpr, `${mUnit}/m`, true)} ${isCW ? '↻' : '↺'}`)}</text>`
+      );
+    } else {
+      if (Math.abs(ld.w) < 1e-6) continue;
+      const a = Math.max(0, Math.min(L, ld.a ?? L / 2));
+      const t = a / L;
+      const px = x1 + (x2 - x1) * t;
+      const py = y1 + (y2 - y1) * t;
+      const isCW = ld.w >= 0;
+      const r = compact ? 10 : 12;
+      const d = isCW
+        ? `M ${(px - r * 0.82).toFixed(1)} ${(py - r * 0.56).toFixed(1)} A ${r} ${r} 0 1 1 ${(px + r * 0.42).toFixed(1)} ${(py + r * 0.91).toFixed(1)}`
+        : `M ${(px + r * 0.82).toFixed(1)} ${(py - r * 0.56).toFixed(1)} A ${r} ${r} 0 1 0 ${(px - r * 0.42).toFixed(1)} ${(py + r * 0.91).toFixed(1)}`;
+      out.push(
+        `<path d="${d}" fill="none" stroke="${loadColor}" stroke-width="1.9" marker-end="url(#${uid}-ld)"/>`,
+        `<text x="${clampX(px).toFixed(1)}" y="${clampY(py - r - 5).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="700" fill="${loadColor}" ${haloStyle}>${escapeXml(`${getLoadDisplayLabel(ld.w, ld.wExpr, mUnit, true)} ${isCW ? '↻' : '↺'}`)}</text>`
+      );
+    }
+  }
+
+  for (const nl of model.nodalLoads) {
+    const nd = nodeMap.get(nl.nodeId);
+    if (!nd) continue;
+    const sx = toX(nd.x);
+    const sy = toY(nd.y);
+
+    let sumDx = 0;
+    let sumDy = 0;
+    if (isPureTruss) {
+      for (const m of model.members) {
+        if (m.startNodeId !== nd.id && m.endNodeId !== nd.id) continue;
+        const other = nodeMap.get(m.startNodeId === nd.id ? m.endNodeId : m.startNodeId);
+        if (!other) continue;
+        const dL = Math.hypot(other.x - nd.x, other.y - nd.y) || 1;
+        sumDx += (other.x - nd.x) / dL;
+        sumDy += (other.y - nd.y) / dL;
+      }
+    }
+
+    if (Math.abs(nl.fx) > 1e-6) {
+      let fx1 = sx - Math.sign(nl.fx) * nodalLen;
+      let fx2 = sx - Math.sign(nl.fx) * 6;
+      let fxLabelX = sx - Math.sign(nl.fx) * (nodalLen + 4);
+      let fxAnchor = nl.fx > 0 ? 'end' : 'start';
+      if (isPureTruss) {
+        const openSideX = sumDx > 0.1 ? -1 : sumDx < -0.1 ? 1 : -Math.sign(nl.fx);
+        if (openSideX < 0) {
+          fx1 = nl.fx > 0 ? sx - nodalLen : sx - 6;
+          fx2 = nl.fx > 0 ? sx - 6 : sx - nodalLen;
+          fxLabelX = sx - nodalLen - 4;
+          fxAnchor = 'end';
+        } else {
+          fx1 = nl.fx > 0 ? sx + 6 : sx + nodalLen;
+          fx2 = nl.fx > 0 ? sx + nodalLen : sx + 6;
+          fxLabelX = sx + nodalLen + 4;
+          fxAnchor = 'start';
+        }
+      }
+      out.push(
+        `<line x1="${fx1.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${fx2.toFixed(1)}" y2="${sy.toFixed(1)}" stroke="${loadColor}" stroke-width="2.1" marker-end="url(#${uid}-ld)"/>`,
+        `<text x="${clampX(fxLabelX).toFixed(1)}" y="${clampY(sy - 5).toFixed(1)}" text-anchor="${fxAnchor}" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="800" fill="${loadColor}" ${haloStyle}>${escapeXml(getLoadDisplayLabel(nl.fx, nl.fxExpr, fUnit, true))}</text>`
+      );
+    }
+    if (Math.abs(nl.fy) > 1e-6) {
+      let fy1 = sy + Math.sign(nl.fy) * nodalLen;
+      let fy2 = sy + Math.sign(nl.fy) * 6;
+      let fyLabelY = sy + Math.sign(nl.fy) * (nodalLen + 8) + (nl.fy < 0 ? 0 : 4);
+      if (isPureTruss) {
+        const openSideSvgY = sumDy > 0.1 ? 1 : sumDy < -0.1 ? -1 : Math.sign(nl.fy);
+        if (openSideSvgY > 0) {
+          fy1 = nl.fy < 0 ? sy + 6 : sy + nodalLen;
+          fy2 = nl.fy < 0 ? sy + nodalLen : sy + 6;
+          fyLabelY = sy + nodalLen + 11;
+        } else {
+          fy1 = nl.fy < 0 ? sy - nodalLen : sy - 6;
+          fy2 = nl.fy < 0 ? sy - 6 : sy - nodalLen;
+          fyLabelY = sy - nodalLen - 5;
+        }
+      }
+      out.push(
+        `<line x1="${sx.toFixed(1)}" y1="${fy1.toFixed(1)}" x2="${sx.toFixed(1)}" y2="${fy2.toFixed(1)}" stroke="${loadColor}" stroke-width="2.1" marker-end="url(#${uid}-ld)"/>`,
+        `<text x="${clampX(sx).toFixed(1)}" y="${clampY(fyLabelY).toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="800" fill="${loadColor}" ${haloStyle}>${escapeXml(getLoadDisplayLabel(nl.fy, nl.fyExpr, fUnit, true))}</text>`
+      );
+    }
+    if (Math.abs(nl.mz) > 1e-6) {
+      const mzCW = nl.mz >= 0;
+      const rM = compact ? 11 : 13;
+      const mzPath = mzCW
+        ? `M ${(sx - rM * 0.82).toFixed(1)} ${(sy - rM * 0.56).toFixed(1)} A ${rM} ${rM} 0 1 1 ${(sx + rM * 0.42).toFixed(1)} ${(sy + rM * 0.91).toFixed(1)}`
+        : `M ${(sx + rM * 0.82).toFixed(1)} ${(sy - rM * 0.56).toFixed(1)} A ${rM} ${rM} 0 1 0 ${(sx - rM * 0.42).toFixed(1)} ${(sy + rM * 0.91).toFixed(1)}`;
+      out.push(
+        `<path d="${mzPath}" fill="none" stroke="${loadColor}" stroke-width="2" marker-end="url(#${uid}-ld)"/>`,
+        `<text x="${clampX(sx + rM + 4).toFixed(1)}" y="${clampY(sy - rM).toFixed(1)}" text-anchor="start" font-family="Consolas,monospace" font-size="${fontSize}" font-weight="800" fill="${loadColor}" ${haloStyle}>${escapeXml(`${getLoadDisplayLabel(nl.mz, nl.mzExpr, mUnit, true)} ${mzCW ? '↻' : '↺'}`)}</text>`
+      );
+    }
+  }
+
+  return out.join('');
 }
 
 async function svgStringToPngBytes(
@@ -3068,11 +3546,11 @@ async function buildDiagramAssets(result: FrameAnalysisResult): Promise<DiagramI
   const configs: Array<{ mode: 'structure' | 'moment' | 'shear' | 'axial'; title: string }> =
     result.truss.applicable
       ? [
-          { mode: 'structure', title: '2.1 桁架幾何與支承簡圖' },
+          { mode: 'structure', title: '2.1 桁架幾何、支承與外載重簡圖' },
           { mode: 'axial', title: '2.2 桁架軸力圖（AFD）與支承反力標註' },
         ]
       : [
-          { mode: 'structure', title: '2.1 結構幾何與支承簡圖' },
+          { mode: 'structure', title: '2.1 結構幾何、支承與外載重簡圖' },
           { mode: 'moment', title: '2.2 彎矩圖（BMD，繪於受壓側）' },
           { mode: 'shear', title: '2.3 剪力圖（SFD）' },
         ];
@@ -3237,16 +3715,18 @@ function buildTrussSectionSvgString(
   const spanX = Math.max(1e-3, maxX - minX);
   const spanY = Math.max(1e-3, maxY - minY);
   const W = 540;
-  const H = 212;
-  const padX = 52;
-  const padTop = 26;
-  const padBot = 46;
+  const H = 228;
+  const padX = 64;
+  const padTop = 42;
+  const padBot = 50;
   const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const offX = (W - spanX * scale) / 2;
   const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
   const toX = (x: number) => offX + (x - minX) * scale;
   const toY = (y: number) => offY + (maxY - y) * scale;
   const cxAvg = toX(xs.reduce((a, b) => a + b, 0) / nodes.length);
+  const cyAvg = toY(ys.reduce((a, b) => a + b, 0) / nodes.length);
+  const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
   const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
   const hlSet = new Set(cut.cutMemberIds);
   const fbdSet = new Set(cut.fbdNodeIds);
@@ -3254,6 +3734,7 @@ function buildTrussSectionSvgString(
   const p: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
     `<rect width="${W}" height="${H}" fill="#FFFFFF"/>`,
+    `<defs><marker id="tsec-ld" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"/></marker></defs>`,
   ];
   for (const m of members) {
     const n1 = nodeMap.get(m.startNodeId);
@@ -3286,6 +3767,37 @@ function buildTrussSectionSvgString(
     p.push(
       `<line x1="${cxCut.toFixed(1)}" y1="10" x2="${cxCut.toFixed(1)}" y2="${H - 10}" stroke="#DC2626" stroke-width="2.2" stroke-dasharray="6 4"/>`
     );
+  }
+  for (const nl of result.model.nodalLoads) {
+    const nd = nodeMap.get(nl.nodeId);
+    if (!nd) continue;
+    const cx = toX(nd.x);
+    const cy = toY(nd.y);
+    const op = fbdSet.has(nl.nodeId) ? 1 : 0.22;
+    if (Math.abs(nl.fx) > 1e-5) {
+      const onRight = cx >= cxAvg;
+      const fxRight = nl.fx > 0;
+      const arrowLen = 28;
+      const x1 = onRight ? (fxRight ? cx + 6 : cx + arrowLen + 6) : (fxRight ? cx - arrowLen - 6 : cx - 6);
+      const x2 = onRight ? (fxRight ? cx + arrowLen + 6 : cx + 6) : (fxRight ? cx - 6 : cx - arrowLen - 6);
+      const lx = Math.max(22, Math.min(W - 22, onRight ? cx + arrowLen + 9 : cx - arrowLen - 9));
+      p.push(
+        `<g opacity="${op}"><line x1="${x1.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#D97706" stroke-width="2.1" marker-end="url(#tsec-ld)"/>`,
+        `<text x="${lx.toFixed(1)}" y="${(cy - 4).toFixed(1)}" text-anchor="${onRight ? 'start' : 'end'}" font-family="Consolas,monospace" font-size="9" font-weight="800" fill="#B45309">${escapeXml(getLoadDisplayLabel(nl.fx, nl.fxExpr, fUnit, true))}</text></g>`
+      );
+    }
+    if (Math.abs(nl.fy) > 1e-5) {
+      const isTop = cy <= cyAvg;
+      const fyDown = nl.fy < 0;
+      const arrowLen = 26;
+      const y1 = isTop ? (fyDown ? cy - arrowLen - 6 : cy - 6) : (fyDown ? cy + 6 : cy + arrowLen + 6);
+      const y2 = isTop ? (fyDown ? cy - 6 : cy - arrowLen - 6) : (fyDown ? cy + arrowLen + 6 : cy + 6);
+      const ly = Math.max(12, Math.min(H - 6, isTop ? Math.min(y1, y2) - 4 : Math.max(y1, y2) + 11));
+      p.push(
+        `<g opacity="${op}"><line x1="${cx.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#D97706" stroke-width="2.1" marker-end="url(#tsec-ld)"/>`,
+        `<text x="${Math.max(22, Math.min(W - 22, cx)).toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-family="Consolas,monospace" font-size="9" font-weight="800" fill="#B45309">${escapeXml(getLoadDisplayLabel(nl.fy, nl.fyExpr, fUnit, true))}</text></g>`
+      );
+    }
   }
   for (const n of nodes) {
     const cx = toX(n.x);
@@ -3735,10 +4247,11 @@ function buildForceEnergyStepSvgString(
   const spanX = Math.max(1e-3, maxX - minX);
   const spanY = Math.max(1e-3, maxY - minY);
 
+  const showExternalLoads = !opts.activeRedundant && !opts.queryTarget;
   const W = 540;
-  const H = 224;
-  const padX = 68;
-  const padTop = 36;
+  const H = showExternalLoads ? 236 : 224;
+  const padX = showExternalLoads ? 74 : 68;
+  const padTop = showExternalLoads ? 48 : 36;
   const padBot = 54;
   const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
   const offX = (W - spanX * scale) / 2;
@@ -3946,6 +4459,20 @@ function buildForceEnergyStepSvgString(
       }
     }
   }
+  if (showExternalLoads) {
+    p.push(
+      renderExternalLoadsSvgString(
+        result.model,
+        toX,
+        toY,
+        W,
+        H,
+        'fe-ext',
+        isPureTruss,
+        true
+      )
+    );
+  }
   if (opts.queryTarget) {
     pushArrowAt(
       opts.queryTarget.nodeId,
@@ -4111,10 +4638,10 @@ async function buildStepDiagramAssets(
         const spanX = Math.max(1e-3, maxX - minX);
         const spanY = Math.max(1e-3, maxY - minY);
         const W = 540;
-        const H = 216;
-        const padX = 66;
-        const padTop = 30;
-        const padBot = 54;
+        const H = 232;
+        const padX = 72;
+        const padTop = 44;
+        const padBot = 58;
         const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
         const offX = (W - spanX * scale) / 2;
         const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
@@ -4152,6 +4679,7 @@ async function buildStepDiagramAssets(
             );
           }
         }
+        p.push(renderExternalLoadsSvgString(result.model, toX, toY, W, H, 'gcpri-ext', true, true));
         for (const r of gc.redundants) {
           if (r.candidate.kind === 'internal_bar') continue;
           const nd = nodeMap.get(r.candidate.targetId);
@@ -4184,7 +4712,7 @@ async function buildStepDiagramAssets(
           );
         }
         p.push(`</svg>`);
-        const priData = await svgStringToPngBytes(p.join(''), 720, 288);
+        const priData = await svgStringToPngBytes(p.join(''), 720, 310);
         if (priData && priData.length > 0) {
           images['truss_gc_primary'] = {
             title: '圖 1.1：基本靜定桁架與所選幾何贅力配置圖（解除贅力後支承已同步轉換）',
@@ -4236,11 +4764,12 @@ async function buildStepDiagramAssets(
     }
   }
 
-  // 4. Frame Force / Energy methods M0, m_k (X_k=1), M, m̄ (Q=1) diagrams (<= 3 indeterminacy)
+  // 4. Frame Force / Energy methods M0, m_k (X_k=1), M, m̄ (Q=1) diagrams
   const fe = result.forceEnergy;
   const forceIndetCount = fe.applicable ? fe.indeterminacy : result.staticCheck.staticIndeterminacy;
-  if (fe.applicable && forceIndetCount <= 3) {
-    if (needSet.has('consistent_deformation') || needSet.has('least_work')) {
+  const needFrameGc = needSet.has('truss_castigliano') && !result.truss?.applicable;
+  if (fe.applicable && (forceIndetCount <= 3 || needFrameGc)) {
+    if (needSet.has('consistent_deformation') || needSet.has('least_work') || needFrameGc) {
       const m0Svg = buildForceEnergyStepSvgString(result, {
         polysByMember: Object.fromEntries(fe.memberFunctions.map((mf) => [mf.memberId, mf.m0Poly])),
         accentColor: '#0284C7',
@@ -4277,7 +4806,29 @@ async function buildStepDiagramAssets(
       }
     }
 
-    if (needSet.has('unit_load') || needSet.has('castigliano')) {
+    if (needFrameGc && fe.indeterminacy > 0) {
+      const cfg = castiglianoConfig ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG;
+      const gcFrame = solveFrameGeneralizedCastigliano(result, cfg.effects);
+      if (gcFrame.applicable) {
+        const gcFinalSvg = buildForceEnergyStepSvgString(result, {
+          polysByMember: gcFrame.finalMPolysByMember,
+          accentColor: '#059669',
+        });
+        const gcFinalData = await svgStringToPngBytes(gcFinalSvg, 720, 298);
+        if (gcFinalData && gcFinalData.length > 0) {
+          images['fe_gc_final'] = {
+            title: gcFrame.hasActiveEffects
+              ? '圖：廣義卡二最終彎矩圖 M(x)（含外載重＋支承變位／溫差／誤差效應）'
+              : '圖：廣義卡二最終彎矩圖 M(x)',
+            data: gcFinalData,
+            width: 460,
+            height: 190,
+          };
+        }
+      }
+    }
+
+    if (forceIndetCount <= 3 && (needSet.has('unit_load') || needSet.has('castigliano'))) {
       const fSvg = buildForceEnergyStepSvgString(result, {
         polysByMember: Object.fromEntries(
           fe.memberFunctions.map((mf) => [mf.memberId, mf.finalMPoly])
