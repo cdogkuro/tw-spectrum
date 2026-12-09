@@ -1039,7 +1039,7 @@ const ForceEnergyStepDiagramSvg: React.FC<{
 
   const renderForceArrowAtNode = (
     nodeId: string,
-    kind: 'fx' | 'fy' | 'mz',
+    kind: 'fx' | 'fy' | 'mz_cw' | 'mz_ccw',
     badge: string
   ) => {
     const nd = nodeMap.get(nodeId);
@@ -1069,7 +1069,25 @@ const ForceEnergyStepDiagramSvg: React.FC<{
         </g>
       );
     }
-    // Moment arc (CW+ for Q=1 rotation or redundant moment)
+    if (kind === 'mz_ccw') {
+      // Counter-clockwise (CCW+) moment arc in SVG y-down coordinates (sweep-flag = 0)
+      // Matches solveUnitRedundantOnPrimary (mz = -1 => +1 CCW) so compression-side BMD aligns with arrow direction
+      return (
+        <g>
+          <path
+            d={`M ${cx - 9} ${cy + 9} A 13 13 0 1 0 ${cx - 9} ${cy - 9}`}
+            fill="none"
+            stroke={accentColor}
+            strokeWidth={2.2}
+            markerEnd={`url(#${uid}-arr)`}
+          />
+          <text x={cx + 15} y={cy - 10} textAnchor="start" fontSize={9.5} fontWeight={800} fill={accentColor} className="font-mono">
+            {badge}
+          </text>
+        </g>
+      );
+    }
+    // Clockwise (CW+) moment arc in SVG y-down coordinates (sweep-flag = 1, for Q=1 unit CW rotation)
     return (
       <g>
         <path
@@ -1244,7 +1262,7 @@ const ForceEnergyStepDiagramSvg: React.FC<{
             return renderForceArrowAtNode(activeRedundant.targetId, 'fy', sym);
           }
           if (activeRedundant.kind === 'support_mz' || activeRedundant.kind === 'spring_ktheta') {
-            return renderForceArrowAtNode(activeRedundant.targetId, 'mz', sym);
+            return renderForceArrowAtNode(activeRedundant.targetId, 'mz_ccw', sym);
           }
           if (
             activeRedundant.kind === 'member_hinge_start' ||
@@ -1257,7 +1275,7 @@ const ForceEnergyStepDiagramSvg: React.FC<{
                 )
               : undefined;
             if (!nd) return null;
-            return renderForceArrowAtNode(nd.nodeId, 'mz', sym);
+            return renderForceArrowAtNode(nd.nodeId, 'mz_ccw', sym);
           }
           return null;
         })()}
@@ -1266,7 +1284,7 @@ const ForceEnergyStepDiagramSvg: React.FC<{
         {queryTarget &&
           renderForceArrowAtNode(
             queryTarget.nodeId,
-            queryTarget.dof === 'ux' ? 'fx' : queryTarget.dof === 'uy' ? 'fy' : 'mz',
+            queryTarget.dof === 'ux' ? 'fx' : queryTarget.dof === 'uy' ? 'fy' : 'mz_cw',
             queryTarget.label
           )}
 
