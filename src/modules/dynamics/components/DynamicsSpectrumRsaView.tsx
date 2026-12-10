@@ -51,11 +51,9 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {spec.locationLabel} · {spec.soilLabel} ·{' '}
-                {spec.controllingStaticKey === 'V_star'
-                  ? `S_DS*=${spec.activeSshort.toFixed(3)} · S_D1*=${spec.activeS1.toFixed(3)} · T0*=${spec.activeT0.toFixed(3)}s`
-                  : spec.controllingStaticKey === 'Vm'
-                    ? `S_MS=${spec.activeSshort.toFixed(3)} · S_M1=${spec.activeS1.toFixed(3)} · T0M=${spec.activeT0.toFixed(3)}s`
-                    : `S_DS=${spec.activeSshort.toFixed(3)} · S_D1=${spec.activeS1.toFixed(3)} · T0=${spec.activeT0.toFixed(3)}s`}{' '}
+                {spec.controllingStaticKey === 'Vm'
+                  ? `S_MS=${spec.activeSshort.toFixed(3)} · S_M1=${spec.activeS1.toFixed(3)} · T0M=${spec.activeT0.toFixed(3)}s`
+                  : `S_DS=${spec.activeSshort.toFixed(3)} · S_D1=${spec.activeS1.toFixed(3)} · T0=${spec.activeT0.toFixed(3)}s`}{' '}
                 · ξ={spec.dampingPct}%
                 {spec.nearFaultActive
                   ? spec.controllingStaticKey === 'V_star'

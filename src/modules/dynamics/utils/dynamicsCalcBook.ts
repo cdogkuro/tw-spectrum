@@ -735,11 +735,12 @@ export function buildDynamicsCalcBook(
 
   const isModerateCtrl = spec.controllingStaticKey === 'V_star';
   const isMceCtrl = spec.controllingStaticKey === 'Vm';
+  const modDiv = m01.moderateDivisor;
 
-  const activeSaTex = isModerateCtrl ? 'S_{aD}^*' : isMceCtrl ? 'S_{aM}' : 'S_{aD}';
+  const activeSaTex = isMceCtrl ? 'S_{aM}' : 'S_{aD}';
   const activeSaPlain = spec.activeSpectrumSymbol;
   const activeAdjTex = isModerateCtrl
-    ? '\\frac{I}{\\alpha_y}'
+    ? `\\frac{I}{${modDiv}\\,\\alpha_y}`
     : isMceCtrl
       ? '\\frac{I}{1.4\\,\\alpha_y\\,F_{uM}(T)}'
       : '\\frac{I}{1.4\\,\\alpha_y\\,F_u(T)}';
@@ -747,9 +748,9 @@ export function buildDynamicsCalcBook(
   if (isModerateCtrl) {
     blocks.push({
       kind: 'formula',
-      label: `主控水準：中小度地震 V*（規範 §2.10.1）— 採用中小度地震反應譜 SaD*(T) 與調整係數 I / αy`,
-      tex: `S_{DS}^* = \\frac{S_{DS${m01.nearFaultActive && !m01.isTaipei ? ',\\text{base}' : ''}}}{${m01.moderateDivisor}} = ${fmt(m01.SdsModerate, 4)},\\; S_{D1}^* = \\frac{S_{D1${m01.nearFaultActive && !m01.isTaipei ? ',\\text{base}' : ''}}}{${m01.moderateDivisor}} = ${fmt(m01.Sd1Moderate, 4)},\\; S_{a,\\text{design}}(T) = \\frac{I}{\\alpha_y}\\,S_{aD}^*(T)`,
-      plain: `本案由 01 號模組「${spec.controllingStaticLabel}」主控：SDS* = ${fmt(m01.SdsModerate, 4)}，SD1* = ${fmt(m01.Sd1Moderate, 4)}（除以 ${m01.moderateDivisor}${m01.nearFaultActive && !m01.isTaipei ? '，不計近斷層放大' : ''}）；調整係數 = I / αy（不折減 Fu），Sa_design(T) = (I / αy) × SaD*(T)`,
+      label: `主控水準：中小度地震 V*（規範 §2.10.1）— 採用中小度地震譜 SaD(T) 與調整係數 I / (${modDiv} αy)`,
+      tex: `S_{a,\\text{design}}(T) = \\frac{I}{${modDiv}\\,\\alpha_y}\\,S_{aD${m01.nearFaultActive && !m01.isTaipei ? ',\\text{base}' : ''}}(T)`,
+      plain: `本案由 01 號模組「${spec.controllingStaticLabel}」主控：採用中小度地震譜 SaD(T)${m01.nearFaultActive && !m01.isTaipei ? '（不計近斷層放大）' : ''}，${m01.isTaipei ? '臺北盆地' : '一般與近斷層區域工址'}調整係數 = I / (${modDiv} × αy)，Sa_design(T) = [I / (${modDiv} × αy)] × SaD(T)`,
     });
   } else if (isMceCtrl) {
     blocks.push({
@@ -767,9 +768,9 @@ export function buildDynamicsCalcBook(
     });
   }
 
-  const activeT0Label = isModerateCtrl ? 'T₀*' : isMceCtrl ? 'T₀M' : 'T₀';
-  const activePlatformLabel = isModerateCtrl ? 'S_DS* / B_s' : isMceCtrl ? 'S_MS / B_s' : 'S_DS / B_s';
-  const activePlatformVal = isModerateCtrl ? m01.SdsModerateDamped : isMceCtrl ? m01.SmsDamped : m01.SdsDamped;
+  const activeT0Label = isMceCtrl ? 'T₀M' : 'T₀';
+  const activePlatformLabel = isMceCtrl ? 'S_MS / B_s' : 'S_DS / B_s';
+  const activePlatformVal = isMceCtrl ? m01.SmsDamped : spec.activeSshort / m01.bs;
 
   blocks.push({
     kind: 'paragraph',
@@ -796,37 +797,27 @@ export function buildDynamicsCalcBook(
     plain: `Sa_design(T_n) = [${spec.activeAdjustmentFormulaLabel}] × ${activeSaPlain}(T_n)；Sd(T_n) = Sa_design(T_n) × g / ω_n²；u_{i,n} = Γ_n × φ_{i,n} × Sd(T_n)；f_{i,n} = Γ_n × m_i × φ_{i,n} × Sa_design(T_n) × g`,
   });
 
-  const activeSaSym = isModerateCtrl
+  const activeSaSym = isMceCtrl
     ? {
-        saTex: 'S_{aD}^*',
-        saPlain: 'SaD*',
-        sShortTex: 'S_{DS}^*',
-        sShortPlain: 'SDS*',
-        s1Tex: 'S_{D1}^*',
-        s1Plain: 'SD1*',
-        t0Plain: 'T₀*',
+        saTex: 'S_{aM}',
+        saPlain: 'SaM',
+        sShortTex: 'S_{MS}',
+        sShortPlain: 'SMS',
+        s1Tex: 'S_{M1}',
+        s1Plain: 'SM1',
+        t0Plain: 'T₀M',
       }
-    : isMceCtrl
-      ? {
-          saTex: 'S_{aM}',
-          saPlain: 'SaM',
-          sShortTex: 'S_{MS}',
-          sShortPlain: 'SMS',
-          s1Tex: 'S_{M1}',
-          s1Plain: 'SM1',
-          t0Plain: 'T₀M',
-        }
-      : {
-          saTex: 'S_{aD}',
-          saPlain: 'SaD',
-          sShortTex: 'S_{DS}',
-          sShortPlain: 'SDS',
-          s1Tex: 'S_{D1}',
-          s1Plain: 'SD1',
-          t0Plain: 'T₀',
-        };
-  const activeSshortForDesc = isModerateCtrl ? m01.SdsModerate : isMceCtrl ? m01.Sms : m01.Sds;
-  const activeS1ForDesc = isModerateCtrl ? m01.Sd1Moderate : isMceCtrl ? m01.Sm1 : m01.Sd1;
+    : {
+        saTex: 'S_{aD}',
+        saPlain: 'SaD',
+        sShortTex: 'S_{DS}',
+        sShortPlain: 'SDS',
+        s1Tex: 'S_{D1}',
+        s1Plain: 'SD1',
+        t0Plain: 'T₀',
+      };
+  const activeSshortForDesc = spec.activeSshort;
+  const activeS1ForDesc = spec.activeS1;
   const activeT0OrigForDesc = isModerateCtrl ? m01.T0Moderate : isMceCtrl ? m01.T0Mce : m01.T0;
 
   for (const m of activeModes) {
@@ -853,21 +844,21 @@ export function buildDynamicsCalcBook(
     if (isModerateCtrl) {
       blocks.push({
         kind: 'paragraph',
-        text: `(1) 中小度彈性譜加速度區段判定：${saInfo.branchLabel}；(2) 中小度地震避免結構降伏不計韌性折減（Fu 約分消去），調整係數採 I / αy 直接乘以中小度反應譜 SaD*（不再做 (Sa/Fu)m 修正）。`,
+        text: `(1) 中小度彈性譜加速度區段判定：${saInfo.branchLabel}；(2) 中小度地震避免結構降伏不計韌性折減，${m01.isTaipei ? '臺北盆地' : '一般與近斷層區域工址'}調整係數採 I / (${modDiv}·αy) 直接乘以彈性譜 SaD（不再做 (Sa/Fu)m 修正）。`,
       });
 
       blocks.push({
         kind: 'formula',
-        label: `步驟 1：Mode ${m.modeNumber} 中小度地震彈性譜加速度 SaD*`,
+        label: `步驟 1：Mode ${m.modeNumber} 中小度地震彈性譜加速度 SaD`,
         tex: saInfo.tex,
         plain: saInfo.plain,
       });
 
       blocks.push({
         kind: 'formula',
-        label: `步驟 2：Mode ${m.modeNumber} 調整係數 I/αy、設計譜加速度 Sa_design 與譜位移 Sd`,
-        tex: `\\begin{aligned} \\frac{I}{\\alpha_y} &= \\frac{${fmt(spec.I, 2)}}{${fmt(spec.alphaY, 2)}} = ${fmt(modFactor, 4)} \\\\ S_{a,\\text{design}}(T_{${m.modeNumber}}) &= \\frac{I}{\\alpha_y}\\,S_{aD}^*(T_{${m.modeNumber}}) = ${fmt(modFactor, 4)} \\times ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)}\\,g = ${fmt(m.SaDesignG * G_ACCEL, 4)}\\,\\text{m/s}^2 \\\\ S_d(T_{${m.modeNumber}}) &= \\frac{${fmt(m.SaDesignG * G_ACCEL, 4)}}{(${fmt(m.omega, 4)})^2} = ${fmt(m.SdMm / 1000, 5)}\\,\\text{m} = ${fmt(m.SdMm, 3)}\\,\\text{mm} \\end{aligned}`,
-        plain: `調整係數 I / αy = ${fmt(spec.I, 2)} / ${fmt(spec.alphaY, 2)} = ${fmt(modFactor, 4)}\nSa_design(T_${m.modeNumber}) = ${fmt(modFactor, 4)} × ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)} g = ${fmt(m.SaDesignG * G_ACCEL, 4)} m/s²\nSd(T_${m.modeNumber}) = ${fmt(m.SaDesignG * G_ACCEL, 4)} / ${fmt(m.omegaSq, 3)} = ${fmt(m.SdMm, 3)} mm`,
+        label: `步驟 2：Mode ${m.modeNumber} 調整係數 I/(${modDiv}αy)、設計譜加速度 Sa_design 與譜位移 Sd`,
+        tex: `\\begin{aligned} \\frac{I}{${modDiv}\\,\\alpha_y} &= \\frac{${fmt(spec.I, 2)}}{${modDiv} \\times ${fmt(spec.alphaY, 2)}} = ${fmt(modFactor, 4)} \\\\ S_{a,\\text{design}}(T_{${m.modeNumber}}) &= \\frac{I}{${modDiv}\\,\\alpha_y}\\,S_{aD}(T_{${m.modeNumber}}) = ${fmt(modFactor, 4)} \\times ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)}\\,g = ${fmt(m.SaDesignG * G_ACCEL, 4)}\\,\\text{m/s}^2 \\\\ S_d(T_{${m.modeNumber}}) &= \\frac{${fmt(m.SaDesignG * G_ACCEL, 4)}}{(${fmt(m.omega, 4)})^2} = ${fmt(m.SdMm / 1000, 5)}\\,\\text{m} = ${fmt(m.SdMm, 3)}\\,\\text{mm} \\end{aligned}`,
+        plain: `調整係數 I / (${modDiv} × αy) = ${fmt(spec.I, 2)} / (${modDiv} × ${fmt(spec.alphaY, 2)}) = ${fmt(modFactor, 4)}\nSa_design(T_${m.modeNumber}) = ${fmt(modFactor, 4)} × ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)} g = ${fmt(m.SaDesignG * G_ACCEL, 4)} m/s²\nSd(T_${m.modeNumber}) = ${fmt(m.SaDesignG * G_ACCEL, 4)} / ${fmt(m.omegaSq, 3)} = ${fmt(m.SdMm, 3)} mm`,
       });
     } else {
       const fuInfo = isMceCtrl

@@ -89,11 +89,11 @@ export interface DynamicsModeResult {
   effectiveMassPct: number;
   /** 累計有效質量比 (%) */
   cumEffectiveMassPct: number;
-  /** 依 01 號模組主控水準採計之彈性譜加速度（SaD / SaD* / SaM，含阻尼修正, g） */
+  /** 依 01 號模組主控水準採計之彈性譜加速度（SaD / SaM，含阻尼修正, g） */
   SaElasticG: number;
   /** 結構系統地震力折減係數（設計地震 Fu(Ra)、中小度地震 1.0 不折減、最大考量地震 FuM(R)） */
   Fu: number;
-  /** 對應主控水準之調整係數（設計地震 I/(1.4αyFu)、中小度地震 I/αy、最大考量地震 I/(1.4αyFuM)） */
+  /** 對應主控水準之調整係數（設計地震 I/(1.4αyFu)、中小度地震 I/(4.2αy) 或臺北盆地 I/(3.5αy)、最大考量地震 I/(1.4αyFuM)） */
   adjustmentFactor: number;
   /** 設計譜加速度 Sa_design(T_n) = adjustmentFactor × SaElasticG (g) */
   SaDesignG: number;
