@@ -89,11 +89,13 @@ export interface DynamicsModeResult {
   effectiveMassPct: number;
   /** 累計有效質量比 (%) */
   cumEffectiveMassPct: number;
-  /** 台灣規範彈性譜加速度 SaD(T_n)（含阻尼修正, g） */
+  /** 依 01 號模組主控水準採計之彈性譜加速度（SaD / SaM，含阻尼修正, g） */
   SaElasticG: number;
-  /** 結構系統地震力折減係數 Fu(T_n) */
+  /** 結構系統地震力折減係數（設計地震 Fu(Ra)、中小度地震 1.0 不折減、最大考量地震 FuM(R)） */
   Fu: number;
-  /** 設計譜加速度 Sa_design(T_n) = I*SaD / (1.4 * alphaY * Fu) (g) */
+  /** 對應主控水準之調整係數（設計地震 I/(1.4αyFu)、中小度地震 I/(4.2αy) 或臺北盆地 I/(3.5αy)、最大考量地震 I/(1.4αyFuM)） */
+  adjustmentFactor: number;
+  /** 設計譜加速度 Sa_design(T_n) = adjustmentFactor × SaElasticG (g) */
   SaDesignG: number;
   /** 譜位移 Sd(T_n) = Sa_design * g / omega^2 (mm) */
   SdMm: number;
@@ -210,6 +212,14 @@ export interface DynamicsAnalysisResult {
     VmceKN: number;
     controllingStaticKey: 'V' | 'V_star' | 'Vm';
     controllingStaticLabel: string;
+    /** 依 01 號模組主控地震水準採計之反應譜名稱與參數 */
+    activeSpectrumShortLabel: string;
+    activeSpectrumSymbol: 'SaD' | 'SaD*' | 'SaM';
+    activeFuSymbol: 'Fu' | '1.0' | 'FuM';
+    activeAdjustmentFormulaLabel: string;
+    activeSshort: number;
+    activeS1: number;
+    activeT0: number;
     /** 01 號模組靜力分析法控制設計總橫力 V_d = max(V, V*, VM) (kN) */
     VstaticKN: number;
     /** 規範 §2.15 層間變位角檢核用靜力基準 max(V(T1), V*(T1))，不受 1.4Ta 上限與 VM 限制 (kN) */

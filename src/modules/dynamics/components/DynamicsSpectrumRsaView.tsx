@@ -41,13 +41,25 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
         <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                01 號模組台灣耐震反應譜與各階模態週期 T_n 對應圖
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {spec.locationLabel} · {spec.soilLabel} · S_DS={spec.Sds.toFixed(3)} · S_D1=
-                {spec.Sd1.toFixed(3)} · T0={spec.T0.toFixed(3)}s · ξ={spec.dampingPct}%
-                {spec.nearFaultActive ? ` · 近斷層：${spec.nearFaultSummary}` : ''}
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  01 號模組台灣耐震反應譜與各階模態週期 T_n 對應圖
+                </h3>
+                <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300">
+                  主控：{spec.activeSpectrumShortLabel} · 調整係數 {spec.activeAdjustmentFormulaLabel}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {spec.locationLabel} · {spec.soilLabel} ·{' '}
+                {spec.controllingStaticKey === 'Vm'
+                  ? `S_MS=${spec.activeSshort.toFixed(3)} · S_M1=${spec.activeS1.toFixed(3)} · T0M=${spec.activeT0.toFixed(3)}s`
+                  : `S_DS=${spec.activeSshort.toFixed(3)} · S_D1=${spec.activeS1.toFixed(3)} · T0=${spec.activeT0.toFixed(3)}s`}{' '}
+                · ξ={spec.dampingPct}%
+                {spec.nearFaultActive
+                  ? spec.controllingStaticKey === 'V_star'
+                    ? ' · 中小度不計近斷層'
+                    : ` · 近斷層：${spec.nearFaultSummary}`
+                  : ''}
               </p>
             </div>
             <span className="font-mono text-[11px] text-slate-400">
@@ -169,7 +181,8 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
                 <th className="px-2 py-2.5 text-right font-semibold">參與係數 Γ_n</th>
                 <th className="px-2 py-2.5 text-right font-semibold">有效質量 (%)</th>
                 <th className="px-2 py-2.5 text-right font-semibold">累計 (%)</th>
-                <th className="px-2 py-2.5 text-right font-semibold">Sa_D (g)</th>
+                <th className="px-2 py-2.5 text-right font-semibold">{spec.activeSpectrumSymbol} (g)</th>
+                <th className="px-2 py-2.5 text-right font-semibold">調整係數</th>
                 <th className="px-2 py-2.5 text-right font-semibold">Sa_設計 (g)</th>
                 <th className="px-2 py-2.5 text-right font-semibold">Sd (mm)</th>
                 <th className="px-2 py-2.5 text-right font-semibold">Vb_n ({fUnit})</th>
@@ -207,6 +220,9 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
                     </td>
                     <td className="px-2 py-2 text-right">{m.cumEffectiveMassPct.toFixed(1)}%</td>
                     <td className="px-2 py-2 text-right">{m.SaElasticG.toFixed(3)}</td>
+                    <td className="px-2 py-2 text-right text-slate-500 dark:text-slate-400">
+                      {m.adjustmentFactor.toFixed(3)}
+                    </td>
                     <td className="px-2 py-2 text-right font-semibold">{m.SaDesignG.toFixed(3)}</td>
                     <td className="px-2 py-2 text-right">{m.SdMm.toFixed(2)}</td>
                     <td className="px-2 py-2 text-right font-semibold">
@@ -313,7 +329,7 @@ const TaiwanDynamicsSpectrumSvg: React.FC<{
   const plotH = H - padT - padB;
 
   const maxT = Math.max(...curve.map((c) => c.T), 2.5);
-  const maxSa = Math.max(...curve.map((c) => c.SaElastic), 0.5) * 1.12;
+  const maxSa = Math.max(...curve.map((c) => Math.max(c.SaElastic, c.SaDesign)), 0.15) * 1.12;
 
   const sx = (t: number) => padL + (t / maxT) * plotW;
   const sy = (sa: number) => padT + plotH - (sa / maxSa) * plotH;
@@ -431,9 +447,9 @@ const TaiwanDynamicsSpectrumSvg: React.FC<{
 
       {/* Legend */}
       <g fontSize={10}>
-        <line x1={W - 220} y1={24} x2={W - 196} y2={24} stroke="#94a3b8" strokeWidth={2} strokeDasharray="4 2" />
-        <text x={W - 190} y={27} className="fill-slate-500 dark:fill-slate-400">
-          彈性譜 SaD(T)
+        <line x1={W - 235} y1={24} x2={W - 211} y2={24} stroke="#94a3b8" strokeWidth={2} strokeDasharray="4 2" />
+        <text x={W - 205} y={27} className="fill-slate-500 dark:fill-slate-400">
+          彈性譜 {result.spectrum.activeSpectrumSymbol}(T)
         </text>
         <line x1={W - 115} y1={24} x2={W - 91} y2={24} stroke="#2563eb" strokeWidth={2.5} />
         <text x={W - 85} y={27} className="fill-slate-700 dark:fill-slate-200 font-semibold">
