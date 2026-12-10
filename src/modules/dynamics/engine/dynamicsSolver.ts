@@ -1,8 +1,9 @@
 import {
   DEFAULT_SPECTRUM_INPUT,
   calculateEmpiricalPeriod,
+  calculateFu,
+  calculateSaWithDamping,
   calculateSpectrum,
-  evaluateDesignSpectrumPoint,
 } from '../../seismic/engine/spectrumEngine';
 import type { SpectrumInput } from '../../seismic/types/spectrum';
 import { computeColumnStoryStiffnessKNm } from '../data/dynamicsPresets';
@@ -264,13 +265,107 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const R = mod01StaticResult.R;
   const Ra = mod01StaticResult.Ra;
   const alphaY = mod01StaticResult.alphaY;
+  const controllingStaticKey = mod01StaticResult.controllingKey;
 
-  // 動力反應譜各振態設計譜加速度：輸入彈性譜 SaD(T)，乘以修正係數 I / (1.4 * αy * Fu(T))，不再進行 (Sa/Fu)m 修正
+  // 依 01 號模組三水準（設計地震 V / 中小度地震 V* / 最大考量地震 VM）之主控結果，
+  // 採用對應之彈性反應譜曲線與調整係數（皆不另做 (Sa/Fu)m 修正）：
+  // - 設計地震 V 主控：彈性譜 SaD(T)，折減係數 Fu(Ra, T0)，調整係數 I / (1.4 * αy * Fu)
+  // - 中小度地震 V* 主控：中小度反應譜 SaD*(T) = SaD_base(T) / (3.5 或 4.2)，不折減韌性（Fu 消去），調整係數 I / αy
+  // - 最大考量地震 VM 主控：彈性譜 SaM(T)，折減係數 FuM(R, T0M)，調整係數 I / (1.4 * αy * FuM)
+  const activeSpectrumSymbol: 'SaD' | 'SaD*' | 'SaM' =
+    controllingStaticKey === 'V_star' ? 'SaD*' : controllingStaticKey === 'Vm' ? 'SaM' : 'SaD';
+  const activeFuSymbol: 'Fu' | '1.0' | 'FuM' =
+    controllingStaticKey === 'V_star' ? '1.0' : controllingStaticKey === 'Vm' ? 'FuM' : 'Fu';
+  const activeSpectrumShortLabel =
+    controllingStaticKey === 'V_star'
+      ? `中小度地震譜 SaD*(T)（/${mod01StaticResult.moderateDivisor}${nearFaultActive && !isTaipei ? '，不含近斷層' : ''}）`
+      : controllingStaticKey === 'Vm'
+        ? '最大考量地震譜 SaM(T)'
+        : '設計地震譜 SaD(T)';
+  const activeAdjustmentFormulaLabel =
+    controllingStaticKey === 'V_star'
+      ? 'I / αy'
+      : controllingStaticKey === 'Vm'
+        ? 'I / (1.4 αy FuM(T))'
+        : 'I / (1.4 αy Fu(T))';
+  const activeSshort =
+    controllingStaticKey === 'V_star'
+      ? mod01StaticResult.SdsModerate
+      : controllingStaticKey === 'Vm'
+        ? Sms
+        : Sds;
+  const activeS1 =
+    controllingStaticKey === 'V_star'
+      ? mod01StaticResult.Sd1Moderate
+      : controllingStaticKey === 'Vm'
+        ? Sm1
+        : Sd1;
+  const activeT0 =
+    controllingStaticKey === 'V_star'
+      ? mod01StaticResult.T0ModerateDamped
+      : controllingStaticKey === 'Vm'
+        ? T0Mce
+        : T0;
+
+  const baseSdsForModerate =
+    nearFaultActive && !isTaipei && mod01StaticResult.baseSds !== null
+      ? mod01StaticResult.baseSds
+      : Sds;
+  const baseSd1ForModerate =
+    nearFaultActive && !isTaipei && mod01StaticResult.baseSd1 !== null
+      ? mod01StaticResult.baseSd1
+      : Sd1;
+  const baseT0OrigForModerate =
+    nearFaultActive && !isTaipei && mod01StaticResult.baseT0 !== null
+      ? mod01StaticResult.baseT0
+      : mod01StaticResult.T0;
+
   const evalSpectrumAtT = (T: number) => {
-    const { SaElasticG, Fu } = evaluateDesignSpectrumPoint(mod01StaticResult, T);
-    const scaleCoeff = Fu > 1e-9 ? I / (1.4 * alphaY * Fu) : I / (1.4 * alphaY);
-    const SaDesignG = scaleCoeff * SaElasticG;
-    return { SaElasticG, Fu, SaDesignG };
+    const safeT = Math.max(0, T);
+    if (controllingStaticKey === 'V_star') {
+      const baseSaD = calculateSaWithDamping(
+        safeT,
+        baseSdsForModerate,
+        baseSd1ForModerate,
+        baseT0OrigForModerate,
+        mod01StaticResult.bs,
+        mod01StaticResult.b1,
+        isTaipei
+      );
+      const SaElasticG = baseSaD / mod01StaticResult.moderateDivisor;
+      const Fu = 1.0;
+      const adjustmentFactor = I / alphaY;
+      const SaDesignG = adjustmentFactor * SaElasticG;
+      return { SaElasticG, Fu, adjustmentFactor, SaDesignG };
+    }
+    if (controllingStaticKey === 'Vm') {
+      const SaElasticG = calculateSaWithDamping(
+        safeT,
+        Sms,
+        Sm1,
+        mod01StaticResult.T0Mce,
+        mod01StaticResult.bs,
+        mod01StaticResult.b1,
+        isTaipei
+      );
+      const Fu = calculateFu(safeT, T0Mce, R);
+      const adjustmentFactor = Fu > 1e-9 ? I / (1.4 * alphaY * Fu) : I / (1.4 * alphaY);
+      const SaDesignG = adjustmentFactor * SaElasticG;
+      return { SaElasticG, Fu, adjustmentFactor, SaDesignG };
+    }
+    const SaElasticG = calculateSaWithDamping(
+      safeT,
+      Sds,
+      Sd1,
+      mod01StaticResult.T0,
+      mod01StaticResult.bs,
+      mod01StaticResult.b1,
+      isTaipei
+    );
+    const Fu = calculateFu(safeT, T0, Ra);
+    const adjustmentFactor = Fu > 1e-9 ? I / (1.4 * alphaY * Fu) : I / (1.4 * alphaY);
+    const SaDesignG = adjustmentFactor * SaElasticG;
+    return { SaElasticG, Fu, adjustmentFactor, SaDesignG };
   };
 
   // 5. Build Modal Results (for all N modes)
@@ -317,8 +412,8 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
     const effMassPct = totalMassTon > 1e-12 ? (effMassTon / totalMassTon) * 100 : 0;
     cumMassPct += effMassPct;
 
-    // Taiwan Response Spectrum evaluation at T_n
-    const { SaElasticG, Fu, SaDesignG } = evalSpectrumAtT(periodSec);
+    // Taiwan Response Spectrum evaluation at T_n (using Module 01 controlling level)
+    const { SaElasticG, Fu, adjustmentFactor, SaDesignG } = evalSpectrumAtT(periodSec);
     const SaDesignMs2 = SaDesignG * G_ACCEL; // m/s²
     const SdM = SaDesignMs2 / omegaSq; // m
     const SdMm = SdM * 1000;
@@ -367,6 +462,7 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
       cumEffectiveMassPct: cumMassPct,
       SaElasticG,
       Fu,
+      adjustmentFactor,
       SaDesignG,
       SdMm,
       modalDispMm,
@@ -433,7 +529,6 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const VmceKN = mod01StaticResult.Vm * G_ACCEL;
   const VstaticKN = mod01StaticResult.Vd * G_ACCEL;
 
-  const controllingStaticKey = mod01StaticResult.controllingKey;
   const controllingStaticLabel =
     controllingStaticKey === 'V_star'
       ? isTaipei
@@ -499,7 +594,7 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   }
   if (controllingStaticKey !== 'V') {
     warnings.push(
-      `依規範 §2.10 三水準靜力總橫力檢核，本案由「${controllingStaticLabel}」控制靜力基準 V_d（大於一般設計地震 V）。`
+      `依規範 §2.10 三水準靜力總橫力檢核，本案由「${controllingStaticLabel}」主控，動力反應譜分析已同步採用「${activeSpectrumShortLabel}」及對應調整係數 ${activeAdjustmentFormulaLabel}。`
     );
   }
 
@@ -588,17 +683,17 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
     });
   }
 
-  // 12. Sample Taiwan Design Response Spectrum Curve (0 .. max(3.5, T1*1.6))
+  // 12. Sample Controlling Taiwan Response Spectrum Curve (0 .. max(3.5, T1*1.6))
   const tMax = Math.max(3.5, Math.ceil((T1 * 1.6 + 0.3) * 2) / 2);
   const curve: DynamicsSpectrumCurvePoint[] = [];
   const sampleTs = new Set<number>([
     0,
     0.05,
-    0.2 * T0,
-    0.6 * T0,
-    T0,
-    1.5 * T0,
-    2.5 * T0,
+    0.2 * activeT0,
+    0.6 * activeT0,
+    activeT0,
+    1.5 * activeT0,
+    2.5 * activeT0,
     Tstatic,
     ...modes.map((m) => m.periodSec),
   ]);
@@ -661,6 +756,13 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
         VmceKN,
         controllingStaticKey,
         controllingStaticLabel,
+        activeSpectrumShortLabel,
+        activeSpectrumSymbol,
+        activeFuSymbol,
+        activeAdjustmentFormulaLabel,
+        activeSshort,
+        activeS1,
+        activeT0,
         VstaticKN,
         VdriftRefKN,
         VdynSrssKN,

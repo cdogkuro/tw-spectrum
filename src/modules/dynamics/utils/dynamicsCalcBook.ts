@@ -109,42 +109,59 @@ function describeSaBranch(
   bs: number,
   b1: number,
   isTaipei: boolean,
-  resultSa: number
+  resultSa: number,
+  sym: {
+    saTex: string;
+    saPlain: string;
+    sShortTex: string;
+    sShortPlain: string;
+    s1Tex: string;
+    s1Plain: string;
+    t0Plain: string;
+  } = {
+    saTex: 'S_{aD}',
+    saPlain: 'SaD',
+    sShortTex: 'S_{DS}',
+    sShortPlain: 'SDS',
+    s1Tex: 'S_{D1}',
+    s1Plain: 'SD1',
+    t0Plain: 'T₀',
+  }
 ): { branchLabel: string; tex: string; plain: string } {
   const ts = 0.2 * t0Damped;
   const tl = 2.5 * t0Damped;
   if (T <= ts) {
     return {
-      branchLabel: `極短週期段（T = ${fmt(T, 4)}s ≤ 0.2T₀ = ${fmt(ts, 4)}s）`,
-      tex: `S_{aD}(${fmt(T, 4)}) = \\frac{${fmt(sShort, 4)}}{${fmt(bs, 4)}}\\left(0.4 + 0.6\\times\\frac{${fmt(T, 4)}}{${fmt(ts, 4)}}\\right) = ${fmt(resultSa, 4)}\\,g`,
-      plain: `SaD(${fmt(T, 4)}) = (${fmt(sShort, 4)} / ${fmt(bs, 4)}) × (0.4 + 0.6 × ${fmt(T, 4)} / ${fmt(ts, 4)}) = ${fmt(resultSa, 4)} g`,
+      branchLabel: `極短週期段（T = ${fmt(T, 4)}s ≤ 0.2${sym.t0Plain} = ${fmt(ts, 4)}s）`,
+      tex: `${sym.saTex}(${fmt(T, 4)}) = \\frac{${fmt(sShort, 4)}}{${fmt(bs, 4)}}\\left(0.4 + 0.6\\times\\frac{${fmt(T, 4)}}{${fmt(ts, 4)}}\\right) = ${fmt(resultSa, 4)}\\,g`,
+      plain: `${sym.saPlain}(${fmt(T, 4)}) = (${fmt(sShort, 4)} / ${fmt(bs, 4)}) × (0.4 + 0.6 × ${fmt(T, 4)} / ${fmt(ts, 4)}) = ${fmt(resultSa, 4)} g`,
     };
   }
   if (T <= t0Damped) {
     return {
-      branchLabel: `短週期平台段（0.2T₀ = ${fmt(ts, 4)}s < T = ${fmt(T, 4)}s ≤ T₀ = ${fmt(t0Damped, 4)}s）`,
-      tex: `S_{aD}(${fmt(T, 4)}) = \\frac{S_{DS}}{B_s} = \\frac{${fmt(sShort, 4)}}{${fmt(bs, 4)}} = ${fmt(resultSa, 4)}\\,g`,
-      plain: `SaD(${fmt(T, 4)}) = SDS / Bs = ${fmt(sShort, 4)} / ${fmt(bs, 4)} = ${fmt(resultSa, 4)} g`,
+      branchLabel: `短週期平台段（0.2${sym.t0Plain} = ${fmt(ts, 4)}s < T = ${fmt(T, 4)}s ≤ ${sym.t0Plain} = ${fmt(t0Damped, 4)}s）`,
+      tex: `${sym.saTex}(${fmt(T, 4)}) = \\frac{${sym.sShortTex}}{B_s} = \\frac{${fmt(sShort, 4)}}{${fmt(bs, 4)}} = ${fmt(resultSa, 4)}\\,g`,
+      plain: `${sym.saPlain}(${fmt(T, 4)}) = ${sym.sShortPlain} / Bs = ${fmt(sShort, 4)} / ${fmt(bs, 4)} = ${fmt(resultSa, 4)} g`,
     };
   }
   if (T <= tl) {
     if (isTaipei) {
       return {
-        branchLabel: `中長週期段（T₀ = ${fmt(t0Damped, 4)}s < T = ${fmt(T, 4)}s ≤ 2.5T₀ = ${fmt(tl, 4)}s，臺北盆地）`,
-        tex: `S_{aD}(${fmt(T, 4)}) = \\frac{T_{0,\\text{orig}}\\cdot S_{DS}}{B_1\\cdot T} = \\frac{${fmt(t0Original, 3)}\\times ${fmt(sShort, 4)}}{${fmt(b1, 4)}\\times ${fmt(T, 4)}} = ${fmt(resultSa, 4)}\\,g`,
-        plain: `SaD(${fmt(T, 4)}) = (T0_orig × SDS) / (B1 × T) = (${fmt(t0Original, 3)} × ${fmt(sShort, 4)}) / (${fmt(b1, 4)} × ${fmt(T, 4)}) = ${fmt(resultSa, 4)} g`,
+        branchLabel: `中長週期段（${sym.t0Plain} = ${fmt(t0Damped, 4)}s < T = ${fmt(T, 4)}s ≤ 2.5${sym.t0Plain} = ${fmt(tl, 4)}s，臺北盆地）`,
+        tex: `${sym.saTex}(${fmt(T, 4)}) = \\frac{T_{0,\\text{orig}}\\cdot ${sym.sShortTex}}{B_1\\cdot T} = \\frac{${fmt(t0Original, 3)}\\times ${fmt(sShort, 4)}}{${fmt(b1, 4)}\\times ${fmt(T, 4)}} = ${fmt(resultSa, 4)}\\,g`,
+        plain: `${sym.saPlain}(${fmt(T, 4)}) = (T0_orig × ${sym.sShortPlain}) / (B1 × T) = (${fmt(t0Original, 3)} × ${fmt(sShort, 4)}) / (${fmt(b1, 4)} × ${fmt(T, 4)}) = ${fmt(resultSa, 4)} g`,
       };
     }
     return {
-      branchLabel: `中長週期段（T₀ = ${fmt(t0Damped, 4)}s < T = ${fmt(T, 4)}s ≤ 2.5T₀ = ${fmt(tl, 4)}s）`,
-      tex: `S_{aD}(${fmt(T, 4)}) = \\frac{S_{D1}}{B_1\\cdot T} = \\frac{${fmt(s1, 4)}}{${fmt(b1, 4)}\\times ${fmt(T, 4)}} = ${fmt(resultSa, 4)}\\,g`,
-      plain: `SaD(${fmt(T, 4)}) = SD1 / (B1 × T) = ${fmt(s1, 4)} / (${fmt(b1, 4)} × ${fmt(T, 4)}) = ${fmt(resultSa, 4)} g`,
+      branchLabel: `中長週期段（${sym.t0Plain} = ${fmt(t0Damped, 4)}s < T = ${fmt(T, 4)}s ≤ 2.5${sym.t0Plain} = ${fmt(tl, 4)}s）`,
+      tex: `${sym.saTex}(${fmt(T, 4)}) = \\frac{${sym.s1Tex}}{B_1\\cdot T} = \\frac{${fmt(s1, 4)}}{${fmt(b1, 4)}\\times ${fmt(T, 4)}} = ${fmt(resultSa, 4)}\\,g`,
+      plain: `${sym.saPlain}(${fmt(T, 4)}) = ${sym.s1Plain} / (B1 × T) = ${fmt(s1, 4)} / (${fmt(b1, 4)} × ${fmt(T, 4)}) = ${fmt(resultSa, 4)} g`,
     };
   }
   return {
-    branchLabel: `長週期下限段（T = ${fmt(T, 4)}s > 2.5T₀ = ${fmt(tl, 4)}s）`,
-    tex: `S_{aD}(${fmt(T, 4)}) = \\frac{0.4\\,S_{DS}}{B_s} = \\frac{0.4\\times ${fmt(sShort, 4)}}{${fmt(bs, 4)}} = ${fmt(resultSa, 4)}\\,g`,
-    plain: `SaD(${fmt(T, 4)}) = 0.4 × SDS / Bs = 0.4 × ${fmt(sShort, 4)} / ${fmt(bs, 4)} = ${fmt(resultSa, 4)} g`,
+    branchLabel: `長週期下限段（T = ${fmt(T, 4)}s > 2.5${sym.t0Plain} = ${fmt(tl, 4)}s）`,
+    tex: `${sym.saTex}(${fmt(T, 4)}) = \\frac{0.4\\,${sym.sShortTex}}{B_s} = \\frac{0.4\\times ${fmt(sShort, 4)}}{${fmt(bs, 4)}} = ${fmt(resultSa, 4)}\\,g`,
+    plain: `${sym.saPlain}(${fmt(T, 4)}) = 0.4 × ${sym.sShortPlain} / Bs = 0.4 × ${fmt(sShort, 4)} / ${fmt(bs, 4)} = ${fmt(resultSa, 4)} g`,
   };
 }
 
@@ -716,16 +733,47 @@ export function buildDynamicsCalcBook(
     });
   }
 
-  blocks.push({
-    kind: 'formula',
-    label: '容許韌性容量 Ra 與各振態設計水平譜加速度公式（修正係數 I / (1.4 αy Fu)，不另做 (Sa/Fu)m 修正）',
-    tex: `R_a = 1 + \\frac{R - 1}{${m01.isTaipei ? '2.0' : '1.5'}} = 1 + \\frac{${fmt(spec.R, 2)} - 1}{${m01.isTaipei ? '2.0' : '1.5'}} = ${fmt(spec.Ra, 4)},\\qquad S_{a,\\text{design}}(T) = \\frac{I}{1.4\\,\\alpha_y\\,F_u(T)}\\,S_{aD}(T)`,
-    plain: `Ra = 1 + (${fmt(spec.R, 2)} - 1) / ${m01.isTaipei ? '2.0' : '1.5'} = ${fmt(spec.Ra, 4)}；Sa_design(T) = [I / (1.4 × αy × Fu(T))] × SaD(T)（直接輸入彈性譜 SaD，不另做 (Sa/Fu)m 修正）`,
-  });
+  const isModerateCtrl = spec.controllingStaticKey === 'V_star';
+  const isMceCtrl = spec.controllingStaticKey === 'Vm';
+
+  const activeSaTex = isModerateCtrl ? 'S_{aD}^*' : isMceCtrl ? 'S_{aM}' : 'S_{aD}';
+  const activeSaPlain = spec.activeSpectrumSymbol;
+  const activeAdjTex = isModerateCtrl
+    ? '\\frac{I}{\\alpha_y}'
+    : isMceCtrl
+      ? '\\frac{I}{1.4\\,\\alpha_y\\,F_{uM}(T)}'
+      : '\\frac{I}{1.4\\,\\alpha_y\\,F_u(T)}';
+
+  if (isModerateCtrl) {
+    blocks.push({
+      kind: 'formula',
+      label: `主控水準：中小度地震 V*（規範 §2.10.1）— 採用中小度地震反應譜 SaD*(T) 與調整係數 I / αy`,
+      tex: `S_{DS}^* = \\frac{S_{DS${m01.nearFaultActive && !m01.isTaipei ? ',\\text{base}' : ''}}}{${m01.moderateDivisor}} = ${fmt(m01.SdsModerate, 4)},\\; S_{D1}^* = \\frac{S_{D1${m01.nearFaultActive && !m01.isTaipei ? ',\\text{base}' : ''}}}{${m01.moderateDivisor}} = ${fmt(m01.Sd1Moderate, 4)},\\; S_{a,\\text{design}}(T) = \\frac{I}{\\alpha_y}\\,S_{aD}^*(T)`,
+      plain: `本案由 01 號模組「${spec.controllingStaticLabel}」主控：SDS* = ${fmt(m01.SdsModerate, 4)}，SD1* = ${fmt(m01.Sd1Moderate, 4)}（除以 ${m01.moderateDivisor}${m01.nearFaultActive && !m01.isTaipei ? '，不計近斷層放大' : ''}）；調整係數 = I / αy（不折減 Fu），Sa_design(T) = (I / αy) × SaD*(T)`,
+    });
+  } else if (isMceCtrl) {
+    blocks.push({
+      kind: 'formula',
+      label: '主控水準：最大考量地震 VM（規範 §2.10.2）— 採用最大考量反應譜 SaM(T) 與調整係數 I / (1.4 αy FuM)',
+      tex: `R = ${fmt(spec.R, 2)},\\qquad S_{a,\\text{design}}(T) = \\frac{I}{1.4\\,\\alpha_y\\,F_{uM}(T)}\\,S_{aM}(T)`,
+      plain: `本案由 01 號模組「${spec.controllingStaticLabel}」主控：採最大考量地震反應譜 SaM(T) 與韌性容量 R = ${fmt(spec.R, 2)}（FuM）；Sa_design(T) = [I / (1.4 × αy × FuM(T))] × SaM(T)（不另做 (SaM/FuM)m 修正）`,
+    });
+  } else {
+    blocks.push({
+      kind: 'formula',
+      label: '主控水準：設計地震 V（公式 2-1）— 容許韌性容量 Ra 與調整係數 I / (1.4 αy Fu)',
+      tex: `R_a = 1 + \\frac{R - 1}{${m01.isTaipei ? '2.0' : '1.5'}} = 1 + \\frac{${fmt(spec.R, 2)} - 1}{${m01.isTaipei ? '2.0' : '1.5'}} = ${fmt(spec.Ra, 4)},\\qquad S_{a,\\text{design}}(T) = \\frac{I}{1.4\\,\\alpha_y\\,F_u(T)}\\,S_{aD}(T)`,
+      plain: `本案由 01 號模組「${spec.controllingStaticLabel}」主控：Ra = 1 + (${fmt(spec.R, 2)} - 1) / ${m01.isTaipei ? '2.0' : '1.5'} = ${fmt(spec.Ra, 4)}；Sa_design(T) = [I / (1.4 × αy × Fu(T))] × SaD(T)（直接輸入彈性譜 SaD，不另做 (Sa/Fu)m 修正）`,
+    });
+  }
+
+  const activeT0Label = isModerateCtrl ? 'T₀*' : isMceCtrl ? 'T₀M' : 'T₀';
+  const activePlatformLabel = isModerateCtrl ? 'S_DS* / B_s' : isMceCtrl ? 'S_MS / B_s' : 'S_DS / B_s';
+  const activePlatformVal = isModerateCtrl ? m01.SdsModerateDamped : isMceCtrl ? m01.SmsDamped : m01.SdsDamped;
 
   blocks.push({
     kind: 'paragraph',
-    text: `設計反應譜關鍵分界週期：0.2 T₀ = ${fmt(0.2 * m01.T0Damped, 4)} s、0.6 T₀ = ${fmt(0.6 * m01.T0Damped, 4)} s、T₀ = ${fmt(m01.T0Damped, 4)} s、2.5 T₀ = ${fmt(2.5 * m01.T0Damped, 4)} s；短週期平台彈性譜值 S_DS / B_s = ${fmt(m01.SdsDamped, 4)} g。`,
+    text: `採計反應譜（${spec.activeSpectrumShortLabel}）關鍵分界週期：0.2 ${activeT0Label} = ${fmt(0.2 * spec.activeT0, 4)} s、0.6 ${activeT0Label} = ${fmt(0.6 * spec.activeT0, 4)} s、${activeT0Label} = ${fmt(spec.activeT0, 4)} s、2.5 ${activeT0Label} = ${fmt(2.5 * spec.activeT0, 4)} s；短週期平台彈性譜值 ${activePlatformLabel} = ${fmt(activePlatformVal, 4)} g。`,
   });
 
   // =========================================================================
@@ -738,15 +786,48 @@ export function buildDynamicsCalcBook(
   });
   blocks.push({
     kind: 'paragraph',
-    text: `本章針對納入模態組合之前 ${result.includedModesCount} 階振態，逐一詳列：(1) 週期 Tₙ 所屬反應譜區段與彈性譜 S_aD(Tₙ)、折減係數 F_u(Tₙ) 計算；(2) 直接以修正係數 I / (1.4·αy·F_u(Tₙ)) 乘以彈性譜 S_aD(Tₙ) 求得設計譜加速度 S_{a,design}(Tₙ)（不再進行 (Sa/Fu)m 修正）與譜位移 S_d(Tₙ)；(3) 每一樓層的單振態等值靜力水平地震力 f_{i,n} 代入式；(4) 各樓層尖峰位移 u_{i,n}、層間變位角 θ_{i,n}、累加層剪力 V_{j,n} 與傾倒力矩 M_{j,n}；以及 (5) 單振態基底剪力守恆雙重驗算 Σf_{i,n} = W_n^eff · S_{a,design}(Tₙ)。`,
+    text: `本章針對納入模態組合之前 ${result.includedModesCount} 階振態，依 01 號模組主控地震水準（${spec.controllingStaticLabel}），逐一詳列：(1) 週期 Tₙ 所屬反應譜區段與彈性譜 ${activeSaPlain}(Tₙ)${isModerateCtrl ? '（中小度地震不折減韌性）' : `及折減係數 ${spec.activeFuSymbol}(Tₙ)`} 計算；(2) 以對應調整係數 ${spec.activeAdjustmentFormulaLabel} 乘以彈性譜 ${activeSaPlain}(Tₙ) 求得設計譜加速度 S_{a,design}(Tₙ)（不再進行 (Sa/Fu)m 修正）與譜位移 S_d(Tₙ)；(3) 每一樓層的單振態等值靜力水平地震力 f_{i,n} 代入式；(4) 各樓層尖峰位移 u_{i,n}、層間變位角 θ_{i,n}、累加層剪力 V_{j,n} 與傾倒力矩 M_{j,n}；以及 (5) 單振態基底剪力守恆雙重驗算 Σf_{i,n} = W_n^eff · S_{a,design}(Tₙ)。`,
   });
 
   blocks.push({
     kind: 'formula',
     label: '第 n 階單一振態反應譜內力與位移核心公式',
-    tex: `S_{a,\\text{design}}(T_n) = \\frac{I}{1.4\\,\\alpha_y\\,F_u(T_n)}\\,S_{aD}(T_n),\\quad S_d(T_n) = \\frac{S_{a,\\text{design}}(T_n)\\,g}{\\omega_n^2},\\quad u_{i,n} = \\Gamma_n\\,\\phi_{i,n}\\,S_d(T_n),\\quad f_{i,n} = \\Gamma_n\\,m_i\\,\\phi_{i,n}\\,S_{a,\\text{design}}(T_n)\\,g`,
-    plain: `Sa_design(T_n) = [I / (1.4 × αy × Fu(T_n))] × SaD(T_n)；Sd(T_n) = Sa_design(T_n) × g / ω_n²；u_{i,n} = Γ_n × φ_{i,n} × Sd(T_n)；f_{i,n} = Γ_n × m_i × φ_{i,n} × Sa_design(T_n) × g`,
+    tex: `S_{a,\\text{design}}(T_n) = ${activeAdjTex}\\,${activeSaTex}(T_n),\\quad S_d(T_n) = \\frac{S_{a,\\text{design}}(T_n)\\,g}{\\omega_n^2},\\quad u_{i,n} = \\Gamma_n\\,\\phi_{i,n}\\,S_d(T_n),\\quad f_{i,n} = \\Gamma_n\\,m_i\\,\\phi_{i,n}\\,S_{a,\\text{design}}(T_n)\\,g`,
+    plain: `Sa_design(T_n) = [${spec.activeAdjustmentFormulaLabel}] × ${activeSaPlain}(T_n)；Sd(T_n) = Sa_design(T_n) × g / ω_n²；u_{i,n} = Γ_n × φ_{i,n} × Sd(T_n)；f_{i,n} = Γ_n × m_i × φ_{i,n} × Sa_design(T_n) × g`,
   });
+
+  const activeSaSym = isModerateCtrl
+    ? {
+        saTex: 'S_{aD}^*',
+        saPlain: 'SaD*',
+        sShortTex: 'S_{DS}^*',
+        sShortPlain: 'SDS*',
+        s1Tex: 'S_{D1}^*',
+        s1Plain: 'SD1*',
+        t0Plain: 'T₀*',
+      }
+    : isMceCtrl
+      ? {
+          saTex: 'S_{aM}',
+          saPlain: 'SaM',
+          sShortTex: 'S_{MS}',
+          sShortPlain: 'SMS',
+          s1Tex: 'S_{M1}',
+          s1Plain: 'SM1',
+          t0Plain: 'T₀M',
+        }
+      : {
+          saTex: 'S_{aD}',
+          saPlain: 'SaD',
+          sShortTex: 'S_{DS}',
+          sShortPlain: 'SDS',
+          s1Tex: 'S_{D1}',
+          s1Plain: 'SD1',
+          t0Plain: 'T₀',
+        };
+  const activeSshortForDesc = isModerateCtrl ? m01.SdsModerate : isMceCtrl ? m01.Sms : m01.Sds;
+  const activeS1ForDesc = isModerateCtrl ? m01.Sd1Moderate : isMceCtrl ? m01.Sm1 : m01.Sd1;
+  const activeT0OrigForDesc = isModerateCtrl ? m01.T0Moderate : isMceCtrl ? m01.T0Mce : m01.T0;
 
   for (const m of activeModes) {
     blocks.push({
@@ -757,36 +838,63 @@ export function buildDynamicsCalcBook(
 
     const saInfo = describeSaBranch(
       m.periodSec,
-      m01.Sds,
-      m01.Sd1,
-      m01.T0,
-      m01.T0Damped,
+      activeSshortForDesc,
+      activeS1ForDesc,
+      activeT0OrigForDesc,
+      spec.activeT0,
       m01.bs,
       m01.b1,
       m01.isTaipei,
-      m.SaElasticG
+      m.SaElasticG,
+      activeSaSym
     );
-    const fuInfo = describeFuBranch(m.periodSec, m01.T0Damped, spec.Ra, 'R_a', m.Fu);
-    const modFactor = m.Fu > 1e-9 ? spec.I / (1.4 * spec.alphaY * m.Fu) : spec.I / (1.4 * spec.alphaY);
+    const modFactor = m.adjustmentFactor;
 
-    blocks.push({
-      kind: 'paragraph',
-      text: `(1) 彈性譜加速度區段判定：${saInfo.branchLabel}；(2) 折減係數區段判定：${fuInfo.branchLabel}；(3) 設計譜修正係數採 I / (1.4·αy·Fu) 直接乘以彈性譜 SaD（不再做 (Sa/Fu)m 修正）。`,
-    });
+    if (isModerateCtrl) {
+      blocks.push({
+        kind: 'paragraph',
+        text: `(1) 中小度彈性譜加速度區段判定：${saInfo.branchLabel}；(2) 中小度地震避免結構降伏不計韌性折減（Fu 約分消去），調整係數採 I / αy 直接乘以中小度反應譜 SaD*（不再做 (Sa/Fu)m 修正）。`,
+      });
 
-    blocks.push({
-      kind: 'formula',
-      label: `步驟 1：Mode ${m.modeNumber} 彈性譜加速度 SaD 與折減係數 Fu`,
-      tex: `\\begin{aligned} &${saInfo.tex} \\\\ &${fuInfo.tex} \\end{aligned}`,
-      plain: `${saInfo.plain}\n${fuInfo.plain}`,
-    });
+      blocks.push({
+        kind: 'formula',
+        label: `步驟 1：Mode ${m.modeNumber} 中小度地震彈性譜加速度 SaD*`,
+        tex: saInfo.tex,
+        plain: saInfo.plain,
+      });
 
-    blocks.push({
-      kind: 'formula',
-      label: `步驟 2：Mode ${m.modeNumber} 修正係數 I/(1.4αyFu)、設計譜加速度 Sa_design 與譜位移 Sd`,
-      tex: `\\begin{aligned} \\frac{I}{1.4\\,\\alpha_y\\,F_u(T_{${m.modeNumber}})} &= \\frac{${fmt(spec.I, 2)}}{1.4 \\times ${fmt(spec.alphaY, 2)} \\times ${fmt(m.Fu, 4)}} = ${fmt(modFactor, 4)} \\\\ S_{a,\\text{design}}(T_{${m.modeNumber}}) &= \\frac{I}{1.4\\,\\alpha_y\\,F_u(T_{${m.modeNumber}})}\\,S_{aD}(T_{${m.modeNumber}}) = ${fmt(modFactor, 4)} \\times ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)}\\,g = ${fmt(m.SaDesignG * G_ACCEL, 4)}\\,\\text{m/s}^2 \\\\ S_d(T_{${m.modeNumber}}) &= \\frac{${fmt(m.SaDesignG * G_ACCEL, 4)}}{(${fmt(m.omega, 4)})^2} = ${fmt(m.SdMm / 1000, 5)}\\,\\text{m} = ${fmt(m.SdMm, 3)}\\,\\text{mm} \\end{aligned}`,
-      plain: `修正係數 I / (1.4 × αy × Fu) = ${fmt(spec.I, 2)} / (1.4 × ${fmt(spec.alphaY, 2)} × ${fmt(m.Fu, 4)}) = ${fmt(modFactor, 4)}\nSa_design(T_${m.modeNumber}) = ${fmt(modFactor, 4)} × ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)} g = ${fmt(m.SaDesignG * G_ACCEL, 4)} m/s²\nSd(T_${m.modeNumber}) = ${fmt(m.SaDesignG * G_ACCEL, 4)} / ${fmt(m.omegaSq, 3)} = ${fmt(m.SdMm, 3)} mm`,
-    });
+      blocks.push({
+        kind: 'formula',
+        label: `步驟 2：Mode ${m.modeNumber} 調整係數 I/αy、設計譜加速度 Sa_design 與譜位移 Sd`,
+        tex: `\\begin{aligned} \\frac{I}{\\alpha_y} &= \\frac{${fmt(spec.I, 2)}}{${fmt(spec.alphaY, 2)}} = ${fmt(modFactor, 4)} \\\\ S_{a,\\text{design}}(T_{${m.modeNumber}}) &= \\frac{I}{\\alpha_y}\\,S_{aD}^*(T_{${m.modeNumber}}) = ${fmt(modFactor, 4)} \\times ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)}\\,g = ${fmt(m.SaDesignG * G_ACCEL, 4)}\\,\\text{m/s}^2 \\\\ S_d(T_{${m.modeNumber}}) &= \\frac{${fmt(m.SaDesignG * G_ACCEL, 4)}}{(${fmt(m.omega, 4)})^2} = ${fmt(m.SdMm / 1000, 5)}\\,\\text{m} = ${fmt(m.SdMm, 3)}\\,\\text{mm} \\end{aligned}`,
+        plain: `調整係數 I / αy = ${fmt(spec.I, 2)} / ${fmt(spec.alphaY, 2)} = ${fmt(modFactor, 4)}\nSa_design(T_${m.modeNumber}) = ${fmt(modFactor, 4)} × ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)} g = ${fmt(m.SaDesignG * G_ACCEL, 4)} m/s²\nSd(T_${m.modeNumber}) = ${fmt(m.SaDesignG * G_ACCEL, 4)} / ${fmt(m.omegaSq, 3)} = ${fmt(m.SdMm, 3)} mm`,
+      });
+    } else {
+      const fuInfo = isMceCtrl
+        ? describeFuBranch(m.periodSec, m01.T0MceDamped, spec.R, 'R', m.Fu)
+        : describeFuBranch(m.periodSec, m01.T0Damped, spec.Ra, 'R_a', m.Fu);
+      const fuTexSym = isMceCtrl ? 'F_{uM}' : 'F_u';
+      const fuPlainSym = isMceCtrl ? 'FuM' : 'Fu';
+
+      blocks.push({
+        kind: 'paragraph',
+        text: `(1) 彈性譜加速度區段判定：${saInfo.branchLabel}；(2) 折減係數區段判定：${fuInfo.branchLabel}；(3) 調整係數採 I / (1.4·αy·${fuPlainSym}) 直接乘以彈性譜 ${activeSaPlain}（不再做 (Sa/Fu)m 修正）。`,
+      });
+
+      blocks.push({
+        kind: 'formula',
+        label: `步驟 1：Mode ${m.modeNumber} 彈性譜加速度 ${activeSaPlain} 與折減係數 ${fuPlainSym}`,
+        tex: `\\begin{aligned} &${saInfo.tex} \\\\ &${isMceCtrl ? fuInfo.tex.replace(/^F_u/, 'F_{uM}') : fuInfo.tex} \\end{aligned}`,
+        plain: `${saInfo.plain}\n${isMceCtrl ? fuInfo.plain.replace(/^Fu/, 'FuM') : fuInfo.plain}`,
+      });
+
+      blocks.push({
+        kind: 'formula',
+        label: `步驟 2：Mode ${m.modeNumber} 調整係數 I/(1.4αy${fuPlainSym})、設計譜加速度 Sa_design 與譜位移 Sd`,
+        tex: `\\begin{aligned} \\frac{I}{1.4\\,\\alpha_y\\,${fuTexSym}(T_{${m.modeNumber}})} &= \\frac{${fmt(spec.I, 2)}}{1.4 \\times ${fmt(spec.alphaY, 2)} \\times ${fmt(m.Fu, 4)}} = ${fmt(modFactor, 4)} \\\\ S_{a,\\text{design}}(T_{${m.modeNumber}}) &= \\frac{I}{1.4\\,\\alpha_y\\,${fuTexSym}(T_{${m.modeNumber}})}\\,${activeSaTex}(T_{${m.modeNumber}}) = ${fmt(modFactor, 4)} \\times ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)}\\,g = ${fmt(m.SaDesignG * G_ACCEL, 4)}\\,\\text{m/s}^2 \\\\ S_d(T_{${m.modeNumber}}) &= \\frac{${fmt(m.SaDesignG * G_ACCEL, 4)}}{(${fmt(m.omega, 4)})^2} = ${fmt(m.SdMm / 1000, 5)}\\,\\text{m} = ${fmt(m.SdMm, 3)}\\,\\text{mm} \\end{aligned}`,
+        plain: `調整係數 I / (1.4 × αy × ${fuPlainSym}) = ${fmt(spec.I, 2)} / (1.4 × ${fmt(spec.alphaY, 2)} × ${fmt(m.Fu, 4)}) = ${fmt(modFactor, 4)}\nSa_design(T_${m.modeNumber}) = ${fmt(modFactor, 4)} × ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)} g = ${fmt(m.SaDesignG * G_ACCEL, 4)} m/s²\nSd(T_${m.modeNumber}) = ${fmt(m.SaDesignG * G_ACCEL, 4)} / ${fmt(m.omegaSq, 3)} = ${fmt(m.SdMm, 3)} mm`,
+      });
+    }
 
     // Per-floor force substitution equations
     const floorEqTexLines: string[] = [];
