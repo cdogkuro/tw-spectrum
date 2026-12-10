@@ -148,6 +148,41 @@ export interface FrameWordExportOptions {
   documentTitle?: string;
 }
 
+export type FrameWordPreviewBlock =
+  | { kind: 'title'; text: string }
+  | { kind: 'subtitle'; text: string }
+  | { kind: 'h1'; text: string; pageBreakBefore?: boolean }
+  | { kind: 'h2'; text: string }
+  | { kind: 'body'; text: string; bold?: boolean; color?: string; indent?: number }
+  | { kind: 'formula'; text: string; label?: string }
+  | { kind: 'warning'; text: string }
+  | { kind: 'callout'; text: string; variant: 'note' | 'warning' }
+  | {
+      kind: 'table';
+      headers: string[];
+      rows: string[][];
+      compact?: boolean;
+      highlightLastRow?: boolean;
+    }
+  | { kind: 'image'; title?: string; data: Uint8Array; width: number; height: number }
+  | { kind: 'footer'; text: string };
+
+export interface FrameWordPreviewResult {
+  title: string;
+  fileName: string;
+  selectedLabels: string;
+  blocks: FrameWordPreviewBlock[];
+  diagramImages: DiagramImageAsset[];
+  stepImages: Record<string, DiagramImageAsset>;
+}
+
+const previewBlockMap = new WeakMap<Paragraph | Table, FrameWordPreviewBlock>();
+
+function tagPreview<T extends Paragraph | Table>(node: T, block: FrameWordPreviewBlock): T {
+  previewBlockMap.set(node, block);
+  return node;
+}
+
 const FONT_ZH = 'Microsoft JhengHei';
 const FONT_MONO = 'Consolas';
 
@@ -499,97 +534,125 @@ function sanitizeWordText(text: string): string {
 }
 
 function makeTitle(text: string): Paragraph {
-  return new Paragraph({
-    alignment: AlignmentType.CENTER,
-    spacing: { before: 40, after: 100 },
-    children: [
-      new TextRun({
-        text: sanitizeWordText(text),
-        bold: true,
-        size: 32,
-        color: '0F172A',
-        font: FONT_ZH,
-      }),
-    ],
-  });
+  const clean = sanitizeWordText(text);
+  return tagPreview(
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 40, after: 100 },
+      children: [
+        new TextRun({
+          text: clean,
+          bold: true,
+          size: 32,
+          color: '0F172A',
+          font: FONT_ZH,
+        }),
+      ],
+    }),
+    { kind: 'title', text: clean }
+  );
 }
 
 function makeSubtitle(text: string): Paragraph {
-  return new Paragraph({
-    alignment: AlignmentType.CENTER,
-    spacing: { before: 0, after: 180 },
-    children: [
-      new TextRun({
-        text: sanitizeWordText(text),
-        size: 18,
-        color: '475569',
-        font: FONT_ZH,
-      }),
-    ],
-  });
+  const clean = sanitizeWordText(text);
+  return tagPreview(
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 0, after: 180 },
+      children: [
+        new TextRun({
+          text: clean,
+          size: 18,
+          color: '475569',
+          font: FONT_ZH,
+        }),
+      ],
+    }),
+    { kind: 'subtitle', text: clean }
+  );
 }
 
 function makeH1(text: string, pageBreakBefore = false): Paragraph {
-  return new Paragraph({
-    heading: HeadingLevel.HEADING_1,
-    pageBreakBefore,
-    spacing: { before: 260, after: 120 },
-    border: {
-      bottom: { style: BorderStyle.SINGLE, size: 8, color: '1D4ED8', space: 4 },
-    },
-    children: [
-      new TextRun({
-        text: sanitizeWordText(text),
-        bold: true,
-        size: 26,
-        color: '1E3A8A',
-        font: FONT_ZH,
-      }),
-    ],
-  });
+  const clean = sanitizeWordText(text);
+  return tagPreview(
+    new Paragraph({
+      heading: HeadingLevel.HEADING_1,
+      pageBreakBefore,
+      spacing: { before: 260, after: 120 },
+      border: {
+        bottom: { style: BorderStyle.SINGLE, size: 8, color: '1D4ED8', space: 4 },
+      },
+      children: [
+        new TextRun({
+          text: clean,
+          bold: true,
+          size: 26,
+          color: '1E3A8A',
+          font: FONT_ZH,
+        }),
+      ],
+    }),
+    { kind: 'h1', text: clean, pageBreakBefore }
+  );
 }
 
 function makeH2(text: string): Paragraph {
-  return new Paragraph({
-    heading: HeadingLevel.HEADING_2,
-    spacing: { before: 180, after: 80 },
-    children: [
-      new TextRun({
-        text: sanitizeWordText(text),
-        bold: true,
-        size: 22,
-        color: '1D4ED8',
-        font: FONT_ZH,
-      }),
-    ],
-  });
+  const clean = sanitizeWordText(text);
+  return tagPreview(
+    new Paragraph({
+      heading: HeadingLevel.HEADING_2,
+      spacing: { before: 180, after: 80 },
+      children: [
+        new TextRun({
+          text: clean,
+          bold: true,
+          size: 22,
+          color: '1D4ED8',
+          font: FONT_ZH,
+        }),
+      ],
+    }),
+    { kind: 'h2', text: clean }
+  );
 }
 
 function makeBody(
   text: string,
   options?: { bold?: boolean; color?: string; indent?: number }
 ): Paragraph {
-  return new Paragraph({
-    spacing: { before: 40, after: 65 },
-    indent: options?.indent ? { left: options.indent } : undefined,
-    children: [
-      new TextRun({
-        text: sanitizeWordText(text),
-        size: 19,
-        bold: options?.bold,
-        color: options?.color ?? '1E293B',
-        font: FONT_ZH,
-      }),
-    ],
-  });
+  const clean = sanitizeWordText(text);
+  return tagPreview(
+    new Paragraph({
+      spacing: { before: 40, after: 65 },
+      indent: options?.indent ? { left: options.indent } : undefined,
+      children: [
+        new TextRun({
+          text: clean,
+          size: 19,
+          bold: options?.bold,
+          color: options?.color ?? '1E293B',
+          font: FONT_ZH,
+        }),
+      ],
+    }),
+    {
+      kind: 'body',
+      text: clean,
+      bold: options?.bold,
+      color: options?.color,
+      indent: options?.indent,
+    }
+  );
 }
 
 function makeFormula(text: string, label?: string): Paragraph {
+  const cleanLabel = label ? sanitizeWordText(label) : undefined;
+  const cleanText = latexToReadableText(text);
   const runs: TextRun[] = [];
-  if (label) {
+  if (cleanLabel) {
     runs.push(
       new TextRun({
-        text: `${sanitizeWordText(label)}：`,
+        text: `${cleanLabel}：`,
         bold: true,
         size: 18,
         color: '1E3A8A',
@@ -599,59 +662,118 @@ function makeFormula(text: string, label?: string): Paragraph {
   }
   runs.push(
     new TextRun({
-      text: latexToReadableText(text),
+      text: cleanText,
       size: 18,
       color: '0F172A',
       font: FONT_MONO,
     })
   );
-  return new Paragraph({
-    spacing: { before: 45, after: 60 },
-    indent: { left: 260 },
-    shading: { type: ShadingType.CLEAR, fill: 'F8FAFC' },
-    border: {
-      left: { style: BorderStyle.SINGLE, size: 10, color: '3B82F6', space: 6 },
-    },
-    children: runs,
-  });
+  return tagPreview(
+    new Paragraph({
+      spacing: { before: 45, after: 60 },
+      indent: { left: 260 },
+      shading: { type: ShadingType.CLEAR, fill: 'F8FAFC' },
+      border: {
+        left: { style: BorderStyle.SINGLE, size: 10, color: '3B82F6', space: 6 },
+      },
+      children: runs,
+    }),
+    { kind: 'formula', text: cleanText, label: cleanLabel }
+  );
 }
 
 function makeWarning(text: string): Paragraph {
-  return new Paragraph({
-    spacing: { before: 80, after: 100 },
-    shading: { type: ShadingType.CLEAR, fill: 'FFFBEB' },
-    border: {
-      left: { style: BorderStyle.SINGLE, size: 12, color: 'D97706', space: 8 },
-    },
-    children: [
-      new TextRun({
-        text: `⚠ ${sanitizeWordText(text)}`,
-        size: 19,
-        bold: true,
-        color: 'B45309',
-        font: FONT_ZH,
-      }),
-    ],
-  });
+  const clean = sanitizeWordText(text);
+  return tagPreview(
+    new Paragraph({
+      spacing: { before: 80, after: 100 },
+      shading: { type: ShadingType.CLEAR, fill: 'FFFBEB' },
+      border: {
+        left: { style: BorderStyle.SINGLE, size: 12, color: 'D97706', space: 8 },
+      },
+      children: [
+        new TextRun({
+          text: `⚠ ${clean}`,
+          size: 19,
+          bold: true,
+          color: 'B45309',
+          font: FONT_ZH,
+        }),
+      ],
+    }),
+    { kind: 'warning', text: clean }
+  );
 }
 
 function makeCallout(text: string, variant: 'note' | 'warning' = 'note'): Paragraph {
   if (variant === 'warning') return makeWarning(text);
-  return new Paragraph({
-    spacing: { before: 80, after: 100 },
-    shading: { type: ShadingType.CLEAR, fill: 'F5F3FF' },
-    border: {
-      left: { style: BorderStyle.SINGLE, size: 12, color: '7C3AED', space: 8 },
-    },
-    children: [
-      new TextRun({
-        text: sanitizeWordText(text),
-        size: 19,
-        color: '4C1D95',
-        font: FONT_ZH,
-      }),
-    ],
-  });
+  const clean = sanitizeWordText(text);
+  return tagPreview(
+    new Paragraph({
+      spacing: { before: 80, after: 100 },
+      shading: { type: ShadingType.CLEAR, fill: 'F5F3FF' },
+      border: {
+        left: { style: BorderStyle.SINGLE, size: 12, color: '7C3AED', space: 8 },
+      },
+      children: [
+        new TextRun({
+          text: clean,
+          size: 19,
+          color: '4C1D95',
+          font: FONT_ZH,
+        }),
+      ],
+    }),
+    { kind: 'callout', text: clean, variant: 'note' }
+  );
+}
+
+function makeImageParagraph(
+  img: DiagramImageAsset,
+  spacing: { before: number; after: number }
+): Paragraph {
+  return tagPreview(
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing,
+      children: [
+        new ImageRun({
+          type: 'png',
+          data: img.data,
+          transformation: {
+            width: img.width,
+            height: img.height,
+          },
+        }),
+      ],
+    }),
+    {
+      kind: 'image',
+      title: img.title,
+      data: img.data,
+      width: img.width,
+      height: img.height,
+    }
+  );
+}
+
+function makeFooterParagraph(text: string): Paragraph {
+  const clean = sanitizeWordText(text);
+  return tagPreview(
+    new Paragraph({
+      spacing: { before: 240, after: 40 },
+      alignment: AlignmentType.RIGHT,
+      children: [
+        new TextRun({
+          text: clean,
+          size: 16,
+          color: '64748B',
+          font: FONT_ZH,
+        }),
+      ],
+    }),
+    { kind: 'footer', text: clean }
+  );
 }
 
 function makeTable(
@@ -664,10 +786,12 @@ function makeTable(
   const fontSize = options?.compact ? 16 : 18;
   const padV = options?.compact ? 45 : 60;
   const padH = options?.compact ? 55 : 75;
+  const cleanHeaders = headers.map((h) => sanitizeWordText(h));
+  const cleanRows = rows.map((r) => r.map((cellText) => sanitizeWordText(cellText)));
 
   const headerRow = new TableRow({
     tableHeader: true,
-    children: headers.map(
+    children: cleanHeaders.map(
       (h) =>
         new TableCell({
           borders,
@@ -678,7 +802,7 @@ function makeTable(
               alignment: AlignmentType.CENTER,
               children: [
                 new TextRun({
-                  text: sanitizeWordText(h),
+                  text: h,
                   bold: true,
                   size: fontSize,
                   color: 'FFFFFF',
@@ -691,8 +815,8 @@ function makeTable(
     ),
   });
 
-  const dataRows = rows.map((r, idx) => {
-    const isLast = options?.highlightLastRow && idx === rows.length - 1;
+  const dataRows = cleanRows.map((r, idx) => {
+    const isLast = options?.highlightLastRow && idx === cleanRows.length - 1;
     const fill = isLast ? 'EFF6FF' : idx % 2 === 1 ? 'F8FAFC' : undefined;
     return new TableRow({
       children: r.map(
@@ -706,7 +830,7 @@ function makeTable(
                 alignment: colIdx === 0 ? AlignmentType.LEFT : AlignmentType.RIGHT,
                 children: [
                   new TextRun({
-                    text: sanitizeWordText(cellText),
+                    text: cellText,
                     bold: isLast,
                     size: fontSize,
                     color: isLast ? '1E3A8A' : '0F172A',
@@ -720,10 +844,19 @@ function makeTable(
     });
   });
 
-  return new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE },
-    rows: [headerRow, ...dataRows],
-  });
+  return tagPreview(
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      rows: [headerRow, ...dataRows],
+    }),
+    {
+      kind: 'table',
+      headers: cleanHeaders,
+      rows: cleanRows,
+      compact: options?.compact,
+      highlightLastRow: options?.highlightLastRow,
+    }
+  );
 }
 
 function makeMatrixTable(
@@ -1360,20 +1493,7 @@ function appendStepImage(
   if (!img || img.data.length === 0) return;
   children.push(
     makeBody(img.title, { bold: true, color: '334155' }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { before: 40, after: 120 },
-      children: [
-        new ImageRun({
-          type: 'png',
-          data: img.data,
-          transformation: {
-            width: img.width,
-            height: img.height,
-          },
-        }),
-      ],
-    })
+    makeImageParagraph(img, { before: 40, after: 120 })
   );
 }
 
@@ -2318,11 +2438,25 @@ function appendHalfStructureNote(
   }
 }
 
-/**
- * Pure builder returning a `docx.Document` instance.
- * Separated from browser download logic so it can be unit-tested in Node.
- */
-export function buildFrameWordDocument(options: FrameWordExportOptions): Document {
+function computeWordFileName(options: FrameWordExportOptions): string {
+  const rawTitle = (options.documentTitle || options.result.model.title || '平面剛架').trim();
+  const safeTitle = rawTitle.replace(/[\\/:*?"<>|]/g, '_');
+  const methodSuffix =
+    options.selectedMethods.length === 1
+      ? `_${FRAME_EXPORT_METHODS.find((m) => m.id === options.selectedMethods[0])?.label ?? ''}`
+      : options.selectedMethods.length === FRAME_EXPORT_METHODS.length
+        ? `_全${FRAME_EXPORT_METHODS.length}法詳解`
+        : options.selectedMethods.length > 1
+          ? `_${options.selectedMethods.length}種解法`
+          : '_分析總表';
+  return `${safeTitle}${methodSuffix}.docx`;
+}
+
+function buildFrameWordChildren(options: FrameWordExportOptions): {
+  children: Array<Paragraph | Table>;
+  titleName: string;
+  selectedLabels: string;
+} {
   const {
     result,
     selectedMethods,
@@ -2473,20 +2607,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
     for (const img of diagramImages) {
       children.push(
         makeH2(img.title),
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { before: 60, after: 140 },
-          children: [
-            new ImageRun({
-              type: 'png',
-              data: img.data,
-              transformation: {
-                width: img.width,
-                height: img.height,
-              },
-            }),
-          ],
-        })
+        makeImageParagraph(img, { before: 60, after: 140 })
       );
     }
   }
@@ -2718,23 +2839,20 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
   });
 
   // Footer note
-  children.push(
-    new Paragraph({
-      spacing: { before: 240, after: 40 },
-      alignment: AlignmentType.RIGHT,
-      children: [
-        new TextRun({
-          text: `— 平面結構學解題系統（${APP_VERSION}）自動產生 —`,
-          size: 16,
-          color: '64748B',
-          font: FONT_ZH,
-        }),
-      ],
-    })
-  );
+  children.push(makeFooterParagraph(`— 平面結構學解題系統（${APP_VERSION}）自動產生 —`));
 
   // Clean out unused PageBreak import warning check
   void PageBreak;
+
+  return { children, titleName, selectedLabels };
+}
+
+/**
+ * Pure builder returning a `docx.Document` instance.
+ * Separated from browser download logic so it can be unit-tested in Node.
+ */
+export function buildFrameWordDocument(options: FrameWordExportOptions): Document {
+  const { children, titleName, selectedLabels } = buildFrameWordChildren(options);
 
   return new Document({
     creator: '結構工程計算平台 — 平面結構學解題系統',
@@ -4886,6 +5004,117 @@ function triggerBlobDownload(blob: Blob, fileName: string): void {
 }
 
 /**
+ * Builds the exact preview model for the Word (.docx) document using the same
+ * children & rasterized diagram assets, so users can inspect every paragraph,
+ * formula, table, and embedded figure before downloading.
+ */
+export async function buildFrameWordPreview(
+  options: FrameWordExportOptions
+): Promise<FrameWordPreviewResult> {
+  let diagramImages = options.diagramImages ?? [];
+  if (options.includeDiagrams && diagramImages.length === 0) {
+    diagramImages = await buildDiagramAssets(options.result);
+  }
+  const stepImages =
+    options.stepImages ??
+    (await buildStepDiagramAssets(
+      options.result,
+      options.selectedMethods,
+      options.castiglianoConfig
+    ));
+
+  const resolvedOptions: FrameWordExportOptions = {
+    ...options,
+    diagramImages,
+    stepImages,
+  };
+  const { children, titleName, selectedLabels } = buildFrameWordChildren(resolvedOptions);
+  const blocks: FrameWordPreviewBlock[] = [];
+  for (const child of children) {
+    const block = previewBlockMap.get(child);
+    if (block) blocks.push(block);
+  }
+
+  return {
+    title: titleName,
+    fileName: computeWordFileName(resolvedOptions),
+    selectedLabels,
+    blocks,
+    diagramImages,
+    stepImages,
+  };
+}
+
+/**
+ * Serializes preview blocks into clean Markdown with optional block indices (`#01`)
+ * so users can paste the full exported Word content or a chapter into Google AI Studio
+ * and pinpoint exact edits.
+ */
+export function serializeWordPreviewBlocksToMarkdown(
+  blocks: FrameWordPreviewBlock[],
+  options?: { includeBlockNumbers?: boolean; startIndex?: number }
+): string {
+  const showNum = options?.includeBlockNumbers ?? true;
+  const baseIdx = options?.startIndex ?? 1;
+  const lines: string[] = [];
+
+  blocks.forEach((b, i) => {
+    const tag = showNum ? `[#${String(baseIdx + i).padStart(2, '0')}] ` : '';
+    switch (b.kind) {
+      case 'title':
+        lines.push(`# ${tag}${b.text}`, '');
+        break;
+      case 'subtitle':
+        lines.push(`> ${tag}${b.text}`, '');
+        break;
+      case 'h1':
+        if (b.pageBreakBefore) lines.push('---', '');
+        lines.push(`## ${tag}${b.text}`, '');
+        break;
+      case 'h2':
+        lines.push(`### ${tag}${b.text}`, '');
+        break;
+      case 'body': {
+        const prefix = b.indent ? '  ' : '';
+        lines.push(`${prefix}${tag}${b.bold ? `**${b.text}**` : b.text}`, '');
+        break;
+      }
+      case 'formula':
+        lines.push(`> ${tag}${b.label ? `**${b.label}**：` : ''}\`${b.text}\``, '');
+        break;
+      case 'warning':
+        lines.push(`> ⚠ ${tag}${b.text}`, '');
+        break;
+      case 'callout':
+        lines.push(`> ℹ ${tag}${b.text}`, '');
+        break;
+      case 'table': {
+        if (showNum) lines.push(`${tag}表格（${b.rows.length} 列）：`);
+        const esc = (s: string) => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+        lines.push(`| ${b.headers.map(esc).join(' | ')} |`);
+        lines.push(`| ${b.headers.map(() => '---').join(' | ')} |`);
+        for (const row of b.rows) {
+          lines.push(`| ${row.map(esc).join(' | ')} |`);
+        }
+        lines.push('');
+        break;
+      }
+      case 'image':
+        lines.push(
+          `${tag}[附圖：${b.title ?? '結構分析圖'}（${b.width}×${b.height} px）]`,
+          ''
+        );
+        break;
+      case 'footer':
+        lines.push(`---`, `*${tag}${b.text}*`, '');
+        break;
+    }
+  });
+
+  return lines.join('\n').trim();
+}
+
+/**
  * Generates and downloads a Word (.docx) file containing the selected
  * structural analysis solution methods and optional summary / symmetry / diagrams.
  */
@@ -4909,17 +5138,7 @@ export async function exportFrameWordReport(options: FrameWordExportOptions): Pr
   });
 
   const blob = await Packer.toBlob(doc);
-  const rawTitle = (options.documentTitle || options.result.model.title || '平面剛架').trim();
-  const safeTitle = rawTitle.replace(/[\\/:*?"<>|]/g, '_');
-  const methodSuffix =
-    options.selectedMethods.length === 1
-      ? `_${FRAME_EXPORT_METHODS.find((m) => m.id === options.selectedMethods[0])?.label ?? ''}`
-      : options.selectedMethods.length === FRAME_EXPORT_METHODS.length
-        ? '_全11法詳解'
-        : options.selectedMethods.length > 1
-          ? `_${options.selectedMethods.length}種解法`
-          : '_分析總表';
-  const fileName = `${safeTitle}${methodSuffix}.docx`;
+  const fileName = computeWordFileName(options);
   triggerBlobDownload(blob, fileName);
   return fileName;
 }

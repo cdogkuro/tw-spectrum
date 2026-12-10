@@ -1,9 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Check, FileDown, FileText, Loader2, X } from 'lucide-react';
+import { AlertCircle, Check, Eye, FileDown, FileText, Loader2, X } from 'lucide-react';
 import type { FrameAnalysisResult, FrameSolutionMethod } from '../types/frame';
 import type { TrussCastiglianoConfig } from '../engine/trussCastiglianoSolver';
 import { logUsageEvent } from '../../../utils/usageLogger';
-import { exportFrameWordReport, FRAME_EXPORT_METHODS } from '../utils/exportFrameWord';
+import {
+  buildFrameWordPreview,
+  exportFrameWordReport,
+  FRAME_EXPORT_METHODS,
+  type FrameWordPreviewResult,
+} from '../utils/exportFrameWord';
+import { FrameWordPreviewModal } from './FrameWordPreviewModal';
 
 interface FrameExportWordModalProps {
   isOpen: boolean;
@@ -51,6 +57,8 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
   const [includeSymmetry, setIncludeSymmetry] = useState(Boolean(result.symmetry?.isSymmetric));
   const [docTitle, setDocTitle] = useState(defaultTitle);
   const [exporting, setExporting] = useState(false);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [previewData, setPreviewData] = useState<FrameWordPreviewResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -60,6 +68,8 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
       setIncludeDiagrams(true);
       setIncludeSymmetry(Boolean(result.symmetry?.isSymmetric));
       setDocTitle(defaultTitle || result.model.title || '平面結構學解答');
+      setPreviewData(null);
+      setLoadingPreview(false);
       setErrorMsg(null);
     }
   }, [isOpen, activeMethod, defaultTitle, result.model.title, result.symmetry?.isSymmetric]);
@@ -136,7 +146,41 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
     );
   };
 
-  const handleExport = async () => {
+  const buildExportPayload = () => {
+    const orderedMethods = FRAME_EXPORT_METHODS.map((m) => m.id).filter((id) =>
+      selectedMethods.includes(id)
+    );
+    return {
+      result,
+      selectedMethods: orderedMethods,
+      includeSummary,
+      includeSymmetry: includeSymmetry && Boolean(result.symmetry?.isSymmetric),
+      includeDiagrams,
+      castiglianoConfig,
+      documentTitle: docTitle.trim() || defaultTitle,
+    };
+  };
+
+  const handleOpenPreview = async () => {
+    if (selectedMethods.length === 0 && !includeSummary) {
+      setErrorMsg('請至少勾選一種解答方法，或勾選包含分析總表。');
+      return;
+    }
+    setLoadingPreview(true);
+    setErrorMsg(null);
+    try {
+      const preview = await buildFrameWordPreview(buildExportPayload());
+      setPreviewData(preview);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? `Word 預覽產生失敗：${err.message}` : 'Word 預覽產生失敗，請稍後再試。'
+      );
+    } finally {
+      setLoadingPreview(false);
+    }
+  };
+
+  const handleExport = async (cachedPreview?: FrameWordPreviewResult) => {
     if (selectedMethods.length === 0 && !includeSummary) {
       setErrorMsg('請至少勾選一種解答方法，或勾選包含分析總表。');
       return;
@@ -144,18 +188,10 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
     setExporting(true);
     setErrorMsg(null);
     try {
-      // Preserve canonical method order
-      const orderedMethods = FRAME_EXPORT_METHODS.map((m) => m.id).filter((id) =>
-        selectedMethods.includes(id)
-      );
       const fileName = await exportFrameWordReport({
-        result,
-        selectedMethods: orderedMethods,
-        includeSummary,
-        includeSymmetry: includeSymmetry && Boolean(result.symmetry?.isSymmetric),
-        includeDiagrams,
-        castiglianoConfig,
-        documentTitle: docTitle.trim() || defaultTitle,
+        ...buildExportPayload(),
+        diagramImages: cachedPreview?.diagramImages,
+        stepImages: cachedPreview?.stepImages,
       });
       void logUsageEvent({
         action: 'export_word',
@@ -163,6 +199,7 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
         detail: `匯出結構學 Word 詳解：${docTitle.trim() || defaultTitle}`,
       });
       onExportSuccess(fileName);
+      setPreviewData(null);
       onClose();
     } catch (err) {
       setErrorMsg(
@@ -172,6 +209,21 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
       setExporting(false);
     }
   };
+
+  if (previewData) {
+    return (
+      <FrameWordPreviewModal
+        preview={previewData}
+        exporting={exporting}
+        onBack={() => setPreviewData(null)}
+        onClose={() => {
+          setPreviewData(null);
+          onClose();
+        }}
+        onDownload={() => void handleExport(previewData)}
+      />
+    );
+  }
 
   const renderMethodGroup = (groupTitle: string, ids: FrameSolutionMethod[]) => {
     const items = FRAME_EXPORT_METHODS.filter((m) => ids.includes(m.id));
@@ -236,7 +288,7 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
-      onClick={() => !exporting && onClose()}
+      onClick={() => !exporting && !loadingPreview && onClose()}
       role="dialog"
       aria-modal="true"
       aria-labelledby="frame-export-word-title"
@@ -258,7 +310,7 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
           </div>
           <button
             type="button"
-            disabled={exporting}
+            disabled={exporting || loadingPreview}
             onClick={onClose}
             aria-label="關閉匯出視窗"
             className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800"
@@ -394,12 +446,12 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
         {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3 dark:border-slate-800 dark:bg-slate-950/40">
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            將直接產生標準 Microsoft Word (.docx) 檔案並下載
+            可先預覽完整 Word 內容與附圖，或直接下載 .docx 檔案
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={exporting}
+              disabled={exporting || loadingPreview}
               onClick={onClose}
               className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
             >
@@ -407,7 +459,25 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={exporting}
+              disabled={exporting || loadingPreview}
+              onClick={() => void handleOpenPreview()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3.5 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60 dark:border-sky-700 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60"
+            >
+              {loadingPreview ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>產生預覽中…</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>預覽完整解答</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={exporting || loadingPreview}
               onClick={() => void handleExport()}
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
             >
