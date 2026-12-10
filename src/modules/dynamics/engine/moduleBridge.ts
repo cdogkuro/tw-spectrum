@@ -16,43 +16,82 @@ export function syncSpectrumFromModule01(
   let nextStories = currentModel.stories;
 
   if (syncStoriesFrom01) {
-    const rawCount = Math.max(1, Math.min(12, Math.round(seismicInput.storyCount || 3)));
-    const customList = seismicInput.customStories ?? [];
-    const builtStories: StoryDynamicsInput[] = [];
-    const avgH =
-      seismicInput.buildingHeight > 0 ? seismicInput.buildingHeight / rawCount : 3.4;
-    const avgWeightKN =
-      seismicInput.weight > 0 ? (seismicInput.weight * G_ACCEL) / rawCount : 1200;
+    const targetHeightM = Math.max(1, Math.min(1000, seismicInput.buildingHeight || 30));
+    const targetWeightTf = Math.max(0.1, seismicInput.weight || 1000);
+    const targetWeightKN = targetWeightTf * G_ACCEL;
+    const customList = Array.isArray(seismicInput.customStories)
+      ? seismicInput.customStories.filter(
+          (s) => Number.isFinite(s.storyHeight) && s.storyHeight > 0 && Number.isFinite(s.weight) && s.weight > 0
+        )
+      : [];
 
-    for (let i = 0; i < rawCount; i++) {
-      const custom = customList[i];
+    const storyPairs: Array<{ heightM: number; weightKN: number }> = [];
+
+    if (customList.length > 0) {
+      const targetCount = Math.min(12, customList.length);
+      if (customList.length <= 12) {
+        for (const s of customList) {
+          storyPairs.push({ heightM: s.storyHeight, weightKN: s.weight * G_ACCEL });
+        }
+      } else {
+        // 超過 12 層時以連續樓層凝聚成 12 層，完整保留總高度與總重量
+        for (let i = 0; i < targetCount; i++) {
+          const start = Math.floor((i * customList.length) / targetCount);
+          const end = Math.floor(((i + 1) * customList.length) / targetCount);
+          let groupH = 0;
+          let groupWTf = 0;
+          for (let j = start; j < end; j++) {
+            groupH += customList[j].storyHeight;
+            groupWTf += customList[j].weight;
+          }
+          storyPairs.push({ heightM: groupH, weightKN: groupWTf * G_ACCEL });
+        }
+      }
+      // 確保總高與總重與 01 號模組輸入完全一致（消除殘差）
+      const sumH = storyPairs.reduce((acc, p) => acc + p.heightM, 0);
+      const sumW = storyPairs.reduce((acc, p) => acc + p.weightKN, 0);
+      if (sumH > 1e-9 && Math.abs(sumH - targetHeightM) > 1e-6) {
+        const scaleH = targetHeightM / sumH;
+        for (const p of storyPairs) p.heightM *= scaleH;
+      }
+      if (sumW > 1e-9 && Math.abs(sumW - targetWeightKN) > 1e-6) {
+        const scaleW = targetWeightKN / sumW;
+        for (const p of storyPairs) p.weightKN *= scaleW;
+      }
+    } else {
+      const rawCount = Math.max(1, Math.min(12, Math.round(seismicInput.storyCount || 3)));
+      const eachH = targetHeightM / rawCount;
+      const eachWKN = targetWeightKN / rawCount;
+      for (let i = 0; i < rawCount; i++) {
+        storyPairs.push({ heightM: eachH, weightKN: eachWKN });
+      }
+    }
+
+    const rawCount = storyPairs.length;
+    const builtStories: StoryDynamicsInput[] = storyPairs.map((pair, i) => {
       const existing = currentModel.stories[i];
-      const h = custom && custom.storyHeight > 0 ? custom.storyHeight : Number(avgH.toFixed(2));
-      const wKN =
-        custom && custom.weight > 0
-          ? Number((custom.weight * G_ACCEL).toFixed(1))
-          : Number(avgWeightKN.toFixed(1));
-      // Keep existing stiffness if same floor exists, else scale reasonably by story position
       const ratio = 1 - (i / Math.max(1, rawCount)) * 0.4;
-      const defaultK = Math.round(Math.max(30000, wKN * 110 * ratio));
+      const defaultK = Math.round(Math.max(30000, pair.weightKN * 110 * ratio));
 
-      builtStories.push({
+      return {
         id: `S${i + 1}`,
         label: i === rawCount - 1 ? `${i + 1}F (RF)` : `${i + 1}F`,
-        heightM: h,
-        weightKN: wKN,
+        heightM: pair.heightM,
+        weightKN: pair.weightKN,
         stiffnessKNm: existing ? existing.stiffnessKNm : defaultK,
         columnCount: existing?.columnCount ?? 4,
         columnE_MPa: existing?.columnE_MPa ?? 24700,
         columnI_cm4: existing?.columnI_cm4 ?? 675000,
         endCondition: existing?.endCondition ?? 'fixed-fixed',
-      });
-    }
+      };
+    });
     nextStories = builtStories;
   }
 
   return {
     ...currentModel,
+    // 01 號模組採用 tf 單位，同步時自動切換為 tf-m 讓靜力基底剪力可直接對照
+    unitSystem: 'tf-m',
     stories: nextStories,
     spectrumConfig: {
       ...currentModel.spectrumConfig,
@@ -72,6 +111,8 @@ export function syncSpectrumFromModule01(
       alphaY: seismicInput.alphaY,
       dampingPct: seismicInput.dampingRatio || 5,
       periodMethod: seismicInput.periodMethod,
+      customPeriod: seismicInput.customPeriod ?? '',
+      staticPeriodMode: 'module01',
       includeModesCount: Math.min(
         nextStories.length,
         Math.max(currentModel.spectrumConfig.includeModesCount, Math.min(nextStories.length, 6))
@@ -237,6 +278,7 @@ export function extractShearBuildingFromModule03(
       stories,
       spectrumConfig: {
         ...currentModel.spectrumConfig,
+        staticPeriodMode: 'dynamic_t1',
         includeModesCount: storyCount,
       },
       sourceLink: {

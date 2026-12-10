@@ -151,7 +151,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
   const [mod03Records, setMod03Records] = useState<SavedFrameRecord[]>([]);
   const [selectedMod01Id, setSelectedMod01Id] = useState<string>('__draft__');
   const [selectedMod03Id, setSelectedMod03Id] = useState<string>('__draft__');
-  const [syncStoriesFrom01, setSyncStoriesFrom01] = useState<boolean>(false);
+  const [syncStoriesFrom01, setSyncStoriesFrom01] = useState<boolean>(true);
 
   useEffect(() => {
     listSpectrumRecords().then(setMod01Records).catch(() => {});
@@ -279,7 +279,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
       );
       onToast(
         `已同步 01 號模組反應譜（${draft.input.city}${draft.input.district}）${
-          syncStoriesFrom01 ? '及樓層層重' : ''
+          syncStoriesFrom01 ? '、樓層高重與靜力基準（已切為 tf-m）' : '（已切為 tf-m）'
         }`
       );
       return;
@@ -292,7 +292,11 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
     onChangeModel((prev) =>
       syncSpectrumFromModule01(prev, target.input, target.name, syncStoriesFrom01)
     );
-    onToast(`已從 01 號模組專案「${target.name}」同步台灣反應譜參數`);
+    onToast(
+      `已從 01 號模組專案「${target.name}」同步參數${
+        syncStoriesFrom01 ? '、樓層高重與靜力基準（已切為 tf-m）' : '（已切為 tf-m）'
+      }`
+    );
   };
 
   const handleImportFromModule03 = () => {
@@ -581,7 +585,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                             <ClearableNumberInput
                               min={0.5}
                               max={20}
-                              value={s.heightM}
+                              value={Number(s.heightM.toFixed(3))}
                               onCommit={(val) => updateStory(originalIdx, { heightM: val })}
                               className="mt-0.5 w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                             />
@@ -709,41 +713,93 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                       {c}
                     </option>
                   ))}
+                  <option value="自訂">自訂震區</option>
                 </select>
               </label>
 
-              <label className="block">
-                <span className="font-semibold text-slate-700 dark:text-slate-300">鄉鎮市區</span>
-                <select
-                  value={model.spectrumConfig.district}
-                  onChange={(e) => {
-                    const nextDist = e.target.value;
-                    const nextVills = getVillages(model.spectrumConfig.city, nextDist);
-                    const nextFaults = getAvailableFaultsForDistrict(
-                      model.spectrumConfig.city,
-                      nextDist
-                    );
-                    updateSpectrum({
-                      district: nextDist,
-                      village: nextVills[0] ?? '',
-                      nearFaultEnabled: false,
-                      faultSelections: nextFaults.map((faultName) => ({
-                        faultName,
-                        distanceKm: 5,
-                        enabled: true,
-                      })),
-                    });
-                  }}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                >
-                  {districts.map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {model.spectrumConfig.city !== '自訂' ? (
+                <label className="block">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">鄉鎮市區</span>
+                  <select
+                    value={model.spectrumConfig.district}
+                    onChange={(e) => {
+                      const nextDist = e.target.value;
+                      const nextVills = getVillages(model.spectrumConfig.city, nextDist);
+                      const nextFaults = getAvailableFaultsForDistrict(
+                        model.spectrumConfig.city,
+                        nextDist
+                      );
+                      updateSpectrum({
+                        district: nextDist,
+                        village: nextVills[0] ?? '',
+                        nearFaultEnabled: false,
+                        faultSelections: nextFaults.map((faultName) => ({
+                          faultName,
+                          distanceKm: 5,
+                          enabled: true,
+                        })),
+                      });
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    {districts.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <div className="flex items-end pb-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  自訂 SsD / S1D / SsM / S1M
+                </div>
+              )}
             </div>
+
+            {model.spectrumConfig.city === '自訂' && (
+              <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/40">
+                <label className="block">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">SsD</span>
+                  <ClearableNumberInput
+                    min={0.05}
+                    max={3.0}
+                    value={model.spectrumConfig.customSsD}
+                    onCommit={(val) => updateSpectrum({ customSsD: val })}
+                    className="mt-0.5 w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">S1D</span>
+                  <ClearableNumberInput
+                    min={0.05}
+                    max={3.0}
+                    value={model.spectrumConfig.customS1D}
+                    onCommit={(val) => updateSpectrum({ customS1D: val })}
+                    className="mt-0.5 w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">SsM</span>
+                  <ClearableNumberInput
+                    min={0.05}
+                    max={3.0}
+                    value={model.spectrumConfig.customSsM ?? 0.9}
+                    onCommit={(val) => updateSpectrum({ customSsM: val })}
+                    className="mt-0.5 w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">S1M</span>
+                  <ClearableNumberInput
+                    min={0.05}
+                    max={3.0}
+                    value={model.spectrumConfig.customS1M ?? 0.5}
+                    onCommit={(val) => updateSpectrum({ customS1M: val })}
+                    className="mt-0.5 w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+              </div>
+            )}
 
             {villages.length > 0 && (
               <label className="block">
@@ -883,14 +939,29 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
               </select>
             </label>
 
+            {model.spectrumConfig.structuralSystemId === 'custom' && (
+              <label className="block">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  自訂結構系統韌性容量 R（1.0–10.0）
+                </span>
+                <ClearableNumberInput
+                  min={1.0}
+                  max={10.0}
+                  value={model.spectrumConfig.customR}
+                  onCommit={(val) => updateSpectrum({ customR: val })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </label>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
                 <span className="font-semibold text-slate-700 dark:text-slate-300">
                   起始降伏放大 α_y
                 </span>
                 <ClearableNumberInput
-                  min={1.0}
-                  max={2.5}
+                  min={0.5}
+                  max={3.0}
                   value={model.spectrumConfig.alphaY}
                   onCommit={(val) => updateSpectrum({ alphaY: val })}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -902,8 +973,8 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                   阻尼比 ξ (%)
                 </span>
                 <ClearableNumberInput
-                  min={2}
-                  max={30}
+                  min={0.5}
+                  max={60}
                   value={model.spectrumConfig.dampingPct}
                   onCommit={(val) => updateSpectrum({ dampingPct: val })}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -929,6 +1000,56 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                 ))}
               </select>
             </label>
+
+            <div className="space-y-1.5 pt-1">
+              <span className="block font-semibold text-slate-700 dark:text-slate-300">
+                靜力基準 V_d 採計週期來源
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => updateSpectrum({ staticPeriodMode: 'module01' })}
+                  className={`rounded-lg border px-2 py-2 text-[11px] font-semibold cursor-pointer ${
+                    model.spectrumConfig.staticPeriodMode === 'module01'
+                      ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-sky-500 dark:bg-sky-950/50 dark:text-sky-300'
+                      : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-400'
+                  }`}
+                >
+                  01 靜力週期 (Ta/自訂T)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateSpectrum({ staticPeriodMode: 'dynamic_t1' })}
+                  className={`rounded-lg border px-2 py-2 text-[11px] font-semibold cursor-pointer ${
+                    (model.spectrumConfig.staticPeriodMode ?? 'dynamic_t1') === 'dynamic_t1'
+                      ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-sky-500 dark:bg-sky-950/50 dark:text-sky-300'
+                      : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-400'
+                  }`}
+                >
+                  動力模型 §3.3 (min T1)
+                </button>
+              </div>
+              {model.spectrumConfig.staticPeriodMode === 'module01' && (
+                <label className="block pt-1">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    01 自訂週期 T（秒，空白代表採經驗週期 Ta）
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={model.spectrumConfig.customPeriod ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw === '' || /^\d*\.?\d*$/.test(raw)) {
+                        updateSpectrum({ customPeriod: raw });
+                      }
+                    }}
+                    placeholder="留空採用經驗公式 Ta"
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </label>
+              )}
+            </div>
 
             <div className="space-y-1.5 pt-1">
               <span className="block font-semibold text-slate-700 dark:text-slate-300">

@@ -1,10 +1,11 @@
-import type { BuildingClass, FaultSelection, PeriodMethod } from '../../seismic/types/spectrum';
+import type { BuildingClass, FaultSelection, PeriodMethod, SpectrumResult } from '../../seismic/types/spectrum';
 
 export type DynamicsUnitSystem = 'kN-m' | 'tf-m';
 export type StiffnessInputMode = 'direct' | 'column';
 export type ModeNormalization = 'top_one' | 'unit_mass';
 export type ModalComboMethod5 = 'CQC' | 'SRSS';
 export type ColumnEndCondition = 'fixed-fixed' | 'fixed-pinned';
+export type StaticPeriodMode = 'dynamic_t1' | 'module01';
 
 export interface StoryDynamicsInput {
   id: string;
@@ -39,6 +40,10 @@ export interface DynamicsSpectrumConfig {
   alphaY: number;
   dampingPct: number;
   periodMethod: PeriodMethod;
+  /** 01 號模組自訂結構基本週期 T (s)，空白代表採用經驗週期 Ta */
+  customPeriod?: string;
+  /** 靜力基底剪力 V_d 採計週期來源：'module01' 完全沿用 01 號模組週期（Ta 或自訂 T），'dynamic_t1' 依 §3.3 採用 min(T1, 1.4Ta) */
+  staticPeriodMode?: StaticPeriodMode;
   isRegularBuilding: boolean;
   includeModesCount: number;
   normalizeMode: ModeNormalization;
@@ -195,8 +200,10 @@ export interface DynamicsAnalysisResult {
     alphaY: number;
     dampingPct: number;
     Ta: number;
-    /** 靜力分析採計週期 min(T1, 1.4 Ta) */
+    /** 靜力分析採計週期（依 staticPeriodMode 為 01 模組週期或 min(T1, 1.4 Ta)） */
     Tstatic: number;
+    staticPeriodMode: StaticPeriodMode;
+    staticPeriodSourceLabel: string;
     /** 01 號模組三水準靜力總橫力 (kN)：設計地震 V、中小度地震 V*、最大考量地震 VM */
     VdesignKN: number;
     VstarKN: number;
@@ -221,6 +228,10 @@ export interface DynamicsAnalysisResult {
     driftScaleFactorSrss: number;
     VdynScaledCqcKN: number;
     VdynScaledSrssKN: number;
+    /** 01 號模組靜力計算完整中間參數明細（供完整計算書逐項詳列） */
+    mod01Detail: SpectrumResult;
+    /** §2.15 層間變位角檢核在 T1 處之 01 號模組完整結果明細 */
+    driftMod01Detail: SpectrumResult;
     curve: DynamicsSpectrumCurvePoint[];
   };
   stories: DynamicsStoryCombinedRow[];

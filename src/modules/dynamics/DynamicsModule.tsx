@@ -7,6 +7,7 @@ import {
   BookOpen,
   Database,
   FileEdit,
+  FileText,
   FolderOpen,
   LogOut,
   Moon,
@@ -24,6 +25,7 @@ import type { ContentAdminTab } from '../../components/ContentAdminModal';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
 import type { VersionInfoContent } from '../../config/version';
 import { logUsageEvent } from '../../utils/usageLogger';
+import { DynamicsCalcBookModal } from './components/DynamicsCalcBookModal';
 import { DynamicsMatrixDerivationView } from './components/DynamicsMatrixDerivationView';
 import { DynamicsParameterPanel } from './components/DynamicsParameterPanel';
 import { DynamicsSpectrumRsaView } from './components/DynamicsSpectrumRsaView';
@@ -94,6 +96,7 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
   const { user, isAdmin, pendingRequestCount, signOut } = useAuth();
   const [savedRecords, setSavedRecords] = useState<SavedDynamicsRecord[]>([]);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [calcBookOpen, setCalcBookOpen] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
 
@@ -318,7 +321,9 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
       </header>
 
       {/* Main Workspace */}
-      <main className="mx-auto max-w-[1440px] px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] sm:px-6 md:pb-8">
+      <main
+        className={`${calcBookOpen ? 'no-print ' : ''}mx-auto max-w-[1440px] px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] sm:px-6 md:pb-8`}
+      >
         {/* Workspace Utility Strip */}
         <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -345,6 +350,16 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCalcBookOpen(true)}
+              disabled={!result}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-950 whitespace-nowrap cursor-pointer"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span>完整計算書</span>
+            </button>
+
             <button
               type="button"
               onClick={handleResetDefaults}
@@ -571,7 +586,7 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
                       <span className="text-xs font-semibold">{fUnit}</span>
                     </div>
                     <div className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                      01 靜力 Vd = {(result.spectrum.VstaticKN * fScale).toFixed(1)} {fUnit} (
+                      01 靜力 Vd = {(result.spectrum.VstaticKN * fScale).toFixed(2)} {fUnit} (
                       {result.spectrum.scaleFactorCqc.toFixed(2)}×)
                     </div>
                   </div>
@@ -801,6 +816,17 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* Full Calculation Book Viewer Modal */}
+      {result && (
+        <DynamicsCalcBookModal
+          open={calcBookOpen}
+          model={model}
+          result={result}
+          activeRecordName={activeRecordName}
+          onClose={() => setCalcBookOpen(false)}
+          onToast={showToast}
+        />
       )}
     </>
   );

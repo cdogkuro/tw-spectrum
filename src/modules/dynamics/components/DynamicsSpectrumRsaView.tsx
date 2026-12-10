@@ -82,23 +82,23 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
               </span>
             </div>
             <div className="py-1.5 space-y-1">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="font-sans text-slate-500 dark:text-slate-400">
-                  01 靜力控制 V_d (T={spec.Tstatic.toFixed(2)}s)
+                  01 靜力控制 V_d (T={spec.Tstatic.toFixed(3)}s · {spec.staticPeriodSourceLabel})
                 </span>
-                <span className="font-bold text-amber-600 dark:text-amber-400">
-                  {(spec.VstaticKN * fScale).toFixed(1)} {fUnit}
+                <span className="shrink-0 font-bold text-amber-600 dark:text-amber-400">
+                  {(spec.VstaticKN * fScale).toFixed(2)} {fUnit}
                 </span>
               </div>
               <div className="flex flex-wrap justify-between gap-x-2 text-[10px] text-slate-400 dark:text-slate-500">
                 <span className={spec.controllingStaticKey === 'V' ? 'font-bold text-amber-600 dark:text-amber-400' : ''}>
-                  V={(spec.VdesignKN * fScale).toFixed(1)}
+                  V={(spec.VdesignKN * fScale).toFixed(2)}
                 </span>
                 <span className={spec.controllingStaticKey === 'V_star' ? 'font-bold text-amber-600 dark:text-amber-400' : ''}>
-                  V*={(spec.VstarKN * fScale).toFixed(1)}
+                  V*={(spec.VstarKN * fScale).toFixed(2)}
                 </span>
                 <span className={spec.controllingStaticKey === 'Vm' ? 'font-bold text-amber-600 dark:text-amber-400' : ''}>
-                  VM={(spec.VmceKN * fScale).toFixed(1)}
+                  VM={(spec.VmceKN * fScale).toFixed(2)}
                 </span>
               </div>
             </div>
