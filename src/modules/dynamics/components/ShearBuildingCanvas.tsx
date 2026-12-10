@@ -678,7 +678,7 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
               );
               const maxDrift = Math.max(
                 0.0055,
-                ...result.stories.map((s) => Math.max(s.scaledDriftCqc, s.scaledDriftSrss))
+                ...result.stories.map((s) => Math.max(s.driftCheckCqc, s.driftCheckSrss))
               );
 
               const frameX = 150;
@@ -772,7 +772,7 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                     const dynShearW = (dynShear / maxShear) * shearMaxW;
                     const staticShearW = (s.shearStaticKN / maxShear) * shearMaxW;
 
-                    const driftVal = useCqc ? s.scaledDriftCqc : s.scaledDriftSrss;
+                    const driftVal = useCqc ? s.driftCheckCqc : s.driftCheckSrss;
                     const driftW = (driftVal / maxDrift) * driftMaxW;
                     const driftOk = driftVal <= 0.005;
 
@@ -897,7 +897,7 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                       strokeDasharray="3 2"
                     />
                     <text x={512} y={408} fill={palette.textMuted}>
-                      01 模組靜力法 V_static
+                      01 模組靜力法 V_d
                     </text>
                   </g>
                 </g>

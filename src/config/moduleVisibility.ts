@@ -8,4 +8,5 @@ export const DEFAULT_PUBLISHED_MODULES: PublishedModulesMap = {
   frame: true,
   fem3d: true,
   dynamics: true,
+  shearwall: true,
 };

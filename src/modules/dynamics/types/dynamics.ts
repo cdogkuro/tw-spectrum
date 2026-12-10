@@ -1,4 +1,4 @@
-import type { BuildingClass, PeriodMethod } from '../../seismic/types/spectrum';
+import type { BuildingClass, FaultSelection, PeriodMethod } from '../../seismic/types/spectrum';
 
 export type DynamicsUnitSystem = 'kN-m' | 'tf-m';
 export type StiffnessInputMode = 'direct' | 'column';
@@ -29,6 +29,10 @@ export interface DynamicsSpectrumConfig {
   soilType: 1 | 2 | 3;
   customSsD: number;
   customS1D: number;
+  customSsM?: number;
+  customS1M?: number;
+  nearFaultEnabled?: boolean;
+  faultSelections?: FaultSelection[];
   buildingClass: BuildingClass;
   structuralSystemId: string;
   customR: number;
@@ -132,13 +136,18 @@ export interface DynamicsStoryCombinedRow {
   momentSrssKNm: number;
   momentCqcKNm: number;
   momentStaticKNm: number;
-  /** 經耐震規範 §3.6 標定後設計值 */
+  /** 經耐震規範 §3.3 內力標定後設計值 */
   scaledShearCqcKN: number;
   scaledShearSrssKN: number;
   scaledDispCqcMm: number;
   scaledDispSrssMm: number;
   scaledDriftCqc: number;
   scaledDriftSrss: number;
+  /** 經耐震規範 §2.15 / §3.5 檢核用位移與層間變位角（不受 1.4Ta 上限與 VM 限制） */
+  driftDispCqcMm: number;
+  driftDispSrssMm: number;
+  driftCheckCqc: number;
+  driftCheckSrss: number;
   driftOkCqc: boolean;
   driftOkSrss: boolean;
 }
@@ -175,22 +184,41 @@ export interface DynamicsAnalysisResult {
     Sds: number;
     Sd1: number;
     T0: number;
+    Sms: number;
+    Sm1: number;
+    T0Mce: number;
+    nearFaultActive: boolean;
+    nearFaultSummary: string;
     I: number;
     R: number;
     Ra: number;
     alphaY: number;
     dampingPct: number;
     Ta: number;
-    /** 01 號模組靜力分析法基底剪力 V_static (kN) */
+    /** 靜力分析採計週期 min(T1, 1.4 Ta) */
+    Tstatic: number;
+    /** 01 號模組三水準靜力總橫力 (kN)：設計地震 V、中小度地震 V*、最大考量地震 VM */
+    VdesignKN: number;
+    VstarKN: number;
+    VmceKN: number;
+    controllingStaticKey: 'V' | 'V_star' | 'Vm';
+    controllingStaticLabel: string;
+    /** 01 號模組靜力分析法控制設計總橫力 V_d = max(V, V*, VM) (kN) */
     VstaticKN: number;
+    /** 規範 §2.15 層間變位角檢核用靜力基準 max(V(T1), V*(T1))，不受 1.4Ta 上限與 VM 限制 (kN) */
+    VdriftRefKN: number;
     /** 未標定 SRSS / CQC / ABSSUM 基底剪力 (kN) */
     VdynSrssKN: number;
     VdynCqcKN: number;
     VdynAbsKN: number;
-    /** §3.6 下限比例 (0.8 或 0.9) */
+    /** §3.3 下限比例（規則性建築 0.9、不規則性建築 1.0） */
     minDynamicRatio: number;
+    /** §3.3 內力標定係數 */
     scaleFactorCqc: number;
     scaleFactorSrss: number;
+    /** §2.15 / §3.5 層間變位角檢核標定係數（不受 1.4Ta 上限與 VM 限制） */
+    driftScaleFactorCqc: number;
+    driftScaleFactorSrss: number;
     VdynScaledCqcKN: number;
     VdynScaledSrssKN: number;
     curve: DynamicsSpectrumCurvePoint[];

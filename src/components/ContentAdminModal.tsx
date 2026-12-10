@@ -511,6 +511,7 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
       frame: published,
       fem3d: published,
       dynamics: published,
+      shearwall: published,
     });
     setErrorMsg(null);
   };

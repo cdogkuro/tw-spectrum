@@ -25,6 +25,9 @@ import type { SavedFem3DRecord } from './modules/fem3d/types/fem3d';
 import { DynamicsModule } from './modules/dynamics/DynamicsModule';
 import { listDynamicsRecords } from './modules/dynamics/storage/dynamicsStorage';
 import type { SavedDynamicsRecord } from './modules/dynamics/types/dynamics';
+import { ShearWallModule } from './modules/shearwall/ShearWallModule';
+import { listShearWallRecords } from './modules/shearwall/storage/shearwallStorage';
+import type { SavedShearWallRecord } from './modules/shearwall/types/shearwall';
 import { exportUserManualDocx } from './utils/userManualDocx';
 import { logSessionLoginOnce, logUsageEvent } from './utils/usageLogger';
 
@@ -45,11 +48,13 @@ export default function App() {
   const [pendingFrameRecordId, setPendingFrameRecordId] = useState<string | null>(null);
   const [pendingFem3DRecordId, setPendingFem3DRecordId] = useState<string | null>(null);
   const [pendingDynamicsRecordId, setPendingDynamicsRecordId] = useState<string | null>(null);
+  const [pendingShearWallRecordId, setPendingShearWallRecordId] = useState<string | null>(null);
   const [savedSeismicRecords, setSavedSeismicRecords] = useState<SavedSpectrumRecord[]>([]);
   const [savedWindRecords, setSavedWindRecords] = useState<SavedWindRecord[]>([]);
   const [savedFrameRecords, setSavedFrameRecords] = useState<SavedFrameRecord[]>([]);
   const [savedFem3DRecords, setSavedFem3DRecords] = useState<SavedFem3DRecord[]>([]);
   const [savedDynamicsRecords, setSavedDynamicsRecords] = useState<SavedDynamicsRecord[]>([]);
+  const [savedShearWallRecords, setSavedShearWallRecords] = useState<SavedShearWallRecord[]>([]);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -101,6 +106,7 @@ export default function App() {
     listFrameRecords().then(setSavedFrameRecords).catch(() => {});
     listFem3DRecords().then(setSavedFem3DRecords).catch(() => {});
     listDynamicsRecords().then(setSavedDynamicsRecords).catch(() => {});
+    listShearWallRecords().then(setSavedShearWallRecords).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -169,6 +175,8 @@ export default function App() {
         setPendingFem3DRecordId(recordId);
       } else if (moduleId === 'dynamics' && recordId) {
         setPendingDynamicsRecordId(recordId);
+      } else if (moduleId === 'shearwall' && recordId) {
+        setPendingShearWallRecordId(recordId);
       }
       const modMeta = getModuleById(moduleId);
       void logUsageEvent({
@@ -238,6 +246,10 @@ export default function App() {
     setPendingDynamicsRecordId(null);
   }, []);
 
+  const handleConsumeInitialShearWallRecord = useCallback(() => {
+    setPendingShearWallRecordId(null);
+  }, []);
+
   const handleExportUserManual = useCallback(async () => {
     if (exportingManual) return;
     setExportingManual(true);
@@ -291,6 +303,7 @@ export default function App() {
           savedFrameRecords={savedFrameRecords}
           savedFem3DRecords={savedFem3DRecords}
           savedDynamicsRecords={savedDynamicsRecords}
+          savedShearWallRecords={savedShearWallRecords}
           versionInfo={versionInfo}
           onOpenVersionModal={() => setVersionModalOpen(true)}
           onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
@@ -361,6 +374,22 @@ export default function App() {
           exportingManual={exportingManual}
           showToast={showToast}
           onRecordsChanged={setSavedDynamicsRecords}
+        />
+      ) : effectiveRoute === 'shearwall' ? (
+        <ShearWallModule
+          isDark={isDark}
+          onToggleDark={handleToggleDark}
+          onBackHome={handleBackHome}
+          initialRecordId={pendingShearWallRecordId}
+          onConsumeInitialRecord={handleConsumeInitialShearWallRecord}
+          versionInfo={versionInfo}
+          onOpenVersionModal={() => setVersionModalOpen(true)}
+          onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
+          onOpenContentAdmin={openContentAdmin}
+          onExportManual={() => void handleExportUserManual()}
+          exportingManual={exportingManual}
+          showToast={showToast}
+          onRecordsChanged={setSavedShearWallRecords}
         />
       ) : (
         <SeismicModule

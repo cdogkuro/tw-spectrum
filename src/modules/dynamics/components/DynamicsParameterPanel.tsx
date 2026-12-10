@@ -5,6 +5,7 @@ import {
   PERIOD_METHOD_LABELS,
   SOIL_TYPES,
   STRUCTURAL_SYSTEMS,
+  getAvailableFaultsForDistrict,
   getCities,
   getDistricts,
   getVillages,
@@ -13,7 +14,12 @@ import {
   listSpectrumRecords,
   loadSpectrumDraft,
 } from '../../seismic/storage/spectrumStorage';
-import type { BuildingClass, PeriodMethod, SavedSpectrumRecord } from '../../seismic/types/spectrum';
+import type {
+  BuildingClass,
+  FaultSelection,
+  PeriodMethod,
+  SavedSpectrumRecord,
+} from '../../seismic/types/spectrum';
 import { listFrameRecords, loadFrameDraft } from '../../frame/storage/frameStorage';
 import type { SavedFrameRecord } from '../../frame/types/frame';
 import {
@@ -80,7 +86,8 @@ const ClearableNumberInput: React.FC<ClearableNumberInputProps> = ({
       setText(raw);
       if (raw !== '' && raw !== '.' && !raw.endsWith('.')) {
         const parsed = Number(raw);
-        if (Number.isFinite(parsed) && parsed > 0) {
+        const allowZero = min !== undefined && min <= 0;
+        if (Number.isFinite(parsed) && (allowZero ? parsed >= min : parsed > 0)) {
           const validMin = min === undefined || parsed >= min;
           const validMax = max === undefined || parsed <= max;
           if (validMin && validMax) {
@@ -160,6 +167,18 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
     () => getVillages(model.spectrumConfig.city, model.spectrumConfig.district),
     [model.spectrumConfig.city, model.spectrumConfig.district]
   );
+  const availableFaults = useMemo(
+    () => getAvailableFaultsForDistrict(model.spectrumConfig.city, model.spectrumConfig.district),
+    [model.spectrumConfig.city, model.spectrumConfig.district]
+  );
+
+  const resolvedFaultSelections: FaultSelection[] = useMemo(() => {
+    const existing = model.spectrumConfig.faultSelections ?? [];
+    return availableFaults.map((faultName) => {
+      const found = existing.find((f) => f.faultName === faultName);
+      return found ?? { faultName, distanceKm: 5, enabled: true };
+    });
+  }, [availableFaults, model.spectrumConfig.faultSelections]);
 
   const isTf = model.unitSystem === 'tf-m';
   const fUnit = isTf ? 'tf' : 'kN';
@@ -670,10 +689,17 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                     const nextDists = getDistricts(nextCity);
                     const nextDist = nextDists[0] ?? '';
                     const nextVills = getVillages(nextCity, nextDist);
+                    const nextFaults = getAvailableFaultsForDistrict(nextCity, nextDist);
                     updateSpectrum({
                       city: nextCity,
                       district: nextDist,
                       village: nextVills[0] ?? '',
+                      nearFaultEnabled: false,
+                      faultSelections: nextFaults.map((faultName) => ({
+                        faultName,
+                        distanceKm: 5,
+                        enabled: true,
+                      })),
                     });
                   }}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -693,9 +719,19 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                   onChange={(e) => {
                     const nextDist = e.target.value;
                     const nextVills = getVillages(model.spectrumConfig.city, nextDist);
+                    const nextFaults = getAvailableFaultsForDistrict(
+                      model.spectrumConfig.city,
+                      nextDist
+                    );
                     updateSpectrum({
                       district: nextDist,
                       village: nextVills[0] ?? '',
+                      nearFaultEnabled: false,
+                      faultSelections: nextFaults.map((faultName) => ({
+                        faultName,
+                        distanceKm: 5,
+                        enabled: true,
+                      })),
                     });
                   }}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -742,6 +778,76 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                 ))}
               </select>
             </label>
+
+            {availableFaults.length > 0 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-2.5 space-y-2 dark:border-amber-800/60 dark:bg-amber-950/25">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="font-semibold text-amber-900 dark:text-amber-200">
+                    近斷層調整因子（規範 §3.2 / §2.5）
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(model.spectrumConfig.nearFaultEnabled)}
+                    onChange={(e) =>
+                      updateSpectrum({
+                        nearFaultEnabled: e.target.checked,
+                        faultSelections: resolvedFaultSelections,
+                      })
+                    }
+                    className="rounded accent-amber-600"
+                  />
+                </label>
+                {model.spectrumConfig.nearFaultEnabled ? (
+                  <div className="space-y-1.5">
+                    {resolvedFaultSelections.map((f) => (
+                      <div
+                        key={f.faultName}
+                        className="flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={f.enabled}
+                            onChange={(e) => {
+                              const next = resolvedFaultSelections.map((item) =>
+                                item.faultName === f.faultName
+                                  ? { ...item, enabled: e.target.checked }
+                                  : item
+                              );
+                              updateSpectrum({ faultSelections: next });
+                            }}
+                            className="rounded accent-amber-600"
+                          />
+                          <span>{f.faultName}</span>
+                        </label>
+                        <div className="inline-flex items-center gap-1">
+                          <span className="text-slate-500 dark:text-slate-400">r =</span>
+                          <ClearableNumberInput
+                            min={0}
+                            max={30}
+                            value={f.distanceKm}
+                            onCommit={(val) => {
+                              const next = resolvedFaultSelections.map((item) =>
+                                item.faultName === f.faultName
+                                  ? { ...item, distanceKm: val }
+                                  : item
+                              );
+                              updateSpectrum({ faultSelections: next });
+                            }}
+                            className="w-16 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-right font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                          <span className="text-slate-500 dark:text-slate-400">km</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                    本行政區鄰近 {availableFaults.join('、')}，勾選即可計入近斷層包絡反應譜。
+                  </p>
+                )}
+              </div>
+            )}
 
             <label className="block">
               <span className="font-semibold text-slate-700 dark:text-slate-300">建築物用途係數 I</span>
@@ -807,7 +913,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
 
             <label className="block">
               <span className="font-semibold text-slate-700 dark:text-slate-300">
-                經驗基本週期公式（供 §3.6 靜力基準 V_static 用）
+                經驗基本週期公式（供 §3.3 靜力基準 V_d 用）
               </span>
               <select
                 value={model.spectrumConfig.periodMethod}
@@ -826,7 +932,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
 
             <div className="space-y-1.5 pt-1">
               <span className="block font-semibold text-slate-700 dark:text-slate-300">
-                耐震規範 §3.6 結構規則性（動力基底剪力下限）
+                耐震規範 §3.3 結構規則性（總橫力調整下限）
               </span>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
@@ -838,7 +944,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                       : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-400'
                   }`}
                 >
-                  規則建築 (≥ 80% V)
+                  規則建築 (≥ 90% Vd)
                 </button>
                 <button
                   type="button"
@@ -849,7 +955,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                       : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-400'
                   }`}
                 >
-                  不規則建築 (≥ 90% V)
+                  不規則建築 (≥ 100% Vd)
                 </button>
               </div>
             </div>
@@ -887,7 +993,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                 />
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                台灣耐震設計規範 §3.3 規定納入疊加之振態有效質量總和須達總質量 90% 以上。
+                台灣耐震設計規範 §3.5 規定納入疊加之振態有效質量總和須達總質量 90% 以上。
               </p>
             </div>
 

@@ -1,6 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
-import { UnitSystem } from '../types/frame';
+import type {
+  ShearWallDeepBeamModel,
+  ShearWallDeepBeamSubMode,
+  UnitSystem,
+} from '../types/shearwall';
 import {
   AccidentalTorsionMode,
   DEEP_BEAM_PRESETS,
@@ -17,11 +21,9 @@ import {
 import { MathBlock, MathInline } from './MathFormula';
 
 interface ShearWallDeepBeamViewProps {
-  unitSystem: UnitSystem;
-  onChangeUnitSystem?: (unit: UnitSystem) => void;
+  model: ShearWallDeepBeamModel;
+  onChangeModel: (updater: (prev: ShearWallDeepBeamModel) => ShearWallDeepBeamModel) => void;
 }
-
-type AnalysisSubMode = 'shear_wall' | 'deep_beam';
 
 function fmt(n: number, digits = 2): string {
   if (!Number.isFinite(n)) return '0';
@@ -40,28 +42,59 @@ function fmtSigned(n: number, digits = 2): string {
 }
 
 export const ShearWallDeepBeamView: React.FC<ShearWallDeepBeamViewProps> = ({
-  unitSystem,
-  onChangeUnitSystem,
+  model,
+  onChangeModel,
 }) => {
-  const [subMode, setSubMode] = useState<AnalysisSubMode>('shear_wall');
+  const { unitSystem, subMode, wallPresetId, wallState, beamPresetId, beamState } = model;
 
-  // === Shear Wall State ===
-  const [wallPresetId, setWallPresetId] = useState<string>(SHEAR_WALL_PRESETS[0].id);
-  const [wallState, setWallState] = useState<Omit<ShearWallSystemInput, 'unitSystem'>>(
-    () => ({
-      ...SHEAR_WALL_PRESETS[0].input,
-      walls: SHEAR_WALL_PRESETS[0].input.walls.map((w) => ({ ...w })),
-    })
-  );
+  const setSubMode = (next: ShearWallDeepBeamSubMode) => {
+    onChangeModel((prev) => ({ ...prev, subMode: next }));
+  };
+
+  const onChangeUnitSystem = (next: UnitSystem) => {
+    onChangeModel((prev) => ({ ...prev, unitSystem: next }));
+  };
+
+  const setWallPresetId = (next: string) => {
+    onChangeModel((prev) => ({ ...prev, wallPresetId: next }));
+  };
+
+  const setWallState = (
+    updater:
+      | Omit<ShearWallSystemInput, 'unitSystem'>
+      | ((prev: Omit<ShearWallSystemInput, 'unitSystem'>) => Omit<ShearWallSystemInput, 'unitSystem'>)
+  ) => {
+    onChangeModel((prev) => ({
+      ...prev,
+      wallState: typeof updater === 'function' ? updater(prev.wallState) : updater,
+    }));
+  };
+
+  const setBeamPresetId = (next: string) => {
+    onChangeModel((prev) => ({ ...prev, beamPresetId: next }));
+  };
+
+  const setBeamState = (
+    updater:
+      | Omit<DeepBeamInput, 'unitSystem'>
+      | ((prev: Omit<DeepBeamInput, 'unitSystem'>) => Omit<DeepBeamInput, 'unitSystem'>)
+  ) => {
+    onChangeModel((prev) => ({
+      ...prev,
+      beamState: typeof updater === 'function' ? updater(prev.beamState) : updater,
+    }));
+  };
+
   const [selectedWallId, setSelectedWallId] = useState<string | null>(
-    SHEAR_WALL_PRESETS[0].input.walls[0]?.id ?? null
+    wallState.walls[0]?.id ?? null
   );
 
-  // === Deep Beam State ===
-  const [beamPresetId, setBeamPresetId] = useState<string>(DEEP_BEAM_PRESETS[0].id);
-  const [beamState, setBeamState] = useState<Omit<DeepBeamInput, 'unitSystem'>>(() => ({
-    ...DEEP_BEAM_PRESETS[0].input,
-  }));
+  useEffect(() => {
+    if (!wallState.walls.some((w) => w.id === selectedWallId)) {
+      setSelectedWallId(wallState.walls[0]?.id ?? null);
+    }
+  }, [wallState.walls, selectedWallId]);
+
   const [showStmOverlay, setShowStmOverlay] = useState<boolean>(true);
   const [showDimensions, setShowDimensions] = useState<boolean>(true);
 

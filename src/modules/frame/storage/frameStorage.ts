@@ -1,4 +1,9 @@
-import type { FrameModel, SavedFrameRecord } from '../types/frame';
+import type {
+  FrameModel,
+  FrameSolutionMethod,
+  SavedFrameRecord,
+  TrussCastiglianoConfig,
+} from '../types/frame';
 
 const STORAGE_KEY = 'tw_frame_records_v1';
 const DRAFT_KEY = 'tw_frame_draft_v1';
@@ -10,6 +15,9 @@ export interface FrameDraft {
   model: FrameModel;
   activeRecordId: string | null;
   activeRecordName: string;
+  castiglianoConfig?: TrussCastiglianoConfig;
+  activeSolutionMethod?: FrameSolutionMethod;
+  activeTab?: 'diagrams' | 'solutions' | 'compare';
   updatedAt?: number;
 }
 

@@ -563,7 +563,7 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
 
                   <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
                     <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      設計動力基底剪力 (CQC / SRSS)
+                      §3.3 設計動力基底剪力 (CQC / SRSS)
                     </div>
                     <div className="mt-1 font-mono text-lg font-bold tabular-nums text-blue-700 dark:text-sky-400">
                       {(result.spectrum.VdynScaledCqcKN * fScale).toFixed(1)} /{' '}
@@ -571,14 +571,14 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
                       <span className="text-xs font-semibold">{fUnit}</span>
                     </div>
                     <div className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                      01 靜力 V = {(result.spectrum.VstaticKN * fScale).toFixed(1)} {fUnit} (
+                      01 靜力 Vd = {(result.spectrum.VstaticKN * fScale).toFixed(1)} {fUnit} (
                       {result.spectrum.scaleFactorCqc.toFixed(2)}×)
                     </div>
                   </div>
 
                   <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
                     <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      最大層間變位角 (CQC · 限值 5.0‰)
+                      最大層間變位角 (§2.15 · 限值 5.0‰)
                     </div>
                     <div
                       className={`mt-1 font-mono text-xl font-bold tabular-nums ${
@@ -591,8 +591,8 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
                     </div>
                     <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                       {result.maxDriftCqc <= 0.005
-                        ? '● 符合耐震規範層間變位限值'
-                        : '✖ 超過 0.005，建議增加層勁度'}
+                        ? `● 符合限值（檢核標定 ${result.spectrum.driftScaleFactorCqc.toFixed(2)}×）`
+                        : `✖ 超過 0.005（檢核標定 ${result.spectrum.driftScaleFactorCqc.toFixed(2)}×）`}
                     </div>
                   </div>
 

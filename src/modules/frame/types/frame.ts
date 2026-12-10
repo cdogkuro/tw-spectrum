@@ -1129,6 +1129,111 @@ export interface FrameAnalysisResult {
   symbolic?: SymbolicAnalysisResult;
 }
 
+export type RedundantPreference = 'external_first' | 'internal_first' | 'custom';
+
+export interface TrussCastiglianoEffects {
+  /** Thermal expansion coefficient alpha (1/°C), default 1.2e-5 (steel) */
+  alpha: number;
+  /** Prescribed support displacements per nodeId: dx/dy in mm (right+/up+), thetaMrad in mrad (CCW+, beams/frames) */
+  supportDisplacementsMm: Record<string, { dx: number; dy: number; thetaMrad?: number }>;
+  /** Fabrication length error per memberId in mm (too long +, too short -) */
+  memberErrorsMm: Record<string, number>;
+  /** Uniform average temperature change per memberId in °C (heating +, cooling -) */
+  memberTempC: Record<string, number>;
+  /** Section temperature gradient ΔT_g = T_bottom - T_top in °C (positive = bottom hotter -> positive curvature) */
+  memberTempGradC?: Record<string, number>;
+  /** Section depth h per memberId in m (default 0.5 m when ΔT_g is non-zero) */
+  memberDepthM?: Record<string, number>;
+}
+
+export interface TrussCastiglianoConfig {
+  preference: RedundantPreference;
+  customIds: string[];
+  effects: TrussCastiglianoEffects;
+}
+
+export const DEFAULT_TRUSS_CASTIGLIANO_CONFIG: TrussCastiglianoConfig = {
+  preference: 'external_first',
+  customIds: [],
+  effects: {
+    alpha: 1.2e-5,
+    supportDisplacementsMm: {},
+    memberErrorsMm: {},
+    memberTempC: {},
+    memberTempGradC: {},
+    memberDepthM: {},
+  },
+};
+
+export function cloneCastiglianoConfig(
+  cfg?: Partial<TrussCastiglianoConfig> | null
+): TrussCastiglianoConfig {
+  const eff = cfg?.effects;
+  const supportDisplacementsMm: Record<string, { dx: number; dy: number; thetaMrad?: number }> = {};
+  if (eff?.supportDisplacementsMm) {
+    for (const [k, v] of Object.entries(eff.supportDisplacementsMm)) {
+      if (!v) continue;
+      supportDisplacementsMm[k] = {
+        dx: Number.isFinite(v.dx) ? v.dx : 0,
+        dy: Number.isFinite(v.dy) ? v.dy : 0,
+        ...(v.thetaMrad !== undefined && Number.isFinite(v.thetaMrad)
+          ? { thetaMrad: v.thetaMrad }
+          : {}),
+      };
+    }
+  }
+  return {
+    preference: cfg?.preference ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG.preference,
+    customIds: Array.isArray(cfg?.customIds) ? [...cfg.customIds] : [],
+    effects: {
+      alpha:
+        eff && typeof eff.alpha === 'number' && Number.isFinite(eff.alpha)
+          ? eff.alpha
+          : DEFAULT_TRUSS_CASTIGLIANO_CONFIG.effects.alpha,
+      supportDisplacementsMm,
+      memberErrorsMm: eff?.memberErrorsMm ? { ...eff.memberErrorsMm } : {},
+      memberTempC: eff?.memberTempC ? { ...eff.memberTempC } : {},
+      memberTempGradC: eff?.memberTempGradC ? { ...eff.memberTempGradC } : {},
+      memberDepthM: eff?.memberDepthM ? { ...eff.memberDepthM } : {},
+    },
+  };
+}
+
+export function getSavedRecordParamTags(
+  model: FrameModel,
+  cfg?: TrussCastiglianoConfig | null
+): string[] {
+  const tags: string[] = [];
+  const hasFrameRedundants = Boolean(model.customRedundantIds && model.customRedundantIds.length > 0);
+  const hasTrussRedundants = Boolean(
+    cfg && (cfg.preference !== 'external_first' || cfg.customIds.length > 0)
+  );
+  if (hasFrameRedundants || hasTrussRedundants) {
+    tags.push('自訂贅力');
+  }
+  const eff = cfg?.effects;
+  if (eff) {
+    const hasSupportDisp = Object.values(eff.supportDisplacementsMm ?? {}).some(
+      (d) =>
+        Math.abs(d?.dx ?? 0) > 1e-9 ||
+        Math.abs(d?.dy ?? 0) > 1e-9 ||
+        Math.abs(d?.thetaMrad ?? 0) > 1e-9
+    );
+    if (hasSupportDisp) tags.push('支承位移');
+
+    const hasUniformTemp = Object.values(eff.memberTempC ?? {}).some((v) => Math.abs(v) > 1e-9);
+    const hasGradTemp = Object.values(eff.memberTempGradC ?? {}).some((v) => Math.abs(v) > 1e-9);
+    if (hasUniformTemp || hasGradTemp) tags.push('溫差');
+
+    const hasError = Object.values(eff.memberErrorsMm ?? {}).some((v) => Math.abs(v) > 1e-9);
+    if (hasError) tags.push('桿差');
+  }
+  if (model.symbolicValues && Object.keys(model.symbolicValues).length > 0) {
+    tags.push('代數載重');
+  }
+  return tags;
+}
+
 export interface SavedFrameRecord {
   id: string;
   name: string;
@@ -1136,11 +1241,18 @@ export interface SavedFrameRecord {
   createdAt: number;
   updatedAt: number;
   model: FrameModel;
+  /** Saved generalized Castigliano settings (redundant strategy/custom IDs, support displacements, temperature, fabrication errors) */
+  castiglianoConfig?: TrussCastiglianoConfig;
+  /** Last active solution method when this problem was saved */
+  activeSolutionMethod?: FrameSolutionMethod;
+  /** Last active workspace tab when this problem was saved */
+  activeTab?: 'diagrams' | 'solutions' | 'compare';
   summary: {
     nodeCount: number;
     memberCount: number;
     indeterminacy: number;
     maxMoment: number;
     unitSystem: UnitSystem;
+    paramTags?: string[];
   };
 }

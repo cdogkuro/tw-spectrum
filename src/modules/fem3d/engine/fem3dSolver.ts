@@ -1,16 +1,9 @@
 import {
-  SOIL_TYPES,
-  calculateEmpiricalPeriod,
-  calculateFu,
-  calculateSaWithDamping,
-  getB1,
-  getBs,
-  getFa,
-  getFv,
-  getImportanceFactor,
-  getRaFactor,
-  lookupLocationData,
+  DEFAULT_SPECTRUM_INPUT,
+  calculateSpectrum,
+  evaluateDesignSpectrumPoint,
 } from '../../seismic/engine/spectrumEngine';
+import type { PeriodMethod, SpectrumInput, SpectrumResult } from '../../seismic/types/spectrum';
 import type {
   Element3D,
   ElementEndForces3D,
@@ -438,100 +431,93 @@ function jacobiSymmetricEigen(
 // ============================================================================
 
 interface TaiwanSpectrumEvaluator {
-  locationLabel: string;
-  soilLabel: string;
-  isTaipei: boolean;
-  Sds: number;
-  Sd1: number;
-  T0: number;
-  I: number;
-  R: number;
-  Ra: number;
-  alphaY: number;
-  dampingPct: number;
-  evalSaElasticG: (T: number) => number;
+  mod01Result: SpectrumResult;
+  nearFaultSummary: string;
   evalSaDesignG: (T: number) => { SaElasticG: number; SaDesignG: number; Fu: number };
   curve: SpectrumCurvePoint3D[];
 }
 
-function buildTaiwanSpectrumEvaluator(model: Model3D): TaiwanSpectrumEvaluator {
+function inferPeriodMethodFromSystem(structuralSystemId: string): PeriodMethod {
+  const isSteel =
+    structuralSystemId.includes('1_1') ||
+    structuralSystemId.includes('2_1') ||
+    structuralSystemId.includes('fr_3') ||
+    structuralSystemId.includes('du_2');
+  return isSteel ? 'steel' : 'concrete';
+}
+
+function buildModule01SpectrumInput(
+  model: Model3D,
+  buildingHeightM: number,
+  storyCount: number,
+  totalSeismicWeightKN: number,
+  periodOverrideSec?: number
+): SpectrumInput {
   const cfg = model.spectrumConfig;
-  const locData = lookupLocationData(cfg.city, cfg.district, cfg.village);
-
-  let isTaipei = false;
-  let Sds = 0.7;
-  let Sd1 = 0.4;
-  let T0Original = 0.571;
-
-  if (locData && locData[0] === 'Taipei') {
-    isTaipei = true;
-    const zone = locData[1];
-    Sds = 0.6;
-    T0Original = zone === 1 ? 1.6 : zone === 2 ? 1.3 : 1.05;
-    Sd1 = Sds * T0Original;
-  } else if (locData && typeof locData[0] === 'number') {
-    const [SsD, S1D] = locData;
-    const Fa = getFa(SsD, cfg.soilType).value;
-    const Fv = getFv(S1D, cfg.soilType).value;
-    Sds = SsD * Fa;
-    Sd1 = S1D * Fv;
-    T0Original = Sds > 0 ? Sd1 / Sds : 0.6;
-  }
-
-  const bs = getBs(cfg.dampingRatioPct);
-  const b1 = getB1(cfg.dampingRatioPct);
-  const T0 = isTaipei
-    ? (T0Original * bs) / b1
-    : Sds * b1 > 0
-      ? (Sd1 * bs) / (Sds * b1)
-      : T0Original;
-
-  const I = getImportanceFactor(cfg.buildingClass);
-  const { R, Ra } = getRaFactor(cfg.structuralSystemId, isTaipei, 4.8);
-  const alphaY = Math.max(0.5, cfg.alphaY || 1.0);
-
-  const evalSaElasticG = (T: number) =>
-    calculateSaWithDamping(Math.max(0, T), Sds, Sd1, T0Original, bs, b1, isTaipei);
-
-  const evalSaDesignG = (T: number) => {
-    const SaElasticG = evalSaElasticG(T);
-    const Fu = calculateFu(Math.max(0, T), T0, Ra);
-    // 台灣耐震設計規範設計水平譜加速度係數：Sa,design = I / (1.4 * alphaY * Fu) * SaD
-    // 且考慮規範 (SaD / Fu)_m 修正（與模組 1 一致）
-    const rawRatio = Fu > 0 ? SaElasticG / Fu : SaElasticG;
-    const modRatio =
-      rawRatio <= 0.3
-        ? rawRatio
-        : rawRatio < 0.8
-          ? 0.52 * rawRatio + 0.144
-          : 0.7 * rawRatio;
-    const SaDesignG = (I / (1.4 * alphaY)) * modRatio;
-    return { SaElasticG, SaDesignG, Fu };
+  const periodMethod: PeriodMethod =
+    cfg.periodMethod ?? inferPeriodMethodFromSystem(cfg.structuralSystemId);
+  const weightTf = Math.max(0.1, totalSeismicWeightKN / G_ACCEL);
+  return {
+    ...DEFAULT_SPECTRUM_INPUT,
+    city: cfg.city || DEFAULT_SPECTRUM_INPUT.city,
+    district: cfg.district ?? '',
+    village: cfg.village ?? '',
+    soilType: cfg.soilType ?? 2,
+    customSsD: cfg.customSsD ?? DEFAULT_SPECTRUM_INPUT.customSsD,
+    customS1D: cfg.customS1D ?? DEFAULT_SPECTRUM_INPUT.customS1D,
+    customSsM: cfg.customSsM ?? DEFAULT_SPECTRUM_INPUT.customSsM,
+    customS1M: cfg.customS1M ?? DEFAULT_SPECTRUM_INPUT.customS1M,
+    buildingHeight: Math.max(1, buildingHeightM),
+    storyCount: Math.max(1, storyCount),
+    customStories: [],
+    periodMethod,
+    customPeriod:
+      periodOverrideSec !== undefined && Number.isFinite(periodOverrideSec) && periodOverrideSec > 0
+        ? String(Number(periodOverrideSec.toFixed(4)))
+        : (cfg.customPeriod ?? ''),
+    buildingClass: cfg.buildingClass ?? '第四類',
+    alphaY: Math.max(0.5, cfg.alphaY || 1.0),
+    structuralSystemId: cfg.structuralSystemId || 'mf_1_2',
+    customR: Math.max(1.0, cfg.customR ?? 4.8),
+    weight: weightTf,
+    dampingRatio: Math.max(0.5, Math.min(60, cfg.dampingRatioPct || 5.0)),
+    nearFaultEnabled: Boolean(cfg.nearFaultEnabled),
+    faultSelections: (cfg.faultSelections ?? []).map((f) => ({ ...f })),
   };
+}
 
+function buildTaiwanSpectrumEvaluator(
+  model: Model3D,
+  buildingHeightM: number,
+  storyCount: number,
+  totalSeismicWeightKN: number
+): TaiwanSpectrumEvaluator {
+  const mod01Input = buildModule01SpectrumInput(
+    model,
+    buildingHeightM,
+    storyCount,
+    totalSeismicWeightKN
+  );
+  const mod01Result = calculateSpectrum(mod01Input);
+
+  const evalSaDesignG = (T: number) => evaluateDesignSpectrumPoint(mod01Result, T);
+
+  const tMax = Math.max(3.0, Math.ceil((mod01Result.tlD + 0.5) * 2) / 2);
   const curve: SpectrumCurvePoint3D[] = [];
   for (let i = 0; i <= 80; i++) {
-    const T = Number(((i / 80) * 3.0).toFixed(4));
+    const T = Number(((i / 80) * tMax).toFixed(4));
     const { SaElasticG, SaDesignG } = evalSaDesignG(T);
     curve.push({ T, SaElastic: SaElasticG, SaDesign: SaDesignG });
   }
 
-  const locationLabel = [cfg.city, cfg.district, cfg.village].filter(Boolean).join(' ');
-  const soilLabel = isTaipei ? '臺北盆地微分區' : SOIL_TYPES[cfg.soilType];
+  const nearFaultSummary =
+    mod01Result.nearFaultActive && mod01Result.faultDetails.length > 0
+      ? mod01Result.faultDetails.map((f) => `${f.name}(${f.distanceKm}km)`).join('、')
+      : '未啟用';
 
   return {
-    locationLabel,
-    soilLabel,
-    isTaipei,
-    Sds,
-    Sd1,
-    T0,
-    I,
-    R,
-    Ra,
-    alphaY,
-    dampingPct: cfg.dampingRatioPct,
-    evalSaElasticG,
+    mod01Result,
+    nearFaultSummary,
     evalSaDesignG,
     curve,
   };
@@ -596,45 +582,26 @@ export function runFem3DAnalysis(model: Model3D): {
   const nNodes = model.nodes.length;
   const totalDofs = nNodes * 6;
 
-  // Map free DOFs vs restrained DOFs
+  // Map restrained DOFs
   const isRestrained = new Uint8Array(totalDofs);
-  const freeDofMap = new Int32Array(totalDofs).fill(-1);
-  const freeToGlobal: number[] = [];
-
   for (let i = 0; i < nNodes; i++) {
     const r = model.nodes[i].restraint;
     for (let d = 0; d < 6; d++) {
-      const gDof = i * 6 + d;
-      if (r[d]) {
-        isRestrained[gDof] = 1;
-      } else {
-        freeDofMap[gDof] = freeToGlobal.length;
-        freeToGlobal.push(gDof);
-      }
+      if (r[d]) isRestrained[i * 6 + d] = 1;
     }
   }
 
-  const nFree = freeToGlobal.length;
-  if (nFree === 0) {
-    return { result: null, error: '所有節點自由度皆被束制，無可求解之自由度。' };
-  }
-  if (nFree > 720) {
-    return {
-      result: null,
-      error: `目前自由度數 (${nFree}) 超過瀏覽器即時求解建議上限 (720 DOF)，請適度精簡跨數或樓層數。`,
-    };
-  }
-
-  // Assemble global free stiffness matrix Kff & gravity load vector Fg & nodal seismic weight
-  const Kff = new Float64Array(nFree * nFree);
+  // First pass: accumulate gravity loads (FgGlobal), nodal seismic weights (nodeWeightKN),
+  // and build element stiffnesses before diaphragm-reduced assembly.
   const FgGlobal = new Float64Array(totalDofs);
   const nodeWeightKN = new Float64Array(nNodes);
+  const convertNodalFzToMass = model.spectrumConfig.convertNodalFzToMass ?? true;
 
   for (let i = 0; i < nNodes; i++) {
     nodeWeightKN[i] = Math.max(0, model.nodes[i].extraWeightKN ?? 0);
   }
 
-  // Apply explicit nodal loads
+  // Apply explicit nodal loads (Fx, Fy, Fz, Mx, My, Mz)
   for (const nl of model.nodalLoads) {
     const idx = nodeIdxById.get(nl.nodeId);
     if (idx === undefined) continue;
@@ -645,9 +612,13 @@ export function runFem3DAnalysis(model: Model3D): {
     FgGlobal[base + 3] += nl.mx;
     FgGlobal[base + 4] += nl.my;
     FgGlobal[base + 5] += nl.mz;
+    // MIDAS Gen "Loads to Masses": downward vertical nodal force Fz < 0 adds seismic weight
+    if (convertNodalFzToMass && nl.fz < 0) {
+      nodeWeightKN[idx] += -nl.fz;
+    }
   }
 
-  const assembledElements: AssembledElementMeta[] = [];
+  const assembledElements: Array<AssembledElementMeta & { keGlobal: Float64Array }> = [];
 
   for (const el of model.elements) {
     const iIdx = nodeIdxById.get(el.iNodeId);
@@ -688,18 +659,6 @@ export function runFem3DAnalysis(model: Model3D): {
       jIdx * 6 + 5,
     ];
 
-    // Assemble into Kff
-    for (let r = 0; r < 12; r++) {
-      const fr = freeDofMap[dofIndices[r]];
-      if (fr < 0) continue;
-      const rowOff = fr * nFree;
-      for (let c = 0; c < 12; c++) {
-        const fc = freeDofMap[dofIndices[c]];
-        if (fc < 0) continue;
-        Kff[rowOff + fc] += keGlobal[r * 12 + c];
-      }
-    }
-
     // Gravity load along global -Z (self-weight + beam UDL)
     const selfWeightPerM = model.spectrumConfig.includeSelfWeight
       ? mat.densityKNm3 * props.A
@@ -707,7 +666,7 @@ export function runFem3DAnalysis(model: Model3D): {
     const udlDownKNm = selfWeightPerM + Math.max(0, el.udlGravityKNm ?? 0);
     const totalElWeightKN = udlDownKNm * L;
 
-    // Distribute tributary seismic weight to endpoints (only elevated/free nodes contribute to inertial mass)
+    // Distribute tributary seismic weight to endpoints
     nodeWeightKN[iIdx] += totalElWeightKN * 0.5;
     nodeWeightKN[jIdx] += totalElWeightKN * 0.5;
 
@@ -744,10 +703,171 @@ export function runFem3DAnalysis(model: Model3D): {
       length: L,
       R3,
       keLocal,
+      keGlobal,
       feqLocal,
       dofIndices,
       weightKN: totalElWeightKN,
     });
+  }
+
+  // === Build Exact Kinematic Master-Slave Rigid Diaphragm Transformation T_d ===
+  // For each floor with type === 'rigid', all horizontally-free nodes at |z - elevationM| < 0.15
+  // are kinematically coupled to 3 master diaphragm DOFs at the floor's center of mass:
+  //   ux_i = Ux_d - (y_i - yc) * Rz_d
+  //   uy_i = Uy_d + (x_i - xc) * Rz_d
+  //   rz_i = Rz_d
+  // Because (xc, yc) is mass-weighted, the diaphragm mass matrix diag(M_d, M_d, Izz_d) is exact & diagonal!
+  interface ActiveDiaphragmRuntime {
+    id: string;
+    label: string;
+    elevationM: number;
+    nodeIndices: number[];
+    xc: number;
+    yc: number;
+    massTon: number;
+    izzTonM2: number;
+    sysUx: number;
+    sysUy: number;
+    sysRz: number;
+  }
+
+  const activeDiaphragms: ActiveDiaphragmRuntime[] = [];
+  const nodeDiaphragmIdx = new Int32Array(nNodes).fill(-1);
+
+  for (const diaph of model.diaphragms ?? []) {
+    if (diaph.type !== 'rigid') continue;
+    const eligible: number[] = [];
+    for (let i = 0; i < nNodes; i++) {
+      if (nodeDiaphragmIdx[i] >= 0) continue;
+      if (Math.abs(model.nodes[i].z - diaph.elevationM) >= 0.15) continue;
+      const r = model.nodes[i].restraint;
+      // Only couple horizontally-unrestrained elevated nodes
+      if (r[0] || r[1] || r[5]) continue;
+      eligible.push(i);
+    }
+    if (eligible.length < 2) continue;
+
+    let wSum = 0;
+    let wxSum = 0;
+    let wySum = 0;
+    let gxSum = 0;
+    let gySum = 0;
+    for (const idx of eligible) {
+      const n = model.nodes[idx];
+      const w = nodeWeightKN[idx];
+      wSum += w;
+      wxSum += w * n.x;
+      wySum += w * n.y;
+      gxSum += n.x;
+      gySum += n.y;
+    }
+    const xc = wSum > 1e-6 ? wxSum / wSum : gxSum / eligible.length;
+    const yc = wSum > 1e-6 ? wySum / wSum : gySum / eligible.length;
+
+    let izz = 0;
+    for (const idx of eligible) {
+      const n = model.nodes[idx];
+      const m = nodeWeightKN[idx] / G_ACCEL;
+      const rx = n.x - xc;
+      const ry = n.y - yc;
+      izz += m * (rx * rx + ry * ry);
+    }
+
+    const dIdx = activeDiaphragms.length;
+    for (const idx of eligible) nodeDiaphragmIdx[idx] = dIdx;
+    activeDiaphragms.push({
+      id: diaph.id,
+      label: diaph.label,
+      elevationM: diaph.elevationM,
+      nodeIndices: eligible,
+      xc,
+      yc,
+      massTon: wSum / G_ACCEL,
+      izzTonM2: izz,
+      sysUx: -1,
+      sysUy: -1,
+      sysRz: -1,
+    });
+  }
+
+  interface DofTerm {
+    sysIdx: number;
+    coeff: number;
+  }
+  const globalToSys: DofTerm[][] = Array.from({ length: totalDofs }, () => []);
+  let nSys = 0;
+
+  // Allocate 3 master DOFs per active rigid diaphragm first
+  for (const d of activeDiaphragms) {
+    d.sysUx = nSys++;
+    d.sysUy = nSys++;
+    d.sysRz = nSys++;
+  }
+
+  // Track independent nodal DOFs (for non-diaphragm mass DOFs)
+  const independentSysMeta = new Map<number, { nodeIdx: number; dofType: number }>();
+
+  for (let i = 0; i < nNodes; i++) {
+    const dIdx = nodeDiaphragmIdx[i];
+    const n = model.nodes[i];
+    for (let dofType = 0; dofType < 6; dofType++) {
+      const gDof = i * 6 + dofType;
+      if (isRestrained[gDof]) continue;
+
+      if (dIdx >= 0 && (dofType === 0 || dofType === 1 || dofType === 5)) {
+        const d = activeDiaphragms[dIdx];
+        if (dofType === 0) {
+          globalToSys[gDof].push({ sysIdx: d.sysUx, coeff: 1 });
+          const dy = n.y - d.yc;
+          if (Math.abs(dy) > 1e-12) globalToSys[gDof].push({ sysIdx: d.sysRz, coeff: -dy });
+        } else if (dofType === 1) {
+          globalToSys[gDof].push({ sysIdx: d.sysUy, coeff: 1 });
+          const dx = n.x - d.xc;
+          if (Math.abs(dx) > 1e-12) globalToSys[gDof].push({ sysIdx: d.sysRz, coeff: dx });
+        } else {
+          globalToSys[gDof].push({ sysIdx: d.sysRz, coeff: 1 });
+        }
+      } else {
+        const sIdx = nSys++;
+        globalToSys[gDof].push({ sysIdx: sIdx, coeff: 1 });
+        independentSysMeta.set(sIdx, { nodeIdx: i, dofType });
+      }
+    }
+  }
+
+  const nFree = nSys;
+  if (nFree === 0) {
+    return { result: null, error: '所有節點自由度皆被束制，無可求解之自由度。' };
+  }
+  if (nFree > 720) {
+    return {
+      result: null,
+      error: `目前縮減後系統自由度數 (${nFree}) 超過瀏覽器即時求解建議上限 (720 DOF)，請啟用剛性橫隔版或適度精簡跨數與樓層數。`,
+    };
+  }
+
+  // Assemble reduced global stiffness Kff = T_d^T * K_global * T_d
+  const Kff = new Float64Array(nFree * nFree);
+  for (const ae of assembledElements) {
+    const keG = ae.keGlobal;
+    for (let r = 0; r < 12; r++) {
+      const rTerms = globalToSys[ae.dofIndices[r]];
+      if (rTerms.length === 0) continue;
+      for (let c = 0; c < 12; c++) {
+        const cTerms = globalToSys[ae.dofIndices[c]];
+        if (cTerms.length === 0) continue;
+        const kVal = keG[r * 12 + c];
+        if (kVal === 0) continue;
+        for (let rt = 0; rt < rTerms.length; rt++) {
+          const rSys = rTerms[rt].sysIdx;
+          const rCoeff = rTerms[rt].coeff;
+          const rowOff = rSys * nFree;
+          for (let ct = 0; ct < cTerms.length; ct++) {
+            Kff[rowOff + cTerms[ct].sysIdx] += rCoeff * kVal * cTerms[ct].coeff;
+          }
+        }
+      }
+    }
   }
 
   // Factorize Kff via Cholesky
@@ -759,13 +879,33 @@ export function runFem3DAnalysis(model: Model3D): {
     };
   }
 
-  // === Solve Static Gravity Analysis ===
-  const FgFree = new Float64Array(nFree);
-  for (let i = 0; i < nFree; i++) FgFree[i] = FgGlobal[freeToGlobal[i]];
-  const ugFree = choleskySolveVector(Lff, nFree, FgFree);
+  // Helper to expand reduced coordinates q (length nFree) -> full global 6*N DOFs via T_d
+  const expandSysToGlobal = (qSys: Float64Array): Float64Array => {
+    const uFull = new Float64Array(totalDofs);
+    for (let g = 0; g < totalDofs; g++) {
+      const terms = globalToSys[g];
+      if (terms.length === 0) continue;
+      let sum = 0;
+      for (let t = 0; t < terms.length; t++) {
+        sum += terms[t].coeff * qSys[terms[t].sysIdx];
+      }
+      uFull[g] = sum;
+    }
+    return uFull;
+  };
 
-  const ugFull = new Float64Array(totalDofs);
-  for (let i = 0; i < nFree; i++) ugFull[freeToGlobal[i]] = ugFree[i];
+  // === Solve Static Gravity Analysis: F_sys = T_d^T * F_global ===
+  const FgFree = new Float64Array(nFree);
+  for (let g = 0; g < totalDofs; g++) {
+    const val = FgGlobal[g];
+    if (val === 0) continue;
+    const terms = globalToSys[g];
+    for (let t = 0; t < terms.length; t++) {
+      FgFree[terms[t].sysIdx] += terms[t].coeff * val;
+    }
+  }
+  const ugFree = choleskySolveVector(Lff, nFree, FgFree);
+  const ugFull = expandSysToGlobal(ugFree);
 
   // Helper to recover element 12-end forces for a full displacement vector
   const computeElementForcesForVector = (
@@ -823,47 +963,62 @@ export function runFem3DAnalysis(model: Model3D): {
   };
 
   // === Guyan Static Condensation for Exact 3D Modal Analysis ===
-  // Master DOFs = free translational DOFs (ux, uy, uz) at nodes with positive seismic mass
-  // (To keep Jacobi blazing fast even for 6+ story buildings, we condense onto free Ux, Uy of elevated mass nodes
-  //  if total translational DOFs > 96, otherwise keep Ux, Uy, Uz!)
-  const candidateAllTrans: number[] = [];
-  const candidateHorizOnly: number[] = [];
+  // Master dynamic DOFs:
+  // 1) Each active rigid diaphragm contributes 3 diagonal COM DOFs: (Ux, Uy, Rz) with (M_d, M_d, Izz_d)
+  // 2) Non-diaphragm nodes with positive seismic weight contribute independent translational DOFs (Ux, Uy, and Uz if small)
+  interface MasterEntry {
+    sysIdx: number;
+    mass: number;
+    dir: number; // 0=X, 1=Y, 2=Z, 3=Rz (torsion)
+  }
 
-  for (let i = 0; i < nNodes; i++) {
-    const w = nodeWeightKN[i];
-    if (w <= 1e-6) continue;
-    for (let d = 0; d < 3; d++) {
-      const fIdx = freeDofMap[i * 6 + d];
-      if (fIdx >= 0) {
-        candidateAllTrans.push(fIdx);
-        if (d < 2) candidateHorizOnly.push(fIdx);
+  const masterHorizAndTorsion: MasterEntry[] = [];
+  const masterVertical: MasterEntry[] = [];
+
+  for (const d of activeDiaphragms) {
+    if (d.massTon > 1e-6) {
+      masterHorizAndTorsion.push({ sysIdx: d.sysUx, mass: d.massTon, dir: 0 });
+      masterHorizAndTorsion.push({ sysIdx: d.sysUy, mass: d.massTon, dir: 1 });
+      if (d.izzTonM2 > 1e-8) {
+        masterHorizAndTorsion.push({ sysIdx: d.sysRz, mass: d.izzTonM2, dir: 3 });
       }
     }
   }
 
-  const masterFreeIndices =
-    candidateAllTrans.length <= 90 ? candidateAllTrans : candidateHorizOnly;
-  const nMaster = masterFreeIndices.length;
+  for (const [sysIdx, meta] of independentSysMeta.entries()) {
+    const w = nodeWeightKN[meta.nodeIdx];
+    if (w <= 1e-6) continue;
+    if (meta.dofType === 0 || meta.dofType === 1) {
+      masterHorizAndTorsion.push({ sysIdx, mass: w / G_ACCEL, dir: meta.dofType });
+    } else if (meta.dofType === 2 && activeDiaphragms.length === 0) {
+      // Keep vertical dynamic DOFs only for small non-diaphragm frames so horizontal+torsional modes dominate building RSA
+      masterVertical.push({ sysIdx, mass: w / G_ACCEL, dir: 2 });
+    }
+  }
+
+  const chosenMasters =
+    masterHorizAndTorsion.length + masterVertical.length <= 90
+      ? [...masterHorizAndTorsion, ...masterVertical]
+      : masterHorizAndTorsion;
+
+  const nMaster = chosenMasters.length;
 
   if (nMaster === 0) {
     return {
       result: null,
-      error: '結構缺少自由節點質量（請確認有非支承樓層節點且樓板載重或自重大於 0）。',
+      error: '結構缺少自由節點質量（請確認有非支承樓層節點且樓板載重、集中重或桿件自重大於 0）。',
     };
   }
 
+  const masterFreeIndices = chosenMasters.map((m) => m.sysIdx);
   const isMasterFree = new Uint8Array(nFree);
   const masterMass = new Float64Array(nMaster);
-  const masterDir = new Uint8Array(nMaster); // 0=X, 1=Y, 2=Z
+  const masterDir = new Uint8Array(nMaster); // 0=X, 1=Y, 2=Z, 3=Rz
 
   for (let k = 0; k < nMaster; k++) {
-    const fIdx = masterFreeIndices[k];
-    isMasterFree[fIdx] = 1;
-    const gDof = freeToGlobal[fIdx];
-    const nodeIdx = Math.floor(gDof / 6);
-    const dofType = gDof % 6;
-    masterMass[k] = nodeWeightKN[nodeIdx] / G_ACCEL; // ton (kN·s²/m)
-    masterDir[k] = dofType;
+    isMasterFree[chosenMasters[k].sysIdx] = 1;
+    masterMass[k] = chosenMasters[k].mass;
+    masterDir[k] = chosenMasters[k].dir;
   }
 
   const slaveFreeIndices: number[] = [];
@@ -907,12 +1062,10 @@ export function runFem3DAnalysis(model: Model3D): {
       for (let s = 0; s < nSlave; s++) {
         colRhs[s] = Kff[slaveFreeIndices[s] * nFree + fm];
       }
-      // sol = Kss^{-1} * Ksm(:, m)
       const sol = choleskySolveVector(Lss, nSlave, colRhs);
       for (let s = 0; s < nSlave; s++) {
         Tsm[s * nMaster + m] = -sol[s];
       }
-      // Kred(:, m) -= Kms * sol  =>  Kred(r, m) -= sum_s Kms(r, s) * sol(s)
       for (let r = 0; r < nMaster; r++) {
         const fr = masterFreeIndices[r];
         let dot = 0;
@@ -946,7 +1099,7 @@ export function runFem3DAnalysis(model: Model3D): {
 
   const { eigenvalues, eigenvectors } = jacobiSymmetricEigen(Astd, nMaster);
 
-  // Total effective seismic mass along X and Y (only nodes with free Ux / Uy)
+  // Total effective seismic mass along X and Y (only nodes/diaphragms with free Ux / Uy)
   let totalMassX = 0;
   let totalMassY = 0;
   let totalMassZ = 0;
@@ -965,8 +1118,18 @@ export function runFem3DAnalysis(model: Model3D): {
   const maxZ = uniqueZs[uniqueZs.length - 1] ?? 0;
   const buildingHeightM = Math.max(0.5, maxZ - baseZ);
 
-  // Build Taiwan Response Spectrum Evaluator (directly from Module 1)
-  const specEval = buildTaiwanSpectrumEvaluator(model);
+  const storyCountForCode = Math.max(1, uniqueZs.length - 1);
+
+  // Build Taiwan Response Spectrum Evaluator (100% directly powered by Module 01 calculateSpectrum)
+  const specEval = buildTaiwanSpectrumEvaluator(
+    model,
+    buildingHeightM,
+    storyCountForCode,
+    totalSeismicWeightKN
+  );
+  if (specEval.mod01Result.clampedWarning) {
+    warnings.push(`反應譜係數提醒：${specEval.mod01Result.clampedWarning}`);
+  }
   const numModes = Math.min(nMaster, Math.max(1, model.spectrumConfig.numModes || 12));
 
   // Extract modes & compute modal participation factors, full 6-DOF mode shapes, and modal forces
@@ -1020,10 +1183,10 @@ export function runFem3DAnalysis(model: Model3D): {
       dominantType = 'Y 平移';
     }
 
-    // Recover full 6-DOF mode shape including slave rotational DOFs
-    const fullShape = new Array<number>(totalDofs).fill(0);
+    // Recover reduced system vector qMode -> full 6*N global mode shape via T_d
+    const qMode = new Float64Array(nFree);
     for (let m = 0; m < nMaster; m++) {
-      fullShape[freeToGlobal[masterFreeIndices[m]]] = phiMaster[m];
+      qMode[masterFreeIndices[m]] = phiMaster[m];
     }
     for (let s = 0; s < nSlave; s++) {
       let val = 0;
@@ -1031,8 +1194,10 @@ export function runFem3DAnalysis(model: Model3D): {
       for (let m = 0; m < nMaster; m++) {
         val += Tsm[sOff + m] * phiMaster[m];
       }
-      fullShape[freeToGlobal[slaveFreeIndices[s]]] = val;
+      qMode[slaveFreeIndices[s]] = val;
     }
+    const fullShapeTyped = expandSysToGlobal(qMode);
+    const fullShape = Array.from(fullShapeTyped);
 
     let maxDisp = 1e-9;
     for (let i = 0; i < nNodes; i++) {
@@ -1097,11 +1262,11 @@ export function runFem3DAnalysis(model: Model3D): {
 
   if (!passes90PctMassRule) {
     warnings.push(
-      `累計有效模態質量參與比（X: ${totalCumMassRatioX.toFixed(1)}%、Y: ${totalCumMassRatioY.toFixed(1)}%）低於規範 90% 門檻，建議增加提取模態階數。`
+      `累計有效模態質量參與比（X: ${totalCumMassRatioX.toFixed(1)}%、Y: ${totalCumMassRatioY.toFixed(1)}%）低於耐震規範 §3.5 之 90% 門檻，建議增加提取模態階數或啟用剛性橫隔版。`
     );
   }
 
-  // === CQC / SRSS Base Shear & Taiwan Code §3.6 Scaling ===
+  // === CQC / SRSS Base Shear & Taiwan Code §3.3 Scaling (111年版: Regular 90% V, Irregular 100% V) ===
   const omegas = modes.map((m) => m.omega);
   const zeta = Math.max(0.005, (model.spectrumConfig.dampingRatioPct || 5) / 100);
   const comboMethod = model.spectrumConfig.modalCombination;
@@ -1119,18 +1284,32 @@ export function runFem3DAnalysis(model: Model3D): {
     zeta
   );
 
-  // Static code base shear for §3.6 comparison (using empirical period Ta capped at 1.4 Ta)
-  const isSteelSystem =
-    model.spectrumConfig.structuralSystemId.includes('1_1') ||
-    model.spectrumConfig.structuralSystemId.includes('2_1') ||
-    model.spectrumConfig.structuralSystemId.includes('fr_3');
-  const Ta = calculateEmpiricalPeriod(buildingHeightM, isSteelSystem ? 'steel' : 'concrete');
+  // Static code base shear via Module 01 §2.10 three-level calculation (V, V*, Vm -> Vd)
+  const Ta = specEval.mod01Result.empiricalPeriod;
   const t1Dominant = modes[0]?.periodSec ?? Ta;
-  const TstaticUsed = Math.min(t1Dominant, 1.4 * Ta);
-  const staticSpec = specEval.evalSaDesignG(TstaticUsed);
-  const VstaticKN = staticSpec.SaDesignG * totalSeismicWeightKN;
+  const parsedCustomT = model.spectrumConfig.customPeriod?.trim()
+    ? Number(model.spectrumConfig.customPeriod.trim())
+    : NaN;
+  const rawStaticT =
+    Number.isFinite(parsedCustomT) && parsedCustomT > 0 ? parsedCustomT : t1Dominant;
+  const TstaticUsed = Math.min(rawStaticT, 1.4 * Ta);
+  const mod01Static = calculateSpectrum(
+    buildModule01SpectrumInput(
+      model,
+      buildingHeightM,
+      storyCountForCode,
+      totalSeismicWeightKN,
+      TstaticUsed
+    )
+  );
+  const VdesignKN = mod01Static.V * G_ACCEL;
+  const VstarKN = mod01Static.VStar * G_ACCEL;
+  const VmceKN = mod01Static.Vm * G_ACCEL;
+  const VstaticKN = mod01Static.Vd * G_ACCEL;
+  const VdriftRefKN = mod01Static.driftForce.vDrift * G_ACCEL;
 
-  const minDynamicRatio = model.spectrumConfig.isIrregularBuilding ? 0.9 : 0.8;
+  // Taiwan Seismic Design Code (111年版) §3.3: Regular >= 0.9 V, Irregular >= 1.0 V
+  const minDynamicRatio = model.spectrumConfig.isIrregularBuilding ? 1.0 : 0.9;
   const targetMinV = minDynamicRatio * VstaticKN;
 
   let scaleFactorX = 1.0;
@@ -1311,7 +1490,7 @@ export function runFem3DAnalysis(model: Model3D): {
     combo_yx: comboYXElForces,
   };
 
-  // === Story-by-Story Response (Exact Per-Mode Story Shear & Drift -> CQC/SRSS) ===
+  // === Story-by-Story Response (Exact Per-Mode Story Shear, Drift & Floor Torsion -> CQC/SRSS) ===
   const elevatedZs = uniqueZs.filter((z) => z > baseZ + 0.1);
   const stories: StoryResponseRow3D[] = elevatedZs.map((zLevel, sIdx) => {
     const prevZ = sIdx === 0 ? baseZ : elevatedZs[sIdx - 1];
@@ -1323,7 +1502,24 @@ export function runFem3DAnalysis(model: Model3D): {
       .map((n, idx) => ({ n, idx }))
       .filter(({ n }) => Math.abs(n.z - prevZ) < 0.15);
 
+    const matchedDiaph = activeDiaphragms.find((d) => Math.abs(d.elevationM - zLevel) < 0.15);
     const storyWeightKN = floorNodesIdx.reduce((acc, { idx }) => acc + nodeWeightKN[idx], 0);
+
+    let comX = matchedDiaph?.xc ?? 0;
+    let comY = matchedDiaph?.yc ?? 0;
+    if (!matchedDiaph && floorNodesIdx.length > 0) {
+      if (storyWeightKN > 1e-6) {
+        comX =
+          floorNodesIdx.reduce((acc, { n, idx }) => acc + n.x * nodeWeightKN[idx], 0) /
+          storyWeightKN;
+        comY =
+          floorNodesIdx.reduce((acc, { n, idx }) => acc + n.y * nodeWeightKN[idx], 0) /
+          storyWeightKN;
+      } else {
+        comX = floorNodesIdx.reduce((acc, { n }) => acc + n.x, 0) / floorNodesIdx.length;
+        comY = floorNodesIdx.reduce((acc, { n }) => acc + n.y, 0) / floorNodesIdx.length;
+      }
+    }
 
     // Per-mode story shear = sum of inertial forces of all nodes at z >= zLevel
     const modeStoryShearX: number[] = [];
@@ -1332,6 +1528,8 @@ export function runFem3DAnalysis(model: Model3D): {
     const modeAvgDispY: number[] = [];
     const modeDriftX: number[] = [];
     const modeDriftY: number[] = [];
+    const modeRotZX: number[] = [];
+    const modeRotZY: number[] = [];
 
     for (let k = 0; k < modes.length; k++) {
       const mode = modes[k];
@@ -1369,10 +1567,23 @@ export function runFem3DAnalysis(model: Model3D): {
             prevNodesIdx.length
           : 0;
 
+      const rotX = matchedDiaph
+        ? uModeX[matchedDiaph.nodeIndices[0] * 6 + 5]
+        : floorNodesIdx.length > 0
+          ? floorNodesIdx.reduce((s, { idx }) => s + uModeX[idx * 6 + 5], 0) / floorNodesIdx.length
+          : 0;
+      const rotY = matchedDiaph
+        ? uModeY[matchedDiaph.nodeIndices[0] * 6 + 5]
+        : floorNodesIdx.length > 0
+          ? floorNodesIdx.reduce((s, { idx }) => s + uModeY[idx * 6 + 5], 0) / floorNodesIdx.length
+          : 0;
+
       modeAvgDispX.push(avgTopX);
       modeAvgDispY.push(avgTopY);
       modeDriftX.push((avgTopX - avgBotX) / storyH);
       modeDriftY.push((avgTopY - avgBotY) / storyH);
+      modeRotZX.push(rotX);
+      modeRotZY.push(rotY);
     }
 
     const shearX_KN =
@@ -1387,13 +1598,20 @@ export function runFem3DAnalysis(model: Model3D): {
       combineModalScalars(modeDriftX, omegas, comboMethod, zeta) * scaleFactorX;
     const driftRatioY =
       combineModalScalars(modeDriftY, omegas, comboMethod, zeta) * scaleFactorY;
+    const rotZX = combineModalScalars(modeRotZX, omegas, comboMethod, zeta) * scaleFactorX;
+    const rotZY = combineModalScalars(modeRotZY, omegas, comboMethod, zeta) * scaleFactorY;
+    const rotZ_mrad = Math.max(rotZX, rotZY) * 1000;
 
     return {
       levelIndex: sIdx + 1,
-      label: sIdx === elevatedZs.length - 1 ? 'RF' : `${sIdx + 2}F`,
+      label: matchedDiaph?.label ?? (sIdx === elevatedZs.length - 1 ? 'RF' : `${sIdx + 2}F`),
       elevationM: zLevel,
       storyHeightM: storyH,
       storyWeightKN,
+      isRigidDiaphragm: Boolean(matchedDiaph),
+      centerOfMassX: comX,
+      centerOfMassY: comY,
+      rotZ_mrad,
       shearX_KN,
       shearY_KN,
       dispX_mm,
@@ -1439,6 +1657,7 @@ export function runFem3DAnalysis(model: Model3D): {
       totalDofs,
       freeDofs: nFree,
       masterMassDofs: nMaster,
+      activeRigidDiaphragms: activeDiaphragms.length,
       totalSeismicWeightKN,
       buildingHeightM,
       modes,
@@ -1446,19 +1665,35 @@ export function runFem3DAnalysis(model: Model3D): {
       totalCumMassRatioY,
       passes90PctMassRule,
       spectrumSummary: {
-        locationLabel: specEval.locationLabel,
-        soilLabel: specEval.soilLabel,
-        isTaipei: specEval.isTaipei,
-        Sds: specEval.Sds,
-        Sd1: specEval.Sd1,
-        T0: specEval.T0,
-        I: specEval.I,
-        R: specEval.R,
-        Ra: specEval.Ra,
-        alphaY: specEval.alphaY,
-        dampingPct: specEval.dampingPct,
+        locationLabel: specEval.mod01Result.locationLabel,
+        soilLabel: specEval.mod01Result.soilLabel,
+        isTaipei: specEval.mod01Result.isTaipei,
+        Sds: specEval.mod01Result.Sds,
+        Sd1: specEval.mod01Result.Sd1,
+        T0: specEval.mod01Result.T0Damped,
+        Sms: specEval.mod01Result.Sms,
+        Sm1: specEval.mod01Result.Sm1,
+        T0Mce: specEval.mod01Result.T0MceDamped,
+        faD: specEval.mod01Result.faD,
+        fvD: specEval.mod01Result.fvD,
+        bs: specEval.mod01Result.bs,
+        b1: specEval.mod01Result.b1,
+        nearFaultActive: specEval.mod01Result.nearFaultActive,
+        nearFaultSummary: specEval.nearFaultSummary,
+        I: specEval.mod01Result.importanceFactor,
+        R: specEval.mod01Result.R,
+        Ra: specEval.mod01Result.Ra,
+        alphaY: specEval.mod01Result.alphaY,
+        dampingPct: specEval.mod01Result.dampingRatio,
         Ta,
+        TstaticUsed,
+        VdesignKN,
+        VstarKN,
+        VmceKN,
+        controllingStaticKey: mod01Static.controllingKey,
+        controllingStaticLabel: mod01Static.controllingFormula,
         VstaticKN,
+        VdriftRefKN,
         VdynRawX_KN,
         VdynRawY_KN,
         minDynamicRatio,

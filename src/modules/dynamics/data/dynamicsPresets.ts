@@ -27,6 +27,10 @@ export function createDefaultSpectrumConfig(): DynamicsSpectrumConfig {
     soilType: 2,
     customSsD: 0.7,
     customS1D: 0.4,
+    customSsM: 0.9,
+    customS1M: 0.5,
+    nearFaultEnabled: false,
+    faultSelections: [],
     buildingClass: '第四類',
     structuralSystemId: 'mf_1_2', // RC 特殊抗彎矩構架 R=4.8
     customR: 4.8,
@@ -81,7 +85,7 @@ export const DYNAMICS_PRESETS: DynamicsPreset[] = [
       '三層均勻剪力屋架（W = 1,200 kN/層、k = 120,000 kN/m），便於對照手算 [M]、[K] 特徵值、振形正交性與台灣反應譜 SRSS／CQC 組合。',
     createModel: () => ({
       title: '經典 3F 均勻剪力屋架（台中西屯）',
-      description: '3 層規則 RC 剪力屋架，對照動力特徵值與規範 §3.6 反應譜標定。',
+      description: '3 層規則 RC 剪力屋架，對照動力特徵值與規範 §3.3 總橫力標定（規則 ≥ 90% Vd）。',
       unitSystem: 'kN-m',
       stiffnessInputMode: 'direct',
       stories: [
@@ -103,7 +107,7 @@ export const DYNAMICS_PRESETS: DynamicsPreset[] = [
     name: '5F 軟弱底層騎樓 RC 建築（不規則勁度突變）',
     badge: '5F · 軟弱底層',
     description:
-      '1F 挑高 4.5m 且柱勁度偏弱（軟弱層效應），展示第 1 振態變形集中於 1F 與 0.9V 不規則動力標定差異。',
+      '1F 挑高 4.5m 且柱勁度偏弱（軟弱層效應），展示第 1 振態變形集中於 1F 與 §3.3 不規則建築 100% Vd 動力標定差異。',
     createModel: () => ({
       title: '5F 軟弱底層 RC 建築（台北信義）',
       description: '1F 挑高騎樓導致層勁度僅為 2F 之 55%，示範軟弱層層間變位角檢核。',

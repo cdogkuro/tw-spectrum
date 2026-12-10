@@ -1,4 +1,5 @@
 import type {
+  Diaphragm3D,
   Element3D,
   Material3D,
   Model3D,
@@ -18,6 +19,8 @@ export interface BuildingGridParams {
   bracePattern: 'none' | 'eccentric_west_north' | 'symmetric_perimeter';
   /** 高層退縮（頂部兩層縮減一跨） */
   topSetback?: boolean;
+  /** 是否預設為各樓層建立剛性橫隔版 (Rigid Diaphragm) */
+  enableRigidDiaphragm?: boolean;
   floorLoadKNm2?: number;
   spectrumOverrides?: Partial<SeismicSpectrumConfig3D>;
 }
@@ -26,6 +29,17 @@ export const DEFAULT_MATERIALS_3D: Material3D[] = [
   { id: 'mat_rc28', name: "RC f'c=28 MPa (280)", E_GPa: 24.87, poisson: 0.2, densityKNm3: 24.0 },
   { id: 'mat_rc35', name: "RC f'c=35 MPa (350)", E_GPa: 27.81, poisson: 0.2, densityKNm3: 24.0 },
   { id: 'mat_steel', name: '結構鋼 SN490B / A992', E_GPa: 200.0, poisson: 0.3, densityKNm3: 78.5 },
+];
+
+export const MATERIAL_TEMPLATES_3D: Array<Omit<Material3D, 'id'>> = [
+  { name: "RC f'c=21 MPa (210)", E_GPa: 21.54, poisson: 0.2, densityKNm3: 24.0 },
+  { name: "RC f'c=28 MPa (280)", E_GPa: 24.87, poisson: 0.2, densityKNm3: 24.0 },
+  { name: "RC f'c=35 MPa (350)", E_GPa: 27.81, poisson: 0.2, densityKNm3: 24.0 },
+  { name: "RC f'c=42 MPa (420)", E_GPa: 30.46, poisson: 0.2, densityKNm3: 24.0 },
+  { name: '結構鋼 SN400B / A36', E_GPa: 200.0, poisson: 0.3, densityKNm3: 78.5 },
+  { name: '結構鋼 SN490B / A992', E_GPa: 200.0, poisson: 0.3, densityKNm3: 78.5 },
+  { name: '高強結構鋼 SM570', E_GPa: 205.0, poisson: 0.3, densityKNm3: 78.5 },
+  { name: '結構用鋁合金 6061-T6', E_GPa: 69.0, poisson: 0.33, densityKNm3: 27.0 },
 ];
 
 export const DEFAULT_SECTIONS_3D: Section3D[] = [
@@ -52,7 +66,143 @@ export const DEFAULT_SPECTRUM_CONFIG_3D: SeismicSpectrumConfig3D = {
   numModes: 12,
   floorLoadKNm2: 6.5,
   includeSelfWeight: true,
+  convertNodalFzToMass: true,
 };
+
+/** 依模型節點高程自動偵測並建立各樓層橫隔版設定 */
+export function detectDiaphragmsFromNodes(
+  nodes: Node3D[],
+  defaultType: 'rigid' | 'none' = 'rigid',
+  existing: Diaphragm3D[] = [],
+  defaultSlabLoadKNm2?: number
+): Diaphragm3D[] {
+  if (nodes.length === 0) return [];
+  const zVals: number[] = [];
+  for (const n of nodes) {
+    const zRound = Number(n.z.toFixed(3));
+    if (!zVals.some((z) => Math.abs(z - zRound) < 0.15)) {
+      zVals.push(zRound);
+    }
+  }
+  zVals.sort((a, b) => a - b);
+  const baseZ = zVals[0] ?? 0;
+  const elevated = zVals.filter((z) => z > baseZ + 0.1);
+
+  return elevated.map((z, idx) => {
+    const prev = existing.find((d) => Math.abs(d.elevationM - z) < 0.15);
+    const label = idx === elevated.length - 1 ? 'RF' : `${idx + 2}F`;
+    return {
+      id: prev?.id ?? `D${idx + 1}`,
+      label: prev?.label ?? label,
+      elevationM: z,
+      type: prev?.type ?? defaultType,
+      slabLoadKNm2: prev?.slabLoadKNm2 ?? defaultSlabLoadKNm2,
+    };
+  });
+}
+
+/** 依樓板面載重 (kN/m²) 自動估算各層水平梁從屬寬度並更新 udlGravityKNm */
+export function applyFloorLoadToBeams(
+  model: Model3D,
+  floorLoadKNm2: number,
+  targetElevationM?: number
+): Model3D {
+  const nodeById = new Map<string, Node3D>();
+  model.nodes.forEach((n) => nodeById.set(n.id, n));
+
+  const safeLoad = Math.max(0, floorLoadKNm2);
+
+  // Group elevated floor Z coordinates & build sorted unique X/Y coordinates per floor
+  const floorGrid = new Map<number, { xs: number[]; ys: number[] }>();
+  const clusterCoord = (arr: number[], v: number) => {
+    if (!arr.some((x) => Math.abs(x - v) < 0.2)) arr.push(v);
+  };
+
+  for (const n of model.nodes) {
+    const zKey = Number(n.z.toFixed(2));
+    let entry = floorGrid.get(zKey);
+    if (!entry) {
+      entry = { xs: [], ys: [] };
+      floorGrid.set(zKey, entry);
+    }
+    clusterCoord(entry.xs, n.x);
+    clusterCoord(entry.ys, n.y);
+  }
+  floorGrid.forEach((g) => {
+    g.xs.sort((a, b) => a - b);
+    g.ys.sort((a, b) => a - b);
+  });
+
+  const findFloorGrid = (z: number) => {
+    for (const [zk, g] of floorGrid.entries()) {
+      if (Math.abs(zk - z) < 0.2) return g;
+    }
+    return null;
+  };
+
+  const getNeighborTribWidth = (coords: number[], val: number): number => {
+    if (coords.length <= 1) return 2.5;
+    let nearestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < coords.length; i++) {
+      const d = Math.abs(coords[i] - val);
+      if (d < bestDist) {
+        bestDist = d;
+        nearestIdx = i;
+      }
+    }
+    const leftHalf = nearestIdx > 0 ? (coords[nearestIdx] - coords[nearestIdx - 1]) / 2 : 0;
+    const rightHalf =
+      nearestIdx < coords.length - 1 ? (coords[nearestIdx + 1] - coords[nearestIdx]) / 2 : 0;
+    // Two-way slab approximate distribution (0.5 split between X and Y framing beams)
+    return Math.max(0.5, (leftHalf + rightHalf) * 0.5);
+  };
+
+  const nextElements = model.elements.map((el) => {
+    if (el.role !== 'beam') return el;
+    const ni = nodeById.get(el.iNodeId);
+    const nj = nodeById.get(el.jNodeId);
+    if (!ni || !nj) return el;
+    if (Math.abs(ni.z - nj.z) > 0.2) return el;
+    const zAvg = 0.5 * (ni.z + nj.z);
+    if (targetElevationM !== undefined && Math.abs(zAvg - targetElevationM) > 0.2) {
+      return el;
+    }
+    const g = findFloorGrid(zAvg);
+    const dx = Math.abs(nj.x - ni.x);
+    const dy = Math.abs(nj.y - ni.y);
+    let tribW = 2.5;
+    if (g) {
+      if (dx >= dy) {
+        // Primarily X-direction beam -> tributary width along Y
+        tribW = getNeighborTribWidth(g.ys, 0.5 * (ni.y + nj.y));
+      } else {
+        // Primarily Y-direction beam -> tributary width along X
+        tribW = getNeighborTribWidth(g.xs, 0.5 * (ni.x + nj.x));
+      }
+    }
+    return {
+      ...el,
+      udlGravityKNm: Number((safeLoad * tribW).toFixed(2)),
+    };
+  });
+
+  const nextDiaphragms = (model.diaphragms ?? []).map((d) =>
+    targetElevationM === undefined || Math.abs(d.elevationM - targetElevationM) <= 0.2
+      ? { ...d, slabLoadKNm2: safeLoad }
+      : d
+  );
+
+  return {
+    ...model,
+    elements: nextElements,
+    diaphragms: nextDiaphragms.length > 0 ? nextDiaphragms : model.diaphragms,
+    spectrumConfig:
+      targetElevationM === undefined
+        ? { ...model.spectrumConfig, floorLoadKNm2: safeLoad }
+        : model.spectrumConfig,
+  };
+}
 
 export function generateBuildingGrid3D(params: BuildingGridParams): Model3D {
   const {
@@ -64,6 +214,7 @@ export function generateBuildingGrid3D(params: BuildingGridParams): Model3D {
     systemType,
     bracePattern,
     topSetback = false,
+    enableRigidDiaphragm = true,
     floorLoadKNm2 = 6.5,
     spectrumOverrides = {},
   } = params;
@@ -231,6 +382,13 @@ export function generateBuildingGrid3D(params: BuildingGridParams): Model3D {
     }
   }
 
+  const diaphragms = detectDiaphragmsFromNodes(
+    nodes,
+    enableRigidDiaphragm ? 'rigid' : 'none',
+    [],
+    floorLoadKNm2
+  );
+
   return {
     title,
     description,
@@ -240,6 +398,7 @@ export function generateBuildingGrid3D(params: BuildingGridParams): Model3D {
     nodes,
     elements,
     nodalLoads: [],
+    diaphragms,
     spectrumConfig: {
       ...DEFAULT_SPECTRUM_CONFIG_3D,
       structuralSystemId: systemType === 'steel' ? 'mf_1_1' : 'mf_1_2',
@@ -261,7 +420,7 @@ export const FEM3D_PRESETS: Fem3DPresetMeta[] = [
   {
     id: 'rc_3story_regular',
     name: '3 層 2×2 跨 RC 抗彎矩構架',
-    subtitle: '對稱規則建築，X/Y 平移主振態清晰，適合檢核週期與規範基底剪力',
+    subtitle: '對稱規則建築（含剛性橫隔版），X/Y 平移主振態清晰，檢核週期與 §3.3 基底剪力',
     build: () =>
       generateBuildingGrid3D({
         title: '3 層 2×2 跨 RC 抗彎矩構架',
@@ -283,7 +442,7 @@ export const FEM3D_PRESETS: Fem3DPresetMeta[] = [
   {
     id: 'rc_4story_eccentric',
     name: '4 層偏心斜撐平扭耦合建築',
-    subtitle: '西側與北側配置鋼斜撐造成剛心偏心，展現顯著扭轉耦合振態與 CQC 組合',
+    subtitle: '西側與北側配置鋼斜撐＋剛性橫隔版，展現顯著平扭耦合振態與 CQC 組合',
     build: () =>
       generateBuildingGrid3D({
         title: '4 層偏心斜撐平扭耦合建築',
@@ -306,7 +465,7 @@ export const FEM3D_PRESETS: Fem3DPresetMeta[] = [
   {
     id: 'steel_5story_setback',
     name: '5 層鋼構立面退縮塔樓',
-    subtitle: 'BOX 柱＋H 型鋼梁立面退縮系統，檢核不規則建築 0.9V 動力標定',
+    subtitle: 'BOX 柱＋H 型鋼梁立面退縮系統，檢核不規則建築 §3.3 100% V 動力標定',
     build: () =>
       generateBuildingGrid3D({
         title: '5 層鋼構立面退縮塔樓',

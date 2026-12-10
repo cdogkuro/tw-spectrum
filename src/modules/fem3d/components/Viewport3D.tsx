@@ -2,7 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { ChevronDown, ChevronUp, Pause, Play, RotateCcw } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  ChevronDown,
+  ChevronUp,
+  Layers,
+  Pause,
+  Play,
+  RotateCcw,
+} from 'lucide-react';
 import type {
   Fem3DAnalysisResult,
   LoadCaseKey3D,
@@ -24,6 +32,8 @@ interface Viewport3DProps {
   onChangeActiveLoadCase: (lc: LoadCaseKey3D) => void;
   selectedElementId: string | null;
   onSelectElement: (id: string | null) => void;
+  selectedNodeId?: string | null;
+  onSelectNode?: (id: string | null) => void;
 }
 
 // Pre-allocated math helpers at module scope (Zero GC inside render loop)
@@ -85,7 +95,45 @@ interface MemberMeshEntry {
 interface NodeMeshEntry {
   nodeId: string;
   idx: number;
+  isSup: boolean;
   mesh: THREE.Mesh;
+  material: THREE.MeshStandardMaterial;
+}
+
+interface DiaphragmMeshEntry {
+  hullNodeIndices: number[];
+  slabGeo: THREE.BufferGeometry;
+  borderGeo: THREE.BufferGeometry;
+}
+
+/** 2D Monotone Chain Convex Hull (engineering XY plane) for rigid diaphragm slab polygons */
+function computeConvexHull2D(pts: Array<{ idx: number; x: number; y: number }>): number[] {
+  if (pts.length <= 2) return pts.map((p) => p.idx);
+  const sorted = [...pts].sort((a, b) => (a.x !== b.x ? a.x - b.x : a.y - b.y));
+  const cross = (
+    o: { x: number; y: number },
+    a: { x: number; y: number },
+    b: { x: number; y: number }
+  ) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+
+  const lower: typeof sorted = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper: typeof sorted = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return [...lower, ...upper].map((p) => p.idx);
 }
 
 const LOAD_CASE_LABELS: Record<LoadCaseKey3D, string> = {
@@ -108,12 +156,16 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   onChangeActiveLoadCase,
   selectedElementId,
   onSelectElement,
+  selectedNodeId = null,
+  onSelectNode,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [isPlaying, setIsPlaying] = useState(true);
   const [deformScale, setDeformScale] = useState(1.0);
   const [contourMetric, setContourMetric] = useState<ContourMetric3D>('moment');
+  const [showDiaphragms, setShowDiaphragms] = useState(true);
+  const [showLoads, setShowLoads] = useState(true);
 
   // Mutable refs so React state updates never tear down the WebGLRenderer
   const stateRef = useRef({
@@ -124,9 +176,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     activeModeIndex,
     activeLoadCase,
     selectedElementId,
+    selectedNodeId,
     isPlaying,
     deformScale,
     contourMetric,
+    showDiaphragms,
+    showLoads,
   });
   stateRef.current = {
     model,
@@ -136,13 +191,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     activeModeIndex,
     activeLoadCase,
     selectedElementId,
+    selectedNodeId,
     isPlaying,
     deformScale,
     contourMetric,
+    showDiaphragms,
+    showLoads,
   };
 
   const onSelectElementRef = useRef(onSelectElement);
   onSelectElementRef.current = onSelectElement;
+  const onSelectNodeRef = useRef(onSelectNode);
+  onSelectNodeRef.current = onSelectNode;
 
   const sceneApiRef = useRef<{
     rebuildGeometry: () => void;
@@ -299,29 +359,43 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const structureGroup = new THREE.Group();
     const ghostGroup = new THREE.Group();
     const supportGroup = new THREE.Group();
+    const diaphragmGroup = new THREE.Group();
+    const loadGroup = new THREE.Group();
     scene.add(ghostGroup);
     scene.add(supportGroup);
+    scene.add(diaphragmGroup);
     scene.add(structureGroup);
+    scene.add(loadGroup);
 
     let memberEntries: MemberMeshEntry[] = [];
     let nodeEntries: NodeMeshEntry[] = [];
+    let diaphragmEntries: DiaphragmMeshEntry[] = [];
     const sharedBoxGeo = new THREE.BoxGeometry(1, 1, 1);
     const sharedSphereGeo = new THREE.SphereGeometry(0.16, 12, 10);
     const sharedPlinthGeo = new THREE.BoxGeometry(1.05, 0.24, 1.05);
     const sharedPlateGeo = new THREE.BoxGeometry(0.76, 0.08, 0.76);
+    const sharedArrowShaftGeo = new THREE.CylinderGeometry(0.055, 0.055, 1.0, 8);
+    const sharedArrowHeadGeo = new THREE.ConeGeometry(0.16, 0.36, 10);
 
     const disposeGroupChildren = (grp: THREE.Group, skipShared = true) => {
       while (grp.children.length > 0) {
         const child = grp.children[0];
         grp.remove(child);
         child.traverse((obj) => {
-          if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Line) {
+          if (
+            obj instanceof THREE.Mesh ||
+            obj instanceof THREE.LineSegments ||
+            obj instanceof THREE.Line ||
+            obj instanceof THREE.LineLoop
+          ) {
             if (
               !skipShared ||
               (obj.geometry !== sharedBoxGeo &&
                 obj.geometry !== sharedSphereGeo &&
                 obj.geometry !== sharedPlinthGeo &&
-                obj.geometry !== sharedPlateGeo)
+                obj.geometry !== sharedPlateGeo &&
+                obj.geometry !== sharedArrowShaftGeo &&
+                obj.geometry !== sharedArrowHeadGeo)
             ) {
               obj.geometry.dispose();
             }
@@ -402,8 +476,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       disposeGroupChildren(structureGroup);
       disposeGroupChildren(ghostGroup);
       disposeGroupChildren(supportGroup);
+      disposeGroupChildren(diaphragmGroup);
+      disposeGroupChildren(loadGroup);
       memberEntries = [];
       nodeEntries = [];
+      diaphragmEntries = [];
 
       const curModel = stateRef.current.model;
       const nodeIdxMap = new Map<string, number>();
@@ -438,7 +515,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           supportGroup.add(footGroup);
         }
 
-        // Joint node sphere
+        // Joint node sphere (clickable for node inspection/editing)
         const nodeMat = new THREE.MeshStandardMaterial({
           color: isSup ? 0x10b981 : 0x64748b,
           roughness: 0.4,
@@ -446,8 +523,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         });
         const nodeMesh = new THREE.Mesh(sharedSphereGeo, nodeMat);
         nodeMesh.position.copy(_vA);
+        nodeMesh.userData.nodeId = n.id;
         structureGroup.add(nodeMesh);
-        nodeEntries.push({ nodeId: n.id, idx, mesh: nodeMesh });
+        nodeEntries.push({ nodeId: n.id, idx, isSup, mesh: nodeMesh, material: nodeMat });
       });
       plinthMat.dispose();
       plateMat.dispose();
@@ -525,6 +603,153 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         ghostGroup.add(ghostLines);
       }
 
+      // 4. Translucent Rigid Diaphragm Floor Plates (animated with floor motion!)
+      for (const diaph of curModel.diaphragms ?? []) {
+        if (diaph.type !== 'rigid') continue;
+        const floorPts: Array<{ idx: number; x: number; y: number }> = [];
+        curModel.nodes.forEach((n, idx) => {
+          if (
+            Math.abs(n.z - diaph.elevationM) < 0.15 &&
+            !n.restraint[0] &&
+            !n.restraint[1]
+          ) {
+            floorPts.push({ idx, x: n.x, y: n.y });
+          }
+        });
+        const hull = computeConvexHull2D(floorPts);
+        if (hull.length < 3) continue;
+
+        const slabPositions = new Float32Array(hull.length * 3);
+        const indices: number[] = [];
+        for (let i = 1; i < hull.length - 1; i++) {
+          indices.push(0, i, i + 1);
+        }
+        const slabGeo = new THREE.BufferGeometry();
+        slabGeo.setAttribute('position', new THREE.BufferAttribute(slabPositions, 3));
+        slabGeo.setIndex(indices);
+
+        const slabMat = new THREE.MeshStandardMaterial({
+          color: 0x06b6d4,
+          roughness: 0.55,
+          metalness: 0.05,
+          transparent: true,
+          opacity: 0.15,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        });
+        const slabMesh = new THREE.Mesh(slabGeo, slabMat);
+        slabMesh.renderOrder = 2;
+        diaphragmGroup.add(slabMesh);
+
+        const borderPositions = new Float32Array(hull.length * 3);
+        const borderGeo = new THREE.BufferGeometry();
+        borderGeo.setAttribute('position', new THREE.BufferAttribute(borderPositions, 3));
+        const borderMat = new THREE.LineBasicMaterial({
+          color: 0x0891b2,
+          transparent: true,
+          opacity: 0.55,
+        });
+        const borderLoop = new THREE.LineLoop(borderGeo, borderMat);
+        diaphragmGroup.add(borderLoop);
+
+        diaphragmEntries.push({ hullNodeIndices: hull, slabGeo, borderGeo });
+      }
+
+      // 5. 3D Load Indicators (Beam UDL ticks + Nodal Concentrated Force Arrows)
+      const udlSegments: number[] = [];
+      let maxUdl = 0;
+      for (const el of curModel.elements) {
+        if ((el.udlGravityKNm ?? 0) > maxUdl) maxUdl = el.udlGravityKNm ?? 0;
+      }
+      if (maxUdl > 0) {
+        for (const el of curModel.elements) {
+          const w = el.udlGravityKNm ?? 0;
+          if (w <= 0) continue;
+          const iIdx = nodeIdxMap.get(el.iNodeId);
+          const jIdx = nodeIdxMap.get(el.jNodeId);
+          if (iIdx === undefined || jIdx === undefined) continue;
+          const ni = curModel.nodes[iIdx];
+          const nj = curModel.nodes[jIdx];
+          engToThree(ni.x, ni.y, ni.z, _vA);
+          engToThree(nj.x, nj.y, nj.z, _vB);
+          const hTick = 0.32 + 0.45 * (w / maxUdl);
+          const sec = secMap.get(el.sectionId);
+          const topOffset = (sec?.h ?? 0.5) * 0.5 + 0.06;
+          // Top load bar
+          udlSegments.push(
+            _vA.x,
+            _vA.y + topOffset + hTick,
+            _vA.z,
+            _vB.x,
+            _vB.y + topOffset + hTick,
+            _vB.z
+          );
+          // Vertical downward ticks along span
+          const nTicks = 5;
+          for (let t = 0; t <= nTicks; t++) {
+            const frac = t / nTicks;
+            const px = _vA.x + (_vB.x - _vA.x) * frac;
+            const py = _vA.y + (_vB.y - _vA.y) * frac;
+            const pz = _vA.z + (_vB.z - _vA.z) * frac;
+            udlSegments.push(px, py + topOffset + hTick, pz, px, py + topOffset, pz);
+          }
+        }
+        if (udlSegments.length > 0) {
+          const udlGeo = new THREE.BufferGeometry();
+          udlGeo.setAttribute('position', new THREE.Float32BufferAttribute(udlSegments, 3));
+          const udlMat = new THREE.LineBasicMaterial({
+            color: 0x8b5cf6,
+            transparent: true,
+            opacity: 0.72,
+          });
+          loadGroup.add(new THREE.LineSegments(udlGeo, udlMat));
+        }
+      }
+
+      // Nodal concentrated force arrows
+      for (const nl of curModel.nodalLoads) {
+        const idx = nodeIdxMap.get(nl.nodeId);
+        if (idx === undefined) continue;
+        const n = curModel.nodes[idx];
+        engToThree(n.x, n.y, n.z, _vA);
+        // Engineering force (fx, fy, fz) -> Three.js direction (fx, fz, -fy)
+        _vDir.set(nl.fx, nl.fz, -nl.fy);
+        const fMag = _vDir.length();
+        if (fMag < 1e-4) continue;
+        _vDir.divideScalar(fMag);
+
+        const isVerticalDominant = Math.abs(nl.fz) >= Math.hypot(nl.fx, nl.fy);
+        const arrowColor = isVerticalDominant ? 0xef4444 : 0xf97316;
+        const arrowLen = Math.min(2.2, Math.max(0.95, 0.8 + Math.log10(1 + fMag) * 0.45));
+        const arrowMat = new THREE.MeshStandardMaterial({
+          color: arrowColor,
+          roughness: 0.35,
+          metalness: 0.2,
+          emissive: arrowColor,
+          emissiveIntensity: 0.18,
+        });
+
+        // Place arrow so tip touches the node (pointing in force direction)
+        const headH = 0.36;
+        const shaftH = Math.max(0.4, arrowLen - headH);
+        const arrowGrp = new THREE.Group();
+
+        const shaft = new THREE.Mesh(sharedArrowShaftGeo, arrowMat);
+        shaft.scale.set(1, shaftH, 1);
+        shaft.position.set(0, -(headH + shaftH * 0.5 + 0.18), 0);
+        const head = new THREE.Mesh(sharedArrowHeadGeo, arrowMat);
+        head.position.set(0, -(headH * 0.5 + 0.18), 0);
+        arrowGrp.add(shaft, head);
+
+        arrowGrp.position.copy(_vA);
+        _quat.setFromUnitVectors(_vUp, _vDir);
+        arrowGrp.quaternion.copy(_quat);
+        loadGroup.add(arrowGrp);
+      }
+
       const b = boundsRef.current;
       gridHelper.position.x = b.cx;
       gridHelper.position.z = -b.cy;
@@ -541,6 +766,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
       const showGhost = st.displayMode === 'modal' || st.displayMode === 'deformed';
       ghostGroup.visible = showGhost;
+      diaphragmGroup.visible = st.showDiaphragms;
+      loadGroup.visible = st.showLoads && st.displayMode !== 'modal';
 
       // Compute displaced engineering coordinates & heat factor [0, 1] per node
       const dispX = new Float64Array(nCount);
@@ -604,7 +831,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         }
       }
 
-      // Update nodes
+      // Update nodes (with selected node highlight)
       for (const ne of nodeEntries) {
         const n = nodes[ne.idx];
         engToThree(
@@ -613,6 +840,36 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           n.z + dispZ[ne.idx],
           ne.mesh.position
         );
+        const isSelNode = st.selectedNodeId === ne.nodeId;
+        if (isSelNode) {
+          ne.mesh.scale.setScalar(1.55);
+          ne.material.color.setHex(0xf59e0b);
+          ne.material.emissive.setHex(0xb45309);
+        } else {
+          ne.mesh.scale.setScalar(1.0);
+          ne.material.color.setHex(ne.isSup ? 0x10b981 : 0x64748b);
+          ne.material.emissive.setHex(0x000000);
+        }
+      }
+
+      // Update translucent Rigid Diaphragm floor plates with displaced floor nodes
+      if (st.showDiaphragms && diaphragmEntries.length > 0) {
+        for (const de of diaphragmEntries) {
+          const slabPos = de.slabGeo.attributes.position as THREE.BufferAttribute;
+          const borderPos = de.borderGeo.attributes.position as THREE.BufferAttribute;
+          for (let i = 0; i < de.hullNodeIndices.length; i++) {
+            const nIdx = de.hullNodeIndices[i];
+            const n = nodes[nIdx];
+            engToThree(n.x + dispX[nIdx], n.y + dispY[nIdx], n.z + dispZ[nIdx], _vA);
+            slabPos.setXYZ(i, _vA.x, _vA.y - 0.03, _vA.z);
+            borderPos.setXYZ(i, _vA.x, _vA.y - 0.02, _vA.z);
+          }
+          slabPos.needsUpdate = true;
+          borderPos.needsUpdate = true;
+          de.slabGeo.computeVertexNormals();
+          de.slabGeo.computeBoundingSphere();
+          de.borderGeo.computeBoundingSphere();
+        }
       }
 
       // Update member bars
@@ -806,13 +1063,23 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
+      const nodeMeshes = nodeEntries.map((n) => n.mesh);
+      const nodeHits = raycaster.intersectObjects(nodeMeshes, false);
+      if (nodeHits.length > 0) {
+        const nId = nodeHits[0].object.userData.nodeId as string | undefined;
+        onSelectElementRef.current(null);
+        onSelectNodeRef.current?.(nId ?? null);
+        return;
+      }
       const meshes = memberEntries.map((m) => m.mesh);
       const hits = raycaster.intersectObjects(meshes, false);
       if (hits.length > 0) {
         const elId = hits[0].object.userData.elementId as string | undefined;
+        onSelectNodeRef.current?.(null);
         onSelectElementRef.current(elId ?? null);
       } else {
         onSelectElementRef.current(null);
+        onSelectNodeRef.current?.(null);
       }
     };
 
@@ -859,11 +1126,15 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       disposeGroupChildren(structureGroup, false);
       disposeGroupChildren(ghostGroup, false);
       disposeGroupChildren(supportGroup, false);
+      disposeGroupChildren(diaphragmGroup, false);
+      disposeGroupChildren(loadGroup, false);
       disposeGroupChildren(groundGroup, false);
       sharedBoxGeo.dispose();
       sharedSphereGeo.dispose();
       sharedPlinthGeo.dispose();
       sharedPlateGeo.dispose();
+      sharedArrowShaftGeo.dispose();
+      sharedArrowHeadGeo.dispose();
       envTarget.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -878,13 +1149,20 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     sceneApiRef.current?.updateTheme(isDark);
   }, [isDark]);
 
-  // Rebuild geometry when nodes/elements/sections change
+  // Rebuild geometry when nodes/elements/sections/materials/diaphragms/loads change
   useEffect(() => {
     sceneApiRef.current?.rebuildGeometry();
     sceneApiRef.current?.syncAnimationLoop();
-  }, [model.nodes, model.elements, model.sections, model.materials]);
+  }, [
+    model.nodes,
+    model.elements,
+    model.sections,
+    model.materials,
+    model.diaphragms,
+    model.nodalLoads,
+  ]);
 
-  // Sync display mode, mode index, load case, scale, selection, animation play/pause
+  // Sync display mode, mode index, load case, scale, selection, overlays, animation play/pause
   useEffect(() => {
     sceneApiRef.current?.syncAnimationLoop();
   }, [
@@ -893,9 +1171,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     activeModeIndex,
     activeLoadCase,
     selectedElementId,
+    selectedNodeId,
     isPlaying,
     deformScale,
     contourMetric,
+    showDiaphragms,
+    showLoads,
   ]);
 
   const forceUnit = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
@@ -911,6 +1192,24 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     );
   }, [selectedElementId, result, activeLoadCase]);
 
+  const selectedElementMeta = useMemo(() => {
+    if (!selectedElementId) return null;
+    const el = model.elements.find((e) => e.id === selectedElementId);
+    if (!el) return null;
+    const mat = model.materials.find((m) => m.id === el.materialId);
+    const sec = model.sections.find((s) => s.id === el.sectionId);
+    return { el, matName: mat?.name ?? el.materialId, secName: sec?.name ?? el.sectionId };
+  }, [selectedElementId, model.elements, model.materials, model.sections]);
+
+  const selectedNodeMeta = useMemo(() => {
+    if (!selectedNodeId) return null;
+    const node = model.nodes.find((n) => n.id === selectedNodeId);
+    if (!node) return null;
+    const disp = result?.displacements[activeLoadCase]?.[node.id] ?? null;
+    const loads = model.nodalLoads.filter((l) => l.nodeId === node.id);
+    return { node, disp, loads };
+  }, [selectedNodeId, model.nodes, model.nodalLoads, result, activeLoadCase]);
+
   const activeMode = result?.modes[activeModeIndex] ?? result?.modes[0] ?? null;
 
   return (
@@ -919,7 +1218,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
       {/* Minimal Top-Left Spec HUD (Solid/RGBA Surface, Zero Backdrop Blur) */}
-      <div className="pointer-events-none absolute top-3 left-3 flex flex-col gap-2 max-w-[320px]">
+      <div className="pointer-events-none absolute top-3 left-3 flex flex-col gap-2 max-w-[330px]">
         <div
           className={`rounded-lg border px-3 py-2 text-xs ${
             isDark
@@ -940,7 +1239,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         </div>
 
         {/* Selected Member Inspector Strip */}
-        {selectedForceRow && (
+        {selectedElementMeta && (
           <div
             className={`pointer-events-auto rounded-lg border px-3 py-2 text-[11px] font-mono tabular-nums ${
               isDark
@@ -950,7 +1249,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           >
             <div className="flex items-center justify-between gap-3">
               <span className="font-bold text-amber-600 dark:text-amber-400">
-                桿件 {selectedForceRow.elementId} ({selectedForceRow.iNodeId}→{selectedForceRow.jNodeId})
+                桿件 {selectedElementMeta.el.id} ({selectedElementMeta.el.iNodeId}→
+                {selectedElementMeta.el.jNodeId})
               </span>
               <button
                 type="button"
@@ -960,26 +1260,72 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
                 ✕
               </button>
             </div>
-            <div className="mt-1 grid grid-cols-3 gap-2">
-              <div>
-                <div className="text-[10px] text-slate-400">最大軸力 N</div>
-                <div className="font-bold">
-                  {(selectedForceRow.maxAxial * forceScale).toFixed(1)} {forceUnit}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] text-slate-400">最大剪力 V</div>
-                <div className="font-bold">
-                  {(selectedForceRow.maxShear * forceScale).toFixed(1)} {forceUnit}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] text-slate-400">最大彎矩 M</div>
-                <div className="font-bold">
-                  {(selectedForceRow.maxMoment * forceScale).toFixed(1)} {momentUnit}
-                </div>
-              </div>
+            <div className="mt-0.5 font-sans text-[10px] text-slate-500 dark:text-slate-400 truncate">
+              {selectedElementMeta.matName} · {selectedElementMeta.secName}
+              {(selectedElementMeta.el.udlGravityKNm ?? 0) > 0
+                ? ` · w=${((selectedElementMeta.el.udlGravityKNm ?? 0) * forceScale).toFixed(1)} ${forceUnit}/m`
+                : ''}
             </div>
+            {selectedForceRow && (
+              <div className="mt-1.5 grid grid-cols-3 gap-2">
+                <div>
+                  <div className="text-[10px] text-slate-400">最大軸力 N</div>
+                  <div className="font-bold">
+                    {(selectedForceRow.maxAxial * forceScale).toFixed(1)} {forceUnit}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">最大剪力 V</div>
+                  <div className="font-bold">
+                    {(selectedForceRow.maxShear * forceScale).toFixed(1)} {forceUnit}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">最大彎矩 M</div>
+                  <div className="font-bold">
+                    {(selectedForceRow.maxMoment * forceScale).toFixed(1)} {momentUnit}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Selected Node Inspector Strip */}
+        {selectedNodeMeta && !selectedElementMeta && (
+          <div
+            className={`pointer-events-auto rounded-lg border px-3 py-2 text-[11px] font-mono tabular-nums ${
+              isDark
+                ? 'bg-slate-900/94 border-amber-500/70 text-slate-100'
+                : 'bg-white/96 border-amber-400 text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-bold text-amber-600 dark:text-amber-400">
+                節點 {selectedNodeMeta.node.id} ({selectedNodeMeta.node.x},{' '}
+                {selectedNodeMeta.node.y}, {selectedNodeMeta.node.z}m)
+              </span>
+              <button
+                type="button"
+                onClick={() => onSelectNode?.(null)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            {selectedNodeMeta.disp && (
+              <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                {LOAD_CASE_LABELS[activeLoadCase]} 位移：Δx=
+                {(selectedNodeMeta.disp.ux * 1000).toFixed(2)}mm · Δy=
+                {(selectedNodeMeta.disp.uy * 1000).toFixed(2)}mm · Δz=
+                {(selectedNodeMeta.disp.uz * 1000).toFixed(2)}mm
+              </div>
+            )}
+            {selectedNodeMeta.loads.length > 0 && (
+              <div className="mt-0.5 text-[10px] text-rose-600 dark:text-rose-400">
+                已施加 {selectedNodeMeta.loads.length} 筆節點集中載重
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1136,6 +1482,42 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
                 />
               </div>
             )}
+
+            {/* Visual Overlays (Rigid Diaphragm Slabs & 3D Load Arrows) */}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setShowDiaphragms((v) => !v)}
+                title="顯示/隱藏剛性橫隔版樓板"
+                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                  showDiaphragms
+                    ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Layers className="h-3 w-3" />
+                橫隔版
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !showLoads;
+                  setShowLoads(next);
+                  if (next && displayMode === 'modal') {
+                    onChangeDisplayMode('model');
+                  }
+                }}
+                title="顯示/隱藏 3D 載重箭頭與梁均佈載重（自動切出振態動畫）"
+                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                  showLoads && displayMode !== 'modal'
+                    ? 'border-violet-500 bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <ArrowDownToLine className="h-3 w-3" />
+                載重
+              </button>
+            </div>
 
             {/* Camera Presets */}
             <div className="flex items-center gap-1">

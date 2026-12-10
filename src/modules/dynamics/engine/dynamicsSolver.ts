@@ -9,6 +9,7 @@ import {
   getFv,
   getImportanceFactor,
   getRaFactor,
+  interpolateFaultCoefficient,
   lookupLocationData,
 } from '../../seismic/engine/spectrumEngine';
 import { computeColumnStoryStiffnessKNm } from '../data/dynamicsPresets';
@@ -211,7 +212,7 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
 
   const { values: omegaSqList, vectors: yVectors } = jacobiSymmetricEigen(A);
 
-  // 4. Lookup Module 01 Taiwan Seismic Design Spectrum parameters
+  // 4. Lookup Module 01 Taiwan Seismic Design Spectrum parameters (incl. near-fault & MCE)
   const cfg = model.spectrumConfig;
   const locData = lookupLocationData(cfg.city, cfg.district, cfg.village);
   const isTaipei = Boolean(locData && locData[0] === 'Taipei');
@@ -220,31 +221,95 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const Bs = getBs(dampingPct);
   const B1 = getB1(dampingPct);
 
+  let baseSsD = Math.max(0.05, cfg.customSsD || 0.7);
+  let baseS1D = Math.max(0.05, cfg.customS1D || 0.4);
+  let baseSsM = Math.max(0.05, cfg.customSsM ?? 0.9);
+  let baseS1M = Math.max(0.05, cfg.customS1M ?? 0.5);
+  let soilLabel: string;
+
   let Sds = 0.7;
   let Sd1 = 0.4;
   let T0Original = 0.57;
-  let soilLabel: string;
+  let Sms = 0.9;
+  let Sm1 = 0.5;
+  let T0MceOriginal = 0.56;
+
+  // Base (non-near-fault) parameters for moderate earthquake V* (規範 §2.10 解說：中小度地震不含近斷層效應)
+  let baseSds = Sds;
+  let baseSd1 = Sd1;
+  let baseT0Original = T0Original;
+
+  const activeFaultInputs =
+    !isTaipei && locData && typeof locData[0] === 'number' && cfg.nearFaultEnabled
+      ? (cfg.faultSelections ?? []).filter(
+          (f) => f.enabled && Number.isFinite(f.distanceKm) && f.distanceKm >= 0
+        )
+      : [];
+  const nearFaultActive = activeFaultInputs.length > 0;
+  const faultLocationKey = `${cfg.city}-${cfg.district}`;
+  const activeFaultLabels: string[] = [];
 
   if (isTaipei && locData) {
     const zone = locData[1] as 1 | 2 | 3;
     Sds = 0.6;
+    Sms = 0.8;
     T0Original = zone === 1 ? 1.6 : zone === 2 ? 1.3 : 1.05;
+    T0MceOriginal = T0Original;
     Sd1 = Sds * T0Original;
+    Sm1 = Sms * T0MceOriginal;
+    baseSds = Sds;
+    baseSd1 = Sd1;
+    baseT0Original = T0Original;
     soilLabel = `臺北盆地第 ${zone} 分區`;
-  } else if (locData && typeof locData[0] === 'number') {
-    const [ssD, s1D] = locData;
-    const Fa = getFa(ssD, cfg.soilType).value;
-    const Fv = getFv(s1D, cfg.soilType).value;
-    Sds = ssD * Fa;
-    Sd1 = s1D * Fv;
-    T0Original = Sds > 1e-6 ? Sd1 / Sds : 0.6;
-    soilLabel = SOIL_TYPES[cfg.soilType];
   } else {
-    const Fa = getFa(cfg.customSsD, cfg.soilType).value;
-    const Fv = getFv(cfg.customS1D, cfg.soilType).value;
-    Sds = cfg.customSsD * Fa;
-    Sd1 = cfg.customS1D * Fv;
+    if (locData && typeof locData[0] === 'number') {
+      baseSsD = locData[0];
+      baseS1D = locData[1];
+      baseSsM = locData[2];
+      baseS1M = locData[3];
+    }
+
+    let ssD = baseSsD;
+    let s1D = baseS1D;
+    let ssM = baseSsM;
+    let s1M = baseS1M;
+
+    if (nearFaultActive) {
+      for (const f of activeFaultInputs) {
+        const fSSD =
+          interpolateFaultCoefficient(f.distanceKm, f.faultName, 'SSD', faultLocationKey) ?? baseSsD;
+        const fS1D =
+          interpolateFaultCoefficient(f.distanceKm, f.faultName, 'S1D', faultLocationKey) ?? baseS1D;
+        const fSSM =
+          interpolateFaultCoefficient(f.distanceKm, f.faultName, 'SSM', faultLocationKey) ?? baseSsM;
+        const fS1M =
+          interpolateFaultCoefficient(f.distanceKm, f.faultName, 'S1M', faultLocationKey) ?? baseS1M;
+        ssD = Math.max(ssD, fSSD);
+        s1D = Math.max(s1D, fS1D);
+        ssM = Math.max(ssM, fSSM);
+        s1M = Math.max(s1M, fS1M);
+        activeFaultLabels.push(`${f.faultName}(${f.distanceKm}km)`);
+      }
+    }
+
+    const FaD = getFa(ssD, cfg.soilType).value;
+    const FvD = getFv(s1D, cfg.soilType).value;
+    Sds = ssD * FaD;
+    Sd1 = s1D * FvD;
     T0Original = Sds > 1e-6 ? Sd1 / Sds : 0.6;
+
+    const FaM = getFa(ssM, cfg.soilType).value;
+    const FvM = getFv(s1M, cfg.soilType).value;
+    Sms = ssM * FaM;
+    Sm1 = s1M * FvM;
+    T0MceOriginal = Sms > 1e-6 ? Sm1 / Sms : 0.6;
+
+    const baseFaD = getFa(baseSsD, cfg.soilType).value;
+    const baseFvD = getFv(baseS1D, cfg.soilType).value;
+    baseSds = baseSsD * baseFaD;
+    baseSd1 = baseS1D * baseFvD;
+    baseT0Original = baseSds > 1e-6 ? baseSd1 / baseSds : 0.6;
+
     soilLabel = SOIL_TYPES[cfg.soilType];
   }
 
@@ -254,6 +319,14 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
       ? (Sd1 * Bs) / (Sds * B1)
       : T0Original;
 
+  const T0Mce = isTaipei
+    ? (T0MceOriginal * Bs) / B1
+    : Sms * B1 > 1e-6
+      ? (Sm1 * Bs) / (Sms * B1)
+      : T0MceOriginal;
+
+  const nearFaultSummary = nearFaultActive ? activeFaultLabels.join('、') : '未啟用';
+
   const locationLabel = !locData
     ? '自訂震區參數'
     : `${cfg.city}${cfg.district}${cfg.village ? `·${cfg.village}` : ''}`;
@@ -262,19 +335,45 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const { R, Ra } = getRaFactor(cfg.structuralSystemId, isTaipei, Math.max(1.0, cfg.customR || 4.8));
   const alphaY = Math.max(1.0, cfg.alphaY || 1.5);
 
+  const modifyRatio = (rawRatio: number) =>
+    rawRatio <= 0.3
+      ? rawRatio
+      : rawRatio < 0.8
+        ? 0.52 * rawRatio + 0.144
+        : 0.7 * rawRatio;
+
   const evalSpectrumAtT = (T: number) => {
     const safeT = Math.max(0, T);
     const SaElasticG = calculateSaWithDamping(safeT, Sds, Sd1, T0Original, Bs, B1, isTaipei);
     const Fu = calculateFu(safeT, T0, Ra);
     const rawRatio = Fu > 1e-6 ? SaElasticG / Fu : SaElasticG;
-    const modRatio =
-      rawRatio <= 0.3
-        ? rawRatio
-        : rawRatio < 0.8
-          ? 0.52 * rawRatio + 0.144
-          : 0.7 * rawRatio;
+    const modRatio = modifyRatio(rawRatio);
     const SaDesignG = (I / (1.4 * alphaY)) * modRatio;
     return { SaElasticG, Fu, SaDesignG };
+  };
+
+  /** 依規範 §2.10 計算三水準靜力設計總橫力（設計地震 V、中小度地震 V*、最大考量地震 VM） */
+  const evalThreeLevelStaticAtT = (T: number) => {
+    const safeT = Math.max(0, T);
+    const saD = calculateSaWithDamping(safeT, Sds, Sd1, T0Original, Bs, B1, isTaipei);
+    const baseSaD = nearFaultActive
+      ? calculateSaWithDamping(safeT, baseSds, baseSd1, baseT0Original, Bs, B1, false)
+      : saD;
+    const saM = calculateSaWithDamping(safeT, Sms, Sm1, T0MceOriginal, Bs, B1, isTaipei);
+
+    const fuDbe = calculateFu(safeT, T0, Ra);
+    const fuMce = calculateFu(safeT, T0Mce, R);
+
+    const sadFuM = modifyRatio(fuDbe > 1e-6 ? saD / fuDbe : saD);
+    const baseSadFuM = modifyRatio(fuDbe > 1e-6 ? baseSaD / fuDbe : baseSaD);
+    const samFumM = modifyRatio(fuMce > 1e-6 ? saM / fuMce : saM);
+
+    const VdesignKN = (I / (1.4 * alphaY)) * sadFuM * totalWeightKN;
+    const VstarKN =
+      ((I * fuDbe) / ((isTaipei ? 3.5 : 4.2) * alphaY)) * baseSadFuM * totalWeightKN;
+    const VmceKN = (I / (1.4 * alphaY)) * samFumM * totalWeightKN;
+
+    return { VdesignKN, VstarKN, VmceKN };
   };
 
   // 5. Build Modal Results (for all N modes)
@@ -417,18 +516,34 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const passes90PctRule = cumMassPctIncluded >= 90 - 1e-6;
   if (!passes90PctRule) {
     warnings.push(
-      `目前納入前 ${includedModesCount} 階振態之累計有效模態質量比為 ${cumMassPctIncluded.toFixed(1)}%，尚未達台灣耐震規範 §3.3 要求之 90% 下限，建議增加納入振態數。`
+      `目前納入前 ${includedModesCount} 階振態之累計有效模態質量比為 ${cumMassPctIncluded.toFixed(1)}%，尚未達台灣耐震規範 §3.5 要求之 90% 下限，建議增加納入振態數。`
     );
   }
 
-  // 9. Module 01 Static Analysis Method (for §2.11 comparison & §3.6 dynamic scaling)
+  // 9. Module 01 Static Analysis Method (§2.10 三水準總橫力 V, V*, VM 與 §2.11 豎向分配，供 §3.3 標定)
   const Ta = calculateEmpiricalPeriod(totalHeightM, cfg.periodMethod);
   const T1 = modes[0]?.periodSec ?? Ta;
   const Tstatic = Math.min(T1, 1.4 * Ta);
-  const staticSpec = evalSpectrumAtT(Tstatic);
-  const VstaticKN = staticSpec.SaDesignG * totalWeightKN;
+  const { VdesignKN, VstarKN, VmceKN } = evalThreeLevelStaticAtT(Tstatic);
+  const VstaticKN = Math.max(VdesignKN, VstarKN, VmceKN);
 
-  // §2.11 Vertical distribution of static base shear
+  let controllingStaticKey: 'V' | 'V_star' | 'Vm' = 'V';
+  let controllingStaticLabel = '設計地震 V（公式 2-1）';
+  if (VstaticKN === VstarKN && VstarKN > VdesignKN + 1e-6 && VstarKN >= VmceKN) {
+    controllingStaticKey = 'V_star';
+    controllingStaticLabel = isTaipei
+      ? '中小度地震 V*（公式 2-13b）'
+      : '中小度地震 V*（公式 2-13a）';
+  } else if (VstaticKN === VmceKN && VmceKN > VdesignKN + 1e-6 && VmceKN > VstarKN) {
+    controllingStaticKey = 'Vm';
+    controllingStaticLabel = '最大考量地震 VM（公式 2-13c）';
+  }
+
+  // §2.15 層間變位角檢核基準：以結構實際基本週期 T1 計算，不受 1.4Ta 上限與最大考量地震 VM 限制，但不得小於中小度地震 V*
+  const driftStaticAtT1 = evalThreeLevelStaticAtT(T1);
+  const VdriftRefKN = Math.max(driftStaticAtT1.VdesignKN, driftStaticAtT1.VstarKN);
+
+  // §2.11 Vertical distribution of static base shear V_d
   const Ft = Tstatic > 0.7 ? Math.min(0.07 * Tstatic * VstaticKN, 0.25 * VstaticKN) : 0;
   const sumWh = weightsKN.reduce((acc, w, i) => acc + w * elevations[i], 0);
   const forceStaticList = weightsKN.map((w, i) => {
@@ -447,7 +562,7 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
     momentStaticList[j] = mom;
   }
 
-  // 10. Base shear combination & §3.6 scaling
+  // 10. Base shear combination & §3.3 總橫力之調整（規則性建築 ≥ 90% Vd、不規則性建築 ≥ 100% Vd）
   const baseShearCombo = combineModalResponses(
     activeModes.map((m) => m.baseShearKN),
     activeRho
@@ -456,16 +571,28 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const VdynCqcKN = baseShearCombo.cqc;
   const VdynAbsKN = baseShearCombo.abs;
 
-  const minDynamicRatio = cfg.isRegularBuilding ? 0.8 : 0.9;
+  const minDynamicRatio = cfg.isRegularBuilding ? 0.9 : 1.0;
   const minRequiredV = minDynamicRatio * VstaticKN;
   const scaleFactorCqc = VdynCqcKN > 1e-9 ? Math.max(1.0, minRequiredV / VdynCqcKN) : 1.0;
   const scaleFactorSrss = VdynSrssKN > 1e-9 ? Math.max(1.0, minRequiredV / VdynSrssKN) : 1.0;
   const VdynScaledCqcKN = VdynCqcKN * scaleFactorCqc;
   const VdynScaledSrssKN = VdynSrssKN * scaleFactorSrss;
 
+  // §2.15 / §3.5 層間變位角檢核標定係數（不受 1.4Ta 上限與 VM 限制）
+  const minRequiredDriftV = minDynamicRatio * VdriftRefKN;
+  const driftScaleFactorCqc =
+    VdynCqcKN > 1e-9 ? Math.max(1.0, minRequiredDriftV / VdynCqcKN) : 1.0;
+  const driftScaleFactorSrss =
+    VdynSrssKN > 1e-9 ? Math.max(1.0, minRequiredDriftV / VdynSrssKN) : 1.0;
+
   if (scaleFactorCqc > 1.001) {
     warnings.push(
-      `依台灣耐震規範 §3.6，未標定 CQC 動力基底剪力小於 ${(minDynamicRatio * 100).toFixed(0)}% V_static，系統已自動套用放大標定係數 ${scaleFactorCqc.toFixed(3)}×。`
+      `依台灣耐震規範 §3.3，未標定 CQC 動力基底剪力小於 ${(minDynamicRatio * 100).toFixed(0)}% 靜力控制總橫力 V_d（由${controllingStaticLabel}控制），系統已自動套用內力放大標定係數 ${scaleFactorCqc.toFixed(3)}×。`
+    );
+  }
+  if (controllingStaticKey !== 'V') {
+    warnings.push(
+      `依規範 §2.10 三水準靜力總橫力檢核，本案由「${controllingStaticLabel}」控制靜力基準 V_d（大於一般設計地震 V）。`
     );
   }
 
@@ -478,7 +605,7 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   }
   if (maxOffRho > 0.15) {
     warnings.push(
-      `偵測到相鄰振態頻率接近（最大跨模態相關係數 ρ_ij = ${maxOffRho.toFixed(3)}），SRSS 忽略交互項會產生誤差，建議採用 CQC 組合。`
+      `偵測到相鄰振態頻率接近（最大跨模態相關係數 ρ_ij = ${maxOffRho.toFixed(3)}），SRSS 忽略交互項會產生誤差，建議依規範 §3.5 採用 CQC 組合。`
     );
   }
 
@@ -511,8 +638,10 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
 
     const scaledDriftCqc = driftC.cqc * scaleFactorCqc;
     const scaledDriftSrss = driftC.srss * scaleFactorSrss;
-    if (scaledDriftCqc > maxDriftCqc) maxDriftCqc = scaledDriftCqc;
-    if (scaledDriftSrss > maxDriftSrss) maxDriftSrss = scaledDriftSrss;
+    const driftCheckCqc = driftC.cqc * driftScaleFactorCqc;
+    const driftCheckSrss = driftC.srss * driftScaleFactorSrss;
+    if (driftCheckCqc > maxDriftCqc) maxDriftCqc = driftCheckCqc;
+    if (driftCheckSrss > maxDriftSrss) maxDriftSrss = driftCheckSrss;
 
     stories.push({
       storyIndex: i,
@@ -543,8 +672,12 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
       scaledDispSrssMm: dispC.srss * scaleFactorSrss,
       scaledDriftCqc,
       scaledDriftSrss,
-      driftOkCqc: scaledDriftCqc <= 0.005,
-      driftOkSrss: scaledDriftSrss <= 0.005,
+      driftDispCqcMm: dispC.cqc * driftScaleFactorCqc,
+      driftDispSrssMm: dispC.srss * driftScaleFactorSrss,
+      driftCheckCqc,
+      driftCheckSrss,
+      driftOkCqc: driftCheckCqc <= 0.005,
+      driftOkSrss: driftCheckSrss <= 0.005,
     });
   }
 
@@ -602,19 +735,33 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
         Sds,
         Sd1,
         T0,
+        Sms,
+        Sm1,
+        T0Mce,
+        nearFaultActive,
+        nearFaultSummary,
         I,
         R,
         Ra,
         alphaY,
         dampingPct,
         Ta,
+        Tstatic,
+        VdesignKN,
+        VstarKN,
+        VmceKN,
+        controllingStaticKey,
+        controllingStaticLabel,
         VstaticKN,
+        VdriftRefKN,
         VdynSrssKN,
         VdynCqcKN,
         VdynAbsKN,
         minDynamicRatio,
         scaleFactorCqc,
         scaleFactorSrss,
+        driftScaleFactorCqc,
+        driftScaleFactorSrss,
         VdynScaledCqcKN,
         VdynScaledSrssKN,
         curve,

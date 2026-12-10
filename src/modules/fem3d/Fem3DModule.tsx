@@ -86,6 +86,7 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
   const [activeModeIndex, setActiveModeIndex] = useState<number>(0);
   const [activeLoadCase, setActiveLoadCase] = useState<LoadCaseKey3D>('combo_xy');
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
   const [model, setModel] = useState<Model3D>(() => {
     const draft = loadFem3DDraft();
@@ -156,17 +157,8 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
     }
   }, [result, activeModeIndex]);
 
-  const handleModelChange = (updater: (prev: Model3D) => Model3D) => {
-    setModel((prev) => updater(prev));
-  };
-
-  const handleLoadPreset = (presetModel: Model3D, presetName: string) => {
-    setModel(presetModel);
-    setActiveRecordId(null);
-    setActiveRecordName('');
-    setActiveModeIndex(0);
-    setSelectedElementId(null);
-    showToast(`已載入 3D 結構範本「${presetName}」`);
+  const handleDirectModelChange = (next: Model3D) => {
+    setModel(next);
   };
 
   const handleResetDefaults = () => {
@@ -175,6 +167,7 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
     setActiveRecordName('');
     setActiveModeIndex(0);
     setSelectedElementId(null);
+    setSelectedNodeId(null);
     showToast('已重設為預設 3F RC 空間剛架模型');
   };
 
@@ -226,12 +219,44 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
     showToast(existing ? `已更新專案「${name}」` : `已儲存專案「${name}」`);
   };
 
+  const handleQuickSaveRecord = async (nameInput: string) => {
+    const name = nameInput.trim() || model.title || '3D 空間結構模型';
+    const now = Date.now();
+    const id = createFem3DRecordId();
+    const record: SavedFem3DRecord = {
+      id,
+      name,
+      notes: model.description || undefined,
+      createdAt: now,
+      updatedAt: now,
+      model,
+      summary: {
+        nodeCount: model.nodes.length,
+        elementCount: model.elements.length,
+        t1Sec: result?.modes[0]?.periodSec ?? 0,
+        baseShearXKN: result?.spectrumSummary.VdynScaledX_KN ?? 0,
+        locationLabel:
+          result?.spectrumSummary.locationLabel ||
+          `${model.spectrumConfig.city}${model.spectrumConfig.district}`,
+        unitSystem: model.unitSystem,
+      },
+    };
+    await saveFem3DRecord(record);
+    const updated = await listFem3DRecords();
+    setSavedRecords(updated);
+    onRecordsChanged?.(updated);
+    setActiveRecordId(id);
+    setActiveRecordName(name);
+    showToast(`已儲存專案「${name}」`);
+  };
+
   const handleLoadRecord = (rec: SavedFem3DRecord) => {
     setModel(rec.model);
     setActiveRecordId(rec.id);
     setActiveRecordName(rec.name);
     setActiveModeIndex(0);
     setSelectedElementId(null);
+    setSelectedNodeId(null);
     setActiveTab('viewport');
     showToast(`已載入專案「${rec.name}」`);
   };
@@ -358,7 +383,11 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">
-                  {result.freeDofs} 自由度（{result.masterMassDofs} 動力縮聚自由度）
+                  {result.freeDofs} 自由度（{result.masterMassDofs} 動力縮聚自由度
+                  {(result.activeRigidDiaphragms ?? 0) > 0
+                    ? ` · ${result.activeRigidDiaphragms} 層剛性橫隔版`
+                    : ''}
+                  ）
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">
@@ -556,8 +585,16 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
             <aside className="no-print">
               <Fem3DParameterPanel
                 model={model}
-                onChangeModel={handleModelChange}
-                onLoadPreset={handleLoadPreset}
+                selectedNodeId={selectedNodeId}
+                selectedElementId={selectedElementId}
+                onChangeModel={handleDirectModelChange}
+                onSelectNode={setSelectedNodeId}
+                onSelectElement={setSelectedElementId}
+                savedRecords={savedRecords}
+                onSaveRecord={(name) => void handleQuickSaveRecord(name)}
+                onLoadRecord={handleLoadRecord}
+                onDeleteRecord={(id) => void handleDeleteRecord(id)}
+                onToast={showToast}
               />
             </aside>
 
@@ -593,7 +630,7 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
                       <span className="text-xs font-semibold">{fUnit}</span>
                     </div>
                     <div className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                      §3.6 標定 {result.spectrumSummary.scaleFactorX.toFixed(2)}× /{' '}
+                      §3.3 標定 {result.spectrumSummary.scaleFactorX.toFixed(2)}× /{' '}
                       {result.spectrumSummary.scaleFactorY.toFixed(2)}×
                     </div>
                   </div>
@@ -677,6 +714,8 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
                   onChangeActiveLoadCase={setActiveLoadCase}
                   selectedElementId={selectedElementId}
                   onSelectElement={setSelectedElementId}
+                  selectedNodeId={selectedNodeId}
+                  onSelectNode={setSelectedNodeId}
                 />
               ) : result ? (
                 activeTab === 'spectrum' ? (

@@ -1,4 +1,4 @@
-import { UnitSystem } from '../types/frame';
+import type { UnitSystem } from '../types/shearwall';
 
 // ============================================================================
 // Part A: 剪力牆受力分析與側向載重分配 (Shear Wall Lateral Load Distribution)

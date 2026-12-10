@@ -1216,3 +1216,30 @@ export function calculateVs30(layers: SoilLayerInput[]): Vs30Result | { error: s
     soilName,
   };
 }
+
+/**
+ * 依據模組 01 `calculateSpectrum()` 之完整結果，計算任意週期 T 的彈性設計譜加速度 SaD(T)、
+ * 結構系統地震力折減係數 Fu(T) 與設計水平譜加速度係數 Sa_design(T) = I / (1.4 * αy) * (SaD / Fu)_m。
+ * 供模組 04（3D FEM）等反應譜分析模組共用，確保與模組 01 規範計算 100% 一致。
+ */
+export function evaluateDesignSpectrumPoint(
+  result: SpectrumResult,
+  periodSec: number
+): { SaElasticG: number; Fu: number; SaDesignG: number } {
+  const safeT = Math.max(0, periodSec);
+  const SaElasticG = calculateSaWithDamping(
+    safeT,
+    result.Sds,
+    result.Sd1,
+    result.T0,
+    result.bs,
+    result.b1,
+    result.isTaipei
+  );
+  const Fu = calculateFu(safeT, result.T0Damped, result.Ra);
+  const rawRatio = Fu > 1e-9 ? SaElasticG / Fu : SaElasticG;
+  const modRatio = modifyRatio(rawRatio);
+  const SaDesignG = (result.importanceFactor / (1.4 * result.alphaY)) * modRatio;
+  return { SaElasticG, Fu, SaDesignG };
+}
+

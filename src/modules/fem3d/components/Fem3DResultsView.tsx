@@ -42,6 +42,7 @@ export const Fem3DModalSpectrumView: React.FC<Fem3DModalSpectrumViewProps> = ({
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {spec.locationLabel} · {spec.soilLabel} · S_DS={spec.Sds.toFixed(3)} · S_D1=
                 {spec.Sd1.toFixed(3)} · T0={spec.T0.toFixed(3)}s · ξ={spec.dampingPct}%
+                {spec.nearFaultActive ? ` · 近斷層：${spec.nearFaultSummary}` : ''}
               </p>
             </div>
             <span className="text-[11px] font-mono text-slate-400">
@@ -56,34 +57,43 @@ export const Fem3DModalSpectrumView: React.FC<Fem3DModalSpectrumViewProps> = ({
           />
         </div>
 
-        {/* §3.6 Base Shear Scaling Verification Card */}
+        {/* §3.3 Base Shear Scaling Verification Card */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between space-y-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              耐震規範 §3.6 動力基底剪力標定
+              耐震規範 §3.3 動力基底剪力標定
             </h3>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               下限比例：{(spec.minDynamicRatio * 100).toFixed(0)}% V_static（
-              {spec.minDynamicRatio >= 0.89 ? '不規則建築' : '規則建築'}）
+              {spec.minDynamicRatio >= 0.99 ? '不規則建築' : '規則建築'}）· 控制：{spec.controllingStaticLabel}
             </p>
           </div>
 
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-mono tabular-nums">
-            <div className="py-2 flex justify-between">
+            <div className="py-1.5 flex justify-between">
               <span className="font-sans text-slate-500 dark:text-slate-400">有效地震重量 W</span>
               <span className="font-bold text-slate-900 dark:text-white">
                 {(result.totalSeismicWeightKN * fScale).toFixed(1)} {fUnit}
               </span>
             </div>
-            <div className="py-2 flex justify-between">
+            <div className="py-1.5 flex justify-between">
               <span className="font-sans text-slate-500 dark:text-slate-400">
-                靜力基底剪力 V (Ta={spec.Ta.toFixed(3)}s)
+                模組 01 三水準 (V / V* / Vm)
+              </span>
+              <span className="text-slate-700 dark:text-slate-300">
+                {(spec.VdesignKN * fScale).toFixed(1)} / {(spec.VstarKN * fScale).toFixed(1)} /{' '}
+                {(spec.VmceKN * fScale).toFixed(1)} {fUnit}
+              </span>
+            </div>
+            <div className="py-1.5 flex justify-between">
+              <span className="font-sans text-slate-500 dark:text-slate-400">
+                靜力控制剪力 Vd (T={spec.TstaticUsed.toFixed(3)}s, Ta={spec.Ta.toFixed(3)}s)
               </span>
               <span className="font-bold text-slate-900 dark:text-white">
                 {(spec.VstaticKN * fScale).toFixed(1)} {fUnit}
               </span>
             </div>
-            <div className="py-2 flex justify-between">
+            <div className="py-1.5 flex justify-between">
               <span className="font-sans text-slate-500 dark:text-slate-400">
                 原始動力剪力 Vdx / Vdy
               </span>
@@ -92,7 +102,7 @@ export const Fem3DModalSpectrumView: React.FC<Fem3DModalSpectrumViewProps> = ({
                 {fUnit}
               </span>
             </div>
-            <div className="py-2 flex justify-between">
+            <div className="py-1.5 flex justify-between">
               <span className="font-sans text-slate-500 dark:text-slate-400">
                 規範放大係數 Sx / Sy
               </span>
@@ -100,7 +110,7 @@ export const Fem3DModalSpectrumView: React.FC<Fem3DModalSpectrumViewProps> = ({
                 {spec.scaleFactorX.toFixed(3)}× / {spec.scaleFactorY.toFixed(3)}×
               </span>
             </div>
-            <div className="py-2 flex justify-between">
+            <div className="py-1.5 flex justify-between">
               <span className="font-sans text-slate-500 dark:text-slate-400">
                 標定後設計動力剪力 Vx / Vy
               </span>
@@ -227,7 +237,7 @@ export const Fem3DModalSpectrumView: React.FC<Fem3DModalSpectrumViewProps> = ({
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <MathBlock tex="R_{\text{CQC}} = \sqrt{\sum_{i=1}^m \sum_{j=1}^m \rho_{ij}\, R_i R_j}, \quad \rho_{ij} = \frac{8\xi^2(1+r)r^{3/2}}{(1-r^2)^2 + 4\xi^2 r(1+r)^2}" />
-          <MathBlock tex="S_{a,\text{design}}(T_n) = \frac{I}{1.4\,\alpha_y}\left(\frac{S_{aD}(T_n)}{F_u(T_n)}\right)_m, \quad V_{d,\text{scaled}} \ge \begin{cases} 0.8\,V & (\text{規則}) \\ 0.9\,V & (\text{不規則}) \end{cases}" />
+          <MathBlock tex="S_{a,\text{design}}(T_n) = \frac{I}{1.4\,\alpha_y}\left(\frac{S_{aD}(T_n)}{F_u(T_n)}\right)_m, \quad V_{d,\text{scaled}} \ge \begin{cases} 0.9\,V & (\text{規則 §3.3}) \\ 1.0\,V & (\text{不規則 §3.3}) \end{cases}" />
         </div>
       </div>
     </div>
@@ -283,7 +293,7 @@ export const Fem3DForcesStoriesView: React.FC<Fem3DForcesStoriesViewProps> = ({
               各樓層反應譜層剪力與層間變位角檢核
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              各階模態層剪力與層間相對變位經 CQC/SRSS 組合並依規範 §3.6 標定（限值 0.005 = 5.0‰）
+              各階模態層剪力、層間變位與樓板扭轉經 CQC/SRSS 組合並依規範 §3.3 標定（變位角限值 0.005 = 5.0‰）
             </p>
           </div>
         </div>
@@ -293,13 +303,14 @@ export const Fem3DForcesStoriesView: React.FC<Fem3DForcesStoriesViewProps> = ({
             <thead>
               <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                 <th className="py-2.5 px-3 text-left font-semibold">樓層</th>
+                <th className="py-2.5 px-2 text-center font-semibold">橫隔版</th>
                 <th className="py-2.5 px-2 text-right font-semibold">高程 Z (m)</th>
-                <th className="py-2.5 px-2 text-right font-semibold">層高 h (m)</th>
                 <th className="py-2.5 px-2 text-right font-semibold">樓層重 ({fUnit})</th>
                 <th className="py-2.5 px-2 text-right font-semibold">X 層剪力 ({fUnit})</th>
                 <th className="py-2.5 px-2 text-right font-semibold">Y 層剪力 ({fUnit})</th>
                 <th className="py-2.5 px-2 text-right font-semibold">X 位移 (mm)</th>
                 <th className="py-2.5 px-2 text-right font-semibold">Y 位移 (mm)</th>
+                <th className="py-2.5 px-2 text-right font-semibold">扭轉 (mrad)</th>
                 <th className="py-2.5 px-2 text-right font-semibold">X 變位角 (‰)</th>
                 <th className="py-2.5 px-3 text-right font-semibold">Y 變位角 (‰)</th>
               </tr>
@@ -308,8 +319,18 @@ export const Fem3DForcesStoriesView: React.FC<Fem3DForcesStoriesViewProps> = ({
               {[...result.stories].reverse().map((s) => (
                 <tr key={s.levelIndex} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                   <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">{s.label}</td>
+                  <td className="py-2 px-2 text-center font-sans">
+                    <span
+                      className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                        s.isRigidDiaphragm
+                          ? 'bg-cyan-100 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {s.isRigidDiaphragm ? '剛性' : '撓性'}
+                    </span>
+                  </td>
                   <td className="py-2 px-2 text-right">{s.elevationM.toFixed(2)}</td>
-                  <td className="py-2 px-2 text-right">{s.storyHeightM.toFixed(2)}</td>
                   <td className="py-2 px-2 text-right">{(s.storyWeightKN * fScale).toFixed(1)}</td>
                   <td className="py-2 px-2 text-right font-semibold text-blue-700 dark:text-sky-400">
                     {(s.shearX_KN * fScale).toFixed(1)}
@@ -319,6 +340,9 @@ export const Fem3DForcesStoriesView: React.FC<Fem3DForcesStoriesViewProps> = ({
                   </td>
                   <td className="py-2 px-2 text-right">{s.dispX_mm.toFixed(2)}</td>
                   <td className="py-2 px-2 text-right">{s.dispY_mm.toFixed(2)}</td>
+                  <td className="py-2 px-2 text-right text-slate-600 dark:text-slate-300">
+                    {(s.rotZ_mrad ?? 0).toFixed(3)}
+                  </td>
                   <td
                     className={`py-2 px-2 text-right font-bold ${
                       s.driftOkX

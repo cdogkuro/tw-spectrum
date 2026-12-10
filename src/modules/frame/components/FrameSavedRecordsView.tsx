@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { Download, FolderOpen, Trash2, Upload } from 'lucide-react';
-import type { SavedFrameRecord } from '../types/frame';
+import { getSavedRecordParamTags, type SavedFrameRecord } from '../types/frame';
 import { fmtNum } from '../engine/matrixMath';
 
 interface FrameSavedRecordsViewProps {
@@ -57,7 +57,7 @@ export const FrameSavedRecordsView: React.FC<FrameSavedRecordsViewProps> = ({
             已儲存平面剛架題庫（本機）
           </h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            儲存自訂考題或工程剛架模型，隨時一鍵載入並檢視 7 種結構學解法。
+            完整儲存自訂考題模型、載重、贅力設定、溫差、桿差、支承位移與目前解法，隨時一鍵還原。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -97,7 +97,7 @@ export const FrameSavedRecordsView: React.FC<FrameSavedRecordsViewProps> = ({
           <table className="w-full border-collapse text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
               <tr>
-                <th className="px-3 py-2.5 font-medium">題目名稱</th>
+                <th className="px-3 py-2.5 font-medium">題目名稱與附加條件</th>
                 <th className="px-3 py-2.5 font-medium">規模</th>
                 <th className="px-3 py-2.5 font-medium">靜不定度</th>
                 <th className="px-3 py-2.5 text-right font-medium">最大彎矩</th>
@@ -109,6 +109,8 @@ export const FrameSavedRecordsView: React.FC<FrameSavedRecordsViewProps> = ({
               {records.map((rec) => {
                 const isActive = rec.id === activeRecordId;
                 const mUnit = rec.summary.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+                const paramTags =
+                  rec.summary.paramTags ?? getSavedRecordParamTags(rec.model, rec.castiglianoConfig);
                 return (
                   <tr
                     key={rec.id}
@@ -119,6 +121,18 @@ export const FrameSavedRecordsView: React.FC<FrameSavedRecordsViewProps> = ({
                       {rec.notes && (
                         <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                           {rec.notes}
+                        </div>
+                      )}
+                      {paramTags.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {paramTags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 ring-1 ring-blue-200/80 dark:bg-sky-950/60 dark:text-sky-300 dark:ring-sky-800/80"
+                            >
+                              {tag}
+                            </span>
+                          ))}
                         </div>
                       )}
                     </td>

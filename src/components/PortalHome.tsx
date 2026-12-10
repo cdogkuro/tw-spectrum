@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BookOpen,
   Box,
+  Columns3,
   Compass,
   Eye,
   EyeOff,
@@ -28,6 +29,7 @@ import type { SavedWindRecord } from '../modules/wind/types/wind';
 import type { SavedFrameRecord } from '../modules/frame/types/frame';
 import type { SavedFem3DRecord } from '../modules/fem3d/types/fem3d';
 import type { SavedDynamicsRecord } from '../modules/dynamics/types/dynamics';
+import type { SavedShearWallRecord } from '../modules/shearwall/types/shearwall';
 
 export interface PortalHomeProps {
   isDark: boolean;
@@ -41,6 +43,7 @@ export interface PortalHomeProps {
   savedFrameRecords: SavedFrameRecord[];
   savedFem3DRecords: SavedFem3DRecord[];
   savedDynamicsRecords: SavedDynamicsRecord[];
+  savedShearWallRecords: SavedShearWallRecord[];
   versionInfo: VersionInfoContent;
   onOpenVersionModal: () => void;
   onOpenAllowlistModal: () => void;
@@ -78,6 +81,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   savedFrameRecords,
   savedFem3DRecords,
   savedDynamicsRecords,
+  savedShearWallRecords,
   versionInfo,
   onOpenVersionModal,
   onOpenAllowlistModal,
@@ -116,7 +120,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     (visibleModuleIdSet.has('wind') ? savedWindRecords.length : 0) +
     (visibleModuleIdSet.has('frame') ? savedFrameRecords.length : 0) +
     (visibleModuleIdSet.has('fem3d') ? savedFem3DRecords.length : 0) +
-    (visibleModuleIdSet.has('dynamics') ? savedDynamicsRecords.length : 0);
+    (visibleModuleIdSet.has('dynamics') ? savedDynamicsRecords.length : 0) +
+    (visibleModuleIdSet.has('shearwall') ? savedShearWallRecords.length : 0);
 
   const recentRecords = useMemo(() => {
     const seismicItems = visibleModuleIdSet.has('seismic')
@@ -182,7 +187,25 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           updatedAt: rec.updatedAt,
         }))
       : [];
-    return [...seismicItems, ...windItems, ...frameItems, ...fem3dItems, ...dynamicsItems]
+    const shearwallItems = visibleModuleIdSet.has('shearwall')
+      ? savedShearWallRecords.map((rec) => ({
+          id: rec.id,
+          moduleId: 'shearwall' as ModuleId,
+          moduleLabel: '06 · 剪力牆與深樑',
+          name: rec.name,
+          siteLabel: rec.summary.detailLabel,
+          metricLabel: rec.summary.metricLabel,
+          updatedAt: rec.updatedAt,
+        }))
+      : [];
+    return [
+      ...seismicItems,
+      ...windItems,
+      ...frameItems,
+      ...fem3dItems,
+      ...dynamicsItems,
+      ...shearwallItems,
+    ]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 8);
   }, [
@@ -191,6 +214,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     savedFrameRecords,
     savedFem3DRecords,
     savedDynamicsRecords,
+    savedShearWallRecords,
     visibleModuleIdSet,
   ]);
 
@@ -579,7 +603,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                         ? savedFrameRecords.length
                         : mod.id === 'fem3d'
                           ? savedFem3DRecords.length
-                          : savedDynamicsRecords.length;
+                          : mod.id === 'dynamics'
+                            ? savedDynamicsRecords.length
+                            : savedShearWallRecords.length;
                 return (
                   <article
                     key={mod.id}
@@ -632,6 +658,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                             <Box className="h-5 w-5" />
                           ) : mod.id === 'dynamics' ? (
                             <Waves className="h-5 w-5" />
+                          ) : mod.id === 'shearwall' ? (
+                            <Columns3 className="h-5 w-5" />
                           ) : (
                             <Activity className="h-5 w-5" />
                           )}

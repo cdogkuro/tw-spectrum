@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, RotateCcw } from 'lucide-react';
-import type { FrameAnalysisResult, SupportType } from '../types/frame';
+import {
+  cloneCastiglianoConfig,
+  type FrameAnalysisResult,
+  type SupportType,
+} from '../types/frame';
 import { getSupportRestraints } from '../engine/femEngine';
 import { cleanZero, fmtNum, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
 import { getLoadDisplayLabel } from '../engine/symbolicLoad';
@@ -182,24 +186,23 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
 }) => {
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
 
-  const [preference, setPreference] = useState<RedundantPreference>(
-    initialConfig?.preference ?? 'external_first'
-  );
-  const [customIds, setCustomIds] = useState<string[]>(initialConfig?.customIds ?? []);
-  const [alpha, setAlpha] = useState<number>(initialConfig?.effects.alpha ?? 1.2e-5);
+  const initialCloned = useMemo(() => cloneCastiglianoConfig(initialConfig), [initialConfig]);
+  const [preference, setPreference] = useState<RedundantPreference>(initialCloned.preference);
+  const [customIds, setCustomIds] = useState<string[]>(initialCloned.customIds);
+  const [alpha, setAlpha] = useState<number>(initialCloned.effects.alpha);
   const [uniformTempC, setUniformTempC] = useState<string>('');
   const [supportDisplacementsMm, setSupportDisplacementsMm] = useState<
-    Record<string, { dx: number; dy: number }>
-  >(initialConfig?.effects.supportDisplacementsMm ?? {});
+    Record<string, { dx: number; dy: number; thetaMrad?: number }>
+  >(initialCloned.effects.supportDisplacementsMm);
   const [memberErrorsMm, setMemberErrorsMm] = useState<Record<string, number>>(
-    initialConfig?.effects.memberErrorsMm ?? {}
+    initialCloned.effects.memberErrorsMm
   );
   const [memberTempC, setMemberTempC] = useState<Record<string, number>>(
-    initialConfig?.effects.memberTempC ?? {}
+    initialCloned.effects.memberTempC
   );
   const [effectsOpen, setEffectsOpen] = useState<boolean>(true);
 
-  // Reset custom selection & effect inputs when topology changes
+  // Prune only deleted nodes/members when topology changes during active editing
   const topoKey = `${result.nodes.map((n) => `${n.nodeId}:${n.support}`).join(',')}|${result.members
     .map((m) => m.memberId)
     .join(',')}`;
@@ -207,13 +210,43 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
   useEffect(() => {
     if (prevTopoRef.current !== topoKey) {
       prevTopoRef.current = topoKey;
-      setCustomIds([]);
-      setSupportDisplacementsMm({});
-      setMemberErrorsMm({});
-      setMemberTempC({});
-      setUniformTempC('');
+      const validSupportNodeIds = new Set(
+        result.nodes.filter((n) => n.support !== 'free').map((n) => n.nodeId)
+      );
+      const validMemberIds = new Set(result.members.map((m) => m.memberId));
+      setCustomIds((prev) =>
+        prev.filter((id) => {
+          if (id.startsWith('bar:')) return validMemberIds.has(id.slice(4));
+          if (id.startsWith('sup:')) {
+            const parts = id.split(':');
+            return parts.length >= 3 && validSupportNodeIds.has(parts[1]);
+          }
+          return false;
+        })
+      );
+      setSupportDisplacementsMm((prev) => {
+        const next: Record<string, { dx: number; dy: number; thetaMrad?: number }> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (validSupportNodeIds.has(k)) next[k] = v;
+        }
+        return next;
+      });
+      setMemberErrorsMm((prev) => {
+        const next: Record<string, number> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (validMemberIds.has(k)) next[k] = v;
+        }
+        return next;
+      });
+      setMemberTempC((prev) => {
+        const next: Record<string, number> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (validMemberIds.has(k)) next[k] = v;
+        }
+        return next;
+      });
     }
-  }, [topoKey]);
+  }, [topoKey, result.nodes, result.members]);
 
   const effects: TrussCastiglianoEffects = useMemo(
     () => ({
@@ -221,8 +254,17 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
       supportDisplacementsMm,
       memberErrorsMm,
       memberTempC,
+      memberTempGradC: initialConfig?.effects.memberTempGradC ?? {},
+      memberDepthM: initialConfig?.effects.memberDepthM ?? {},
     }),
-    [alpha, supportDisplacementsMm, memberErrorsMm, memberTempC]
+    [
+      alpha,
+      supportDisplacementsMm,
+      memberErrorsMm,
+      memberTempC,
+      initialConfig?.effects.memberTempGradC,
+      initialConfig?.effects.memberDepthM,
+    ]
   );
 
   useEffect(() => {
@@ -1015,10 +1057,10 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
     const spanY = Math.max(1e-3, maxY - minY);
 
     const W = 680;
-    const H = 260;
-    const padX = 82;
-    const padTop = 36;
-    const padBot = 62;
+    const H = 268;
+    const padX = 108;
+    const padTop = 48;
+    const padBot = 68;
     const scale = Math.min((W - 2 * padX) / spanX, (H - padTop - padBot) / spanY);
     const offX = (W - spanX * scale) / 2;
     const offY = padTop + (H - padTop - padBot - spanY * scale) / 2;
@@ -1026,6 +1068,18 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
     const toY = (y: number) => offY + (maxY - y) * scale;
     const nodeMap = new Map(nodes.map((n) => [n.nodeId, n]));
     const reactMap = new Map(gc.finalReactions.map((r) => [r.nodeId, r]));
+    const neighborsByNode = new Map<string, Array<{ x: number; y: number }>>();
+    for (const row of gc.memberRows) {
+      const n1 = nodeMap.get(row.startNodeId);
+      const n2 = nodeMap.get(row.endNodeId);
+      if (!n1 || !n2) continue;
+      const list1 = neighborsByNode.get(row.startNodeId) ?? [];
+      list1.push({ x: n2.x, y: n2.y });
+      neighborsByNode.set(row.startNodeId, list1);
+      const list2 = neighborsByNode.get(row.endNodeId) ?? [];
+      list2.push({ x: n1.x, y: n1.y });
+      neighborsByNode.set(row.endNodeId, list2);
+    }
 
     return (
       <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-700 dark:bg-slate-950/60">
@@ -1040,7 +1094,7 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
             <span className="text-emerald-600 dark:text-emerald-400">→ 支承反力</span>
           </div>
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} className="h-[230px] w-full">
+        <svg viewBox={`0 0 ${W} ${H}`} className="h-[236px] w-full">
           <defs>
             <marker
               id="gc-afd-react"
@@ -1083,6 +1137,45 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
             const r = reactMap.get(n.nodeId);
             const rx = r ? cleanZero(r.rx, 1e-3) : 0;
             const ry = r ? cleanZero(r.ry, 1e-3) : 0;
+            const neighbors = neighborsByNode.get(n.nodeId) ?? [];
+            const hasMemberAbove = neighbors.some((nb) => toY(nb.y) < cy - 2);
+            const hasMemberBelow = neighbors.some((nb) => toY(nb.y) > cy + 2);
+            const hasMemberLeft = neighbors.some((nb) => toX(nb.x) < cx - 2);
+            const hasMemberRight = neighbors.some((nb) => toX(nb.x) > cx + 2);
+
+            // Ground / non-member side for Ry (+1 = below node, -1 = above node)
+            const rySide: 1 | -1 = !hasMemberBelow ? 1 : !hasMemberAbove ? -1 : 1;
+            const ryInnerY = rySide === 1 ? cy + 22 : cy - 10;
+            const ryOuterY = rySide === 1 ? cy + 50 : cy - 38;
+            const ryDirSvg: 1 | -1 = ry > 0 ? -1 : 1; // +Ry points up (-Y), -Ry points down (+Y)
+            const ryY1 = ryDirSvg === rySide ? ryInnerY : ryOuterY;
+            const ryY2 = ryDirSvg === rySide ? ryOuterY : ryInnerY;
+            const ryTextY = rySide === 1 ? cy + 61 : cy - 43;
+
+            // Ground / non-member side for Rx (-1 = left, +1 = right)
+            const isWallSupport = n.support === 'roller_y' || n.support === 'guided_y';
+            const rxSide: 1 | -1 = isWallSupport
+              ? cx >= cxAvg
+                ? 1
+                : -1
+              : hasMemberRight && !hasMemberLeft
+                ? -1
+                : hasMemberLeft && !hasMemberRight
+                  ? 1
+                  : cx >= cxAvg
+                    ? 1
+                    : -1;
+            const isInteriorBottomSupport = !isWallSupport && hasMemberLeft && hasMemberRight;
+            const rxInnerOff = isWallSupport ? 23 : isInteriorBottomSupport ? 14 : 12;
+            const rxOuterOff = isWallSupport ? 49 : isInteriorBottomSupport ? 42 : 40;
+            const rxY = isInteriorBottomSupport ? cy + (rySide === 1 ? 26 : -24) : cy;
+            const rxInnerX = cx + rxSide * rxInnerOff;
+            const rxOuterX = cx + rxSide * rxOuterOff;
+            const rxDirSvg: 1 | -1 = rx > 0 ? 1 : -1;
+            const rxX1 = rxDirSvg === rxSide ? rxInnerX : rxOuterX;
+            const rxX2 = rxDirSvg === rxSide ? rxOuterX : rxInnerX;
+            const rxTextX = cx + rxSide * (rxOuterOff + 4);
+
             return (
               <g key={n.nodeId}>
                 <TrussSupportGlyph support={n.support} cx={cx} cy={cy} cxAvg={cxAvg} />
@@ -1107,16 +1200,16 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
                   <g>
                     <line
                       x1={cx}
-                      y1={ry > 0 ? cy + 50 : cy - 40}
+                      y1={ryY1}
                       x2={cx}
-                      y2={ry > 0 ? cy + 21 : cy - 10}
+                      y2={ryY2}
                       stroke="#059669"
                       strokeWidth={2.2}
                       markerEnd="url(#gc-afd-react)"
                     />
                     <text
                       x={cx}
-                      y={ry > 0 ? cy + 61 : cy - 45}
+                      y={ryTextY}
                       textAnchor="middle"
                       fontSize={10}
                       fontWeight={700}
@@ -1130,18 +1223,18 @@ export const TrussCastiglianoSection: React.FC<TrussCastiglianoSectionProps> = (
                 {n.support !== 'free' && Math.abs(rx) > 1e-3 && (
                   <g>
                     <line
-                      x1={rx > 0 ? cx - 44 : cx + 44}
-                      y1={cy}
-                      x2={rx > 0 ? cx - 12 : cx + 12}
-                      y2={cy}
+                      x1={rxX1}
+                      y1={rxY}
+                      x2={rxX2}
+                      y2={rxY}
                       stroke="#059669"
                       strokeWidth={2.2}
                       markerEnd="url(#gc-afd-react)"
                     />
                     <text
-                      x={rx > 0 ? cx - 48 : cx + 48}
-                      y={cy + 3.5}
-                      textAnchor={rx > 0 ? 'end' : 'start'}
+                      x={rxTextX}
+                      y={rxY + 3.5}
+                      textAnchor={rxSide < 0 ? 'end' : 'start'}
                       fontSize={10}
                       fontWeight={700}
                       className="fill-emerald-700 font-mono dark:fill-emerald-400"

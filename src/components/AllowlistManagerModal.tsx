@@ -892,10 +892,11 @@ export const AllowlistManagerModal: React.FC<AllowlistManagerModalProps> = ({
                   className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 >
                   <option value="all">全部模組</option>
-                  <option value="portal">系統首頁</option>
-                  <option value="seismic">耐震反應譜</option>
-                  <option value="wind">耐風設計</option>
-                  <option value="frame">平面結構學</option>
+                  {(Object.keys(USAGE_MODULE_LABELS) as UsageModuleId[]).map((modId) => (
+                    <option key={modId} value={modId}>
+                      {USAGE_MODULE_LABELS[modId]}
+                    </option>
+                  ))}
                 </select>
                 <select
                   value={logActionFilter}

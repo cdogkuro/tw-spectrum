@@ -32,6 +32,7 @@ interface FrameSolutionsViewProps {
   onChangeActiveMethod?: (method: FrameSolutionMethod) => void;
   castiglianoConfig?: TrussCastiglianoConfig;
   onChangeCastiglianoConfig?: (config: TrussCastiglianoConfig) => void;
+  configLoadToken?: number;
 }
 
 const METHOD_TABS: Array<{
@@ -2136,6 +2137,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
   onChangeActiveMethod,
   castiglianoConfig,
   onChangeCastiglianoConfig,
+  configLoadToken = 0,
 }) => {
   const [internalMethod, setInternalMethod] = useState<FrameSolutionMethod>('slope_deflection');
   const method = activeMethod ?? internalMethod;
@@ -2187,11 +2189,17 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
   const isHalfView = Boolean(activeHalf);
 
   const detectedCategory = detectStructureCategory(fullResult);
-  const [structureCategory, setStructureCategory] = useState<StructureCategory>(detectedCategory);
-
-  useEffect(() => {
-    setStructureCategory(detectedCategory);
-  }, [detectedCategory, fullResult.model]);
+  const [categoryOverride, setCategoryOverride] = useState<{
+    model: FrameModel;
+    cat: StructureCategory;
+  } | null>(null);
+  const structureCategory: StructureCategory =
+    categoryOverride && categoryOverride.model === fullResult.model
+      ? categoryOverride.cat
+      : detectedCategory;
+  const setStructureCategory = (cat: StructureCategory) => {
+    setCategoryOverride({ model: fullResult.model, cat });
+  };
 
   const getMethodDisabledReason = (id: FrameSolutionMethod): string | null => {
     if (!CATEGORY_ALLOWED_METHODS[structureCategory].has(id)) {
@@ -4798,12 +4806,14 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
       {effectiveScope !== 'superpose' && method === 'truss_castigliano' && (
         result.truss?.applicable ? (
           <TrussCastiglianoSection
+            key={`truss-gc-${configLoadToken}`}
             result={fullResult}
             initialConfig={castiglianoConfig}
             onConfigChange={onChangeCastiglianoConfig}
           />
         ) : (
           <FrameCastiglianoSection
+            key={`frame-gc-${configLoadToken}`}
             result={result}
             initialConfig={castiglianoConfig}
             onConfigChange={onChangeCastiglianoConfig}

@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, RotateCcw } from 'lucide-react';
-import type { FrameAnalysisResult, PolySegment, RedundantSpec } from '../types/frame';
+import {
+  cloneCastiglianoConfig,
+  type FrameAnalysisResult,
+  type PolySegment,
+  type RedundantSpec,
+} from '../types/frame';
 import { getActiveNodeSprings, getSupportRestraints } from '../engine/femEngine';
 import { cleanZero, fmtNum, formatMatrixLatex, formatVectorLatex } from '../engine/matrixMath';
 import {
@@ -77,17 +82,52 @@ export const FrameCastiglianoSection: React.FC<FrameCastiglianoSectionProps> = (
   );
 
   const [effects, setEffects] = useState<TrussCastiglianoEffects>(
-    initialConfig?.effects ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG.effects
+    () => cloneCastiglianoConfig(initialConfig).effects
   );
 
+  const prevModelSigRef = React.useRef(modelSig);
   useEffect(() => {
-    setEffects(createEmptyEffects());
-  }, [modelSig]);
+    if (prevModelSigRef.current !== modelSig) {
+      prevModelSigRef.current = modelSig;
+      const validNodeIds = new Set(result.nodes.map((n) => n.nodeId));
+      const validMemberIds = new Set(result.members.map((m) => m.memberId));
+      setEffects((prev) => {
+        const nextSupport: TrussCastiglianoEffects['supportDisplacementsMm'] = {};
+        for (const [k, v] of Object.entries(prev.supportDisplacementsMm)) {
+          if (validNodeIds.has(k)) nextSupport[k] = v;
+        }
+        const nextErrors: Record<string, number> = {};
+        for (const [k, v] of Object.entries(prev.memberErrorsMm)) {
+          if (validMemberIds.has(k)) nextErrors[k] = v;
+        }
+        const nextTemp: Record<string, number> = {};
+        for (const [k, v] of Object.entries(prev.memberTempC)) {
+          if (validMemberIds.has(k)) nextTemp[k] = v;
+        }
+        const nextGrad: Record<string, number> = {};
+        for (const [k, v] of Object.entries(prev.memberTempGradC ?? {})) {
+          if (validMemberIds.has(k)) nextGrad[k] = v;
+        }
+        const nextDepth: Record<string, number> = {};
+        for (const [k, v] of Object.entries(prev.memberDepthM ?? {})) {
+          if (validMemberIds.has(k)) nextDepth[k] = v;
+        }
+        return {
+          ...prev,
+          supportDisplacementsMm: nextSupport,
+          memberErrorsMm: nextErrors,
+          memberTempC: nextTemp,
+          memberTempGradC: nextGrad,
+          memberDepthM: nextDepth,
+        };
+      });
+    }
+  }, [modelSig, result.nodes, result.members]);
 
   useEffect(() => {
     onConfigChange?.({
-      preference: initialConfig?.preference ?? 'external_first',
-      customIds: initialConfig?.customIds ?? [],
+      preference: initialConfig?.preference ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG.preference,
+      customIds: initialConfig?.customIds ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG.customIds,
       effects,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

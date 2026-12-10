@@ -1,13 +1,22 @@
-import type {
-  FrameModel,
-  MemberResult,
-  NodeResult,
-  SupportType,
+import {
+  DEFAULT_TRUSS_CASTIGLIANO_CONFIG,
+  type FrameModel,
+  type MemberResult,
+  type NodeResult,
+  type RedundantPreference,
+  type SupportType,
+  type TrussCastiglianoConfig,
+  type TrussCastiglianoEffects,
 } from '../types/frame';
 import { getSupportRestraints, solveFrameDSM } from './femEngine';
 import { cleanZero, solveLinearSystem } from './matrixMath';
 
-export type RedundantPreference = 'external_first' | 'internal_first' | 'custom';
+export {
+  DEFAULT_TRUSS_CASTIGLIANO_CONFIG,
+  type RedundantPreference,
+  type TrussCastiglianoConfig,
+  type TrussCastiglianoEffects,
+};
 
 export interface RedundantCandidate {
   id: string; // e.g. "bar:AC" or "sup:E:rx" or "sup:E:ry"
@@ -15,40 +24,6 @@ export interface RedundantCandidate {
   targetId: string; // memberId or nodeId
   label: string;
 }
-
-export interface TrussCastiglianoEffects {
-  /** Thermal expansion coefficient alpha (1/°C), default 1.2e-5 (steel) */
-  alpha: number;
-  /** Prescribed support displacements per nodeId: dx/dy in mm (right+/up+), thetaMrad in mrad (CCW+, beams/frames) */
-  supportDisplacementsMm: Record<string, { dx: number; dy: number; thetaMrad?: number }>;
-  /** Fabrication length error per memberId in mm (too long +, too short -) */
-  memberErrorsMm: Record<string, number>;
-  /** Uniform average temperature change per memberId in °C (heating +, cooling -) */
-  memberTempC: Record<string, number>;
-  /** Section temperature gradient ΔT_g = T_bottom - T_top in °C (positive = bottom hotter -> positive curvature) */
-  memberTempGradC?: Record<string, number>;
-  /** Section depth h per memberId in m (default 0.5 m when ΔT_g is non-zero) */
-  memberDepthM?: Record<string, number>;
-}
-
-export interface TrussCastiglianoConfig {
-  preference: RedundantPreference;
-  customIds: string[];
-  effects: TrussCastiglianoEffects;
-}
-
-export const DEFAULT_TRUSS_CASTIGLIANO_CONFIG: TrussCastiglianoConfig = {
-  preference: 'external_first',
-  customIds: [],
-  effects: {
-    alpha: 1.2e-5,
-    supportDisplacementsMm: {},
-    memberErrorsMm: {},
-    memberTempC: {},
-    memberTempGradC: {},
-    memberDepthM: {},
-  },
-};
 
 export interface TrussCastiglianoRedundantResult {
   index: number;

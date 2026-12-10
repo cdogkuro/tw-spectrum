@@ -1,4 +1,4 @@
-export type ModuleId = 'seismic' | 'wind' | 'frame' | 'fem3d' | 'dynamics';
+export type ModuleId = 'seismic' | 'wind' | 'frame' | 'fem3d' | 'dynamics' | 'shearwall';
 
 export interface PlatformModuleMeta {
   id: ModuleId;
@@ -71,7 +71,6 @@ export const PLATFORM_MODULES: PlatformModuleMeta[] = [
       '結構矩陣法（直接勁度法）：局部／整體勁度矩陣、等值力與桿端力',
       '諧合變位法與最小功法：自動選取靜定基本結構、解析積分與贅力求解',
       '單位力法與卡氏第二定理：即時指定任意節點位移／轉角推導與交叉檢核',
-      '剪力牆與深樑分析：剛性樓板側向載重／扭轉分配、Timoshenko 剪力變形與壓拉桿（STM）檢核',
     ],
     status: 'active',
   },
@@ -108,6 +107,24 @@ export const PLATFORM_MODULES: PlatformModuleMeta[] = [
       '精確特徵值分解：自然頻率、週期、振形正交性 [Φ]ᵀ[M][Φ] 與 KaTeX 矩陣詳解',
       '互動式單階／多階並排振形動畫，即時觀察軟弱層與高階鞭梢振動行為',
       'Der Kiureghian CQC 相關係數矩陣 [ρ_ij]、SRSS／CQC／01 靜力法與規範 §3.6 檢核',
+    ],
+    status: 'active',
+  },
+  {
+    id: 'shearwall',
+    code: '06',
+    name: '剪力牆與深樑受力分析系統',
+    shortName: '剪力牆與深樑',
+    codeStandard: '剛性樓板剪力牆分配・Timoshenko 剪力變形・ACI 318 壓拉桿 (STM)',
+    folderPath: 'src/modules/shearwall/',
+    description:
+      '獨立整合「剪力牆側向載重與扭轉分配」與「深樑 Timoshenko 變形及壓拉桿模式（STM）」兩大專題，支援多片正交剪力牆剛心 CR 計算、±5% 意外偏心扭矩分配、開裂有效勁度折減，以及深樑壓桿、拉桿、節點區強度檢核與互動 SVG 力學圖解。',
+    capabilities: [
+      '剛性樓板多片 X／Y 向剪力牆複合勁度（撓曲＋剪力）與剛心 CR 自動計算',
+      '直接剪力與偏心／±5% 意外扭矩分配、傾倒彎矩、平均剪應力與層間變位角檢核',
+      '互動式剪力牆平面配置圖：即時標示質心 CM、剛心 CR、偏心距與各牆剪力方向',
+      'Timoshenko 含剪力變形深樑撓度計算與純彎曲（Euler-Bernoulli）對照分析',
+      'ACI 318 / 台灣混凝土規範壓拉桿模式（STM）幾何桁架、壓桿／拉桿／節點區檢核與配筋估算',
     ],
     status: 'active',
   },

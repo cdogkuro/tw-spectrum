@@ -17,7 +17,14 @@ export type UsageAction =
   | 'export_manual'
   | 'save_record';
 
-export type UsageModuleId = 'portal' | 'seismic' | 'wind' | 'frame' | 'fem3d' | 'dynamics';
+export type UsageModuleId =
+  | 'portal'
+  | 'seismic'
+  | 'wind'
+  | 'frame'
+  | 'fem3d'
+  | 'dynamics'
+  | 'shearwall';
 
 export interface UsageLogDoc {
   id: string;
@@ -48,6 +55,7 @@ export const USAGE_MODULE_LABELS: Record<UsageModuleId, string> = {
   frame: '平面結構學',
   fem3d: '3D 有限元素',
   dynamics: '結構動力學',
+  shearwall: '剪力牆與深樑',
 };
 
 function getDeviceSummary(): string {

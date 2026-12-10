@@ -36,7 +36,7 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
 
   return (
     <div className="space-y-4">
-      {/* Row 1: Taiwan Spectrum Overlay Curve + §3.6 Comparison Card */}
+      {/* Row 1: Taiwan Spectrum Overlay Curve + §3.3 Comparison Card */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,0.65fr)]">
         <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
@@ -47,6 +47,7 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {spec.locationLabel} · {spec.soilLabel} · S_DS={spec.Sds.toFixed(3)} · S_D1=
                 {spec.Sd1.toFixed(3)} · T0={spec.T0.toFixed(3)}s · ξ={spec.dampingPct}%
+                {spec.nearFaultActive ? ` · 近斷層：${spec.nearFaultSummary}` : ''}
               </p>
             </div>
             <span className="font-mono text-[11px] text-slate-400">
@@ -61,54 +62,67 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
           />
         </div>
 
-        {/* §3.6 Dynamic Base Shear Comparison Card */}
+        {/* §3.3 Dynamic Base Shear Comparison Card */}
         <div className="flex flex-col justify-between space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              SRSS / CQC 基底剪力與規範 §3.6 標定對照
+              SRSS / CQC 基底剪力與規範 §3.3 總橫力調整對照
             </h3>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              下限門檻：{(spec.minDynamicRatio * 100).toFixed(0)}% V_static（
-              {spec.minDynamicRatio >= 0.89 ? '不規則建築' : '規則建築'}）
+              下限門檻：{(spec.minDynamicRatio * 100).toFixed(0)}% V_d（
+              {spec.minDynamicRatio >= 0.99 ? '不規則建築' : '規則建築'}）
             </p>
           </div>
 
           <div className="divide-y divide-slate-100 text-xs font-mono tabular-nums dark:divide-slate-800">
-            <div className="flex justify-between py-2">
+            <div className="flex justify-between py-1.5">
               <span className="font-sans text-slate-500 dark:text-slate-400">總地震重量 W</span>
               <span className="font-bold text-slate-900 dark:text-white">
                 {(result.totalWeightKN * fScale).toFixed(1)} {fUnit}
               </span>
             </div>
-            <div className="flex justify-between py-2">
-              <span className="font-sans text-slate-500 dark:text-slate-400">
-                01 靜力基準 V_static (Ta={spec.Ta.toFixed(2)}s)
-              </span>
-              <span className="font-bold text-amber-600 dark:text-amber-400">
-                {(spec.VstaticKN * fScale).toFixed(1)} {fUnit}
-              </span>
+            <div className="py-1.5 space-y-1">
+              <div className="flex justify-between">
+                <span className="font-sans text-slate-500 dark:text-slate-400">
+                  01 靜力控制 V_d (T={spec.Tstatic.toFixed(2)}s)
+                </span>
+                <span className="font-bold text-amber-600 dark:text-amber-400">
+                  {(spec.VstaticKN * fScale).toFixed(1)} {fUnit}
+                </span>
+              </div>
+              <div className="flex flex-wrap justify-between gap-x-2 text-[10px] text-slate-400 dark:text-slate-500">
+                <span className={spec.controllingStaticKey === 'V' ? 'font-bold text-amber-600 dark:text-amber-400' : ''}>
+                  V={(spec.VdesignKN * fScale).toFixed(1)}
+                </span>
+                <span className={spec.controllingStaticKey === 'V_star' ? 'font-bold text-amber-600 dark:text-amber-400' : ''}>
+                  V*={(spec.VstarKN * fScale).toFixed(1)}
+                </span>
+                <span className={spec.controllingStaticKey === 'Vm' ? 'font-bold text-amber-600 dark:text-amber-400' : ''}>
+                  VM={(spec.VmceKN * fScale).toFixed(1)}
+                </span>
+              </div>
             </div>
-            <div className="flex justify-between py-2">
+            <div className="flex justify-between py-1.5">
               <span className="font-sans text-slate-500 dark:text-slate-400">未標定 SRSS 基底剪力</span>
               <span className="text-slate-700 dark:text-slate-300">
                 {(spec.VdynSrssKN * fScale).toFixed(1)} {fUnit}
               </span>
             </div>
-            <div className="flex justify-between py-2">
+            <div className="flex justify-between py-1.5">
               <span className="font-sans text-slate-500 dark:text-slate-400">未標定 CQC 基底剪力</span>
               <span className="text-slate-700 dark:text-slate-300">
                 {(spec.VdynCqcKN * fScale).toFixed(1)} {fUnit}
               </span>
             </div>
-            <div className="flex justify-between py-2">
+            <div className="flex justify-between py-1.5">
               <span className="font-sans text-slate-500 dark:text-slate-400">保守上限 ABSSUM</span>
               <span className="text-slate-500 dark:text-slate-400">
                 {(spec.VdynAbsKN * fScale).toFixed(1)} {fUnit}
               </span>
             </div>
-            <div className="flex justify-between py-2">
+            <div className="flex justify-between py-1.5">
               <span className="font-sans font-semibold text-slate-700 dark:text-slate-200">
-                標定後設計 CQC ({spec.scaleFactorCqc.toFixed(3)}×)
+                §3.3 標定後設計 CQC ({spec.scaleFactorCqc.toFixed(3)}×)
               </span>
               <span className="font-bold text-blue-700 dark:text-sky-400">
                 {(spec.VdynScaledCqcKN * fScale).toFixed(1)} {fUnit}
@@ -131,7 +145,7 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
             <span>
               納入前 {result.includedModesCount} 階振態累計有效質量{' '}
               <strong className="font-mono">{result.cumMassPctIncluded.toFixed(1)}%</strong>（
-              {result.passes90PctRule ? '符合 ≥ 90% 規範' : '低於 90% 下限'}）
+              {result.passes90PctRule ? '符合 §3.5 ≥ 90% 規範' : '低於 §3.5 90% 下限'}）
             </span>
           </div>
         </div>
@@ -223,8 +237,9 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
             各樓層 SRSS / CQC / 01 靜力法動力地震力、層剪力、傾倒力矩與層間變位檢核表
           </h3>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            層剪力與層間變位角均已依規範 §3.6 套用標定係數（CQC {spec.scaleFactorCqc.toFixed(3)}× / SRSS{' '}
-            {spec.scaleFactorSrss.toFixed(3)}×）。
+            層剪力與傾倒矩依規範 §3.3 套用內力標定（CQC {spec.scaleFactorCqc.toFixed(3)}× / SRSS{' '}
+            {spec.scaleFactorSrss.toFixed(3)}×）；位移與層間變位角依規範 §2.15 / §3.5 不受 1.4Ta 上限與 VM 限制檢核（CQC{' '}
+            {spec.driftScaleFactorCqc.toFixed(3)}×）。
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -238,16 +253,16 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
                 <th className="px-2 py-2.5 text-right font-semibold">SRSS 層剪力 ({fUnit})</th>
                 <th className="px-2 py-2.5 text-right font-semibold">01 靜力剪力 ({fUnit})</th>
                 <th className="px-2 py-2.5 text-right font-semibold">CQC 傾倒矩 ({mUnit})</th>
-                <th className="px-3 py-2.5 text-right font-semibold">CQC 變位角 (‰)</th>
+                <th className="px-3 py-2.5 text-right font-semibold">§2.15 變位角 (‰)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-mono tabular-nums dark:divide-slate-800">
               {[...result.stories].reverse().map((s) => (
                 <tr key={s.storyIndex} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                   <td className="px-3 py-2 font-bold text-slate-900 dark:text-white">{s.label}</td>
-                  <td className="px-2 py-2 text-right">{s.scaledDispCqcMm.toFixed(2)}</td>
+                  <td className="px-2 py-2 text-right">{s.driftDispCqcMm.toFixed(2)}</td>
                   <td className="px-2 py-2 text-right text-slate-500 dark:text-slate-400">
-                    {s.scaledDispSrssMm.toFixed(2)}
+                    {s.driftDispSrssMm.toFixed(2)}
                   </td>
                   <td className="px-2 py-2 text-right font-semibold text-blue-700 dark:text-sky-400">
                     {(s.scaledShearCqcKN * fScale).toFixed(1)}
@@ -268,7 +283,7 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
                         : 'text-rose-600 dark:text-rose-400'
                     }`}
                   >
-                    {(s.scaledDriftCqc * 1000).toFixed(2)}‰ {s.driftOkCqc ? '●' : '✖'}
+                    {(s.driftCheckCqc * 1000).toFixed(2)}‰ {s.driftOkCqc ? '●' : '✖'}
                   </td>
                 </tr>
               ))}

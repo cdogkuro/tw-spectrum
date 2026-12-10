@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   BookOpen,
   CheckSquare,
-  Columns3,
   Compass,
   Database,
   FileDown,
@@ -30,7 +29,6 @@ import { FrameParameterPanel } from './components/FrameParameterPanel';
 import { FrameSavedRecordsView } from './components/FrameSavedRecordsView';
 import { FrameSolutionsView } from './components/FrameSolutionsView';
 import { FrameSummaryTablesView } from './components/FrameSummaryTablesView';
-import { ShearWallDeepBeamView } from './components/ShearWallDeepBeamView';
 import { DEFAULT_FRAME_MODEL } from './data/framePresets';
 import { runFrameAnalysis } from './engine/frameSolver';
 import {
@@ -50,14 +48,16 @@ import {
   saveFrameRecord,
 } from './storage/frameStorage';
 import { logUsageEvent } from '../../utils/usageLogger';
-import type {
-  DisplacementQuery,
-  FrameModel,
-  FrameSolutionMethod,
-  SavedFrameRecord,
+import {
+  cloneCastiglianoConfig,
+  getSavedRecordParamTags,
+  type DisplacementQuery,
+  type FrameModel,
+  type FrameSolutionMethod,
+  type SavedFrameRecord,
 } from './types/frame';
 
-type FrameActiveTab = 'diagrams' | 'solutions' | 'compare' | 'wall_deep_beam' | 'saved';
+type FrameActiveTab = 'diagrams' | 'solutions' | 'compare' | 'saved';
 
 export interface FrameModuleProps {
   isDark: boolean;
@@ -90,7 +90,10 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
   showToast,
   onRecordsChanged,
 }) => {
-  const [activeTab, setActiveTab] = useState<FrameActiveTab>('diagrams');
+  const [activeTab, setActiveTab] = useState<FrameActiveTab>(() => {
+    const draft = loadFrameDraft();
+    return draft?.activeTab ?? 'diagrams';
+  });
 
   const [model, setModel] = useState<FrameModel>(() => {
     const draft = loadFrameDraft();
@@ -111,11 +114,15 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
   const [savedRecords, setSavedRecords] = useState<SavedFrameRecord[]>([]);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [exportWordModalOpen, setExportWordModalOpen] = useState(false);
-  const [activeSolutionMethod, setActiveSolutionMethod] =
-    useState<FrameSolutionMethod>('slope_deflection');
-  const [castiglianoConfig, setCastiglianoConfig] = useState<TrussCastiglianoConfig>(
-    DEFAULT_TRUSS_CASTIGLIANO_CONFIG
-  );
+  const [activeSolutionMethod, setActiveSolutionMethod] = useState<FrameSolutionMethod>(() => {
+    const draft = loadFrameDraft();
+    return draft?.activeSolutionMethod ?? 'slope_deflection';
+  });
+  const [castiglianoConfig, setCastiglianoConfig] = useState<TrussCastiglianoConfig>(() => {
+    const draft = loadFrameDraft();
+    return cloneCastiglianoConfig(draft?.castiglianoConfig ?? DEFAULT_TRUSS_CASTIGLIANO_CONFIG);
+  });
+  const [configLoadToken, setConfigLoadToken] = useState(0);
   const [draftName, setDraftName] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
 
@@ -140,6 +147,16 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
           setModel(idbDraft.model);
           setActiveRecordId(idbDraft.activeRecordId ?? null);
           setActiveRecordName(idbDraft.activeRecordName ?? '');
+          if (idbDraft.castiglianoConfig) {
+            setCastiglianoConfig(cloneCastiglianoConfig(idbDraft.castiglianoConfig));
+            setConfigLoadToken((t) => t + 1);
+          }
+          if (idbDraft.activeSolutionMethod) {
+            setActiveSolutionMethod(idbDraft.activeSolutionMethod);
+          }
+          if (idbDraft.activeTab) {
+            setActiveTab(idbDraft.activeTab);
+          }
         }
       })
       .catch(() => {})
@@ -151,13 +168,16 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
     };
   }, [initialRecordId]);
 
-  // Auto-save draft
+  // Auto-save draft (including model, custom redundants, Castigliano effects, active method & tab)
   useEffect(() => {
     if (!draftHydratedRef.current) return;
     const payload: FrameDraft = {
       model,
       activeRecordId,
       activeRecordName,
+      castiglianoConfig: cloneCastiglianoConfig(castiglianoConfig),
+      activeSolutionMethod,
+      activeTab: activeTab === 'saved' ? undefined : activeTab,
       updatedAt: Date.now(),
     };
     saveFrameDraft(payload);
@@ -165,7 +185,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
       void saveFrameDraftToIndexedDB(payload);
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [model, activeRecordId, activeRecordName]);
+  }, [model, activeRecordId, activeRecordName, castiglianoConfig, activeSolutionMethod, activeTab]);
 
   // Load saved records
   useEffect(() => {
@@ -178,11 +198,25 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
         if (initialRecordId) {
           const target = list.find((r) => r.id === initialRecordId);
           if (target) {
-            setModel(target.model);
+            const clonedModel = JSON.parse(JSON.stringify(target.model)) as FrameModel;
+            const restoredCfg = cloneCastiglianoConfig(target.castiglianoConfig);
+            const paramTags = getSavedRecordParamTags(clonedModel, restoredCfg);
+            setModel(clonedModel);
+            setCastiglianoConfig(restoredCfg);
+            setConfigLoadToken((t) => t + 1);
+            if (target.activeSolutionMethod) {
+              setActiveSolutionMethod(target.activeSolutionMethod);
+            }
             setActiveRecordId(target.id);
             setActiveRecordName(target.name);
-            setActiveTab('diagrams');
-            showToast(`已載入剛架題目「${target.name}」`);
+            setActiveTab(
+              target.activeTab ?? (paramTags.length > 0 ? 'solutions' : 'diagrams')
+            );
+            showToast(
+              paramTags.length > 0
+                ? `已載入剛架題目「${target.name}」（含${paramTags.join('、')}）`
+                : `已載入剛架題目「${target.name}」`
+            );
           }
           onConsumeInitialRecord?.();
         }
@@ -203,6 +237,8 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
   const handleLoadPreset = (presetModel: FrameModel, presetName: string) => {
     hasUserMutatedRef.current = true;
     setModel(presetModel);
+    setCastiglianoConfig(cloneCastiglianoConfig(DEFAULT_TRUSS_CASTIGLIANO_CONFIG));
+    setConfigLoadToken((t) => t + 1);
     setActiveRecordId(null);
     setActiveRecordName('');
     showToast(`已載入範本「${presetName}」`);
@@ -225,6 +261,8 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
   const handleResetDefaults = () => {
     hasUserMutatedRef.current = true;
     setModel(DEFAULT_FRAME_MODEL);
+    setCastiglianoConfig(cloneCastiglianoConfig(DEFAULT_TRUSS_CASTIGLIANO_CONFIG));
+    setConfigLoadToken((t) => t + 1);
     setActiveRecordId(null);
     setActiveRecordName('');
     showToast('已重設為預設平面剛架題目');
@@ -236,6 +274,11 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
     setDraftNotes(existing?.notes ?? model.description ?? '');
     setSaveModalOpen(true);
   };
+
+  const currentParamTags = useMemo(
+    () => getSavedRecordParamTags(model, castiglianoConfig),
+    [model, castiglianoConfig]
+  );
 
   const handleConfirmSave = async (asNew: boolean) => {
     const name = draftName.trim() || model.title || '平面剛架題目';
@@ -252,19 +295,29 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
         )
       : 0;
 
+    const clonedModel = JSON.parse(JSON.stringify({ ...model, title: name })) as FrameModel;
+    const clonedCastigliano = cloneCastiglianoConfig(castiglianoConfig);
+    const paramTags = getSavedRecordParamTags(clonedModel, clonedCastigliano);
+    const savedTab: 'diagrams' | 'solutions' | 'compare' =
+      activeTab === 'saved' ? 'diagrams' : activeTab;
+
     const record: SavedFrameRecord = {
       id,
       name,
       notes: draftNotes.trim() || undefined,
       createdAt: existing ? existing.createdAt : now,
       updatedAt: now,
-      model: { ...model, title: name },
+      model: clonedModel,
+      castiglianoConfig: clonedCastigliano,
+      activeSolutionMethod,
+      activeTab: savedTab,
       summary: {
         nodeCount: model.nodes.length,
         memberCount: model.members.length,
         indeterminacy: result?.staticCheck.staticIndeterminacy ?? 0,
         maxMoment,
         unitSystem: model.unitSystem,
+        paramTags,
       },
     };
     await saveFrameRecord(record);
@@ -279,16 +332,34 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
     setActiveRecordId(id);
     setActiveRecordName(name);
     setSaveModalOpen(false);
-    showToast(existing ? `已更新剛架題目「${name}」` : `已儲存剛架題目「${name}」`);
+    showToast(
+      paramTags.length > 0
+        ? `${existing ? '已更新' : '已儲存'}題目「${name}」（含${paramTags.join('、')}）`
+        : existing
+          ? `已更新剛架題目「${name}」`
+          : `已儲存剛架題目「${name}」`
+    );
   };
 
   const handleLoadRecord = (record: SavedFrameRecord) => {
     hasUserMutatedRef.current = true;
-    setModel(record.model);
+    const clonedModel = JSON.parse(JSON.stringify(record.model)) as FrameModel;
+    const restoredCfg = cloneCastiglianoConfig(record.castiglianoConfig);
+    const paramTags = getSavedRecordParamTags(clonedModel, restoredCfg);
+    setModel(clonedModel);
+    setCastiglianoConfig(restoredCfg);
+    setConfigLoadToken((t) => t + 1);
+    if (record.activeSolutionMethod) {
+      setActiveSolutionMethod(record.activeSolutionMethod);
+    }
     setActiveRecordId(record.id);
     setActiveRecordName(record.name);
-    setActiveTab('diagrams');
-    showToast(`已載入剛架題目「${record.name}」`);
+    setActiveTab(record.activeTab ?? (paramTags.length > 0 ? 'solutions' : 'diagrams'));
+    showToast(
+      paramTags.length > 0
+        ? `已載入題目「${record.name}」（已還原${paramTags.join('、')}）`
+        : `已載入剛架題目「${record.name}」`
+    );
   };
 
   const handleDeleteRecord = async (id: string) => {
@@ -349,7 +420,6 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
                 { id: 'diagrams', label: '內力與變位圖' },
                 { id: 'solutions', label: '考題詳解（12法）' },
                 { id: 'compare', label: '方法對照檢核' },
-                { id: 'wall_deep_beam', label: '剪力牆與深樑' },
                 { id: 'saved', label: `已儲存題庫（${savedRecords.length}）` },
               ] as Array<{ id: FrameActiveTab; label: string }>
             ).map((tab) => (
@@ -492,14 +562,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
         </div>
 
         {/* Main Content Area */}
-        {activeTab === 'wall_deep_beam' ? (
-          <ShearWallDeepBeamView
-            unitSystem={model.unitSystem}
-            onChangeUnitSystem={(unit) =>
-              handleModelChange((prev) => ({ ...prev, unitSystem: unit }))
-            }
-          />
-        ) : activeTab === 'saved' ? (
+        {activeTab === 'saved' ? (
           <FrameSavedRecordsView
             records={savedRecords}
             activeRecordId={activeRecordId}
@@ -548,6 +611,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
                     onChangeActiveMethod={setActiveSolutionMethod}
                     castiglianoConfig={castiglianoConfig}
                     onChangeCastiglianoConfig={setCastiglianoConfig}
+                    configLoadToken={configLoadToken}
                   />
                 ) : (
                   <FrameComparisonView result={result} />
@@ -563,13 +627,12 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
         aria-label="行動版分頁導覽"
         className="no-print fixed right-0 bottom-0 left-0 z-30 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-sm md:hidden dark:border-slate-800 dark:bg-slate-950/95"
       >
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-4">
           {(
             [
               { id: 'diagrams', label: '內力變位', Icon: Layers },
               { id: 'solutions', label: '12法詳解', Icon: FileText },
               { id: 'compare', label: '對照檢核', Icon: CheckSquare },
-              { id: 'wall_deep_beam', label: '剪力牆深樑', Icon: Columns3 },
               { id: 'saved', label: '題庫', Icon: Database },
             ] as const
           ).map(({ id, label, Icon }) => {
@@ -649,6 +712,33 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
                   placeholder="例如：有側移門型剛架，比較傾角變位法與綜合彎矩分配法"
                 />
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+                <div className="font-semibold text-slate-800 dark:text-slate-100">
+                  本次將完整儲存以下參數：
+                </div>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  <span className="rounded bg-white px-1.5 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-200 dark:ring-slate-700">
+                    幾何／支承／載重／EI・EA
+                  </span>
+                  <span className="rounded bg-white px-1.5 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-200 dark:ring-slate-700">
+                    目前解法與檢視頁籤
+                  </span>
+                  {currentParamTags.length > 0 ? (
+                    currentParamTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded bg-blue-50 px-1.5 py-0.5 font-semibold text-blue-700 ring-1 ring-blue-200 dark:bg-sky-950/60 dark:text-sky-300 dark:ring-sky-800"
+                      >
+                        {tag}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-slate-400 dark:text-slate-500">
+                      （未額外設定溫差／桿差／支承位移／自訂贅力）
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
