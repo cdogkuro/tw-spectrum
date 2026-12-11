@@ -54,11 +54,8 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
     return Math.max(result.tMax, compareMax);
   }, [result.tMax, compareResult]);
 
-  const showAll = displayMode === 'all' || displayMode === 'both';
-  const showDbe = showAll || displayMode === 'dbe';
-  const showMce = showAll || displayMode === 'mce';
-  const showModerate = showAll || displayMode === 'moderate';
-  const isModerateOnly = displayMode === 'moderate';
+  const showDbe = displayMode !== 'mce';
+  const showMce = displayMode !== 'dbe';
 
   const yMax = useMemo(() => {
     const candidates: number[] = [];
@@ -72,23 +69,14 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
       if (result.baseSaMValues) candidates.push(...result.baseSaMValues);
       if (compareResult) candidates.push(...compareResult.result.saMValues);
     }
-    if (showModerate) {
-      candidates.push(...result.saDModerateValues);
-      if (compareResult) candidates.push(...compareResult.result.saDModerateValues);
-    }
     for (const fd of result.faultDetails) {
       if (showDbe) candidates.push(...fd.saDValues);
       if (showMce) candidates.push(...fd.saMValues);
     }
-    if (isModerateOnly) {
-      const maxVal = Math.max(0.15, ...candidates);
-      const step = maxVal <= 0.25 ? 0.05 : maxVal <= 0.6 ? 0.1 : 0.2;
-      return Math.ceil((maxVal * 1.15) / step) * step;
-    }
     const maxVal = Math.max(0.5, ...candidates);
     const step = maxVal <= 1.2 ? 0.2 : maxVal <= 2.4 ? 0.4 : 0.5;
     return Math.ceil((maxVal * 1.12) / step) * step;
-  }, [result, compareResult, showDbe, showMce, showModerate, isModerateOnly]);
+  }, [result, compareResult, showDbe, showMce]);
 
   const xScale = (t: number) => pad.left + (Math.max(0, Math.min(tMax, t)) / tMax) * plotW;
   const yScale = (sa: number) => pad.top + plotH - (Math.max(0, sa) / yMax) * plotH;
@@ -169,23 +157,6 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
     result.b1,
     result.isTaipei
   );
-  const activeBaseSaD =
-    result.nearFaultActive &&
-    !result.isTaipei &&
-    result.baseSds !== null &&
-    result.baseSd1 !== null &&
-    result.baseT0 !== null
-      ? calculateSaWithDamping(
-          activeT,
-          result.baseSds,
-          result.baseSd1,
-          result.baseT0,
-          result.bs,
-          result.b1,
-          false
-        )
-      : activeSaD;
-  const activeSaDModerate = activeBaseSaD / result.moderateDivisor;
   const activeSaM = calculateSaWithDamping(
     activeT,
     result.Sms,
@@ -206,22 +177,16 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
         compareResult.result.isTaipei
       )
     : null;
-  const compareSaModerate = compareResult
-    ? (compareResult.result.nearFaultActive &&
-      !compareResult.result.isTaipei &&
-      compareResult.result.baseSds !== null &&
-      compareResult.result.baseSd1 !== null &&
-      compareResult.result.baseT0 !== null
-        ? calculateSaWithDamping(
-            activeT,
-            compareResult.result.baseSds,
-            compareResult.result.baseSd1,
-            compareResult.result.baseT0,
-            compareResult.result.bs,
-            compareResult.result.b1,
-            false
-          )
-        : compareSaD!) / compareResult.result.moderateDivisor
+  const compareSaM = compareResult
+    ? calculateSaWithDamping(
+        activeT,
+        compareResult.result.Sms,
+        compareResult.result.Sm1,
+        compareResult.result.T0Mce,
+        compareResult.result.bs,
+        compareResult.result.b1,
+        compareResult.result.isTaipei
+      )
     : null;
 
   const useDarkColors = isDark && !compactForPrint;
@@ -235,8 +200,6 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
         dbe: '#38BDF8',
         dbeFill: 'rgba(56, 189, 248, 0.10)',
         mce: '#FBBF24',
-        moderate: '#34D399',
-        moderateFill: 'rgba(52, 211, 153, 0.12)',
         baseDbe: '#94A3B8',
         baseMce: '#78716C',
         compare: '#A78BFA',
@@ -253,8 +216,6 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
         dbe: '#2563EB',
         dbeFill: 'rgba(37, 99, 235, 0.08)',
         mce: '#D97706',
-        moderate: '#059669',
-        moderateFill: 'rgba(5, 150, 105, 0.09)',
         baseDbe: '#64748B',
         baseMce: '#A8A29E',
         compare: '#7C3AED',
@@ -267,20 +228,11 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
 
   const dbePath = useMemo(() => buildPath(result.tValues, result.saDValues), [result, tMax, yMax]);
   const mcePath = useMemo(() => buildPath(result.tValues, result.saMValues), [result, tMax, yMax]);
-  const moderatePath = useMemo(
-    () => buildPath(result.tValues, result.saDModerateValues),
-    [result, tMax, yMax]
-  );
   const dbeAreaPath = useMemo(() => {
     if (!dbePath) return '';
     const lastT = result.tValues[result.tValues.length - 1];
     return `${dbePath} L ${xScale(lastT).toFixed(2)} ${yScale(0).toFixed(2)} L ${xScale(0).toFixed(2)} ${yScale(0).toFixed(2)} Z`;
   }, [dbePath, result.tValues, tMax, yMax]);
-  const moderateAreaPath = useMemo(() => {
-    if (!moderatePath) return '';
-    const lastT = result.tValues[result.tValues.length - 1];
-    return `${moderatePath} L ${xScale(lastT).toFixed(2)} ${yScale(0).toFixed(2)} L ${xScale(0).toFixed(2)} ${yScale(0).toFixed(2)} Z`;
-  }, [moderatePath, result.tValues, tMax, yMax]);
 
   const svgLegendItems = useMemo(() => {
     const items: Array<{ label: string; color: string; dashed?: boolean }> = [];
@@ -296,12 +248,6 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
         color: colors.dbe,
       });
     }
-    if (showModerate) {
-      items.push({
-        label: `中小度地震譜 SaD* (/${result.moderateDivisor})`,
-        color: colors.moderate,
-      });
-    }
     items.push({
       label: `結構週期 T = ${result.usedPeriod.toFixed(3)}s`,
       color: colors.structMarker,
@@ -311,22 +257,20 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
   }, [
     showMce,
     showDbe,
-    showModerate,
     result.nearFaultActive,
     showEnvelope,
-    result.moderateDivisor,
     result.usedPeriod,
     colors.mce,
     colors.dbe,
-    colors.moderate,
     colors.structMarker,
   ]);
 
-  const cornerLines = isModerateOnly
+  const isMceOnly = displayMode === 'mce';
+  const cornerLines = isMceOnly
     ? [
-        { label: `0.2T0* (${result.tsModerate.toFixed(2)}s)`, t: result.tsModerate },
-        { label: `T0* (${result.T0ModerateDamped.toFixed(2)}s)`, t: result.T0ModerateDamped },
-        { label: `2.5T0* (${result.tlModerate.toFixed(2)}s)`, t: result.tlModerate },
+        { label: `0.2T0M (${result.tsM.toFixed(2)}s)`, t: result.tsM },
+        { label: `T0M (${result.T0MceDamped.toFixed(2)}s)`, t: result.T0MceDamped },
+        { label: `2.5T0M (${result.tlM.toFixed(2)}s)`, t: result.tlM },
       ]
     : [
         { label: `0.2T0 (${result.tsD.toFixed(2)}s)`, t: result.tsD },
@@ -350,7 +294,7 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              設計、最大考量與中小度地震反應譜
+              設計地震 (DBE) 與最大考量地震 (MCE) 反應譜
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               {isProbing
@@ -373,15 +317,10 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
                 SaD = <strong>{activeSaD.toFixed(4)}</strong> g
               </span>
             )}
-            {showModerate && (
-              <span className="text-emerald-700 dark:text-emerald-400">
-                SaD* = <strong>{activeSaDModerate.toFixed(4)}</strong> g
-              </span>
-            )}
-            {compareResult && (isModerateOnly ? compareSaModerate !== null : compareSaD !== null) && (
+            {compareResult && (isMceOnly ? compareSaM !== null : compareSaD !== null) && (
               <span className="text-violet-700 dark:text-violet-400">
-                對照 {isModerateOnly ? 'SaD*' : 'SaD'} ={' '}
-                <strong>{(isModerateOnly ? compareSaModerate! : compareSaD!).toFixed(4)}</strong> g
+                對照 {isMceOnly ? 'SaM' : 'SaD'} ={' '}
+                <strong>{(isMceOnly ? compareSaM! : compareSaD!).toFixed(4)}</strong> g
               </span>
             )}
           </div>
@@ -533,9 +472,6 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
           {showDbe && (!result.nearFaultActive || showEnvelope) && dbeAreaPath && (
             <path d={dbeAreaPath} fill={colors.dbeFill} />
           )}
-          {isModerateOnly && moderateAreaPath && (
-            <path d={moderateAreaPath} fill={colors.moderateFill} />
-          )}
 
           {/* Base spectrum curves when near-fault active */}
           {result.nearFaultActive && showBaseSpectrum && result.baseSaDValues && showDbe && (
@@ -598,9 +534,9 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
               strokeDasharray="7 4"
             />
           )}
-          {compareResult && isModerateOnly && (
+          {compareResult && isMceOnly && (
             <path
-              d={buildPath(compareResult.result.tValues, compareResult.result.saDModerateValues)}
+              d={buildPath(compareResult.result.tValues, compareResult.result.saMValues)}
               fill="none"
               stroke={colors.compare}
               strokeWidth={2}
@@ -626,17 +562,6 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
               fill="none"
               stroke={colors.dbe}
               strokeWidth={2.75}
-              strokeLinejoin="round"
-            />
-          )}
-
-          {/* Primary Moderate Earthquake Curve (Section 2.10.1, excludes near-fault amplification) */}
-          {showModerate && (
-            <path
-              d={moderatePath}
-              fill="none"
-              stroke={colors.moderate}
-              strokeWidth={2.35}
               strokeLinejoin="round"
             />
           )}
@@ -667,16 +592,6 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
               cy={yScale(result.saDStruct)}
               r={5.5}
               fill={colors.structMarker}
-              stroke={colors.bg}
-              strokeWidth={2}
-            />
-          )}
-          {showModerate && (
-            <circle
-              cx={xScale(result.usedPeriod)}
-              cy={yScale(result.saDModerateStruct)}
-              r={4.75}
-              fill={colors.moderate}
               stroke={colors.bg}
               strokeWidth={2}
             />
@@ -753,16 +668,6 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
                   strokeWidth={2}
                 />
               )}
-              {showModerate && (
-                <circle
-                  cx={xScale(activeT)}
-                  cy={yScale(activeSaDModerate)}
-                  r={4.2}
-                  fill={colors.moderate}
-                  stroke={colors.bg}
-                  strokeWidth={2}
-                />
-              )}
             </>
           )}
         </svg>
@@ -782,13 +687,6 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
               <span className="inline-flex items-center gap-2">
                 <span className="h-0.5 w-4 bg-blue-600 dark:bg-sky-400" />
                 {result.nearFaultActive ? '包絡設計譜 SaD (DBE)' : '設計地震譜 SaD (DBE)'}
-              </span>
-            )}
-            {showModerate && (
-              <span className="inline-flex items-center gap-2">
-                <span className="h-0.5 w-4 bg-emerald-600 dark:bg-emerald-400" />
-                中小度地震譜 SaD*（SaD{result.nearFaultActive ? ',base' : ''} / {result.moderateDivisor}
-                {result.nearFaultActive ? '，不計近斷層' : ''}）
               </span>
             )}
             <span className="inline-flex items-center gap-2">

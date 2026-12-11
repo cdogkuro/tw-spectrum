@@ -46,7 +46,7 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
                   01 號模組台灣耐震反應譜與各階模態週期 T_n 對應圖
                 </h3>
                 <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300">
-                  主控：{spec.activeSpectrumShortLabel} · 調整係數 {spec.activeAdjustmentFormulaLabel}
+                  主控：{spec.controllingStaticLabel} · 採 {spec.activeSpectrumShortLabel} · 調整係數 {spec.activeAdjustmentFormulaLabel}
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
@@ -57,7 +57,7 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
                 · ξ={spec.dampingPct}%
                 {spec.nearFaultActive
                   ? spec.controllingStaticKey === 'V_star'
-                    ? ' · 中小度不計近斷層'
+                    ? ' · §2.10.1 中小度不計近斷層放大'
                     : ` · 近斷層：${spec.nearFaultSummary}`
                   : ''}
               </p>

@@ -403,9 +403,6 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
                   <th className="px-4 py-2.5 font-medium">反應譜參數</th>
                   <th className="px-4 py-2.5 font-medium">設計地震 (DBE)</th>
                   <th className="px-4 py-2.5 font-medium">最大考量地震 (MCE)</th>
-                  <th className="px-4 py-2.5 font-medium">
-                    中小度地震 (SaD*, /{result.moderateDivisor})
-                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 font-mono tabular-nums dark:divide-slate-800">
@@ -417,27 +414,21 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
                   <td className="px-4 py-2 text-amber-700 dark:text-amber-400">
                     SMS = {result.Sms.toFixed(3)} g（修正 {result.SmsDamped.toFixed(3)} g）
                   </td>
-                  <td className="px-4 py-2 text-emerald-700 dark:text-emerald-400">
-                    SDS* = {result.SdsModerate.toFixed(4)} g（修正 {result.SdsModerateDamped.toFixed(4)} g）
-                  </td>
                 </tr>
                 <tr>
                   <td className="px-4 py-2 font-sans text-slate-700 dark:text-slate-300">一秒週期譜加速度係數</td>
                   <td className="px-4 py-2">SD1 = {result.Sd1.toFixed(3)} g</td>
                   <td className="px-4 py-2">SM1 = {result.Sm1.toFixed(3)} g</td>
-                  <td className="px-4 py-2">SD1* = {result.Sd1Moderate.toFixed(4)} g</td>
                 </tr>
                 <tr>
                   <td className="px-4 py-2 font-sans text-slate-700 dark:text-slate-300">原始轉換週期 T0</td>
                   <td className="px-4 py-2">{result.T0.toFixed(3)} sec</td>
                   <td className="px-4 py-2">{result.T0Mce.toFixed(3)} sec</td>
-                  <td className="px-4 py-2">{result.T0Moderate.toFixed(3)} sec</td>
                 </tr>
                 <tr>
                   <td className="px-4 py-2 font-sans text-slate-700 dark:text-slate-300">阻尼修正轉換週期 T0_damped</td>
                   <td className="px-4 py-2 font-semibold">{result.T0Damped.toFixed(3)} sec</td>
                   <td className="px-4 py-2 font-semibold">{result.T0MceDamped.toFixed(3)} sec</td>
-                  <td className="px-4 py-2 font-semibold">{result.T0ModerateDamped.toFixed(3)} sec</td>
                 </tr>
                 <tr>
                   <td className="px-4 py-2 font-sans text-slate-700 dark:text-slate-300">關鍵轉折週期 0.2T0 / 2.5T0</td>
@@ -446,9 +437,6 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
                   </td>
                   <td className="px-4 py-2">
                     {result.tsM.toFixed(3)}s / {result.tlM.toFixed(3)}s
-                  </td>
-                  <td className="px-4 py-2">
-                    {result.tsModerate.toFixed(3)}s / {result.tlModerate.toFixed(3)}s
                   </td>
                 </tr>
               </tbody>
@@ -555,18 +543,10 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
                   <div className="font-semibold text-amber-800 dark:text-amber-300">{samDer.resultLine}</div>
                 </div>
               </div>
-              <div className="mt-3 border-t border-slate-200 pt-2.5 font-mono text-xs tabular-nums dark:border-slate-800">
-                <span className="font-sans font-medium text-emerald-700 dark:text-emerald-400">
-                  中小度地震設計譜加速度 SaD*(T)（規範 2.10.1 節
-                  {result.nearFaultActive ? '，不計近斷層放大' : ''}）：
-                </span>
-                <span className="text-slate-700 dark:text-slate-300">
-                  SaD*(T) = SaD{result.nearFaultActive ? ',base' : ''}(T) / {result.moderateDivisor} ={' '}
-                  {result.baseSaDStruct.toFixed(4)} / {result.moderateDivisor} ={' '}
-                </span>
-                <span className="font-semibold text-emerald-800 dark:text-emerald-300">
-                  {result.saDModerateStruct.toFixed(4)} g
-                </span>
+              <div className="mt-3 border-t border-slate-200 pt-2.5 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-400">
+                ※ 依台灣耐震設計規範，並無獨立之中小度地震反應譜曲線；避免中小度地震降伏之設計地震力 V* 係直接採用設計地震譜 SaD(T)
+                {result.nearFaultActive ? `（近斷層區域不計 NA、NV 放大，基準 SaD_base(T) = ${result.baseSaDStruct.toFixed(4)} g）` : ''}
+                ，依規範 2.10.1 節公式 ({result.isTaipei ? '2-16b' : '2-16a'}) 計算。
               </div>
             </div>
 
@@ -640,7 +620,7 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
 
               <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-800">
                 <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  6.5 中小度地震力 V*（{result.isTaipei ? '公式 2-13b' : '公式 2-13a'}）
+                  6.5 中小度地震力 V*（{result.isTaipei ? '公式 2-16b' : '公式 2-16a'}）
                 </div>
                 <div className="mt-2 space-y-1 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
                   <div>V* = [(I·Fu) / ({vStarDivisor}αy)] × (SaD/Fu)m × W</div>
@@ -657,7 +637,7 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
 
               <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-800">
                 <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  6.6 最大考量地震力 Vm（公式 2-13c）
+                  6.6 最大考量地震力 Vm（公式 2-16c）
                 </div>
                 <div className="mt-2 space-y-1 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
                   <div>Vm = [I / (1.4αy)] × (SaM/FuM)m × W</div>
@@ -970,7 +950,7 @@ export const CalculationBookView: React.FC<CalculationBookViewProps> = ({
         {/* Chapter 11 */}
         <section className="print-break-inside-avoid space-y-3">
           <h2 className="text-base font-bold text-blue-800 dark:text-sky-400">
-            十一、設計反應譜圖（設計 DBE、最大考量 MCE 與中小度地震 SaD*）
+            十一、設計反應譜圖（設計地震 DBE 與最大考量地震 MCE）
           </h2>
           <SpectrumChart
             result={result}

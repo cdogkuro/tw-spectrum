@@ -483,15 +483,14 @@ export const SeismicModule: React.FC<SeismicModuleProps> = ({
               <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 dark:bg-slate-800/80">
                 {(
                   [
-                    { id: 'all', label: '全部譜線' },
+                    { id: 'all', label: 'DBE + MCE' },
                     { id: 'dbe', label: '僅 DBE' },
                     { id: 'mce', label: '僅 MCE' },
-                    { id: 'moderate', label: '僅中小度' },
                   ] as const
                 ).map((opt) => {
                   const isActive =
                     opt.id === 'all'
-                      ? input.spectrumDisplay === 'all' || input.spectrumDisplay === 'both'
+                      ? input.spectrumDisplay !== 'dbe' && input.spectrumDisplay !== 'mce'
                       : input.spectrumDisplay === opt.id;
                   return (
                     <button
@@ -616,10 +615,7 @@ export const SeismicModule: React.FC<SeismicModuleProps> = ({
                     <span className="text-xs font-normal text-slate-400">g</span>
                   </div>
                   <div className="mt-1 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                    SDS {result.Sds.toFixed(3)} · 中小度 SaD*{' '}
-                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                      {result.saDModerateStruct.toFixed(4)}g
-                    </span>
+                    SDS {result.Sds.toFixed(3)} · Fu {result.fuDbe.toFixed(3)}
                   </div>
                 </div>
 
@@ -735,14 +731,14 @@ export const SeismicModule: React.FC<SeismicModuleProps> = ({
                       key: 'V_star' as const,
                       title: 'V* · 避免中小度地震降伏',
                       formula: result.isTaipei
-                        ? '公式 2-13b · 台北盆地'
-                        : '公式 2-13a · 一般工址基準',
+                        ? '公式 2-16b · 採 DBE 譜計算（臺北盆地）'
+                        : '公式 2-16a · 採 DBE 基準譜計算',
                       value: result.VStar,
                     },
                     {
                       key: 'Vm' as const,
                       title: 'Vm · 避免最大考量地震崩塌',
-                      formula: '公式 2-13c · (SaM/FuM)m',
+                      formula: '公式 2-16c · (SaM/FuM)m',
                       value: result.Vm,
                     },
                   ].map((item) => {
@@ -996,10 +992,10 @@ export const SeismicModule: React.FC<SeismicModuleProps> = ({
                             note: `地上 ${result.verticalDistribution.storyCount} 層${result.verticalDistribution.isCustomStories ? '（自訂各層）' : '（均勻樓層）'}`,
                           },
                           {
-                            symbol: 'SaD / SaM / SaD*',
+                            symbol: 'SaD / SaM',
                             label: '結構週期處譜加速度',
-                            value: `${result.saDStruct.toFixed(4)} / ${result.saMStruct.toFixed(4)} / ${result.saDModerateStruct.toFixed(4)} g`,
-                            note: `中小度 SaD* = SaD${result.nearFaultActive ? ',base' : ''}/${result.moderateDivisor}（規範 2.10.1 節）`,
+                            value: `${result.saDStruct.toFixed(4)} / ${result.saMStruct.toFixed(4)} g`,
+                            note: `規範無獨立中小度反應譜，V* 依 2.10.1 節由 DBE 譜 SaD${result.nearFaultActive ? ',base' : ''} 計算`,
                           },
                           {
                             symbol: '(SaD/Fu)m',

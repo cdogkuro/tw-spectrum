@@ -268,10 +268,11 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const controllingStaticKey = mod01StaticResult.controllingKey;
 
   // 依 01 號模組三水準（設計地震 V / 中小度地震 V* / 最大考量地震 VM）之主控結果，
-  // 採用對應之彈性反應譜曲線與調整係數（皆不另做 (Sa/Fu)m 修正）：
-  // - 設計地震 V 主控：彈性譜 SaD(T)，折減係數 Fu(Ra, T0)，調整係數 I / (1.4 * αy * Fu)
-  // - 中小度地震 V* 主控：中小度反應譜 SaD(T)（不計近斷層放大），一般/近斷層工址調整係數 I / (4.2 * αy)，臺北盆地 I / (3.5 * αy)
-  // - 最大考量地震 VM 主控：彈性譜 SaM(T)，折減係數 FuM(R, T0M)，調整係數 I / (1.4 * αy * FuM)
+  // 採用規範定義之彈性反應譜曲線與對應調整係數（皆不另做 (Sa/Fu)m 修正）：
+  // - 設計地震 V 主控（公式 2-1）：採用設計地震譜 (DBE) SaD(T)，折減係數 Fu(Ra, T0)，調整係數 I / (1.4 * αy * Fu)
+  // - 中小度地震 V* 主控（規範 §2.10.1，公式 2-16a/2-16b）：台灣規範無獨立中小度反應譜，直接採用設計地震譜 (DBE) SaD(T)
+  //   （近斷層區域不計 NA、NV 放大，取 NA=NV=1.0），不另做 (Sa/Fu)m 修正時 Fu 消去，調整係數為一般/近斷層 I / (4.2 * αy)、臺北盆地 I / (3.5 * αy)
+  // - 最大考量地震 VM 主控（規範 §2.10.2，公式 2-16c）：採用最大考量地震譜 (MCE) SaM(T)，折減係數 FuM(R, T0M)，調整係數 I / (1.4 * αy * FuM)
   const moderateDivisor = mod01StaticResult.moderateDivisor; // 3.5 (臺北盆地) or 4.2 (一般/近斷層)
   const baseSdsForModerate =
     nearFaultActive && !isTaipei && mod01StaticResult.baseSds !== null
@@ -286,13 +287,13 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
       ? mod01StaticResult.baseT0
       : mod01StaticResult.T0;
 
-  const activeSpectrumSymbol: 'SaD' | 'SaD*' | 'SaM' =
+  const activeSpectrumSymbol: 'SaD' | 'SaM' =
     controllingStaticKey === 'Vm' ? 'SaM' : 'SaD';
   const activeFuSymbol: 'Fu' | '1.0' | 'FuM' =
     controllingStaticKey === 'V_star' ? '1.0' : controllingStaticKey === 'Vm' ? 'FuM' : 'Fu';
   const activeSpectrumShortLabel =
     controllingStaticKey === 'V_star'
-      ? `中小度地震譜 SaD(T)${nearFaultActive && !isTaipei ? '（不含近斷層）' : ''}`
+      ? `設計地震譜 SaD(T)${nearFaultActive && !isTaipei ? '（不含近斷層）' : ''}`
       : controllingStaticKey === 'Vm'
         ? '最大考量地震譜 SaM(T)'
         : '設計地震譜 SaD(T)';
@@ -316,7 +317,9 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
         : Sd1;
   const activeT0 =
     controllingStaticKey === 'V_star'
-      ? mod01StaticResult.T0ModerateDamped
+      ? nearFaultActive && !isTaipei && mod01StaticResult.baseT0Damped !== null
+        ? mod01StaticResult.baseT0Damped
+        : T0
       : controllingStaticKey === 'Vm'
         ? T0Mce
         : T0;
@@ -532,10 +535,10 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const controllingStaticLabel =
     controllingStaticKey === 'V_star'
       ? isTaipei
-        ? '中小度地震 V*（公式 2-13b）'
-        : '中小度地震 V*（公式 2-13a）'
+        ? '中小度地震 V*（公式 2-16b）'
+        : '中小度地震 V*（公式 2-16a）'
       : controllingStaticKey === 'Vm'
-        ? '最大考量地震 VM（公式 2-13c）'
+        ? '最大考量地震 VM（公式 2-16c）'
         : '設計地震 V（公式 2-1）';
 
   // §2.15 層間變位角檢核基準：以結構實際基本週期 T1 計算，不受 1.4Ta 上限與最大考量地震 VM 限制，但不得小於中小度地震 V*

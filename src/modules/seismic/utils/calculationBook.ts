@@ -267,7 +267,7 @@ export function buildPlainTextCalculationBook(
   samDer.steps.forEach((s) => lines.push(`          ${s}`));
   lines.push(`          ${samDer.resultLine}`);
   lines.push(
-    `    [中小度地震] SaD*(T) = SaD${res.nearFaultActive ? ',base' : ''}(T) / ${res.moderateDivisor} = ${res.baseSaDStruct.toFixed(4)} / ${res.moderateDivisor} = ${res.saDModerateStruct.toFixed(4)} g（SDS* = ${res.SdsModerate.toFixed(4)} g${res.nearFaultActive ? '，依規範 2.10.1 節不計近斷層放大' : ''}）`
+    `    ※ 規範無獨立中小度反應譜，中小度地震力 V* 係採設計地震譜 SaD${res.nearFaultActive ? ',base（不計近斷層放大）' : ''}(T) 依 2.10.1 節公式計算`
   );
 
   lines.push('');
@@ -297,7 +297,7 @@ export function buildPlainTextCalculationBook(
   lines.push(`      = ${res.V.toFixed(3)} tf`);
 
   const vStarDivisor = res.isTaipei ? '3.5' : '4.2';
-  const vStarFormula = res.isTaipei ? '公式 2-13b, 台北盆地' : '公式 2-13a, 一般工址';
+  const vStarFormula = res.isTaipei ? '公式 2-16b, 台北盆地' : '公式 2-16a, 一般工址';
   lines.push('');
   lines.push(`  6.5 計算項目二：避免中小度地震降伏之設計地震力 V*（${vStarFormula}）`);
   if (res.nearFaultActive) {
@@ -309,7 +309,7 @@ export function buildPlainTextCalculationBook(
   lines.push(`       = ${res.VStar.toFixed(3)} tf`);
 
   lines.push('');
-  lines.push(`  6.6 計算項目三：避免最大考量地震崩塌之設計地震力 Vm（公式 2-13c）`);
+  lines.push(`  6.6 計算項目三：避免最大考量地震崩塌之設計地震力 Vm（公式 2-16c）`);
   lines.push(`    Vm = [I / (1.4 × αy)] × (SaM/FuM)m × W（FuM 及 (SaM/FuM)m 詳見 6.2 節）`);
   lines.push(`       = [${res.importanceFactor.toFixed(2)} / (1.4 × ${res.alphaY.toFixed(2)})] × ${res.samFumM.toFixed(4)} × ${res.weight.toFixed(1)}`);
   lines.push(`       = ${res.Vm.toFixed(3)} tf`);
@@ -572,53 +572,46 @@ export async function exportDocxCalculationBook(
     );
   }
 
-  // 三 & 四、DBE、MCE 與中小度地震反應譜參數
+  // 三 & 四、DBE 與 MCE 反應譜參數
   children.push(
-    makeHeading('三、設計地震 (DBE)、四、最大考量地震 (MCE) 與中小度地震反應譜參數'),
+    makeHeading('三、設計地震 (DBE) 與四、最大考量地震 (MCE) 反應譜參數'),
     makeTable(
-      ['參數名稱', '設計地震 (DBE)', '最大考量地震 (MCE)', `中小度地震 (SaD*, /${res.moderateDivisor})`],
+      ['參數名稱', '設計地震 (DBE)', '最大考量地震 (MCE)'],
       [
         [
           '短週期譜加速度係數',
           `SDS = ${res.Sds.toFixed(3)} g`,
           `SMS = ${res.Sms.toFixed(3)} g`,
-          `SDS* = ${res.SdsModerate.toFixed(4)} g`,
         ],
         [
           '阻尼修正後短週期係數',
           `SDS/Bs = ${res.SdsDamped.toFixed(3)} g`,
           `SMS/Bs = ${res.SmsDamped.toFixed(3)} g`,
-          `SDS*/Bs = ${res.SdsModerateDamped.toFixed(4)} g`,
         ],
         [
           '一秒週期譜加速度係數',
           `SD1 = ${res.Sd1.toFixed(3)} g`,
           `SM1 = ${res.Sm1.toFixed(3)} g`,
-          `SD1* = ${res.Sd1Moderate.toFixed(4)} g`,
         ],
         [
           '原始轉換週期 T0',
           `${res.T0.toFixed(3)} sec`,
           `${res.T0Mce.toFixed(3)} sec`,
-          `${res.T0Moderate.toFixed(3)} sec`,
         ],
         [
           '阻尼修正轉換週期 T0_damped',
           `${res.T0Damped.toFixed(3)} sec`,
           `${res.T0MceDamped.toFixed(3)} sec`,
-          `${res.T0ModerateDamped.toFixed(3)} sec`,
         ],
         [
           '較短週期轉折點 0.2T0',
           `${res.tsD.toFixed(3)} sec`,
           `${res.tsM.toFixed(3)} sec`,
-          `${res.tsModerate.toFixed(3)} sec`,
         ],
         [
           '較長週期轉折點 2.5T0',
           `${res.tlD.toFixed(3)} sec`,
           `${res.tlM.toFixed(3)} sec`,
-          `${res.tlModerate.toFixed(3)} sec`,
         ],
       ]
     )
@@ -656,9 +649,9 @@ export async function exportDocxCalculationBook(
     ...samDer.steps.map((s) => makeBody(`　　${s}`)),
     makeBody(samDer.resultLine, true, 'B45309'),
     makeBody(
-      `[中小度地震] SaD*(T) = SaD${res.nearFaultActive ? ',base' : ''}(T) / ${res.moderateDivisor} = ${res.baseSaDStruct.toFixed(4)} / ${res.moderateDivisor} = ${res.saDModerateStruct.toFixed(4)} g${res.nearFaultActive ? '（依規範 2.10.1 節不計近斷層放大）' : ''}`,
-      true,
-      '047857'
+      `※ 台灣耐震設計規範無獨立中小度反應譜，中小度地震力 V* 係直接採用設計地震譜 SaD${res.nearFaultActive ? ',base（不含近斷層放大）' : ''}(T) 依規範 2.10.1 節公式計算。`,
+      false,
+      '475569'
     ),
 
     makeSubHeading('6.2 結構系統地震力折減係數 Fu(DBE)／FuM(MCE) 與最大考量修正比值 (SaM/FuM)m'),
@@ -680,13 +673,13 @@ export async function exportDocxCalculationBook(
     makeSubHeading('6.4 計算項目一：避免設計地震無法修復之設計地震力 V（公式 2-1）'),
     makeBody(`V = [I / (1.4 × αy)] × (SaD/Fu)m × W = [${res.importanceFactor.toFixed(2)} / (1.4 × ${res.alphaY.toFixed(2)})] × ${res.sadFuM.toFixed(4)} × ${res.weight.toFixed(1)} = ${res.V.toFixed(3)} tf`, true),
 
-    makeSubHeading(`6.5 計算項目二：避免中小度地震降伏之設計地震力 V*（${res.isTaipei ? '公式 2-13b' : '公式 2-13a'}）`),
+    makeSubHeading(`6.5 計算項目二：避免中小度地震降伏之設計地震力 V*（${res.isTaipei ? '公式 2-16b' : '公式 2-16a'}）`),
     ...(res.nearFaultActive
       ? [makeBody(`※ 中小度地震不計近斷層效應，採基準 SaD_base(T) = ${res.baseSaDStruct.toFixed(4)} g，基準 (SaD/Fu)m = ${res.baseSadFuM.toFixed(4)}`)]
       : []),
     makeBody(`V* = [(I × Fu) / (${vStarDivisor} × αy)] × (SaD/Fu)m_base × W = ${res.VStar.toFixed(3)} tf`, true),
 
-    makeSubHeading('6.6 計算項目三：避免最大考量地震崩塌之設計地震力 Vm（公式 2-13c）'),
+    makeSubHeading('6.6 計算項目三：避免最大考量地震崩塌之設計地震力 Vm（公式 2-16c）'),
     makeBody(`Vm = [I / (1.4 × αy)] × (SaM/FuM)m × W = [${res.importanceFactor.toFixed(2)} / (1.4 × ${res.alphaY.toFixed(2)})] × ${res.samFumM.toFixed(4)} × ${res.weight.toFixed(1)} = ${res.Vm.toFixed(3)} tf`, true),
 
     // 七、最小水平設計地震力判定
@@ -792,7 +785,7 @@ export async function exportDocxCalculationBook(
   // 十一、設計反應譜圖
   if (chartPngBytes && chartPngBytes.length > 0) {
     children.push(
-      makeHeading('十一、設計反應譜圖（設計 DBE、最大考量 MCE 與中小度地震 SaD*）'),
+      makeHeading('十一、設計反應譜圖（設計地震 DBE 與最大考量地震 MCE）'),
       new Paragraph({
         alignment: AlignmentType.CENTER,
         children: [

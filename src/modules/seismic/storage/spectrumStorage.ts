@@ -289,7 +289,7 @@ export function exportRecordsJson(records: SavedSpectrumRecord[]): void {
 }
 
 export function exportSpectrumCsv(recordName: string, res: SpectrumResult): void {
-  const headers = ['Period_T_sec', 'SaD_g', 'SaM_g', 'SaD_Moderate_g'];
+  const headers = ['Period_T_sec', 'SaD_g', 'SaM_g'];
   if (res.baseSaDValues && res.baseSaMValues) {
     headers.push('Base_SaD_g', 'Base_SaM_g');
   }
@@ -303,7 +303,6 @@ export function exportSpectrumCsv(recordName: string, res: SpectrumResult): void
       res.tValues[i].toFixed(4),
       res.saDValues[i].toFixed(5),
       res.saMValues[i].toFixed(5),
-      res.saDModerateValues[i].toFixed(5),
     ];
     if (res.baseSaDValues && res.baseSaMValues) {
       cols.push(res.baseSaDValues[i].toFixed(5), res.baseSaMValues[i].toFixed(5));

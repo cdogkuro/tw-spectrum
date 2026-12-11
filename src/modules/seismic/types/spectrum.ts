@@ -1,6 +1,6 @@
 export type PeriodMethod = 'steel' | 'concrete' | 'other';
 export type BuildingClass = '第一類' | '第二類' | '第三類' | '第四類';
-export type SpectrumDisplayMode = 'all' | 'both' | 'dbe' | 'mce' | 'moderate';
+export type SpectrumDisplayMode = 'all' | 'both' | 'dbe' | 'mce';
 
 export interface FaultSelection {
   faultName: string;
@@ -260,15 +260,8 @@ export interface SpectrumResult {
   tsM: number;
   tlM: number;
 
-  // 中小度地震設計反應譜參數（規範 2.10.1 節，不計近斷層放大）
+  // 規範 2.10.1 節中小度地震公式 (2-16a)/(2-16b) 與 2.12 節地下室 K* 除數（採 DBE 譜計算，無獨立中小度反應譜）
   moderateDivisor: number; // 3.5 (台北盆地) or 4.2 (一般/近斷層)
-  SdsModerate: number;
-  Sd1Moderate: number;
-  SdsModerateDamped: number;
-  T0Moderate: number;
-  T0ModerateDamped: number;
-  tsModerate: number;
-  tlModerate: number;
 
   // 結構參數與週期
   buildingHeight: number;
@@ -289,10 +282,9 @@ export interface SpectrumResult {
   heightExceedsLimit: boolean;
   weight: number;
 
-  // 結構週期對應之譜加速度
+  // 結構週期對應之譜加速度（僅 DBE 與 MCE）
   saDStruct: number;
   baseSaDStruct: number;
-  saDModerateStruct: number;
   saMStruct: number;
 
   // 折減係數與修正比值
@@ -331,11 +323,10 @@ export interface SpectrumResult {
   baseT0Mce: number | null;
   baseT0MceDamped: number | null;
 
-  // 反應譜曲線數據
+  // 反應譜曲線數據（僅 DBE 與 MCE）
   tMax: number;
   tValues: number[];
   saDValues: number[];
-  saDModerateValues: number[];
   saMValues: number[];
   baseSaDValues: number[] | null;
   baseSaMValues: number[] | null;

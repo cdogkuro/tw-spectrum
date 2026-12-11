@@ -727,14 +727,14 @@ export async function exportPdfCalculationBook(
   // 三、阻尼比修正係數與轉換週期
   composer.drawSectionHeading('三、阻尼修正係數與轉換週期（表 3-1）');
   composer.drawTable(
-    ['參數項目', 'DBE 設計地震', 'MCE 最大考量地震', '中小度地震 SaD*'],
+    ['參數項目', 'DBE 設計地震', 'MCE 最大考量地震'],
     [
-      ['阻尼修正係數 Bs / B1', `${res.bs.toFixed(2)} / ${res.b1.toFixed(2)}`, `${res.bs.toFixed(2)} / ${res.b1.toFixed(2)}`, `${res.bs.toFixed(2)} / ${res.b1.toFixed(2)}（÷${res.moderateDivisor}）`],
-      ['阻尼修正平台值 SDS/Bs', `${res.SdsDamped.toFixed(4)} g`, `${res.SmsDamped.toFixed(4)} g`, `${res.SdsModerateDamped.toFixed(4)} g`],
-      ['轉換週期 T0（含阻尼修正）', `${res.T0Damped.toFixed(3)} sec`, `${res.T0MceDamped.toFixed(3)} sec`, `${res.T0ModerateDamped.toFixed(3)} sec`],
-      ['轉折點 0.2T0 / 2.5T0', `${res.tsD.toFixed(3)} / ${res.tlD.toFixed(3)} s`, `${res.tsM.toFixed(3)} / ${res.tlM.toFixed(3)} s`, `${res.tsModerate.toFixed(3)} / ${res.tlModerate.toFixed(3)} s`],
+      ['阻尼修正係數 Bs / B1', `${res.bs.toFixed(2)} / ${res.b1.toFixed(2)}`, `${res.bs.toFixed(2)} / ${res.b1.toFixed(2)}`],
+      ['阻尼修正平台值 SDS/Bs', `${res.SdsDamped.toFixed(4)} g`, `${res.SmsDamped.toFixed(4)} g`],
+      ['轉換週期 T0（含阻尼修正）', `${res.T0Damped.toFixed(3)} sec`, `${res.T0MceDamped.toFixed(3)} sec`],
+      ['轉折點 0.2T0 / 2.5T0', `${res.tsD.toFixed(3)} / ${res.tlD.toFixed(3)} s`, `${res.tsM.toFixed(3)} / ${res.tlM.toFixed(3)} s`],
     ],
-    { colWidths: [28, 24, 24, 24], alignments: ['left', 'right', 'right', 'right'], monoCols: [1, 2, 3] }
+    { colWidths: [36, 32, 32], alignments: ['left', 'right', 'right'], monoCols: [1, 2] }
   );
 
   // 四、基本振動週期與 五、反應譜加速度推導
@@ -750,7 +750,7 @@ export async function exportPdfCalculationBook(
   );
 
   composer.drawCalloutBox(
-    '4.2 結構週期處譜加速度推導（DBE / MCE / 中小度地震）',
+    '4.2 結構週期處譜加速度推導（DBE / MCE）',
     [
       `[DBE]  落點區間：${sadDer.zoneLabel}`,
       `       公式：${sadDer.formulaExpr}`,
@@ -760,7 +760,7 @@ export async function exportPdfCalculationBook(
       `       公式：${samDer.formulaExpr}`,
       ...samDer.steps.map((s) => `       ${s}`),
       `       結果：${samDer.resultLine}`,
-      `[中小度] SaD*(T) = SaD${res.nearFaultActive ? ',base' : ''}(T) / ${res.moderateDivisor} = ${res.baseSaDStruct.toFixed(4)} / ${res.moderateDivisor} = ${res.saDModerateStruct.toFixed(4)} g`,
+      `※ 規範無獨立中小度反應譜，V* 係依 2.10.1 節由 DBE 譜 SaD${res.nearFaultActive ? ',base（不計近斷層）' : ''}(T) 計算。`,
     ],
     'blue'
   );
@@ -826,10 +826,10 @@ export async function exportPdfCalculationBook(
   );
 
   // 六、設計反應譜曲線圖
-  composer.drawSectionHeading('六、設計、最大考量與中小度地震反應譜圖');
+  composer.drawSectionHeading('六、設計地震 (DBE) 與最大考量地震 (MCE) 反應譜圖');
   await composer.drawChartImage(
     spectrumChart,
-    `圖 6-1：${res.locationLabel} 設計地震 (DBE)、最大考量地震 (MCE) 與中小度地震 (SaD*) 反應譜曲線圖（ξ = ${res.dampingRatio.toFixed(1)}%）`,
+    `圖 6-1：${res.locationLabel} 設計地震 (DBE) 與最大考量地震 (MCE) 反應譜曲線圖（ξ = ${res.dampingRatio.toFixed(1)}%）`,
     320
   );
 
@@ -923,7 +923,7 @@ export async function exportPdfCalculationBook(
   );
 
   // 十、反應譜關鍵週期譜值對照表
-  composer.drawSectionHeading('十、設計、中小度與最大考量反應譜關鍵週期表');
+  composer.drawSectionHeading('十、設計與最大考量反應譜關鍵週期表');
   const keyPeriods = Array.from(
     new Set([
       0.0,
@@ -957,7 +957,7 @@ export async function exportPdfCalculationBook(
   };
 
   composer.drawTable(
-    ['週期 T (sec)', '設計譜 SaD (g)', '中小度 SaD* (g)', '最大考量 SaM (g)', '備註'],
+    ['週期 T (sec)', '設計譜 SaD (g)', '最大考量 SaM (g)', '備註'],
     keyPeriods.map((t) => {
       const note =
         Math.abs(t - res.usedPeriod) < 0.002
@@ -974,15 +974,14 @@ export async function exportPdfCalculationBook(
       return [
         t.toFixed(3),
         sampleAt(t, res.saDValues).toFixed(4),
-        sampleAt(t, res.saDModerateValues).toFixed(4),
         sampleAt(t, res.saMValues).toFixed(4),
         note,
       ];
     }),
     {
-      colWidths: [16, 18, 18, 18, 30],
-      alignments: ['right', 'right', 'right', 'right', 'left'],
-      monoCols: [0, 1, 2, 3],
+      colWidths: [18, 22, 22, 38],
+      alignments: ['right', 'right', 'right', 'left'],
+      monoCols: [0, 1, 2],
       compact: true,
     }
   );

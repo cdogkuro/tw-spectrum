@@ -704,11 +704,11 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
   if (Vd === VStar && VStar >= V && VStar >= Vm) {
     controllingKey = 'V_star';
     controllingFormula = isTaipei
-      ? 'V* (公式 2-13b, 台北盆地)'
-      : 'V* (公式 2-13a, 一般工址)';
+      ? 'V* (公式 2-16b, 台北盆地)'
+      : 'V* (公式 2-16a, 一般工址)';
   } else if (Vd === Vm && Vm >= V && Vm >= VStar) {
     controllingKey = 'Vm';
-    controllingFormula = 'Vm (公式 2-13c)';
+    controllingFormula = 'Vm (公式 2-16c)';
   }
 
   // 規範 2.11 節（地震力之豎向分配）與 2.15 節（傾倒力矩，表 2-8）
@@ -936,22 +936,12 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
     alphaY,
   });
 
-  // 中小度地震設計反應譜參數（規範 2.10.1 節：台北盆地 / 3.5，一般與近斷層區域不計近斷層放大 / 4.2）
-  const baseSd1Used = nearFaultActive && !isTaipei && baseSd1 !== null ? baseSd1 : Sd1;
-  const T0Moderate = nearFaultActive && !isTaipei && baseT0 !== null ? baseT0 : T0;
-  const T0ModerateDamped =
-    nearFaultActive && !isTaipei && baseT0Damped !== null ? baseT0Damped : T0Damped;
-  const SdsModerate = baseSdsUsed / moderateDivisor;
-  const Sd1Moderate = baseSd1Used / moderateDivisor;
-  const SdsModerateDamped = SdsModerate / bs;
-  const saDModerateStruct = baseSaDStruct / moderateDivisor;
-
-  // Spectrum curves
+  // Spectrum curves (DBE & MCE only; Taiwan Seismic Code §2.10.1 computes V* from DBE spectrum)
   const tMax = Math.max(
     3.0,
     Number(
       (
-        Math.max(2.5 * Math.max(T0Damped, T0MceDamped, T0ModerateDamped) + 1.5, usedPeriod + 0.5)
+        Math.max(2.5 * Math.max(T0Damped, T0MceDamped, baseT0Damped ?? 0) + 1.5, usedPeriod + 0.5)
       ).toFixed(2)
     )
   );
@@ -982,8 +972,6 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
     nearFaultActive && !isTaipei && baseSms !== null && baseSm1 !== null && baseT0Mce !== null
       ? tValues.map((t) => calculateSaWithDamping(t, baseSms!, baseSm1!, baseT0Mce!, bs, b1, false))
       : null;
-
-  const saDModerateValues = (baseSaDValues ?? saDValues).map((v) => v / moderateDivisor);
 
   const faultDetails: FaultSpectrumDetail[] = preliminaryFaultDetails.map((fd) => ({
     ...fd,
@@ -1038,13 +1026,6 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
     tsM: 0.2 * T0MceDamped,
     tlM: 2.5 * T0MceDamped,
     moderateDivisor,
-    SdsModerate,
-    Sd1Moderate,
-    SdsModerateDamped,
-    T0Moderate,
-    T0ModerateDamped,
-    tsModerate: 0.2 * T0ModerateDamped,
-    tlModerate: 2.5 * T0ModerateDamped,
     buildingHeight,
     periodMethod: input.periodMethod,
     empiricalPeriod,
@@ -1063,7 +1044,6 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
     weight,
     saDStruct,
     baseSaDStruct,
-    saDModerateStruct,
     saMStruct,
     fuDbe,
     fuMce,
@@ -1096,7 +1076,6 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
     tMax,
     tValues,
     saDValues,
-    saDModerateValues,
     saMValues,
     baseSaDValues,
     baseSaMValues,

@@ -748,9 +748,9 @@ export function buildDynamicsCalcBook(
   if (isModerateCtrl) {
     blocks.push({
       kind: 'formula',
-      label: `主控水準：中小度地震 V*（規範 §2.10.1）— 採用中小度地震譜 SaD(T) 與調整係數 I / (${modDiv} αy)`,
-      tex: `S_{a,\\text{design}}(T) = \\frac{I}{${modDiv}\\,\\alpha_y}\\,S_{aD${m01.nearFaultActive && !m01.isTaipei ? ',\\text{base}' : ''}}(T)`,
-      plain: `本案由 01 號模組「${spec.controllingStaticLabel}」主控：採用中小度地震譜 SaD(T)${m01.nearFaultActive && !m01.isTaipei ? '（不計近斷層放大）' : ''}，${m01.isTaipei ? '臺北盆地' : '一般與近斷層區域工址'}調整係數 = I / (${modDiv} × αy)，Sa_design(T) = [I / (${modDiv} × αy)] × SaD(T)`,
+      label: `主控水準：中小度地震 V*（規範 §2.10.1，公式 ${m01.isTaipei ? '2-16b' : '2-16a'}）— 採用設計地震譜 (DBE) SaD(T) 與調整係數 I / (${modDiv} αy)`,
+      tex: `S_{a,\\text{design}}(T) = \\frac{I\\,F_u}{${modDiv}\\,\\alpha_y}\\cdot\\frac{S_{aD${m01.nearFaultActive && !m01.isTaipei ? ',\\text{base}' : ''}}(T)}{F_u} = \\frac{I}{${modDiv}\\,\\alpha_y}\\,S_{aD${m01.nearFaultActive && !m01.isTaipei ? ',\\text{base}' : ''}}(T)`,
+      plain: `本案由 01 號模組「${spec.controllingStaticLabel}」主控：依規範 §2.10.1，台灣規範無獨立中小度反應譜，直接採用設計地震譜 (DBE) SaD(T)${m01.nearFaultActive && !m01.isTaipei ? '（近斷層區域不計 NA、NV 放大，取 NA=NV=1.0）' : ''}，${m01.isTaipei ? '臺北盆地' : '一般與近斷層區域工址'}調整係數 = I / (${modDiv} × αy)（不另做 (Sa/Fu)m 修正時 Fu 消去），Sa_design(T) = [I / (${modDiv} × αy)] × SaD(T)`,
     });
   } else if (isMceCtrl) {
     blocks.push({
@@ -787,7 +787,7 @@ export function buildDynamicsCalcBook(
   });
   blocks.push({
     kind: 'paragraph',
-    text: `本章針對納入模態組合之前 ${result.includedModesCount} 階振態，依 01 號模組主控地震水準（${spec.controllingStaticLabel}），逐一詳列：(1) 週期 Tₙ 所屬反應譜區段與彈性譜 ${activeSaPlain}(Tₙ)${isModerateCtrl ? '（中小度地震不折減韌性）' : `及折減係數 ${spec.activeFuSymbol}(Tₙ)`} 計算；(2) 以對應調整係數 ${spec.activeAdjustmentFormulaLabel} 乘以彈性譜 ${activeSaPlain}(Tₙ) 求得設計譜加速度 S_{a,design}(Tₙ)（不再進行 (Sa/Fu)m 修正）與譜位移 S_d(Tₙ)；(3) 每一樓層的單振態等值靜力水平地震力 f_{i,n} 代入式；(4) 各樓層尖峰位移 u_{i,n}、層間變位角 θ_{i,n}、累加層剪力 V_{j,n} 與傾倒力矩 M_{j,n}；以及 (5) 單振態基底剪力守恆雙重驗算 Σf_{i,n} = W_n^eff · S_{a,design}(Tₙ)。`,
+    text: `本章針對納入模態組合之前 ${result.includedModesCount} 階振態，依 01 號模組主控地震水準（${spec.controllingStaticLabel}），逐一詳列：(1) 週期 Tₙ 所屬反應譜區段與彈性譜 ${activeSaPlain}(Tₙ)${isModerateCtrl ? '（依 §2.10.1 採用 DBE 譜，不另做 (Sa/Fu)m 修正時 Fu 消去）' : `及折減係數 ${spec.activeFuSymbol}(Tₙ)`} 計算；(2) 以對應調整係數 ${spec.activeAdjustmentFormulaLabel} 乘以彈性譜 ${activeSaPlain}(Tₙ) 求得設計譜加速度 S_{a,design}(Tₙ)（不再進行 (Sa/Fu)m 修正）與譜位移 S_d(Tₙ)；(3) 每一樓層的單振態等值靜力水平地震力 f_{i,n} 代入式；(4) 各樓層尖峰位移 u_{i,n}、層間變位角 θ_{i,n}、累加層剪力 V_{j,n} 與傾倒力矩 M_{j,n}；以及 (5) 單振態基底剪力守恆雙重驗算 Σf_{i,n} = W_n^eff · S_{a,design}(Tₙ)。`,
   });
 
   blocks.push({
@@ -818,7 +818,13 @@ export function buildDynamicsCalcBook(
       };
   const activeSshortForDesc = spec.activeSshort;
   const activeS1ForDesc = spec.activeS1;
-  const activeT0OrigForDesc = isModerateCtrl ? m01.T0Moderate : isMceCtrl ? m01.T0Mce : m01.T0;
+  const activeT0OrigForDesc = isModerateCtrl
+    ? m01.nearFaultActive && !m01.isTaipei && m01.baseT0 !== null
+      ? m01.baseT0
+      : m01.T0
+    : isMceCtrl
+      ? m01.T0Mce
+      : m01.T0;
 
   for (const m of activeModes) {
     blocks.push({
@@ -844,12 +850,12 @@ export function buildDynamicsCalcBook(
     if (isModerateCtrl) {
       blocks.push({
         kind: 'paragraph',
-        text: `(1) 中小度彈性譜加速度區段判定：${saInfo.branchLabel}；(2) 中小度地震避免結構降伏不計韌性折減，${m01.isTaipei ? '臺北盆地' : '一般與近斷層區域工址'}調整係數採 I / (${modDiv}·αy) 直接乘以彈性譜 SaD（不再做 (Sa/Fu)m 修正）。`,
+        text: `(1) 設計地震 (DBE) 彈性譜加速度區段判定${m01.nearFaultActive && !m01.isTaipei ? '（依 §2.10.1 不計近斷層放大）' : ''}：${saInfo.branchLabel}；(2) 依規範 §2.10.1 公式 (${m01.isTaipei ? '2-16b' : '2-16a'}) 避免中小度地震降伏，不另做 (Sa/Fu)m 修正時 Fu 消去，${m01.isTaipei ? '臺北盆地' : '一般與近斷層區域工址'}調整係數採 I / (${modDiv}·αy) 直接乘以設計地震彈性譜 SaD。`,
       });
 
       blocks.push({
         kind: 'formula',
-        label: `步驟 1：Mode ${m.modeNumber} 中小度地震彈性譜加速度 SaD`,
+        label: `步驟 1：Mode ${m.modeNumber} 設計地震 (DBE) 彈性譜加速度 SaD${m01.nearFaultActive && !m01.isTaipei ? '（不含近斷層）' : ''}`,
         tex: saInfo.tex,
         plain: saInfo.plain,
       });

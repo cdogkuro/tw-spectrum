@@ -89,11 +89,11 @@ export interface DynamicsModeResult {
   effectiveMassPct: number;
   /** 累計有效質量比 (%) */
   cumEffectiveMassPct: number;
-  /** 依 01 號模組主控水準採計之彈性譜加速度（SaD / SaM，含阻尼修正, g） */
+  /** 依 01 號模組主控水準採計之彈性譜加速度（僅 DBE SaD 或 MCE SaM，含阻尼修正, g） */
   SaElasticG: number;
-  /** 結構系統地震力折減係數（設計地震 Fu(Ra)、中小度地震 1.0 不折減、最大考量地震 FuM(R)） */
+  /** 結構系統地震力折減係數（設計地震 Fu(Ra)、中小度地震 §2.10.1 消去計 1.0、最大考量地震 FuM(R)） */
   Fu: number;
-  /** 對應主控水準之調整係數（設計地震 I/(1.4αyFu)、中小度地震 I/(4.2αy) 或臺北盆地 I/(3.5αy)、最大考量地震 I/(1.4αyFuM)） */
+  /** 對應主控水準之調整係數（設計地震 I/(1.4αyFu)、中小度地震 §2.10.1 I/(4.2αy) 或臺北盆地 I/(3.5αy)、最大考量地震 I/(1.4αyFuM)） */
   adjustmentFactor: number;
   /** 設計譜加速度 Sa_design(T_n) = adjustmentFactor × SaElasticG (g) */
   SaDesignG: number;
@@ -212,9 +212,9 @@ export interface DynamicsAnalysisResult {
     VmceKN: number;
     controllingStaticKey: 'V' | 'V_star' | 'Vm';
     controllingStaticLabel: string;
-    /** 依 01 號模組主控地震水準採計之反應譜名稱與參數 */
+    /** 依 01 號模組主控地震水準採計之彈性反應譜名稱與參數（僅 DBE SaD 或 MCE SaM；V* 依 §2.10.1 採 DBE 譜） */
     activeSpectrumShortLabel: string;
-    activeSpectrumSymbol: 'SaD' | 'SaD*' | 'SaM';
+    activeSpectrumSymbol: 'SaD' | 'SaM';
     activeFuSymbol: 'Fu' | '1.0' | 'FuM';
     activeAdjustmentFormulaLabel: string;
     activeSshort: number;
