@@ -221,18 +221,19 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
   const nodeById = new Map(model.nodes.map((n) => [n.id, n]));
   for (const m of model.members) {
     const rel = resolvedRel.get(m.id);
-    if (m.isAxial) {
+    if (m.isAxial || m.tensionOnly) {
       if (!rel || (!releaseHasAxial(rel.start) && !releaseHasAxial(rel.end))) {
         const ns = nodeById.get(m.startNodeId);
         const ne = nodeById.get(m.endNodeId);
         const L = ns && ne ? Math.hypot(ne.x - ns.x, ne.y - ns.y) : 1;
         const EA = Math.max(1e-6, Math.max(model.baseEA, 1) * Math.max(1e-6, m.aRel || 1));
+        const barTitle = m.tensionOnly ? '只受拉桿' : '軸力桿';
         list.push({
           kind: 'member_axial',
           targetId: m.id,
           label: `N_{${m.id}}`,
-          shortLabel: `軸力桿 ${m.id} 軸力`,
-          description: `剖切軸力桿 ${m.id}（釋放軸力，計軸向柔度 L/EA）`,
+          shortLabel: `${barTitle} ${m.id} 軸力`,
+          description: `剖切${barTitle} ${m.id}（釋放軸力，計軸向柔度 L/EA）`,
           category: 'internal',
           unit: fU,
           priority: 4,

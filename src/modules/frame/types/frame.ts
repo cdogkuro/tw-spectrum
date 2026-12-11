@@ -80,6 +80,8 @@ export interface FrameMember {
   isRigid?: boolean;
   /** Whether the member is an axial-force / truss bar (軸力桿，雙端鉸接且必考慮軸向變形 EA) */
   isAxial?: boolean;
+  /** Whether the member is tension-only (只受拉桿件，如拉索／拉桿斜撐；受壓時自動鬆弛退出工作 N = 0) */
+  tensionOnly?: boolean;
 }
 
 export interface NodalLoad {
@@ -191,6 +193,10 @@ export interface MemberResult {
   aRel: number;
   isRigid: boolean;
   isAxial: boolean;
+  /** True when configured as a tension-only member (只受拉桿件) */
+  tensionOnly: boolean;
+  /** True when a tension-only member entered compression and deactivated (鬆弛退出工作, N = 0) */
+  isSlack: boolean;
   EI: number;
   EA: number;
   hingeStart: boolean;
@@ -375,6 +381,8 @@ export interface MatrixStiffnessDerivation {
     sin: number;
     isRigid?: boolean;
     isAxial?: boolean;
+    tensionOnly?: boolean;
+    isSlack?: boolean;
     aRel?: number;
     dofMap: string[];
     kLocal: number[][];
@@ -1114,6 +1122,80 @@ export interface TrussDerivation {
   }>;
 }
 
+export type TensionOnlyMemberIterStatus =
+  | 'tension_active'
+  | 'compression_triggered'
+  | 'slack_inactive'
+  | 'reactivated_triggered';
+
+export interface TensionOnlyMemberIterSnapshot {
+  memberId: string;
+  startNodeId: string;
+  endNodeId: string;
+  length: number;
+  eaOverL: number;
+  axialForce: number;
+  elongationM: number;
+  status: TensionOnlyMemberIterStatus;
+}
+
+export interface TensionOnlyNodeDispSnapshot {
+  nodeId: string;
+  ux: number;
+  uy: number;
+  theta: number;
+}
+
+export interface TensionOnlyIterationStep {
+  iteration: number;
+  activeIds: string[];
+  inactiveIds: string[];
+  deactivatedIds: string[];
+  reactivatedIds: string[];
+  /** Axial force N (tension+) of each tension-only member at this iteration (0 when slack) */
+  memberAxials: Record<string, number>;
+  /** Detailed per-member axial force, elongation, EA/L, and status at iteration k */
+  memberStates: TensionOnlyMemberIterSnapshot[];
+  /** Effective static indeterminacy r^(k) at this iteration */
+  staticIndeterminacy: number;
+  /** Total static indeterminacy r_total^(k) at this iteration */
+  totalStaticIndeterminacy: number;
+  /** Active member count m_eff^(k) at this iteration */
+  activeMemberCount: number;
+  /** Sum of axial stiffness EA/L over active tension-only members */
+  activeTensionAxialStiffnessSum: number;
+  /** External virtual/elastic strain energy W^(k) = 0.5 * Pf^T * Df (penalty-free compliance metric) */
+  externalWork: number;
+  /** Active tension-only axial stiffness retention ratio vs. Iteration 1 (0..1) */
+  tensionStiffnessRetentionRatio: number;
+  /** Global equivalent structural stiffness retention ratio W^(1) / W^(k) (0..1) */
+  globalStiffnessRetentionRatio: number;
+  /** Queried nodal displacement snapshot at this iteration */
+  queryDisp: {
+    nodeId: string;
+    dof: QueryDof;
+    value: number;
+  };
+  /** All nodal displacements at this iteration */
+  nodeDisplacements: TensionOnlyNodeDispSnapshot[];
+  /** Narrative engineering description of this iteration step */
+  actionNote: string;
+}
+
+export interface TensionOnlyAnalysisSummary {
+  hasTensionOnlyMembers: boolean;
+  converged: boolean;
+  iterations: number;
+  activeMemberIds: string[];
+  slackMemberIds: string[];
+  initialStaticIndeterminacy: number;
+  effectiveStaticIndeterminacy: number;
+  queryDispAmplificationRatio: number | null;
+  querySecantStiffnessRetention: number | null;
+  steps: TensionOnlyIterationStep[];
+  warning?: string;
+}
+
 export interface FrameAnalysisResult {
   model: FrameModel;
   nodes: NodeResult[];
@@ -1127,6 +1209,7 @@ export interface FrameAnalysisResult {
   truss: TrussDerivation;
   symmetry?: FrameSymmetryAnalysis;
   symbolic?: SymbolicAnalysisResult;
+  tensionOnlySummary?: TensionOnlyAnalysisSummary;
 }
 
 export type RedundantPreference = 'external_first' | 'internal_first' | 'custom';
@@ -1230,6 +1313,9 @@ export function getSavedRecordParamTags(
   }
   if (model.symbolicValues && Object.keys(model.symbolicValues).length > 0) {
     tags.push('代數載重');
+  }
+  if (model.members.some((m) => m.tensionOnly)) {
+    tags.push('只受拉桿');
   }
   return tags;
 }

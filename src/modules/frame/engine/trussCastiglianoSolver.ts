@@ -126,7 +126,8 @@ export function listTrussRedundantCandidates(
 
   // 2. Internal geometric redundants (axial bars), diagonals first
   const isDiag = (m: MemberResult) => Math.abs(m.cos) > 0.1 && Math.abs(m.sin) > 0.1;
-  const sortedBars = [...members].sort((a, b) => {
+  const activeBars = members.filter((m) => !m.isSlack);
+  const sortedBars = [...activeBars].sort((a, b) => {
     const da = isDiag(a) ? 0 : 1;
     const db = isDiag(b) ? 0 : 1;
     if (da !== db) return da - db;
@@ -138,7 +139,7 @@ export function listTrussRedundantCandidates(
       id: `bar:${m.memberId}`,
       kind: 'internal_bar',
       targetId: m.memberId,
-      label: `內幾何贅力：桿件 ${m.memberId} 軸力 N_${m.memberId}`,
+      label: `內幾何贅力：${m.tensionOnly ? '只受拉桿' : '桿件'} ${m.memberId} 軸力 N_${m.memberId}`,
     });
   }
 
@@ -146,13 +147,25 @@ export function listTrussRedundantCandidates(
 }
 
 export function solveTrussGeneralizedCastigliano(
-  model: FrameModel,
+  rawModel: FrameModel,
   nodes: NodeResult[],
-  members: MemberResult[],
+  rawMembers: MemberResult[],
   preference: RedundantPreference,
   customCandidateIds: string[],
   effects: TrussCastiglianoEffects
 ): TrussCastiglianoResult {
+  // Exclude slack (deactivated) tension-only members so indeterminacy and redundant selection match the converged effective truss
+  const slackIds = new Set(rawMembers.filter((m) => m.isSlack).map((m) => m.memberId));
+  const members = slackIds.size > 0 ? rawMembers.filter((m) => !m.isSlack) : rawMembers;
+  const model: FrameModel =
+    slackIds.size > 0
+      ? {
+          ...rawModel,
+          members: rawModel.members.filter((m) => !slackIds.has(m.id)),
+          memberLoads: rawModel.memberLoads.filter((ml) => !slackIds.has(ml.memberId)),
+        }
+      : rawModel;
+
   const nodeCount = nodes.length;
   const memberCount = members.length;
   const reactionCount = nodes.reduce((acc, n) => {

@@ -623,9 +623,13 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
     nStart && nEnd ? Math.hypot(nEnd.x - nStart.x, nEnd.y - nStart.y) : 0;
 
   const updateMember = (patch: Partial<FrameMember>) => {
+    const becomesAxial = Boolean(patch.isAxial || patch.tensionOnly);
     onChangeModel((prev) => ({
       ...prev,
       members: prev.members.map((m) => (m.id === mem.id ? { ...m, ...patch } : m)),
+      memberLoads: becomesAxial
+        ? prev.memberLoads.filter((ml) => ml.memberId !== mem.id)
+        : prev.memberLoads,
     }));
   };
 
@@ -715,12 +719,12 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
           <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
             桿件性質
           </span>
-          <div className="grid grid-cols-3 gap-1 rounded-md bg-white p-0.5 border border-slate-200 dark:border-slate-700 dark:bg-slate-950">
+          <div className="grid grid-cols-4 gap-1 rounded-md border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-950">
             <button
               type="button"
-              onClick={() => updateMember({ isRigid: false, isAxial: false })}
+              onClick={() => updateMember({ isRigid: false, isAxial: false, tensionOnly: false })}
               className={`rounded py-1 text-[11px] font-semibold transition-colors ${
-                !mem.isRigid && !mem.isAxial
+                !mem.isRigid && !mem.isAxial && !mem.tensionOnly
                   ? 'bg-blue-600 text-white'
                   : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
               }`}
@@ -729,9 +733,9 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => updateMember({ isRigid: true, isAxial: false })}
+              onClick={() => updateMember({ isRigid: true, isAxial: false, tensionOnly: false })}
               className={`rounded py-1 text-[11px] font-semibold transition-colors ${
-                mem.isRigid
+                mem.isRigid && !mem.isAxial && !mem.tensionOnly
                   ? 'bg-amber-500 text-white'
                   : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
               }`}
@@ -740,27 +744,43 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => updateMember({ isAxial: true, isRigid: false })}
+              onClick={() => updateMember({ isAxial: true, isRigid: false, tensionOnly: false })}
               className={`rounded py-1 text-[11px] font-semibold transition-colors ${
-                mem.isAxial
+                mem.isAxial && !mem.tensionOnly
                   ? 'bg-teal-600 text-white'
                   : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
               }`}
             >
               軸力桿
             </button>
+            <button
+              type="button"
+              onClick={() => updateMember({ isAxial: true, isRigid: false, tensionOnly: true })}
+              title="只受拉桿件（雙端鉸接；受壓時自動鬆弛退出工作 N = 0）"
+              className={`rounded py-1 text-[11px] font-semibold transition-colors ${
+                mem.tensionOnly
+                  ? 'bg-cyan-600 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              只受拉
+            </button>
           </div>
         </div>
 
         <label className="space-y-0.5">
           <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-            {mem.isAxial ? '相對斷面積 A / A₀' : mem.isRigid ? '抗彎剛度' : '相對慣性矩 I / I₀'}
+            {mem.isAxial || mem.tensionOnly
+              ? '相對斷面積 A / A₀'
+              : mem.isRigid
+                ? '抗彎剛度'
+                : '相對慣性矩 I / I₀'}
           </span>
-          {mem.isRigid ? (
+          {mem.isRigid && !mem.isAxial && !mem.tensionOnly ? (
             <div className="flex h-[28px] items-center justify-center rounded border border-amber-300 bg-amber-50 font-mono text-xs font-bold text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
               EI = ∞
             </div>
-          ) : mem.isAxial ? (
+          ) : mem.isAxial || mem.tensionOnly ? (
             <input
               type="number"
               step={0.5}
@@ -769,7 +789,11 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
               onChange={(e) =>
                 updateMember({ aRel: Math.max(0.1, Number(e.target.value) || 1) })
               }
-              className="w-full rounded border border-teal-400 bg-white px-2 py-1 font-mono text-xs dark:border-teal-700 dark:bg-slate-950"
+              className={`w-full rounded border bg-white px-2 py-1 font-mono text-xs dark:bg-slate-950 ${
+                mem.tensionOnly
+                  ? 'border-cyan-400 dark:border-cyan-700'
+                  : 'border-teal-400 dark:border-teal-700'
+              }`}
             />
           ) : (
             <input
@@ -785,7 +809,11 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
           )}
         </label>
 
-        {!mem.isAxial && (
+        {mem.tensionOnly ? (
+          <div className="flex items-center rounded-md border border-cyan-200 bg-cyan-50/70 px-2.5 py-1.5 text-[11px] font-medium text-cyan-900 dark:border-cyan-800/70 dark:bg-cyan-950/40 dark:text-cyan-200">
+            只受拉桿件（雙端鉸接，受壓自動鬆弛退出工作 N = 0，必計軸向變形 EA）
+          </div>
+        ) : !mem.isAxial && (
           <div className="grid grid-cols-2 gap-1.5">
             <label className="space-y-0.5">
               <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">

@@ -22,6 +22,7 @@ import { MathBlock, MathInline } from './MathFormula';
 import { FrameCastiglianoSection } from './FrameCastiglianoSection';
 import { TrussCastiglianoSection } from './TrussCastiglianoSection';
 import { TrussSolutionsSection } from './TrussSolutionsSection';
+import { FrameTensionOnlyDerivationSection } from './FrameTensionOnlyDerivationSection';
 import type { TrussCastiglianoConfig } from '../engine/trussCastiglianoSolver';
 
 interface FrameSolutionsViewProps {
@@ -2558,6 +2559,15 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
 
   return (
     <div className="space-y-4">
+      {fullResult.tensionOnlySummary?.hasTensionOnlyMembers && (
+        <FrameTensionOnlyDerivationSection
+          result={fullResult}
+          onChangeDisplacementQuery={onChangeDisplacementQuery}
+          onChangeCustomRedundants={onChangeCustomRedundants}
+          onSelectMethod={setMethod}
+        />
+      )}
+
       {/* Method Selector Bar with Structure Category Filter */}
       <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
         {/* Structure Category Filter Strip */}

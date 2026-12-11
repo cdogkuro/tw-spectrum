@@ -605,7 +605,9 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
 
   const updateMember = (idx: number, patch: Partial<FrameMember>) => {
     onChange((prev) => {
-      const oldId = prev.members[idx]?.id;
+      const oldMember = prev.members[idx];
+      const oldId = oldMember?.id;
+      const becomesAxial = Boolean(patch.isAxial || patch.tensionOnly);
       if (patch.id !== undefined) {
         const newId = patch.id.trim();
         if (!newId) return prev;
@@ -621,7 +623,11 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
         return { ...prev, members };
       }
       const members = prev.members.map((m, i) => (i === idx ? { ...m, ...patch } : m));
-      return { ...prev, members };
+      const memberLoads =
+        becomesAxial && oldId
+          ? prev.memberLoads.filter((ml) => ml.memberId !== oldId)
+          : prev.memberLoads;
+      return { ...prev, members, memberLoads };
     });
   };
 
@@ -676,7 +682,8 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
 
   const addMemberLoad = () => {
     onChange((prev) => {
-      const target = prev.members.find((m) => !m.isAxial)?.id ?? prev.members[0]?.id;
+      const target =
+        prev.members.find((m) => !m.isAxial && !m.tensionOnly)?.id ?? prev.members[0]?.id;
       if (!target) return prev;
       const ml: MemberLoad = {
         id: `ml-${Date.now()}`,
@@ -1407,15 +1414,16 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
             className="mt-0.5 rounded border-slate-300 text-blue-600"
           />
           <span>
-            梁柱忽略軸向變形（EA → ∞，標準考題假設；設為「軸力桿」者仍恆計入軸向變形）
+            梁柱忽略軸向變形（EA → ∞，標準考題假設；設為「軸力桿」或「只受拉桿」者仍恆計入軸向變形）
           </span>
         </label>
 
-        {(!model.ignoreAxialDeformation || model.members.some((m) => m.isAxial)) && (
+        {(!model.ignoreAxialDeformation ||
+          model.members.some((m) => m.isAxial || m.tensionOnly)) && (
           <label className="mt-2 block text-xs">
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
               基準軸向剛度 EA₀ ({fUnit})
-              {model.ignoreAxialDeformation ? '（供軸力桿計入軸向變形）' : ''}
+              {model.ignoreAxialDeformation ? '（供軸力桿／只受拉桿計入軸向變形）' : ''}
             </span>
             <NumericInput
               min={1}
@@ -1842,18 +1850,23 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
         {/* Members Tab */}
         {editorTab === 'members' && (
           <div className="mt-3 space-y-2.5">
-            {model.members.map((m, idx) => (
+            {model.members.map((m, idx) => {
+              const isTensionOnly = Boolean(m.tensionOnly);
+              const isAxialLike = Boolean(m.isAxial) || isTensionOnly;
+              return (
               <div
                 key={`member-row-${idx}`}
                 className={`space-y-1.5 rounded-lg border p-2 text-xs ${
-                  m.isAxial
-                    ? 'border-teal-300/80 bg-teal-50/40 dark:border-teal-800/60 dark:bg-teal-950/20'
-                    : m.isRigid
-                      ? 'border-amber-300/80 bg-amber-50/40 dark:border-amber-800/60 dark:bg-amber-950/20'
-                      : 'border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/40'
+                  isTensionOnly
+                    ? 'border-cyan-400/80 bg-cyan-50/45 dark:border-cyan-800/70 dark:bg-cyan-950/25'
+                    : isAxialLike
+                      ? 'border-teal-300/80 bg-teal-50/40 dark:border-teal-800/60 dark:bg-teal-950/20'
+                      : m.isRigid
+                        ? 'border-amber-300/80 bg-amber-50/40 dark:border-amber-800/60 dark:bg-amber-950/20'
+                        : 'border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/40'
                 }`}
               >
-                <div className="grid grid-cols-[46px_1fr_1fr_50px_38px_38px_24px] items-center gap-1">
+                <div className="grid grid-cols-[50px_1fr_1fr_56px_24px] items-center gap-1">
                   <EditableIdInput
                     value={m.id}
                     existingIds={model.members.filter((_, i) => i !== idx).map((x) => x.id)}
@@ -1885,16 +1898,24 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                       </option>
                     ))}
                   </select>
-                  {m.isAxial ? (
+                  {isAxialLike ? (
                     <NumericInput
                       step={0.5}
                       min={0.01}
                       value={m.aRel}
                       fallbackValue={1}
                       onCommit={(v) => updateMember(idx, { aRel: Math.max(0.01, v ?? 1) })}
-                      title="軸力桿相對面積倍數 A/A₀（計入軸向變形 EA = aRel·EA₀）"
+                      title={
+                        isTensionOnly
+                          ? '只受拉桿件相對面積倍數 A/A₀（計入軸向變形 EA = aRel·EA₀）'
+                          : '軸力桿相對面積倍數 A/A₀（計入軸向變形 EA = aRel·EA₀）'
+                      }
                       ariaLabel={`桿件 ${m.id} 相對面積倍數`}
-                      className="rounded border border-teal-400 bg-white px-1 py-1 font-mono text-xs text-teal-900 dark:border-teal-700 dark:bg-slate-950 dark:text-teal-200"
+                      className={`rounded border bg-white px-1 py-1 font-mono text-xs dark:bg-slate-950 ${
+                        isTensionOnly
+                          ? 'border-cyan-400 text-cyan-900 dark:border-cyan-700 dark:text-cyan-200'
+                          : 'border-teal-400 text-teal-900 dark:border-teal-700 dark:text-teal-200'
+                      }`}
                     />
                   ) : m.isRigid ? (
                     <div
@@ -1917,42 +1938,6 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() =>
-                      updateMember(idx, { isRigid: !m.isRigid, isAxial: false })
-                    }
-                    title={
-                      m.isRigid
-                        ? '點擊恢復一般彈性桿件（有限 EI）'
-                        : '點擊設為剛性桿（抗彎剛度 EI = ∞）'
-                    }
-                    className={`flex h-[26px] items-center justify-center rounded border px-1 text-[10px] font-semibold transition-colors ${
-                      m.isRigid
-                        ? 'border-amber-500 bg-amber-500 text-white hover:bg-amber-600 dark:border-amber-600 dark:bg-amber-600'
-                        : 'border-slate-300 bg-white text-slate-600 hover:border-amber-400 hover:text-amber-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-amber-600 dark:hover:text-amber-300'
-                    }`}
-                  >
-                    剛性
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateMember(idx, { isAxial: !m.isAxial, isRigid: false })
-                    }
-                    title={
-                      m.isAxial
-                        ? '點擊恢復一般梁柱桿件'
-                        : '點擊設為軸力桿件（二力桿，雙端鉸接且計入軸向變形 EA）'
-                    }
-                    className={`flex h-[26px] items-center justify-center rounded border px-1 text-[10px] font-semibold transition-colors ${
-                      m.isAxial
-                        ? 'border-teal-600 bg-teal-600 text-white hover:bg-teal-700 dark:border-teal-600 dark:bg-teal-600'
-                        : 'border-slate-300 bg-white text-slate-600 hover:border-teal-400 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-teal-600 dark:hover:text-teal-300'
-                    }`}
-                  >
-                    軸力
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => deleteMember(m.id)}
                     disabled={model.members.length <= 1}
                     aria-label={`刪除桿件 ${m.id}`}
@@ -1961,7 +1946,72 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                {m.isAxial ? (
+
+                {/* Member mechanical type selector */}
+                <div className="grid grid-cols-4 gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateMember(idx, { isRigid: false, isAxial: false, tensionOnly: false })
+                    }
+                    className={`rounded border py-0.5 text-[10px] font-semibold transition-colors ${
+                      !m.isRigid && !isAxialLike
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                    }`}
+                  >
+                    一般梁柱
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateMember(idx, { isRigid: true, isAxial: false, tensionOnly: false })
+                    }
+                    title="剛性桿（抗彎剛度 EI = ∞）"
+                    className={`rounded border py-0.5 text-[10px] font-semibold transition-colors ${
+                      m.isRigid && !isAxialLike
+                        ? 'border-amber-500 bg-amber-500 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-amber-400 hover:text-amber-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                    }`}
+                  >
+                    剛性 ∞
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateMember(idx, { isAxial: true, isRigid: false, tensionOnly: false })
+                    }
+                    title="軸力桿件（二力桿，雙端鉸接且拉壓皆可受力）"
+                    className={`rounded border py-0.5 text-[10px] font-semibold transition-colors ${
+                      isAxialLike && !isTensionOnly
+                        ? 'border-teal-600 bg-teal-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-teal-400 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                    }`}
+                  >
+                    軸力桿
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateMember(idx, { isAxial: true, isRigid: false, tensionOnly: true })
+                    }
+                    title="只受拉桿件（拉索／拉桿斜撐，雙端鉸接，受壓自動鬆弛退出工作 N = 0）"
+                    className={`rounded border py-0.5 text-[10px] font-semibold transition-colors ${
+                      isTensionOnly
+                        ? 'border-cyan-600 bg-cyan-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-cyan-400 hover:text-cyan-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                    }`}
+                  >
+                    只受拉
+                  </button>
+                </div>
+
+                {isTensionOnly ? (
+                  <div className="flex items-center justify-between rounded bg-cyan-100/70 px-2 py-1 text-[10px] font-medium text-cyan-900 dark:bg-cyan-950/50 dark:text-cyan-200">
+                    <span>只受拉桿（受壓鬆弛退出 N = 0）</span>
+                    <span className="font-mono">EA = {m.aRel}·EA₀</span>
+                  </div>
+                ) : isAxialLike ? (
                   <div className="flex items-center justify-between rounded bg-teal-100/60 px-2 py-1 text-[10px] font-medium text-teal-900 dark:bg-teal-950/40 dark:text-teal-200">
                     <span>軸力桿（二力桿・雙端鉸接 M = 0）</span>
                     <span className="font-mono">
@@ -2015,9 +2065,10 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
             <div className="flex items-center justify-between pt-1 text-[10px] text-slate-400">
-              <span>「剛性」設 EI=∞；「軸力」設二力桿（可填 A/A₀ 並計入軸向變形）</span>
+              <span>「剛性」EI=∞；「軸力」二力桿；「只受拉」受壓自動鬆弛 N=0</span>
               <button
                 type="button"
                 onClick={addMember}

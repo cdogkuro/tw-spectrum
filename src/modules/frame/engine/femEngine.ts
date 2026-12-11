@@ -134,7 +134,7 @@ export function resolveMemberEndReleases(
     }
     let start = getExplicitMemberRelease(m, 'start');
     let end = getExplicitMemberRelease(m, 'end');
-    if (m.isAxial) {
+    if (m.isAxial || m.tensionOnly) {
       start = upgradeReleaseWithHinge(start);
       end = upgradeReleaseWithHinge(end);
     }
@@ -624,7 +624,8 @@ function integratePiecewiseContinuous(
  */
 export function analyzeAxialKinematics(
   model: FrameModel,
-  resolvedReleases?: Map<string, { start: MemberEndRelease; end: MemberEndRelease }>
+  resolvedReleases?: Map<string, { start: MemberEndRelease; end: MemberEndRelease }>,
+  inactiveMemberIds?: Set<string>
 ): {
   swayModeCount: number;
   axialIndeterminacy: number;
@@ -663,9 +664,9 @@ export function analyzeAxialKinematics(
   });
 
   // Member axial inextensibility: (uxj - uxi)*cos + (uyj - uyi)*sin = 0
-  // Skip members with axial release OR axial-force members (which always deform axially with finite EA)!
+  // Skip members with axial release, axial-force/tension-only members, or inactive slack members!
   for (const m of model.members) {
-    if (m.isAxial) continue;
+    if (m.isAxial || m.tensionOnly || inactiveMemberIds?.has(m.id)) continue;
     const rel = relMap.get(m.id);
     if (rel && (releaseHasAxial(rel.start) || releaseHasAxial(rel.end))) {
       continue;
@@ -714,6 +715,7 @@ export function solveFrameDSM(
     overrideNodalLoads?: Array<{ nodeId: string; fx: number; fy: number; mz: number }>;
     overrideMemberLoads?: MemberLoad[];
     ignoreSprings?: boolean;
+    inactiveMemberIds?: Set<string>;
   }
 ): FemCoreOutput {
   if (model.nodes.length < 2) {
@@ -745,7 +747,10 @@ export function solveFrameDSM(
     directNodalGlobal[base + 2] += -nl.mz;
   }
 
-  const modelHasRigidMember = model.members.some((m) => m.isRigid && !m.isAxial);
+  const inactiveSet = overrides?.inactiveMemberIds;
+  const modelHasRigidMember = model.members.some(
+    (m) => m.isRigid && !m.isAxial && !m.tensionOnly && !inactiveSet?.has(m.id)
+  );
   // When ignoring axial deformation, use large EA (~1e8*baseEI with equilibrated KKT) so axial strain is <1e-10
   // while keeping float64 roundoff in K*D well below 1e-6.
   const effectiveBaseEA = model.ignoreAxialDeformation
@@ -766,6 +771,8 @@ export function solveFrameDSM(
     sin: number;
     isRigid: boolean;
     isAxial: boolean;
+    isTensionOnly: boolean;
+    isSlack: boolean;
     EI: number;
     EA: number;
     hingeStart: boolean;
@@ -807,12 +814,14 @@ export function solveFrameDSM(
     const cos = dx / L;
     const sin = dy / L;
     const angleRad = Math.atan2(dy, dx);
-    const isAxial = Boolean(m.isAxial);
+    const isTensionOnly = Boolean(m.tensionOnly);
+    const isAxial = Boolean(m.isAxial) || isTensionOnly;
     const isRigid = !isAxial && Boolean(m.isRigid);
+    const isSlack = Boolean(inactiveSet?.has(m.id));
     const iRelSafe = Math.max(1e-6, m.iRel || 1);
     const aRelSafe = Math.max(1e-6, m.aRel || 1);
     const EI = Math.max(1e-6, model.baseEI * iRelSafe);
-    // Axial-force members ALWAYS consider finite axial deformation EA = baseEA * aRel even if model.ignoreAxialDeformation is true!
+    // Axial-force / tension-only members ALWAYS consider finite axial deformation EA = baseEA * aRel even if model.ignoreAxialDeformation is true!
     const EA = isAxial
       ? Math.max(1e-6, Math.max(model.baseEA, 1) * aRelSafe)
       : Math.max(1e-6, effectiveBaseEA * (model.ignoreAxialDeformation ? 1 : aRelSafe));
@@ -824,25 +833,33 @@ export function solveFrameDSM(
     const hingeEnd = releaseHasMoment(releaseEnd);
     const isShearReleased = releaseHasShear(releaseStart) || releaseHasShear(releaseEnd);
 
-    const loads = activeMemberLoads.filter((ld) => ld.memberId === m.id);
-    if (isAxial && loads.length > 0) {
+    const rawLoads = activeMemberLoads.filter((ld) => ld.memberId === m.id);
+    if (isAxial && rawLoads.length > 0) {
       throw new Error(
-        `桿件 ${m.id} 為軸力桿（二力桿），無法施加桿件載重，請移除該桿件的桿件載重或改施加於節點外力。`
+        `桿件 ${m.id} 為${isTensionOnly ? '只受拉桿件' : '軸力桿'}（二力桿），無法施加桿件載重，請移除該桿件的桿件載重或改施加於節點外力。`
       );
     }
+    const loads = isSlack ? [] : rawLoads;
     const rawFem = computeRawFixedEndForces(loads, L, cos, sin);
 
     // Fixed-end force condensation ratios depend only on L and release type (independent of EI!)
     const fullCond = buildLocalStiffnessAndFem(EA, EI, L, rawFem, releaseStart, releaseEnd);
-    const femLocal = fullCond.femLocal;
+    let femLocal: [number, number, number, number, number, number] = isSlack
+      ? [0, 0, 0, 0, 0, 0]
+      : fullCond.femLocal;
 
-    let kLocal = fullCond.kLocal;
-    let condenseSteps = fullCond.condenseSteps;
+    let kLocal = isSlack ? zeros(6, 6) : fullCond.kLocal;
+    let condenseSteps = isSlack ? [] : fullCond.condenseSteps;
     let rigidConstraintRowsLocal: number[][] = [];
     let rigidComplianceLocal: number[][] = [];
     const rigidConstraintStartIdx = totalRigidConstraints;
 
-    if (isAxial) {
+    if (isSlack) {
+      // Inactive slack tension-only member: contributes zero stiffness and zero force
+      femLocal = [0, 0, 0, 0, 0, 0];
+      kLocal = zeros(6, 6);
+      condenseSteps = [];
+    } else if (isAxial) {
       // Pure two-force axial bar: only axial stiffness EA/L (zero flexural stiffness)
       const axialOnly = buildLocalStiffnessAndFem(
         EA,
@@ -892,8 +909,8 @@ export function solveFrameDSM(
 
     const T = buildTransformationMatrix(cos, sin);
     const Tt = matTranspose(T);
-    const kGlobal = matMul(matMul(Tt, kLocal), T);
-    const femGlobal = matVecMul(Tt, femLocal);
+    const kGlobal = isSlack ? zeros(6, 6) : matMul(matMul(Tt, kLocal), T);
+    const femGlobal = isSlack ? [0, 0, 0, 0, 0, 0] : matVecMul(Tt, femLocal);
 
     const dofs = [
       startEntry.idx * 3,
@@ -904,11 +921,13 @@ export function solveFrameDSM(
       endEntry.idx * 3 + 2,
     ];
 
-    for (let a = 0; a < 6; a++) {
-      // Equivalent nodal load = -FEM_global
-      memberEquivGlobal[dofs[a]] -= femGlobal[a];
-      for (let b = 0; b < 6; b++) {
-        Kglobal[dofs[a]][dofs[b]] += kGlobal[a][b];
+    if (!isSlack) {
+      for (let a = 0; a < 6; a++) {
+        // Equivalent nodal load = -FEM_global
+        memberEquivGlobal[dofs[a]] -= femGlobal[a];
+        for (let b = 0; b < 6; b++) {
+          Kglobal[dofs[a]][dofs[b]] += kGlobal[a][b];
+        }
       }
     }
 
@@ -922,6 +941,8 @@ export function solveFrameDSM(
       sin,
       isRigid,
       isAxial,
+      isTensionOnly,
+      isSlack,
       EI,
       EA,
       hingeStart,
@@ -1058,7 +1079,7 @@ export function solveFrameDSM(
       freeDofIndices.forEach((gi, pos) => freePosMap.set(gi, pos));
       const CaxFree: number[][] = [];
       for (const am of assembledMembers) {
-        if (am.isAxial || releaseHasAxial(am.releaseStart) || releaseHasAxial(am.releaseEnd)) continue;
+        if (am.isSlack || am.isAxial || releaseHasAxial(am.releaseStart) || releaseHasAxial(am.releaseEnd)) continue;
         const axGlob6 = matVecMul(matTranspose(am.T), [-1 / am.L, 0, 0, 1 / am.L, 0, 0]);
         const row = new Array<number>(nFree).fill(0);
         let nonZero = false;
@@ -1239,9 +1260,22 @@ export function solveFrameDSM(
 
     let slopePoly: PolySegment[];
     let deflectionPoly: PolySegment[];
-    const axialDispPoly = integratePiecewiseContinuous(axialPoly, am.EA, u1);
+    const axialDispPoly = am.isSlack
+      ? [{ x0: 0, x1: am.L, coeffs: trimPoly([dLocal[0], (dLocal[3] - dLocal[0]) / am.L], 1e-15) }]
+      : integratePiecewiseContinuous(axialPoly, am.EA, u1);
 
-    if (am.isAxial) {
+    if (am.isSlack) {
+      // Inactive slack tension-only member: straight-line chord connecting displaced endpoints, zero internal force
+      u1 = dLocal[0];
+      u2 = dLocal[3];
+      v1 = dLocal[1];
+      v2 = dLocal[4];
+      const thBar = (v2 - v1) / am.L;
+      th1 = thBar;
+      th2 = thBar;
+      slopePoly = [{ x0: 0, x1: am.L, coeffs: trimPoly([th1], 1e-15) }];
+      deflectionPoly = [{ x0: 0, x1: am.L, coeffs: trimPoly([v1, th1], 1e-15) }];
+    } else if (am.isAxial) {
       // Two-force axial member: straight-line transverse chord displacement, exact axial elongation u(x)
       v1 = dLocal[1];
       v2 = dLocal[4];
@@ -1487,6 +1521,8 @@ export function solveFrameDSM(
       aRel: am.member.aRel,
       isRigid: am.isRigid,
       isAxial: am.isAxial,
+      tensionOnly: am.isTensionOnly,
+      isSlack: am.isSlack,
       EI: am.EI,
       EA: am.EA,
       hingeStart: am.hingeStart,
@@ -1601,9 +1637,11 @@ export function solveFrameDSM(
   // If k members meet at a node and h of them have a release of a given component:
   // if h == k and that DOF is not externally restrained at the node, it yields (k - 1) condition equations;
   // otherwise it yields h condition equations.
+  const activeAssembledMembers = assembledMembers.filter((am) => !am.isSlack);
+
   let internalHingeEquations = 0;
   model.nodes.forEach((node, idx) => {
-    const incident = assembledMembers.filter((am) => am.iIdx === idx || am.jIdx === idx);
+    const incident = activeAssembledMembers.filter((am) => am.iIdx === idx || am.jIdx === idx);
     if (incident.length === 0) return;
     const nodeRestraints = overrides?.customRestraints?.get(node.id) ?? getSupportRestraints(node.support);
     const nodeSprings = nodeSpringsMap.get(node.id) ?? [0, 0, 0];
@@ -1649,9 +1687,9 @@ export function solveFrameDSM(
   });
 
   const totalStaticIndeterminacy =
-    reactionCount + 3 * model.members.length - 3 * model.nodes.length - internalHingeEquations;
+    reactionCount + 3 * activeAssembledMembers.length - 3 * model.nodes.length - internalHingeEquations;
 
-  const axialKin = analyzeAxialKinematics(model, resolvedReleases);
+  const axialKin = analyzeAxialKinematics(model, resolvedReleases, inactiveSet);
   const axialIndeterminacy = axialKin.axialIndeterminacy;
   const flexuralIndeterminacy = Math.max(0, totalStaticIndeterminacy - axialIndeterminacy);
   const staticIndeterminacy = model.ignoreAxialDeformation
@@ -1664,7 +1702,7 @@ export function solveFrameDSM(
   model.nodes.forEach((node, idx) => {
     const restraints = overrides?.customRestraints?.get(node.id) ?? getSupportRestraints(node.support);
     if (restraints[2]) return;
-    const hasRigidIncident = assembledMembers.some(
+    const hasRigidIncident = activeAssembledMembers.some(
       (am) => (am.iIdx === idx && !am.hingeStart) || (am.jIdx === idx && !am.hingeEnd)
     );
     if (hasRigidIncident) {
@@ -1693,7 +1731,7 @@ export function solveFrameDSM(
         transRows.push(row);
       }
     });
-    for (const am of assembledMembers) {
+    for (const am of activeAssembledMembers) {
       if (am.isAxial || releaseHasAxial(am.releaseStart) || releaseHasAxial(am.releaseEnd)) continue;
       const row = new Array<number>(transCols).fill(0);
       row[am.iIdx * 2] = -am.cos;
@@ -1755,7 +1793,7 @@ export function solveFrameDSM(
     sumFy: cleanZero(sumFy, 1e-5),
     sumMz: cleanZero(sumMz, 1e-5),
     reactionCount,
-    memberCount: model.members.length,
+    memberCount: activeAssembledMembers.length,
     nodeCount: model.nodes.length,
     internalHingeEquations,
     totalStaticIndeterminacy,
@@ -1797,6 +1835,8 @@ export function solveFrameDSM(
       sin: am.sin,
       isRigid: am.isRigid,
       isAxial: am.isAxial,
+      tensionOnly: am.isTensionOnly,
+      isSlack: am.isSlack,
       aRel: am.member.aRel,
       dofMap: am.dofs.map((d) => dofLabels[d]),
       kLocal: am.kLocal,

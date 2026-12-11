@@ -96,8 +96,43 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
     (m) => m.releaseStart !== 'rigid' || m.releaseEnd !== 'rigid'
   );
 
+  const tensionSummary = result.tensionOnlySummary;
+
   return (
     <div className="space-y-5">
+      {tensionSummary?.hasTensionOnlyMembers && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs ${
+            tensionSummary.converged
+              ? 'border-cyan-200 bg-cyan-50/70 text-cyan-950 dark:border-cyan-800/70 dark:bg-cyan-950/30 dark:text-cyan-100'
+              : 'border-amber-300 bg-amber-50/80 text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-100'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold">
+              只受拉桿件非線性迭代分析（
+              {tensionSummary.converged
+                ? `已收斂・共 ${tensionSummary.iterations} 次迭代`
+                : `未完全收斂・共 ${tensionSummary.iterations} 次迭代`}
+              ）
+            </span>
+            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+              <span>
+                受拉有效：{tensionSummary.activeMemberIds.length > 0 ? tensionSummary.activeMemberIds.join('、') : '無'}
+              </span>
+              <span>
+                受壓鬆弛退出 (N=0)：{tensionSummary.slackMemberIds.length > 0 ? tensionSummary.slackMemberIds.join('、') : '無'}
+              </span>
+            </div>
+          </div>
+          {tensionSummary.warning && (
+            <p className="mt-1 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+              {tensionSummary.warning}
+            </p>
+          )}
+        </div>
+      )}
+
       {/* KPI Metrics Strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
         <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -476,11 +511,21 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                         EI=∞
                       </span>
                     )}
-                    {m.isAxial && (
+                    {m.tensionOnly ? (
+                      <span
+                        className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[10px] font-semibold ${
+                          m.isSlack
+                            ? 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                            : 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300'
+                        }`}
+                      >
+                        {m.isSlack ? '只受拉・鬆弛' : '只受拉'}
+                      </span>
+                    ) : m.isAxial ? (
                       <span className="ml-1.5 rounded bg-teal-100 px-1 py-0.5 font-sans text-[10px] font-semibold text-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
                         軸力桿
                       </span>
-                    )}
+                    ) : null}
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
                     {fmtNum(thStartCW, 6)}
@@ -546,7 +591,16 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                   {result.members.map((m) => (
                     <option key={m.memberId} value={m.memberId}>
                       桿件 {m.memberId}（L = {fmtNum(m.length, 2)} m
-                      {m.isAxial ? `，軸力桿 ${fmtNum(m.aRel, 2)}A` : m.isRigid ? '，EI=∞ 剛性' : ''}）
+                      {m.tensionOnly
+                        ? m.isSlack
+                          ? '，只受拉・受壓鬆弛 N=0'
+                          : `，只受拉 ${fmtNum(m.aRel, 2)}A`
+                        : m.isAxial
+                          ? `，軸力桿 ${fmtNum(m.aRel, 2)}A`
+                          : m.isRigid
+                            ? '，EI=∞ 剛性'
+                            : ''}
+                      ）
                     </option>
                   ))}
                 </select>
@@ -784,10 +838,26 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                         .join(' ')}）`
                     : '';
                 return (
-                  <tr key={m.memberId}>
+                  <tr
+                    key={m.memberId}
+                    className={m.isSlack ? 'bg-slate-50/70 text-slate-400 dark:bg-slate-900/40 dark:text-slate-500' : undefined}
+                  >
                     <td className="px-3 py-2 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                      {m.memberId}
-                      {releaseHint && (
+                      <span className={m.isSlack ? 'line-through text-slate-400 dark:text-slate-500' : undefined}>
+                        {m.memberId}
+                      </span>
+                      {m.tensionOnly && (
+                        <span
+                          className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[10px] font-semibold ${
+                            m.isSlack
+                              ? 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                              : 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300'
+                          }`}
+                        >
+                          {m.isSlack ? '鬆弛 N=0' : '只受拉'}
+                        </span>
+                      )}
+                      {releaseHint && !m.tensionOnly && (
                         <span className="ml-1 font-sans text-[10px] font-normal text-slate-500 dark:text-slate-400">
                           {releaseHint}
                         </span>
@@ -797,7 +867,17 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
                       {fmtNum(m.length, 2)}
                     </td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums">
-                      {m.isAxial ? (
+                      {m.tensionOnly ? (
+                        <span
+                          className={`font-semibold ${
+                            m.isSlack
+                              ? 'text-slate-500 dark:text-slate-400'
+                              : 'text-cyan-700 dark:text-cyan-400'
+                          }`}
+                        >
+                          {m.isSlack ? `鬆弛 (${fmtNum(m.aRel, 2)}A)` : `只受拉 (${fmtNum(m.aRel, 2)}A)`}
+                        </span>
+                      ) : m.isAxial ? (
                         <span className="font-semibold text-teal-700 dark:text-teal-400">
                           軸力 ({fmtNum(m.aRel, 2)}A)
                         </span>

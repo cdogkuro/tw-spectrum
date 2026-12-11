@@ -313,6 +313,37 @@ export const FRAME_PRESETS: FramePresetItem[] = [
       displacementQuery: { nodeId: 'B', dof: 'theta' },
     },
   },
+  {
+    id: 'x_braced_tension_only_portal',
+    name: 'X 型拉桿斜撐剛架（只受拉桿件）',
+    subtitle: '雙鉸門型剛架配對角只受拉拉桿・靜不定度 3→2 剛度退化與贅力詳解',
+    examTag: '非線性・只受拉',
+    model: {
+      title: 'X 型拉桿斜撐剛架（只受拉桿件）',
+      description:
+        '雙鉸門型剛架於對角增設兩根「只受拉桿件」AC 與 DB；受向右水平力 100 kN 時，AC 拉緊受力，DB 受壓鬆弛退出（N = 0），靜不定度由 3 次退化為 2 次，可完整展開力法贅力與節點變位詳解。',
+      unitSystem: 'kN-m',
+      baseEI: 20000,
+      baseEA: 200000,
+      ignoreAxialDeformation: true,
+      nodes: [
+        { id: 'A', x: 0, y: 0, support: 'pin' },
+        { id: 'B', x: 0, y: 4, support: 'free' },
+        { id: 'C', x: 6, y: 4, support: 'free' },
+        { id: 'D', x: 6, y: 0, support: 'pin' },
+      ],
+      members: [
+        { id: 'AB', startNodeId: 'A', endNodeId: 'B', iRel: 1, aRel: 1 },
+        { id: 'BC', startNodeId: 'B', endNodeId: 'C', iRel: 2, aRel: 1 },
+        { id: 'DC', startNodeId: 'D', endNodeId: 'C', iRel: 1, aRel: 1 },
+        { id: 'AC', startNodeId: 'A', endNodeId: 'C', iRel: 1, aRel: 1, isAxial: true, tensionOnly: true },
+        { id: 'DB', startNodeId: 'D', endNodeId: 'B', iRel: 1, aRel: 1, isAxial: true, tensionOnly: true },
+      ],
+      nodalLoads: [{ id: 'nl-1', nodeId: 'B', fx: 100, fy: 0, mz: 0 }],
+      memberLoads: [],
+      displacementQuery: { nodeId: 'B', dof: 'ux' },
+    },
+  },
 ];
 
 export const DEFAULT_FRAME_MODEL: FrameModel = FRAME_PRESETS[1].model;

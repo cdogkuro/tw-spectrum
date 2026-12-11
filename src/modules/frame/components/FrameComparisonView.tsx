@@ -42,6 +42,8 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
         memberId: m.memberId,
         isRigid: m.isRigid,
         isAxial: m.isAxial,
+        tensionOnly: m.tensionOnly,
+        isSlack: m.isSlack,
         dsm: dsmIJ,
         ds: dsEnd?.mij,
         sd: sdEnd?.mij,
@@ -54,6 +56,8 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
         memberId: m.memberId,
         isRigid: m.isRigid,
         isAxial: m.isAxial,
+        tensionOnly: m.tensionOnly,
+        isSlack: m.isSlack,
         dsm: dsmJI,
         ds: dsEnd?.mji,
         sd: sdEnd?.mji,
@@ -178,6 +182,17 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
           </div>
         </div>
 
+        {result.tensionOnlySummary?.hasTensionOnlyMembers && (
+          <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-cyan-200 bg-cyan-50/70 p-3 text-xs text-cyan-950 dark:border-cyan-800/60 dark:bg-cyan-950/30 dark:text-cyan-100">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400" />
+            <span>
+              本模型含只受拉桿件，經 {result.tensionOnlySummary.iterations} 次非線性迭代後，受拉有效桿件為「
+              {result.tensionOnlySummary.activeMemberIds.join('、') || '無'}」，受壓鬆弛退出桿件（N = 0）為「
+              {result.tensionOnlySummary.slackMemberIds.join('、') || '無'}」。其餘各古典解法均對收斂後之有效結構求解並交叉核對。
+            </span>
+          </div>
+        )}
+
         {!result.model.ignoreAxialDeformation && (
           <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
@@ -210,11 +225,21 @@ export const FrameComparisonView: React.FC<FrameComparisonViewProps> = ({ result
                         EI=∞
                       </span>
                     )}
-                    {r.isAxial && !truss.applicable && (
+                    {r.tensionOnly && !truss.applicable ? (
+                      <span
+                        className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[10px] font-semibold ${
+                          r.isSlack
+                            ? 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                            : 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300'
+                        }`}
+                      >
+                        {r.isSlack ? '只受拉・鬆弛' : '只受拉'}
+                      </span>
+                    ) : r.isAxial && !truss.applicable ? (
                       <span className="ml-1.5 rounded bg-teal-100 px-1 py-0.5 font-sans text-[10px] font-semibold text-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
                         軸力桿
                       </span>
-                    )}
+                    ) : null}
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums">
                     {fmtNum(r.dsm, 3)}

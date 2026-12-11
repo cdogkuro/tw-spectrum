@@ -2547,18 +2547,153 @@ function buildFrameWordChildren(options: FrameWordExportOptions): {
         fmtNum(m.length, 3),
         fmtNum((m.angleRad * 180) / Math.PI, 1),
         result.truss.applicable
-          ? `${fmtNum(m.aRel, 2)}A`
-          : m.isAxial
-            ? `軸力桿 (${fmtNum(m.aRel, 2)}A · 計EA)`
-            : m.isRigid
-              ? '∞ (剛性桿)'
-              : fmtNum(m.iRel, 2),
+          ? m.tensionOnly
+            ? `${fmtNum(m.aRel, 2)}A (${m.isSlack ? '只受拉・鬆弛' : '只受拉'})`
+            : `${fmtNum(m.aRel, 2)}A`
+          : m.tensionOnly
+            ? m.isSlack
+              ? `只受拉桿 (${fmtNum(m.aRel, 2)}A · 受壓鬆弛 N=0)`
+              : `只受拉桿 (${fmtNum(m.aRel, 2)}A · 受拉有效)`
+            : m.isAxial
+              ? `軸力桿 (${fmtNum(m.aRel, 2)}A · 計EA)`
+              : m.isRigid
+                ? '∞ (剛性桿)'
+                : fmtNum(m.iRel, 2),
         RELEASE_LABELS[m.releaseStart],
         RELEASE_LABELS[m.releaseEnd],
       ]),
       { compact: true }
     )
   );
+
+  if (result.tensionOnlySummary?.hasTensionOnlyMembers) {
+    const ts = result.tensionOnlySummary;
+    const firstStep = ts.steps[0];
+    const finalStep = ts.steps[ts.steps.length - 1];
+    const globalRetPct =
+      finalStep?.globalStiffnessRetentionRatio !== undefined
+        ? `${fmtNum(finalStep.globalStiffnessRetentionRatio * 100, 1)}%`
+        : '—';
+    const ampStr =
+      ts.queryDispAmplificationRatio != null
+        ? `${fmtNum(ts.queryDispAmplificationRatio, 3)}×`
+        : '—';
+
+    children.push(
+      makeCallout(
+        `只受拉桿件非線性迭代分析（共 ${ts.iterations} 次迭代${ts.converged ? '收斂' : '未完全收斂'}）：靜不定度由初始 r⁽¹⁾ = ${ts.initialStaticIndeterminacy} 降階為有效結構 r_eff = ${ts.effectiveStaticIndeterminacy}；整體等效剛度保留率 η_K = ${globalRetPct}（指定變位放大比 ${ampStr}）。受拉有效桿件：「${
+          ts.activeMemberIds.length > 0 ? ts.activeMemberIds.join('、') : '無'
+        }」；受壓鬆弛退出工作桿件（N = 0）：「${
+          ts.slackMemberIds.length > 0 ? ts.slackMemberIds.join('、') : '無'
+        }」。${ts.warning ? `（警告：${ts.warning}）` : ''}`,
+        ts.converged ? 'note' : 'warning'
+      )
+    );
+
+    if (ts.steps.length > 0) {
+      children.push(makeH2('1.2.1 只受拉桿件結構矩陣剛度退化迭代歷程'));
+      children.push(
+        makeBody(
+          '矩陣勁度法採用事件驅動迭代（Active-Set Stiffness Degradation）：第 1 步先假設所有只受拉桿件皆有效並組裝初始勁度矩陣 [K_ff⁽¹⁾]；若檢核出桿件受壓（N < 0），則自勁度矩陣移除其元素貢獻 [T_e]^T [k_e] [T_e] 並重新求解，直至所有留存只受拉桿皆受拉且所有鬆弛桿均呈縮短（ΔL ≤ 0）。整體等效剛度保留率以外力總功比值 η_K⁽ᵏ⁾ = W⁽¹⁾ / W⁽ᵏ⁾ 評估，不受忽略軸向變形懲罰係數干擾。'
+        )
+      );
+      children.push(
+        makeFormula(
+          '[K_ff^(k)] = [K_梁柱] + Σ_{e ∈ A^(k)} [T_e]^T [k_e] [T_e],   η_K^(k) = W^(1) / W^(k),   W^(k) = ½ {P_f}^T {D_f^(k)}'
+        )
+      );
+
+      children.push(
+        makeTable(
+          [
+            '迭代 k',
+            '靜不定度 r',
+            `有效拉桿剛度 Σ(EA/L) (${fUnit}/m)`,
+            '整體剛度保留率 η_K',
+            '指定節點變位',
+            '各只受拉桿狀態與軸力',
+            '退化判定說明',
+          ],
+          ts.steps.map((st) => {
+            const qDispStr = st.queryDisp
+              ? `${st.queryDisp.dof === 'theta' ? fmtNum(-st.queryDisp.value * 1000, 4) : fmtNum(st.queryDisp.value * 1000, 4)} ${st.queryDisp.dof === 'theta' ? 'mrad' : 'mm'}`
+              : '—';
+            const membersSummary = st.memberStates
+              .map((ms) => {
+                const tag =
+                  ms.status === 'tension_active'
+                    ? '受拉有效'
+                    : ms.status === 'compression_triggered'
+                      ? '受壓退位'
+                      : ms.status === 'slack_inactive'
+                        ? '鬆弛退出'
+                        : '重新拉緊';
+                return `${ms.memberId}:${tag}(N=${fmtNum(ms.axialForce, 2)}${fUnit})`;
+              })
+              .join('；');
+            return [
+              `第 ${st.iteration} 步`,
+              `r = ${st.staticIndeterminacy}`,
+              fmtNum(st.activeTensionAxialStiffnessSum, 1),
+              st.globalStiffnessRetentionRatio !== undefined
+                ? `${fmtNum(st.globalStiffnessRetentionRatio * 100, 1)}%`
+                : '—',
+              qDispStr,
+              membersSummary || '—',
+              st.actionNote,
+            ];
+          }),
+          { compact: true }
+        )
+      );
+
+      if (ts.steps.length > 1 && firstStep && finalStep && firstStep.nodeDisplacements.length > 0) {
+        children.push(makeH2('1.2.2 剛度退化前後節點變位對照與贅力／虛功說明'));
+        children.push(
+          makeBody(
+            `鬆弛桿件退出勁度矩陣後，結構之靜不定度由 r = ${ts.initialStaticIndeterminacy} 降階為有效靜不定度 r_eff = ${ts.effectiveStaticIndeterminacy}。贅力法（諧合變位法／卡氏第二定理）僅能於「有效收斂結構」中選取 r_eff 個獨立贅力（包含受拉有效之拉桿軸力，惟鬆弛桿因 N = 0 不得選為贅力），節點變位則依虛功法 Δ = ∫(M·m̄/EI)dx + Σ_{有效拉桿}(N·n̄·L/EA) 計算（鬆弛桿之軸向內力功為 0），與矩陣法 {D_f} = [K_ff^eff]⁻¹{P_f} 精確吻合。`
+          )
+        );
+        const finalMap = new Map(finalStep.nodeDisplacements.map((d) => [d.nodeId, d]));
+        children.push(
+          makeTable(
+            [
+              '節點',
+              '初始 ux (mm)',
+              '退化後 ux (mm)',
+              '初始 uy (mm)',
+              '退化後 uy (mm)',
+              '初始 θ (mrad, ↻+)',
+              '退化後 θ (mrad, ↻+)',
+              '位移放大比',
+            ],
+            firstStep.nodeDisplacements.map((initD) => {
+              const finD = finalMap.get(initD.nodeId) ?? initD;
+              const mag0 = Math.hypot(initD.ux, initD.uy);
+              const mag1 = Math.hypot(finD.ux, finD.uy);
+              const ratioStr =
+                mag0 > 1e-10
+                  ? `${fmtNum(mag1 / mag0, 3)}×`
+                  : Math.abs(initD.theta) > 1e-10
+                    ? `${fmtNum(Math.abs(finD.theta) / Math.abs(initD.theta), 3)}×`
+                    : '—';
+              return [
+                initD.nodeId,
+                fmtNum(initD.ux * 1000, 4),
+                fmtNum(finD.ux * 1000, 4),
+                fmtNum(initD.uy * 1000, 4),
+                fmtNum(finD.uy * 1000, 4),
+                fmtNum(-initD.theta * 1000, 4),
+                fmtNum(-finD.theta * 1000, 4),
+                ratioStr,
+              ];
+            }),
+            { compact: true }
+          )
+        );
+      }
+    }
+  }
 
   children.push(makeH2('1.3 外力載重清單'));
   const loadRows: string[][] = [];
@@ -2673,12 +2808,14 @@ function buildFrameWordChildren(options: FrameWordExportOptions): {
           `最大負彎矩 (${mUnit})`,
         ],
         result.members.map((m) => [
-          `${m.memberId} (${m.startNodeId}→${m.endNodeId})`,
+          `${m.memberId} (${m.startNodeId}→${m.endNodeId})${
+            m.tensionOnly ? (m.isSlack ? ' [只受拉・鬆弛]' : ' [只受拉]') : ''
+          }`,
           fmtNum(-m.endForcesLocal[2], 3),
           fmtNum(-m.endForcesLocal[5], 3),
           fmtNum(m.endForcesLocal[1], 3),
           fmtNum(m.endForcesLocal[4], 3),
-          fmtNum(cleanZero(-m.endForcesLocal[0], 1e-6), 3),
+          m.isSlack ? '0 (鬆弛)' : fmtNum(cleanZero(-m.endForcesLocal[0], 1e-6), 3),
           `${fmtNum(m.maxPosM.value, 2)} @${fmtNum(m.maxPosM.x, 2)}m`,
           `${fmtNum(m.maxNegM.value, 2)} @${fmtNum(m.maxNegM.x, 2)}m`,
         ]),

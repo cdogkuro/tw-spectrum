@@ -163,7 +163,9 @@ function buildFallbackGeometryResult(rawModel: FrameModel): FrameAnalysisResult 
         iRel: m.iRel,
         aRel: m.aRel,
         isRigid: Boolean(m.isRigid),
-        isAxial: Boolean(m.isAxial),
+        isAxial: Boolean(m.isAxial) || Boolean(m.tensionOnly),
+        tensionOnly: Boolean(m.tensionOnly),
+        isSlack: false,
         EI: m.isRigid ? 1e12 : m.iRel * model.baseEI,
         EA: m.aRel * model.baseEA,
         hingeStart: rel.start === 'hinge' || rel.start === 'roller',
@@ -1848,6 +1850,22 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
         );
       }
 
+      if (m.isSlack) {
+        return (
+          <g key={`def-${m.memberId}`}>
+            <polyline
+              points={pts.join(' ')}
+              fill="none"
+              stroke={isDark ? '#64748B' : '#94A3B8'}
+              strokeWidth={compact ? 1.5 : 1.8}
+              strokeDasharray="4 4"
+              strokeLinecap="round"
+              opacity={0.75}
+            />
+          </g>
+        );
+      }
+
       return (
         <g key={`def-${m.memberId}`}>
           <polyline
@@ -1860,6 +1878,37 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           {peakAnnot}
         </g>
       );
+    }
+
+    if (m.isSlack) {
+      if (mode === 'afd' && !compact) {
+        const s0 = vp.toSvg(m.samples[0].gx, m.samples[0].gy);
+        const e0 = vp.toSvg(
+          m.samples[m.samples.length - 1].gx,
+          m.samples[m.samples.length - 1].gy
+        );
+        const mx0 = (s0.x + e0.x) / 2;
+        const my0 = (s0.y + e0.y) / 2;
+        return (
+          <g key={`diag-slack-${m.memberId}`} pointerEvents="none">
+            <text
+              x={mx0 - m.sin * 12}
+              y={my0 - m.cos * 12}
+              textAnchor="middle"
+              fill={isDark ? '#94A3B8' : '#64748B'}
+              fontSize={10.5}
+              fontWeight={700}
+              stroke={colors.bg}
+              strokeWidth={3}
+              paintOrder="stroke"
+              className="font-mono"
+            >
+              鬆弛 N=0
+            </text>
+          </g>
+        );
+      }
+      return null;
     }
 
     const isBmd = mode === 'bmd';
@@ -2205,24 +2254,43 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                     : '#2563EB'
                   : isHover
                     ? colors.nodeStroke
-                    : mode === 'deformed'
-                      ? colors.memberDim
-                      : colors.member
+                    : m.isSlack
+                      ? isDark
+                        ? '#64748B'
+                        : '#94A3B8'
+                      : m.tensionOnly && mode !== 'deformed'
+                        ? isDark
+                          ? '#22D3EE'
+                          : '#0891B2'
+                        : mode === 'deformed'
+                          ? colors.memberDim
+                          : colors.member
               }
               strokeWidth={
                 isSelected || isHover
                   ? 4.6
                   : mode === 'deformed'
                     ? 1.8
-                    : m.isRigid
+                    : m.isSlack
                       ? compact
-                        ? 3.8
-                        : 5.0
-                      : compact
-                        ? 2.5
-                        : 3.2
+                        ? 1.7
+                        : 2.1
+                      : m.tensionOnly
+                        ? compact
+                          ? 2.2
+                          : 2.8
+                        : m.isRigid
+                          ? compact
+                            ? 3.8
+                            : 5.0
+                          : compact
+                            ? 2.5
+                            : 3.2
               }
-              strokeDasharray={mode === 'deformed' ? '5 4' : undefined}
+              strokeDasharray={
+                m.isSlack ? '6 4' : mode === 'deformed' ? '5 4' : undefined
+              }
+              strokeOpacity={m.isSlack && !isSelected && !isHover ? 0.72 : 1}
               strokeLinecap="round"
             />
             {/* Member-end internal releases (drawn flush against the joint when the node isn't already drawing a centered joint symbol) */}
@@ -2277,21 +2345,35 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 x={mx + labelOffX}
                 y={my + labelOffY}
                 textAnchor="middle"
-                fill={colors.mutedText}
+                fill={
+                  m.isSlack
+                    ? isDark
+                      ? '#94A3B8'
+                      : '#64748B'
+                    : m.tensionOnly
+                      ? isDark
+                        ? '#22D3EE'
+                        : '#0E7490'
+                      : colors.mutedText
+                }
                 fontSize={result.truss?.applicable ? 10.5 : 11}
-                fontWeight={600}
+                fontWeight={m.tensionOnly ? 700 : 600}
                 className="font-mono"
               >
                 {result.truss?.applicable
-                  ? Math.abs(m.aRel - 1) > 1e-4
-                    ? `${m.memberId} (${fmtNum(m.aRel, 2)}A)`
-                    : m.memberId
+                  ? `${m.memberId}${
+                      m.tensionOnly ? (m.isSlack ? ' [鬆弛]' : ' [只拉]') : ''
+                    }${Math.abs(m.aRel - 1) > 1e-4 ? ` (${fmtNum(m.aRel, 2)}A)` : ''}`
                   : `${m.memberId} (${
-                      m.isAxial
-                        ? `軸力桿 ${fmtNum(m.aRel, 2)}A`
-                        : m.isRigid
-                          ? 'EI=∞ 剛性'
-                          : `${fmtNum(m.iRel, 2)}I`
+                      m.tensionOnly
+                        ? m.isSlack
+                          ? '只受拉・鬆弛 N=0'
+                          : `只受拉 ${fmtNum(m.aRel, 2)}A`
+                        : m.isAxial
+                          ? `軸力桿 ${fmtNum(m.aRel, 2)}A`
+                          : m.isRigid
+                            ? 'EI=∞ 剛性'
+                            : `${fmtNum(m.iRel, 2)}I`
                     }, ${fmtNum(m.length, 2)}m)`}
               </text>
             )}
@@ -3648,6 +3730,34 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
         </div>
       )}
 
+      {/* Tension-Only Active-Set Status Banner */}
+      {result?.tensionOnlySummary?.hasTensionOnlyMembers && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs ${
+            result.tensionOnlySummary.converged
+              ? 'border-cyan-200 bg-cyan-50/75 text-cyan-950 dark:border-cyan-800/60 dark:bg-cyan-950/30 dark:text-cyan-100'
+              : 'border-amber-200 bg-amber-50/80 text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/35 dark:text-amber-100'
+          }`}
+        >
+          <span className="font-semibold">
+            只受拉非線性迭代：
+            {result.tensionOnlySummary.converged
+              ? `已收斂（${result.tensionOnlySummary.iterations} 次）`
+              : `未完全收斂（${result.tensionOnlySummary.iterations} 次）`}
+          </span>
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block h-0.5 w-4 rounded bg-cyan-600 dark:bg-cyan-400" />
+              受拉有效：{result.tensionOnlySummary.activeMemberIds.join('、') || '無'}
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+              <span className="inline-block h-0 w-4 border-t-2 border-dashed border-slate-400" />
+              受壓鬆弛 (N=0)：{result.tensionOnlySummary.slackMemberIds.join('、') || '無'}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Canvas Body */}
       <div className="p-4">
         {effectiveMode === 'overview' && result ? (
@@ -3753,23 +3863,38 @@ export const FrameDiagramCanvas: React.FC<FrameDiagramCanvasProps> = ({
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-slate-800 dark:text-slate-200">
               <span className="font-sans font-semibold text-blue-700 dark:text-sky-400">
                 桿件 {hoveredMember.memberId}（L = {fmtNum(hoveredMember.length, 2)} m，
-                {hoveredMember.isAxial
-                  ? `軸力桿 ${fmtNum(hoveredMember.aRel, 2)}A · EA=${fmtNum(hoveredMember.EA, 0)}`
-                  : hoveredMember.isRigid
-                    ? 'EI = ∞ 剛性桿'
-                    : `${fmtNum(hoveredMember.iRel, 2)}I`}
+                {hoveredMember.tensionOnly
+                  ? hoveredMember.isSlack
+                    ? `只受拉桿・受壓鬆弛退出 N = 0`
+                    : `只受拉桿（受拉有效）${fmtNum(hoveredMember.aRel, 2)}A · EA=${fmtNum(hoveredMember.EA, 0)}`
+                  : hoveredMember.isAxial
+                    ? `軸力桿 ${fmtNum(hoveredMember.aRel, 2)}A · EA=${fmtNum(hoveredMember.EA, 0)}`
+                    : hoveredMember.isRigid
+                      ? 'EI = ∞ 剛性桿'
+                      : `${fmtNum(hoveredMember.iRel, 2)}I`}
                 ）
               </span>
               {result && (
                 <>
-                  <span>
-                    M_{hoveredMember.startNodeId}
-                    {hoveredMember.endNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[2], 1e-6), 2)} {mUnit}
-                  </span>
-                  <span>
-                    M_{hoveredMember.endNodeId}
-                    {hoveredMember.startNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[5], 1e-6), 2)} {mUnit}
-                  </span>
+                  {hoveredMember.tensionOnly || hoveredMember.isAxial ? (
+                    <span>
+                      軸力 N ={' '}
+                      {hoveredMember.isSlack
+                        ? `0 ${fUnit}（鬆弛）`
+                        : `${fmtNum(cleanZero(-hoveredMember.endForcesLocal[0], 1e-6), 2)} ${fUnit}`}
+                    </span>
+                  ) : (
+                    <>
+                      <span>
+                        M_{hoveredMember.startNodeId}
+                        {hoveredMember.endNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[2], 1e-6), 2)} {mUnit}
+                      </span>
+                      <span>
+                        M_{hoveredMember.endNodeId}
+                        {hoveredMember.startNodeId} = {fmtNum(cleanZero(-hoveredMember.endForcesLocal[5], 1e-6), 2)} {mUnit}
+                      </span>
+                    </>
+                  )}
                   <span>
                     θ_{hoveredMember.startNodeId} = {fmtNum(cleanZero(-hoveredMember.thetaStart, 1e-12), 5)} rad
                   </span>
