@@ -9,6 +9,7 @@ import {
 import { PortalHome } from './components/PortalHome';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { useAppDocs } from './hooks/useAppDocs';
+import type { ModuleDescriptionEntry } from './config/moduleDescriptions';
 import { getModuleById, type ModuleId } from './modules/registry';
 import { SeismicModule } from './modules/seismic/SeismicModule';
 import { listSpectrumRecords } from './modules/seismic/storage/spectrumStorage';
@@ -69,17 +70,20 @@ export default function App() {
     versionInfo,
     userManual,
     publishedModules,
+    moduleDescriptions,
     versionCustomized,
-    manualCustomized,
     moduleVisibilityCustomized,
+    moduleDescriptionsCustomized,
     moduleVisibilityReady,
     saveVersionInfo,
     resetVersionInfo,
-    saveUserManual,
-    resetUserManual,
     saveModuleVisibility,
     toggleModulePublished,
     resetModuleVisibility,
+    saveModuleDescriptions,
+    saveSingleModuleDescription,
+    resetModuleDescriptions,
+    resetSingleModuleDescription,
   } = useAppDocs();
 
   const [allowlistModalOpen, setAllowlistModalOpen] = useState(false);
@@ -222,6 +226,26 @@ export default function App() {
     [toggleModulePublished, showToast]
   );
 
+  const handleSaveSingleModuleDescription = useCallback(
+    async (moduleId: ModuleId, entry: ModuleDescriptionEntry) => {
+      const mod = getModuleById(moduleId);
+      const label = mod ? `模組 ${mod.code}` : moduleId;
+      await saveSingleModuleDescription(moduleId, entry);
+      showToast(`已儲存「${label}」說明並同步至所有使用者`);
+    },
+    [saveSingleModuleDescription, showToast]
+  );
+
+  const handleResetSingleModuleDescription = useCallback(
+    async (moduleId: ModuleId) => {
+      const mod = getModuleById(moduleId);
+      const label = mod ? `模組 ${mod.code}` : moduleId;
+      await resetSingleModuleDescription(moduleId);
+      showToast(`已還原「${label}」為系統預設說明`);
+    },
+    [resetSingleModuleDescription, showToast]
+  );
+
   const handleBackHome = useCallback(() => {
     navigateTo('home');
   }, [navigateTo]);
@@ -296,8 +320,11 @@ export default function App() {
           onToggleDark={handleToggleDark}
           onSelectModule={handleSelectModule}
           publishedModules={publishedModules}
+          moduleDescriptions={moduleDescriptions}
           moduleVisibilityReady={moduleVisibilityReady}
           onToggleModulePublished={handleToggleModulePublished}
+          onSaveSingleModuleDescription={handleSaveSingleModuleDescription}
+          onResetSingleModuleDescription={handleResetSingleModuleDescription}
           savedSeismicRecords={savedSeismicRecords}
           savedWindRecords={savedWindRecords}
           savedFrameRecords={savedFrameRecords}
@@ -550,17 +577,17 @@ export default function App() {
           open={contentAdminModalOpen}
           initialTab={contentAdminInitialTab}
           versionInfo={versionInfo}
-          userManual={userManual}
           publishedModules={publishedModules}
+          moduleDescriptions={moduleDescriptions}
           versionCustomized={versionCustomized}
-          manualCustomized={manualCustomized}
           moduleVisibilityCustomized={moduleVisibilityCustomized}
+          moduleDescriptionsCustomized={moduleDescriptionsCustomized}
           onSaveVersionInfo={saveVersionInfo}
           onResetVersionInfo={resetVersionInfo}
-          onSaveUserManual={saveUserManual}
-          onResetUserManual={resetUserManual}
           onSaveModuleVisibility={saveModuleVisibility}
           onResetModuleVisibility={resetModuleVisibility}
+          onSaveModuleDescriptions={saveModuleDescriptions}
+          onResetModuleDescriptions={resetModuleDescriptions}
           onClose={() => setContentAdminModalOpen(false)}
           onToast={showToast}
         />

@@ -343,6 +343,55 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidModuleDescriptionEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['name', 'codeStandard', 'description', 'capabilities'])
+        && entry.keys().hasOnly(['name', 'codeStandard', 'description', 'capabilities'])
+        && entry.name is string
+        && entry.name.size() >= 1
+        && entry.name.size() <= 120
+        && entry.codeStandard is string
+        && entry.codeStandard.size() >= 1
+        && entry.codeStandard.size() <= 160
+        && entry.description is string
+        && entry.description.size() >= 1
+        && entry.description.size() <= 1000
+        && entry.capabilities is list
+        && entry.capabilities.size() >= 1
+        && entry.capabilities.size() <= 12
+        && entry.capabilities[0] is string
+        && entry.capabilities[0].size() >= 1
+        && entry.capabilities[0].size() <= 200;
+    }
+
+    function isValidModuleDescriptions(data) {
+      return data.keys().hasAll([
+          'modules',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'modules',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.modules is map
+        && data.modules.keys().hasAll(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall'])
+        && data.modules.keys().hasOnly(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall'])
+        && isValidModuleDescriptionEntry(data.modules.seismic)
+        && isValidModuleDescriptionEntry(data.modules.wind)
+        && isValidModuleDescriptionEntry(data.modules.frame)
+        && isValidModuleDescriptionEntry(data.modules.fem3d)
+        && isValidModuleDescriptionEntry(data.modules.dynamics)
+        && isValidModuleDescriptionEntry(data.modules.shearwall)
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidUsageLog(data) {
       return data.keys().hasAll([
           'uid',
@@ -592,6 +641,30 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'publishedModules',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && isAdmin();
+
+      allow delete: if isVerifiedSignedIn() && isAdmin();
+    }
+
+    match /app_settings/module_descriptions {
+      allow get: if isVerifiedSignedIn() && isAuthorizedUser();
+      allow list: if false;
+
+      allow create: if isVerifiedSignedIn()
+        && isValidModuleDescriptions(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerifiedSignedIn()
+        && isValidModuleDescriptions(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'modules',
           'updatedByUid',
           'updatedAt'
         ])

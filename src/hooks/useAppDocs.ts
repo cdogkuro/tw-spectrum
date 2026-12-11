@@ -9,6 +9,13 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../auth/AuthContext';
 import {
+  DEFAULT_MODULE_DESCRIPTIONS,
+  cloneModuleDescriptions,
+  isModuleDescriptionDifferentFromDefault,
+  type ModuleDescriptionEntry,
+  type ModuleDescriptionsMap,
+} from '../config/moduleDescriptions';
+import {
   DEFAULT_PUBLISHED_MODULES,
   type PublishedModulesMap,
 } from '../config/moduleVisibility';
@@ -22,7 +29,7 @@ import {
   type VersionHistoryEntry,
   type VersionInfoContent,
 } from '../config/version';
-import type { ModuleId } from '../modules/registry';
+import { PLATFORM_MODULES, type ModuleId } from '../modules/registry';
 import {
   AUTHOR_MAX_LENGTH,
   CHANGELOG_CHANGES_MAX_ITEMS,
@@ -41,6 +48,11 @@ import {
   MANUAL_SUBTITLE_MAX_LENGTH,
   MANUAL_SYSTEM_NAME_MAX_LENGTH,
   MANUAL_TITLE_MAX_LENGTH,
+  MODULE_CAPABILITIES_MAX_ITEMS,
+  MODULE_CAPABILITY_MAX_LENGTH,
+  MODULE_DESC_MAX_LENGTH,
+  MODULE_NAME_MAX_LENGTH,
+  MODULE_STANDARD_MAX_LENGTH,
   OperationType,
   SEMVER_DESC_MAX_LENGTH,
   SEMVER_TITLE_MAX_LENGTH,
@@ -53,6 +65,7 @@ import {
 const VERSION_CACHE_KEY = 'tw_spectrum_version_info_cache_v1';
 const MANUAL_CACHE_KEY = 'tw_spectrum_user_manual_cache_v2';
 const MODULE_VISIBILITY_CACHE_KEY = 'tw_spectrum_module_visibility_cache_v1';
+const MODULE_DESCRIPTIONS_CACHE_KEY = 'tw_spectrum_module_descriptions_cache_v1';
 
 function loadCached<T extends object>(key: string, fallback: T): T {
   try {
@@ -202,6 +215,122 @@ export function sanitizeModuleVisibilityPayload(draft: PublishedModulesMap): {
   };
 }
 
+function parseModuleDescriptionEntry(
+  raw: unknown,
+  fallback: ModuleDescriptionEntry
+): ModuleDescriptionEntry {
+  if (typeof raw !== 'object' || raw === null) {
+    return { ...fallback, capabilities: [...fallback.capabilities] };
+  }
+  const obj = raw as Record<string, unknown>;
+  const name =
+    typeof obj.name === 'string' && obj.name.trim()
+      ? obj.name.trim().slice(0, MODULE_NAME_MAX_LENGTH)
+      : fallback.name;
+  const codeStandard =
+    typeof obj.codeStandard === 'string' && obj.codeStandard.trim()
+      ? obj.codeStandard.trim().slice(0, MODULE_STANDARD_MAX_LENGTH)
+      : fallback.codeStandard;
+  const description =
+    typeof obj.description === 'string' && obj.description.trim()
+      ? obj.description.trim().slice(0, MODULE_DESC_MAX_LENGTH)
+      : fallback.description;
+  const rawCaps = Array.isArray(obj.capabilities) ? obj.capabilities : [];
+  const capabilities = rawCaps
+    .map((item) => String(item ?? '').trim().slice(0, MODULE_CAPABILITY_MAX_LENGTH))
+    .filter((item) => item.length > 0)
+    .slice(0, MODULE_CAPABILITIES_MAX_ITEMS);
+
+  return {
+    name,
+    codeStandard,
+    description,
+    capabilities: capabilities.length > 0 ? capabilities : [...fallback.capabilities],
+  };
+}
+
+function parseModuleDescriptionsDoc(data: Record<string, unknown>): ModuleDescriptionsMap {
+  const raw =
+    typeof data.modules === 'object' && data.modules !== null
+      ? (data.modules as Record<string, unknown>)
+      : {};
+  return {
+    seismic: parseModuleDescriptionEntry(raw.seismic, DEFAULT_MODULE_DESCRIPTIONS.seismic),
+    wind: parseModuleDescriptionEntry(raw.wind, DEFAULT_MODULE_DESCRIPTIONS.wind),
+    frame: parseModuleDescriptionEntry(raw.frame, DEFAULT_MODULE_DESCRIPTIONS.frame),
+    fem3d: parseModuleDescriptionEntry(raw.fem3d, DEFAULT_MODULE_DESCRIPTIONS.fem3d),
+    dynamics: parseModuleDescriptionEntry(raw.dynamics, DEFAULT_MODULE_DESCRIPTIONS.dynamics),
+    shearwall: parseModuleDescriptionEntry(raw.shearwall, DEFAULT_MODULE_DESCRIPTIONS.shearwall),
+  };
+}
+
+function loadCachedModuleDescriptions(): ModuleDescriptionsMap {
+  try {
+    const raw = localStorage.getItem(MODULE_DESCRIPTIONS_CACHE_KEY);
+    if (!raw) return cloneModuleDescriptions(DEFAULT_MODULE_DESCRIPTIONS);
+    const parsed = JSON.parse(raw) as unknown;
+    return parseModuleDescriptionsDoc({ modules: parsed });
+  } catch {
+    return cloneModuleDescriptions(DEFAULT_MODULE_DESCRIPTIONS);
+  }
+}
+
+export function sanitizeModuleDescriptionEntry(
+  entry: ModuleDescriptionEntry,
+  moduleLabel?: string
+): {
+  valid: boolean;
+  error?: string;
+  sanitized?: ModuleDescriptionEntry;
+} {
+  const prefix = moduleLabel ? `「${moduleLabel}」` : '';
+  const name = (entry.name ?? '').trim().slice(0, MODULE_NAME_MAX_LENGTH);
+  if (!name) {
+    return { valid: false, error: `${prefix}請填寫模組名稱。` };
+  }
+  const codeStandard = (entry.codeStandard ?? '').trim().slice(0, MODULE_STANDARD_MAX_LENGTH);
+  if (!codeStandard) {
+    return { valid: false, error: `${prefix}請填寫規範依據或副標題。` };
+  }
+  const description = (entry.description ?? '').trim().slice(0, MODULE_DESC_MAX_LENGTH);
+  if (!description) {
+    return { valid: false, error: `${prefix}請填寫模組簡介說明。` };
+  }
+  const capabilities = (Array.isArray(entry.capabilities) ? entry.capabilities : [])
+    .map((item) => String(item ?? '').trim().slice(0, MODULE_CAPABILITY_MAX_LENGTH))
+    .filter((item) => item.length > 0)
+    .slice(0, MODULE_CAPABILITIES_MAX_ITEMS);
+  if (capabilities.length === 0) {
+    return { valid: false, error: `${prefix}請至少填寫一項核心功能說明。` };
+  }
+
+  return {
+    valid: true,
+    sanitized: {
+      name,
+      codeStandard,
+      description,
+      capabilities,
+    },
+  };
+}
+
+export function sanitizeModuleDescriptionsPayload(draft: ModuleDescriptionsMap): {
+  valid: boolean;
+  error?: string;
+  sanitized?: ModuleDescriptionsMap;
+} {
+  const sanitized = {} as ModuleDescriptionsMap;
+  for (const mod of PLATFORM_MODULES) {
+    const check = sanitizeModuleDescriptionEntry(draft[mod.id], `模組 ${mod.code}`);
+    if (!check.valid || !check.sanitized) {
+      return { valid: false, error: check.error };
+    }
+    sanitized[mod.id] = check.sanitized;
+  }
+  return { valid: true, sanitized };
+}
+
 export function sanitizeVersionInfoPayload(draft: VersionInfoContent): {
   valid: boolean;
   error?: string;
@@ -327,9 +456,11 @@ export interface UseAppDocsResult {
   versionInfo: VersionInfoContent;
   userManual: UserManualContent;
   publishedModules: PublishedModulesMap;
+  moduleDescriptions: ModuleDescriptionsMap;
   versionCustomized: boolean;
   manualCustomized: boolean;
   moduleVisibilityCustomized: boolean;
+  moduleDescriptionsCustomized: boolean;
   moduleVisibilityReady: boolean;
   saveVersionInfo: (draft: VersionInfoContent) => Promise<void>;
   resetVersionInfo: () => Promise<void>;
@@ -338,6 +469,13 @@ export interface UseAppDocsResult {
   saveModuleVisibility: (draft: PublishedModulesMap) => Promise<void>;
   toggleModulePublished: (moduleId: ModuleId) => Promise<boolean>;
   resetModuleVisibility: () => Promise<void>;
+  saveModuleDescriptions: (draft: ModuleDescriptionsMap) => Promise<void>;
+  saveSingleModuleDescription: (
+    moduleId: ModuleId,
+    entry: ModuleDescriptionEntry
+  ) => Promise<void>;
+  resetModuleDescriptions: () => Promise<void>;
+  resetSingleModuleDescription: (moduleId: ModuleId) => Promise<void>;
 }
 
 export function useAppDocs(): UseAppDocsResult {
@@ -351,9 +489,13 @@ export function useAppDocs(): UseAppDocsResult {
   const [publishedModules, setPublishedModules] = useState<PublishedModulesMap>(() =>
     loadCached(MODULE_VISIBILITY_CACHE_KEY, DEFAULT_PUBLISHED_MODULES)
   );
+  const [moduleDescriptions, setModuleDescriptions] = useState<ModuleDescriptionsMap>(() =>
+    loadCachedModuleDescriptions()
+  );
   const [versionCustomized, setVersionCustomized] = useState(false);
   const [manualCustomized, setManualCustomized] = useState(false);
   const [moduleVisibilityCustomized, setModuleVisibilityCustomized] = useState(false);
+  const [moduleDescriptionsCustomized, setModuleDescriptionsCustomized] = useState(false);
   const [moduleVisibilityReady, setModuleVisibilityReady] = useState(false);
 
   useEffect(() => {
@@ -433,10 +575,36 @@ export function useAppDocs(): UseAppDocsResult {
       }
     );
 
+    const moduleDescriptionsRef = doc(db, 'app_settings', 'module_descriptions');
+    const unsubModuleDescriptions = onSnapshot(
+      moduleDescriptionsRef,
+      (snap) => {
+        if (snap.exists()) {
+          const parsed = parseModuleDescriptionsDoc(snap.data() as Record<string, unknown>);
+          setModuleDescriptions(parsed);
+          setModuleDescriptionsCustomized(true);
+          saveCached(MODULE_DESCRIPTIONS_CACHE_KEY, parsed);
+        } else {
+          const defaults = cloneModuleDescriptions(DEFAULT_MODULE_DESCRIPTIONS);
+          setModuleDescriptions(defaults);
+          setModuleDescriptionsCustomized(false);
+          saveCached(MODULE_DESCRIPTIONS_CACHE_KEY, defaults);
+        }
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, 'app_settings/module_descriptions');
+        } catch {
+          // Keep cached/default descriptions gracefully on transient offline/permission error
+        }
+      }
+    );
+
     return () => {
       unsubVersion();
       unsubManual();
       unsubModuleVisibility();
+      unsubModuleDescriptions();
     };
   }, [user, isAuthorized]);
 
@@ -627,13 +795,117 @@ export function useAppDocs(): UseAppDocsResult {
     }
   }, [user, isAdmin, moduleVisibilityCustomized]);
 
+  const saveModuleDescriptions = useCallback(
+    async (draft: ModuleDescriptionsMap) => {
+      if (!user || !isAdmin) {
+        throw new Error('僅管理員可編輯各模組說明。');
+      }
+      const check = sanitizeModuleDescriptionsPayload(draft);
+      if (!check.valid || !check.sanitized) {
+        throw new Error(check.error || '模組說明格式驗證失敗。');
+      }
+
+      const path = 'app_settings/module_descriptions';
+      const ref = doc(db, 'app_settings', 'module_descriptions');
+      const payload = {
+        modules: check.sanitized,
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        if (moduleDescriptionsCustomized) {
+          await updateDoc(ref, payload);
+        } else {
+          await setDoc(ref, {
+            ...payload,
+            createdAt: serverTimestamp(),
+          });
+        }
+        setModuleDescriptions(check.sanitized);
+        setModuleDescriptionsCustomized(true);
+        saveCached(MODULE_DESCRIPTIONS_CACHE_KEY, check.sanitized);
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          moduleDescriptionsCustomized ? OperationType.UPDATE : OperationType.CREATE,
+          path
+        );
+      }
+    },
+    [user, isAdmin, moduleDescriptionsCustomized]
+  );
+
+  const saveSingleModuleDescription = useCallback(
+    async (moduleId: ModuleId, entry: ModuleDescriptionEntry) => {
+      const mod = PLATFORM_MODULES.find((m) => m.id === moduleId);
+      const check = sanitizeModuleDescriptionEntry(
+        entry,
+        mod ? `模組 ${mod.code}` : moduleId
+      );
+      if (!check.valid || !check.sanitized) {
+        throw new Error(check.error || '模組說明格式驗證失敗。');
+      }
+      const nextMap: ModuleDescriptionsMap = {
+        ...cloneModuleDescriptions(moduleDescriptions),
+        [moduleId]: check.sanitized,
+      };
+      await saveModuleDescriptions(nextMap);
+    },
+    [moduleDescriptions, saveModuleDescriptions]
+  );
+
+  const resetModuleDescriptions = useCallback(async () => {
+    if (!user || !isAdmin) {
+      throw new Error('僅管理員可還原模組說明預設內容。');
+    }
+    const path = 'app_settings/module_descriptions';
+    try {
+      if (moduleDescriptionsCustomized) {
+        await deleteDoc(doc(db, 'app_settings', 'module_descriptions'));
+      }
+      const defaults = cloneModuleDescriptions(DEFAULT_MODULE_DESCRIPTIONS);
+      setModuleDescriptions(defaults);
+      setModuleDescriptionsCustomized(false);
+      saveCached(MODULE_DESCRIPTIONS_CACHE_KEY, defaults);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }, [user, isAdmin, moduleDescriptionsCustomized]);
+
+  const resetSingleModuleDescription = useCallback(
+    async (moduleId: ModuleId) => {
+      if (!user || !isAdmin) {
+        throw new Error('僅管理員可還原模組說明預設內容。');
+      }
+      const nextMap: ModuleDescriptionsMap = {
+        ...cloneModuleDescriptions(moduleDescriptions),
+        [moduleId]: {
+          ...DEFAULT_MODULE_DESCRIPTIONS[moduleId],
+          capabilities: [...DEFAULT_MODULE_DESCRIPTIONS[moduleId].capabilities],
+        },
+      };
+      const anyStillCustomized = PLATFORM_MODULES.some((m) =>
+        isModuleDescriptionDifferentFromDefault(m.id, nextMap[m.id])
+      );
+      if (!anyStillCustomized) {
+        await resetModuleDescriptions();
+      } else {
+        await saveModuleDescriptions(nextMap);
+      }
+    },
+    [user, isAdmin, moduleDescriptions, resetModuleDescriptions, saveModuleDescriptions]
+  );
+
   return {
     versionInfo,
     userManual,
     publishedModules,
+    moduleDescriptions,
     versionCustomized,
     manualCustomized,
     moduleVisibilityCustomized,
+    moduleDescriptionsCustomized,
     moduleVisibilityReady,
     saveVersionInfo,
     resetVersionInfo,
@@ -642,5 +914,9 @@ export function useAppDocs(): UseAppDocsResult {
     saveModuleVisibility,
     toggleModulePublished,
     resetModuleVisibility,
+    saveModuleDescriptions,
+    saveSingleModuleDescription,
+    resetModuleDescriptions,
+    resetSingleModuleDescription,
   };
 }

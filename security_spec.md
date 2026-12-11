@@ -22,12 +22,12 @@
    - Ownership/identity fields (`email`, `addedByUid`, `addedByEmail` on `allowed_users`; `uid`, `email` on `access_requests`) are immutable after creation.
 7. **Terminal State Locking**:
    - On `/access_requests/{requestUid}`, a non-admin requester can only create with `status == 'pending'` and can only update `note`, `displayName`, and `updatedAt` while `existing().status == 'pending'`. Once `status` becomes `'approved'` or `'rejected'`, non-admins cannot mutate the document.
-8. **Admin-Only Content & Visibility Management (`/app_settings/version_info`, `/app_settings/user_manual`, `/app_settings/module_visibility`)**:
-   - Only the exact three singleton document IDs (`version_info`, `user_manual`, `module_visibility`) are accessible under `/app_settings`; `list` queries are denied.
+8. **Admin-Only Content & Visibility Management (`/app_settings/version_info`, `/app_settings/user_manual`, `/app_settings/module_visibility`, `/app_settings/module_descriptions`)**:
+   - Only the exact four singleton document IDs (`version_info`, `user_manual`, `module_visibility`, `module_descriptions`) are accessible under `/app_settings`; `list` queries are denied.
    - Only authorized verified users (`isAuthorizedUser()`) may `get` these documents; unauthenticated or non-allowlisted users are denied.
    - Only verified administrators (`isAdmin()`) may `create`, `update`, or `delete` these documents.
    - Zero PII (no emails) is stored in `/app_settings/*`; only `updatedByUid` (matching `request.auth.uid`) is recorded.
-   - Native Maps and bounded Lists (`changelog` max 30 entries, `chapters` max 25 entries, `publishedModules` strict boolean map with exact keys `['seismic', 'wind', 'frame']`) are validated via standalone `isValidVersionInfo` / `isValidUserManual` / `isValidModuleVisibility` helpers on both create and update, with strict string `.size()` limits, `createdAt` immutability, and `request.time` timestamp enforcement.
+   - Native Maps and bounded Lists (`changelog` max 30 entries, `chapters` max 25 entries, `publishedModules` strict boolean map with exact 6 module keys, `modules` strict description map with exact 6 module keys and bounded `capabilities` list max 12 items) are validated via standalone `isValidVersionInfo` / `isValidUserManual` / `isValidModuleVisibility` / `isValidModuleDescriptions` helpers on both create and update, with strict string `.size()` limits, `createdAt` immutability, and `request.time` timestamp enforcement.
 
 ## 2. The "Dirty Dozen" (+ App Settings) Adversarial Payloads
 
@@ -51,3 +51,5 @@
 | 16 | Arbitrary Singleton ID Injection | `/app_settings/arbitrary_doc` | Admin attempts `create` on unknown path under `/app_settings` | `PERMISSION_DENIED` |
 | 17 | Non-Admin Module Publish Tampering | `/app_settings/module_visibility` | Authorized regular user attempts `update` to publish an unpublished module | `PERMISSION_DENIED` |
 | 18 | Module Map Shadow Key / Type Poisoning | `/app_settings/module_visibility` | Admin attempts `create`/`update` with extra unknown module key or non-boolean value in `publishedModules` | `PERMISSION_DENIED` |
+| 19 | Non-Admin Module Description Tampering | `/app_settings/module_descriptions` | Authorized regular user attempts `create`/`update`/`delete` on module descriptions | `PERMISSION_DENIED` |
+| 20 | Module Description Oversized / Shadow Key Poisoning | `/app_settings/module_descriptions` | Admin attempts `create`/`update` with unknown module key, extra entry key, >1000-char description, or >12 capabilities | `PERMISSION_DENIED` |

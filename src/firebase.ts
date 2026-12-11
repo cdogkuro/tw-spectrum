@@ -45,6 +45,12 @@ export const MANUAL_CHAPTERS_MAX_COUNT = 25;
 export const MANUAL_CHAPTER_TITLE_MAX_LENGTH = 160;
 export const MANUAL_CHAPTER_BODY_MAX_LENGTH = 15000;
 
+export const MODULE_NAME_MAX_LENGTH = 120;
+export const MODULE_STANDARD_MAX_LENGTH = 160;
+export const MODULE_DESC_MAX_LENGTH = 1000;
+export const MODULE_CAPABILITIES_MAX_ITEMS = 12;
+export const MODULE_CAPABILITY_MAX_LENGTH = 200;
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',

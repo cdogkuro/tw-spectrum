@@ -344,6 +344,40 @@
         "updatedAt"
       ]
     },
+    "ModuleDescriptionsConfig": {
+      "title": "ModuleDescriptionsConfig",
+      "description": "Administrator-editable display names, code standards, descriptions, and capability bullet points for all registered engineering modules stored at /app_settings/module_descriptions.",
+      "type": "object",
+      "properties": {
+        "modules": {
+          "type": "object",
+          "description": "Strict map keyed by registered module IDs (seismic, wind, frame, fem3d, dynamics, shearwall), each containing name (1..120), codeStandard (1..160), description (1..1000), and capabilities (1..12 strings, each 1..200)."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator who last updated module descriptions.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this module descriptions configuration was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this module descriptions configuration was last updated."
+        }
+      },
+      "required": [
+        "modules",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "UsageLog": {
       "title": "UsageLog",
       "description": "Append-only user activity audit log entry stored at /usage_logs/{logId}.",
@@ -442,6 +476,10 @@
     "/app_settings/module_visibility": {
       "schema": { "$ref": "#/entities/ModuleVisibilityConfig" },
       "description": "Singleton document controlling which engineering modules are published to regular users. Readable by authorized users; writable only by administrators."
+    },
+    "/app_settings/module_descriptions": {
+      "schema": { "$ref": "#/entities/ModuleDescriptionsConfig" },
+      "description": "Singleton document storing administrator-editable names, code standards, descriptions, and capabilities for all engineering modules. Readable by authorized users; writable only by administrators."
     },
     "/usage_logs/{logId}": {
       "schema": { "$ref": "#/entities/UsageLog" },

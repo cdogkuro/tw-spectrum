@@ -3,30 +3,34 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
-  BookOpen,
+  Box,
+  Columns3,
   Compass,
-  Download,
   Eye,
   EyeOff,
   FileEdit,
   History,
   Layers,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
   Trash2,
+  Waves,
   Wind,
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_MODULE_DESCRIPTIONS,
+  cloneModuleDescriptions,
+  isModuleDescriptionDifferentFromDefault,
+  type ModuleDescriptionEntry,
+  type ModuleDescriptionsMap,
+} from '../config/moduleDescriptions';
+import {
   DEFAULT_PUBLISHED_MODULES,
   type PublishedModulesMap,
 } from '../config/moduleVisibility';
-import {
-  DEFAULT_USER_MANUAL_CONTENT,
-  type ManualChapter,
-  type UserManualContent,
-} from '../config/userManualDefaults';
 import {
   DEFAULT_VERSION_INFO_CONTENT,
   type VersionHistoryEntry,
@@ -36,44 +40,37 @@ import { PLATFORM_MODULES, type ModuleId } from '../modules/registry';
 import {
   AUTHOR_MAX_LENGTH,
   CHANGELOG_MAX_ENTRIES,
-  MANUAL_AUDIENCE_MAX_LENGTH,
-  MANUAL_CHAPTERS_MAX_COUNT,
-  MANUAL_CHAPTER_BODY_MAX_LENGTH,
-  MANUAL_CHAPTER_TITLE_MAX_LENGTH,
-  MANUAL_CODE_MAX_LENGTH,
-  MANUAL_PLATFORMS_MAX_LENGTH,
-  MANUAL_QUICK_BODY_MAX_LENGTH,
-  MANUAL_QUICK_TITLE_MAX_LENGTH,
-  MANUAL_SUBTITLE_MAX_LENGTH,
-  MANUAL_SYSTEM_NAME_MAX_LENGTH,
-  MANUAL_TITLE_MAX_LENGTH,
+  MODULE_CAPABILITIES_MAX_ITEMS,
+  MODULE_CAPABILITY_MAX_LENGTH,
+  MODULE_DESC_MAX_LENGTH,
+  MODULE_NAME_MAX_LENGTH,
+  MODULE_STANDARD_MAX_LENGTH,
   SEMVER_DESC_MAX_LENGTH,
   SEMVER_TITLE_MAX_LENGTH,
   VERSION_MAX_LENGTH,
 } from '../firebase';
 import {
-  sanitizeUserManualPayload,
+  sanitizeModuleDescriptionsPayload,
   sanitizeVersionInfoPayload,
 } from '../hooks/useAppDocs';
-import { exportUserManualDocx } from '../utils/userManualDocx';
 
-export type ContentAdminTab = 'modules' | 'version' | 'manual';
+export type ContentAdminTab = 'modules' | 'descriptions' | 'version';
 
 interface ContentAdminModalProps {
   open: boolean;
   initialTab?: ContentAdminTab;
   versionInfo: VersionInfoContent;
-  userManual: UserManualContent;
   publishedModules: PublishedModulesMap;
+  moduleDescriptions: ModuleDescriptionsMap;
   versionCustomized: boolean;
-  manualCustomized: boolean;
   moduleVisibilityCustomized: boolean;
+  moduleDescriptionsCustomized: boolean;
   onSaveVersionInfo: (draft: VersionInfoContent) => Promise<void>;
   onResetVersionInfo: () => Promise<void>;
-  onSaveUserManual: (draft: UserManualContent) => Promise<void>;
-  onResetUserManual: () => Promise<void>;
   onSaveModuleVisibility: (draft: PublishedModulesMap) => Promise<void>;
   onResetModuleVisibility: () => Promise<void>;
+  onSaveModuleDescriptions: (draft: ModuleDescriptionsMap) => Promise<void>;
+  onResetModuleDescriptions: () => Promise<void>;
   onClose: () => void;
   onToast: (message: string) => void;
 }
@@ -98,174 +95,32 @@ function bumpSemver(version: string, part: 'minor' | 'patch'): string {
   return `v${major}.${minor}.${patch + 1}`;
 }
 
-/** 輕量級章節排版預覽渲染器（與 Word 匯出語法一致） */
-const ChapterMarkupPreview: React.FC<{ title: string; body: string }> = ({ title, body }) => {
-  const lines = body.replace(/\r\n/g, '\n').split('\n');
-  const blocks: React.ReactNode[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i].trim();
-    if (!line) {
-      i += 1;
-      continue;
-    }
-
-    if (line.startsWith('|') && line.endsWith('|')) {
-      const tableRows: string[][] = [];
-      while (i < lines.length) {
-        const cand = lines[i].trim();
-        if (cand.startsWith('|') && cand.endsWith('|')) {
-          const cells = cand
-            .replace(/^\|/, '')
-            .replace(/\|$/, '')
-            .split('|')
-            .map((c) => c.trim());
-          const isDivider = cells.every((c) => /^:?-{2,}:?$/.test(c));
-          if (!isDivider) tableRows.push(cells);
-          i += 1;
-        } else {
-          break;
-        }
-      }
-      if (tableRows.length >= 2) {
-        blocks.push(
-          <div key={`tbl-${i}`} className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
-            <table className="w-full border-collapse text-left text-[11px]">
-              <thead className="bg-blue-50/80 text-slate-800 dark:bg-slate-800 dark:text-slate-100">
-                <tr>
-                  {tableRows[0].map((h, idx) => (
-                    <th key={idx} className="border-b border-slate-200 px-2.5 py-1.5 font-semibold dark:border-slate-700">
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {tableRows.slice(1).map((row, rIdx) => (
-                  <tr key={rIdx}>
-                    {tableRows[0].map((_, cIdx) => (
-                      <td
-                        key={cIdx}
-                        className={`px-2.5 py-1.5 ${
-                          cIdx === 0 ? 'font-medium text-slate-900 dark:text-slate-100' : 'text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {row[cIdx] ?? ''}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-      }
-      continue;
-    }
-
-    if (line.startsWith('### ') || line.startsWith('## ')) {
-      blocks.push(
-        <h5 key={`h-${i}`} className="pt-2 text-xs font-bold text-blue-700 dark:text-sky-400">
-          {line.replace(/^#{2,3}\s+/, '')}
-        </h5>
-      );
-      i += 1;
-      continue;
-    }
-
-    if (line.startsWith('> ')) {
-      const content = line.slice(2).trim();
-      const splitIdx = content.indexOf('｜');
-      const calloutTitle = splitIdx > 0 ? content.slice(0, splitIdx).trim() : '提示說明';
-      const calloutBody = splitIdx > 0 ? content.slice(splitIdx + 1).trim() : content;
-      blocks.push(
-        <div
-          key={`q-${i}`}
-          className="rounded-lg border border-slate-200 border-l-4 border-l-blue-600 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:border-l-sky-400 dark:bg-slate-900"
-        >
-          <div className="text-[11px] font-bold text-slate-900 dark:text-white">{calloutTitle}</div>
-          <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">{calloutBody}</div>
-        </div>
-      );
-      i += 1;
-      continue;
-    }
-
-    if (line.startsWith('- ') || line.startsWith('• ')) {
-      blocks.push(
-        <div key={`b-${i}`} className="flex gap-2 pl-2 text-xs text-slate-700 dark:text-slate-300">
-          <span className="font-bold text-blue-600 dark:text-sky-400">•</span>
-          <span>{line.slice(2).trim()}</span>
-        </div>
-      );
-      i += 1;
-      continue;
-    }
-
-    const stepMatch = line.match(/^(\d+)\.\s+(.*)$/);
-    if (stepMatch) {
-      blocks.push(
-        <div key={`s-${i}`} className="flex gap-2 pl-1 text-xs text-slate-700 dark:text-slate-300">
-          <span className="shrink-0 font-mono font-bold text-blue-600 dark:text-sky-400">
-            步驟 {stepMatch[1]}
-          </span>
-          <span>{stepMatch[2]}</span>
-        </div>
-      );
-      i += 1;
-      continue;
-    }
-
-    blocks.push(
-      <p key={`p-${i}`} className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-        {line}
-      </p>
-    );
-    i += 1;
-  }
-
-  return (
-    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/60">
-      <h4 className="border-b-2 border-blue-600 pb-1.5 text-sm font-bold text-slate-950 dark:border-sky-400 dark:text-white">
-        {title || '（未命名章節）'}
-      </h4>
-      {blocks.length > 0 ? (
-        blocks
-      ) : (
-        <p className="text-xs italic text-slate-400">尚無章節內文。</p>
-      )}
-    </div>
-  );
-};
-
 export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
   open,
   initialTab = 'version',
   versionInfo,
-  userManual,
   publishedModules,
+  moduleDescriptions,
   versionCustomized,
-  manualCustomized,
   moduleVisibilityCustomized,
+  moduleDescriptionsCustomized,
   onSaveVersionInfo,
   onResetVersionInfo,
-  onSaveUserManual,
-  onResetUserManual,
   onSaveModuleVisibility,
   onResetModuleVisibility,
+  onSaveModuleDescriptions,
+  onResetModuleDescriptions,
   onClose,
   onToast,
 }) => {
   const [tab, setTab] = useState<ContentAdminTab>(initialTab);
   const [versionDraft, setVersionDraft] = useState<VersionInfoContent>(versionInfo);
-  const [manualDraft, setManualDraft] = useState<UserManualContent>(userManual);
   const [modulesDraft, setModulesDraft] = useState<PublishedModulesMap>(publishedModules);
-  const [selectedChapterIdx, setSelectedChapterIdx] = useState(0);
-  const [manualPreviewMode, setManualPreviewMode] = useState(false);
-  const [coverMetaOpen, setCoverMetaOpen] = useState(false);
+  const [descriptionsDraft, setDescriptionsDraft] = useState<ModuleDescriptionsMap>(() =>
+    cloneModuleDescriptions(moduleDescriptions)
+  );
+  const [selectedDescModuleId, setSelectedDescModuleId] = useState<ModuleId>('seismic');
   const [saving, setSaving] = useState(false);
-  const [exportingPreview, setExportingPreview] = useState(false);
   const [confirmReset, setConfirmReset] = useState<ContentAdminTab | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -273,13 +128,11 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
     if (!open) return;
     setTab(initialTab);
     setVersionDraft(structuredClone(versionInfo));
-    setManualDraft(structuredClone(userManual));
     setModulesDraft({ ...publishedModules });
-    setSelectedChapterIdx(0);
-    setManualPreviewMode(false);
+    setDescriptionsDraft(cloneModuleDescriptions(moduleDescriptions));
     setConfirmReset(null);
     setErrorMsg(null);
-  }, [open, initialTab, versionInfo, userManual, publishedModules]);
+  }, [open, initialTab, versionInfo, publishedModules, moduleDescriptions]);
 
   useEffect(() => {
     if (!open) return;
@@ -291,9 +144,6 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
   }, [open, onClose]);
 
   if (!open) return null;
-
-  const activeChapter: ManualChapter | undefined =
-    manualDraft.chapters[selectedChapterIdx] ?? manualDraft.chapters[0];
 
   // --- Version handlers ---
   const handleAddRelease = (bump: 'minor' | 'patch') => {
@@ -399,100 +249,6 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
     }
   };
 
-  // --- Manual handlers ---
-  const updateChapter = (idx: number, patch: Partial<ManualChapter>) => {
-    setManualDraft((prev) => ({
-      ...prev,
-      chapters: prev.chapters.map((ch, i) => (i === idx ? { ...ch, ...patch } : ch)),
-    }));
-  };
-
-  const handleAddChapter = () => {
-    if (manualDraft.chapters.length >= MANUAL_CHAPTERS_MAX_COUNT) {
-      setErrorMsg(`使用說明書最多支援 ${MANUAL_CHAPTERS_MAX_COUNT} 個章節。`);
-      return;
-    }
-    const nextNum = manualDraft.chapters.length + 1;
-    const newChapter: ManualChapter = {
-      id: `ch_${Date.now().toString(36)}`,
-      title: `第 ${nextNum} 章、新增說明章節`,
-      body: '請於此輸入章節說明文字。\n\n### 小標題範例\n- 項目名稱：說明內容\n1. 操作步驟：步驟說明\n> 提示標題｜補充注意事項',
-    };
-    setManualDraft((prev) => ({
-      ...prev,
-      chapters: [...prev.chapters, newChapter],
-    }));
-    setSelectedChapterIdx(manualDraft.chapters.length);
-    setManualPreviewMode(false);
-    setErrorMsg(null);
-  };
-
-  const moveChapter = (idx: number, delta: -1 | 1) => {
-    const target = idx + delta;
-    if (target < 0 || target >= manualDraft.chapters.length) return;
-    setManualDraft((prev) => {
-      const copy = [...prev.chapters];
-      const [moved] = copy.splice(idx, 1);
-      copy.splice(target, 0, moved);
-      return { ...prev, chapters: copy };
-    });
-    setSelectedChapterIdx(target);
-  };
-
-  const deleteChapter = (idx: number) => {
-    if (manualDraft.chapters.length <= 1) {
-      setErrorMsg('使用說明書至少須保留一個章節。');
-      return;
-    }
-    setManualDraft((prev) => ({
-      ...prev,
-      chapters: prev.chapters.filter((_, i) => i !== idx),
-    }));
-    setSelectedChapterIdx((prevIdx) => Math.max(0, Math.min(prevIdx, manualDraft.chapters.length - 2)));
-    setErrorMsg(null);
-  };
-
-  const appendSnippetToChapter = (snippet: string) => {
-    if (!activeChapter) return;
-    const current = activeChapter.body;
-    const sep = current.length > 0 && !current.endsWith('\n') ? '\n' : '';
-    updateChapter(selectedChapterIdx, { body: `${current}${sep}${snippet}` });
-  };
-
-  const handleSaveManual = async () => {
-    setErrorMsg(null);
-    const check = sanitizeUserManualPayload(manualDraft);
-    if (!check.valid) {
-      setErrorMsg(check.error || '請檢查使用說明書欄位格式。');
-      return;
-    }
-    setSaving(true);
-    try {
-      await onSaveUserManual(manualDraft);
-      onToast('已發佈 APP 使用說明書內容');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '儲存使用說明書失敗，請稍後再試。');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleConfirmResetManual = async () => {
-    setSaving(true);
-    setErrorMsg(null);
-    try {
-      await onResetUserManual();
-      setManualDraft(structuredClone(DEFAULT_USER_MANUAL_CONTENT));
-      setSelectedChapterIdx(0);
-      setConfirmReset(null);
-      onToast('已還原 APP 使用說明書為系統預設內容');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '還原失敗，請稍後再試。');
-    } finally {
-      setSaving(false);
-    }
-  };
-
   // --- Module visibility handlers ---
   const publishedDraftCount = PLATFORM_MODULES.filter((m) => modulesDraft[m.id]).length;
 
@@ -545,23 +301,124 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
     }
   };
 
-  const handlePreviewWordExport = async () => {
+  // --- Module descriptions handlers ---
+  const activeDescEntry = descriptionsDraft[selectedDescModuleId];
+  const activeDescModuleMeta =
+    PLATFORM_MODULES.find((m) => m.id === selectedDescModuleId) ?? PLATFORM_MODULES[0];
+
+  const updateModuleDescriptionDraft = (
+    moduleId: ModuleId,
+    patch: Partial<ModuleDescriptionEntry>
+  ) => {
+    setDescriptionsDraft((prev) => ({
+      ...prev,
+      [moduleId]: {
+        ...prev[moduleId],
+        ...patch,
+      },
+    }));
     setErrorMsg(null);
-    const manualCheck = sanitizeUserManualPayload(manualDraft);
-    if (!manualCheck.valid || !manualCheck.sanitized) {
-      setErrorMsg(manualCheck.error || '請先修正使用說明書格式再匯出。');
+  };
+
+  const updateDescCapability = (moduleId: ModuleId, idx: number, value: string) => {
+    setDescriptionsDraft((prev) => ({
+      ...prev,
+      [moduleId]: {
+        ...prev[moduleId],
+        capabilities: prev[moduleId].capabilities.map((cap, i) => (i === idx ? value : cap)),
+      },
+    }));
+    setErrorMsg(null);
+  };
+
+  const addDescCapability = (moduleId: ModuleId) => {
+    setDescriptionsDraft((prev) => {
+      if (prev[moduleId].capabilities.length >= MODULE_CAPABILITIES_MAX_ITEMS) return prev;
+      return {
+        ...prev,
+        [moduleId]: {
+          ...prev[moduleId],
+          capabilities: [...prev[moduleId].capabilities, ''],
+        },
+      };
+    });
+    setErrorMsg(null);
+  };
+
+  const removeDescCapability = (moduleId: ModuleId, idx: number) => {
+    setDescriptionsDraft((prev) => {
+      if (prev[moduleId].capabilities.length <= 1) return prev;
+      return {
+        ...prev,
+        [moduleId]: {
+          ...prev[moduleId],
+          capabilities: prev[moduleId].capabilities.filter((_, i) => i !== idx),
+        },
+      };
+    });
+    setErrorMsg(null);
+  };
+
+  const moveDescCapability = (moduleId: ModuleId, idx: number, delta: -1 | 1) => {
+    setDescriptionsDraft((prev) => {
+      const list = prev[moduleId].capabilities;
+      const target = idx + delta;
+      if (target < 0 || target >= list.length) return prev;
+      const copy = [...list];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(target, 0, moved);
+      return {
+        ...prev,
+        [moduleId]: {
+          ...prev[moduleId],
+          capabilities: copy,
+        },
+      };
+    });
+  };
+
+  const resetSingleModuleDescInDraft = (moduleId: ModuleId) => {
+    setDescriptionsDraft((prev) => ({
+      ...prev,
+      [moduleId]: {
+        ...DEFAULT_MODULE_DESCRIPTIONS[moduleId],
+        capabilities: [...DEFAULT_MODULE_DESCRIPTIONS[moduleId].capabilities],
+      },
+    }));
+    setErrorMsg(null);
+  };
+
+  const handleSaveDescriptions = async () => {
+    setErrorMsg(null);
+    const check = sanitizeModuleDescriptionsPayload(descriptionsDraft);
+    if (!check.valid || !check.sanitized) {
+      setErrorMsg(check.error || '請檢查各模組說明欄位內容。');
       return;
     }
-    const verCheck = sanitizeVersionInfoPayload(versionDraft);
-    const verToUse = verCheck.valid && verCheck.sanitized ? verCheck.sanitized : versionInfo;
-    setExportingPreview(true);
+    setSaving(true);
     try {
-      await exportUserManualDocx(manualCheck.sanitized, verToUse);
-      onToast('已匯出目前編輯草稿之 Word 說明書 (.docx)');
-    } catch {
-      setErrorMsg('Word 說明書預覽匯出失敗，請重試。');
+      await onSaveModuleDescriptions(check.sanitized);
+      setDescriptionsDraft(cloneModuleDescriptions(check.sanitized));
+      onToast('已儲存並同步各模組說明');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '儲存模組說明失敗，請稍後再試。');
     } finally {
-      setExportingPreview(false);
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmResetDescriptions = async () => {
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await onResetModuleDescriptions();
+      setDescriptionsDraft(cloneModuleDescriptions(DEFAULT_MODULE_DESCRIPTIONS));
+      setConfirmReset(null);
+      onToast('已還原全部模組說明為系統預設內容');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '還原失敗，請稍後再試。');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -589,7 +446,7 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                 平台管理後台
               </h2>
               <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                管理模組上架／下架、版本更新紀錄與 APP 使用說明書，儲存後即時同步至所有使用者
+                管理模組上架／下架、各模組說明文字與版本更新紀錄，儲存後即時同步至所有使用者
               </p>
             </div>
           </div>
@@ -628,6 +485,25 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
             <button
               type="button"
               onClick={() => {
+                setTab('descriptions');
+                setErrorMsg(null);
+                setConfirmReset(null);
+              }}
+              className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+                tab === 'descriptions'
+                  ? 'bg-blue-600 text-white dark:bg-sky-600'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              模組說明編輯
+              {moduleDescriptionsCustomized && (
+                <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px]">自訂</span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setTab('version');
                 setErrorMsg(null);
                 setConfirmReset(null);
@@ -641,25 +517,6 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
               <History className="h-3.5 w-3.5" />
               版本說明與更新紀錄
               {versionCustomized && (
-                <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px]">自訂</span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTab('manual');
-                setErrorMsg(null);
-                setConfirmReset(null);
-              }}
-              className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
-                tab === 'manual'
-                  ? 'bg-blue-600 text-white dark:bg-sky-600'
-                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              APP 使用說明書（{manualDraft.chapters.length} 章）
-              {manualCustomized && (
                 <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px]">自訂</span>
               )}
             </button>
@@ -732,6 +589,12 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                           <Wind className="h-5 w-5" />
                         ) : mod.id === 'frame' ? (
                           <Compass className="h-5 w-5" />
+                        ) : mod.id === 'fem3d' ? (
+                          <Box className="h-5 w-5" />
+                        ) : mod.id === 'dynamics' ? (
+                          <Waves className="h-5 w-5" />
+                        ) : mod.id === 'shearwall' ? (
+                          <Columns3 className="h-5 w-5" />
                         ) : (
                           <Activity className="h-5 w-5" />
                         )}
@@ -752,10 +615,10 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                           )}
                         </div>
                         <h3 className="mt-1 text-sm font-bold text-slate-950 dark:text-white">
-                          {mod.name}
+                          {moduleDescriptions[mod.id].name}
                         </h3>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                          {mod.codeStandard}
+                          {moduleDescriptions[mod.id].codeStandard}
                         </p>
                       </div>
                     </div>
@@ -805,7 +668,230 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
               })}
             </div>
           </div>
-        ) : tab === 'version' ? (
+        ) : tab === 'descriptions' ? (
+          <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
+            {/* Left sidebar: Module list */}
+            <div className="flex shrink-0 gap-1.5 overflow-x-auto border-b border-slate-200 bg-slate-50/70 p-3 md:w-64 md:flex-col md:overflow-y-auto md:border-r md:border-b-0 dark:border-slate-800 dark:bg-slate-950/40">
+              {PLATFORM_MODULES.map((mod) => {
+                const draftItem = descriptionsDraft[mod.id];
+                const savedItem = moduleDescriptions[mod.id];
+                const isSelected = selectedDescModuleId === mod.id;
+                const isCustom = isModuleDescriptionDifferentFromDefault(mod.id, draftItem);
+                const isDirty =
+                  draftItem.name !== savedItem.name ||
+                  draftItem.codeStandard !== savedItem.codeStandard ||
+                  draftItem.description !== savedItem.description ||
+                  draftItem.capabilities.join('\n') !== savedItem.capabilities.join('\n');
+                return (
+                  <button
+                    key={mod.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDescModuleId(mod.id);
+                      setErrorMsg(null);
+                    }}
+                    className={`flex shrink-0 items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors md:w-full ${
+                      isSelected
+                        ? 'border-blue-300 bg-blue-50/90 text-blue-950 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-100'
+                        : 'border-transparent bg-white text-slate-700 hover:border-slate-200 hover:bg-slate-50 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span className="mt-0.5 font-mono text-xs font-bold text-blue-700 dark:text-sky-400">
+                      {mod.code}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-semibold">
+                          {mod.shortName}
+                        </span>
+                        {isDirty && (
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600 dark:bg-sky-400" title="有尚未儲存的變更" />
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                        <span>{isCustom ? '自訂內容' : '系統預設'}</span>
+                        <span>·</span>
+                        <span>{draftItem.capabilities.length} 項功能</span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Right panel: Active module description editor */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+                <div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-mono font-bold text-blue-700 dark:text-sky-400">
+                      模組 {activeDescModuleMeta.code}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      #/{activeDescModuleMeta.id}
+                    </span>
+                    {isModuleDescriptionDifferentFromDefault(
+                      activeDescModuleMeta.id,
+                      activeDescEntry
+                    ) && (
+                      <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-sky-950/60 dark:text-sky-300">
+                        已自訂
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    此處設定會即時呈現於主頁模組卡片（您也可直接在主頁各模組卡片點選「編輯說明」修改）
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={
+                    !isModuleDescriptionDifferentFromDefault(
+                      activeDescModuleMeta.id,
+                      activeDescEntry
+                    )
+                  }
+                  onClick={() => resetSingleModuleDescInDraft(activeDescModuleMeta.id)}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>重設此模組為預設</span>
+                </button>
+              </div>
+
+              <div className="space-y-3.5">
+                <label className="block space-y-1">
+                  <span className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <span>模組名稱</span>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {activeDescEntry.name.length}/{MODULE_NAME_MAX_LENGTH}
+                    </span>
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={MODULE_NAME_MAX_LENGTH}
+                    value={activeDescEntry.name}
+                    onChange={(e) =>
+                      updateModuleDescriptionDraft(activeDescModuleMeta.id, {
+                        name: e.target.value,
+                      })
+                    }
+                    className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-950 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <span>規範依據／副標題</span>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {activeDescEntry.codeStandard.length}/{MODULE_STANDARD_MAX_LENGTH}
+                    </span>
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={MODULE_STANDARD_MAX_LENGTH}
+                    value={activeDescEntry.codeStandard}
+                    onChange={(e) =>
+                      updateModuleDescriptionDraft(activeDescModuleMeta.id, {
+                        codeStandard: e.target.value,
+                      })
+                    }
+                    className="min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <span>模組簡介說明</span>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {activeDescEntry.description.length}/{MODULE_DESC_MAX_LENGTH}
+                    </span>
+                  </span>
+                  <textarea
+                    rows={4}
+                    maxLength={MODULE_DESC_MAX_LENGTH}
+                    value={activeDescEntry.description}
+                    onChange={(e) =>
+                      updateModuleDescriptionDraft(activeDescModuleMeta.id, {
+                        description: e.target.value,
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white p-3 text-xs leading-relaxed text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </label>
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      核心功能項目清單（{activeDescEntry.capabilities.length}/
+                      {MODULE_CAPABILITIES_MAX_ITEMS}）
+                    </span>
+                    <button
+                      type="button"
+                      disabled={
+                        activeDescEntry.capabilities.length >= MODULE_CAPABILITIES_MAX_ITEMS
+                      }
+                      onClick={() => addDescCapability(activeDescModuleMeta.id)}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-40 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-950"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      新增功能項目
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    {activeDescEntry.capabilities.map((cap, idx) => (
+                      <div key={idx} className="flex items-center gap-1.5">
+                        <span className="w-5 shrink-0 font-mono text-xs text-slate-400">
+                          {idx + 1}.
+                        </span>
+                        <input
+                          type="text"
+                          maxLength={MODULE_CAPABILITY_MAX_LENGTH}
+                          value={cap}
+                          onChange={(e) =>
+                            updateDescCapability(activeDescModuleMeta.id, idx, e.target.value)
+                          }
+                          placeholder="請輸入模組核心功能說明…"
+                          className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveDescCapability(activeDescModuleMeta.id, idx, -1)}
+                          aria-label="上移此項目"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === activeDescEntry.capabilities.length - 1}
+                          onClick={() => moveDescCapability(activeDescModuleMeta.id, idx, 1)}
+                          aria-label="下移此項目"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeDescEntry.capabilities.length <= 1}
+                          onClick={() => removeDescCapability(activeDescModuleMeta.id, idx)}
+                          aria-label="刪除此項目"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-rose-600 hover:bg-rose-50 disabled:opacity-35 dark:border-slate-700 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
           <div className="flex-1 overflow-y-auto p-5 space-y-5">
             {/* Version Metadata Card */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3.5 dark:border-slate-800 dark:bg-slate-950/40">
@@ -1025,285 +1111,6 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
               ))}
             </div>
           </div>
-        ) : (
-          /* Manual Editor Tab */
-          <div className="flex flex-1 flex-col overflow-hidden">
-            {/* Collapsible Cover Metadata Drawer */}
-            <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-2.5 dark:border-slate-800 dark:bg-slate-950/40">
-              <button
-                type="button"
-                onClick={() => setCoverMetaOpen((prev) => !prev)}
-                className="flex w-full items-center justify-between text-left text-xs font-semibold text-slate-800 dark:text-slate-200"
-              >
-                <span>
-                  封面標題、規範依據與快速導覽框設定（{manualDraft.docTitle} — {manualDraft.docSubtitle}）
-                </span>
-                <span className="text-[11px] text-blue-600 dark:text-sky-400">
-                  {coverMetaOpen ? '收合設定 ▲' : '展開編輯 ▼'}
-                </span>
-              </button>
-
-              {coverMetaOpen && (
-                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 pb-1">
-                  <label className="space-y-1">
-                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                      封面主標題
-                    </span>
-                    <input
-                      type="text"
-                      maxLength={MANUAL_TITLE_MAX_LENGTH}
-                      value={manualDraft.docTitle}
-                      onChange={(e) =>
-                        setManualDraft((prev) => ({ ...prev, docTitle: e.target.value }))
-                      }
-                      className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                      封面副標題
-                    </span>
-                    <input
-                      type="text"
-                      maxLength={MANUAL_SUBTITLE_MAX_LENGTH}
-                      value={manualDraft.docSubtitle}
-                      onChange={(e) =>
-                        setManualDraft((prev) => ({ ...prev, docSubtitle: e.target.value }))
-                      }
-                      className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                      系統名稱
-                    </span>
-                    <input
-                      type="text"
-                      maxLength={MANUAL_SYSTEM_NAME_MAX_LENGTH}
-                      value={manualDraft.systemName}
-                      onChange={(e) =>
-                        setManualDraft((prev) => ({ ...prev, systemName: e.target.value }))
-                      }
-                      className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                      適用對象
-                    </span>
-                    <input
-                      type="text"
-                      maxLength={MANUAL_AUDIENCE_MAX_LENGTH}
-                      value={manualDraft.targetAudience}
-                      onChange={(e) =>
-                        setManualDraft((prev) => ({ ...prev, targetAudience: e.target.value }))
-                      }
-                      className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </label>
-                  <label className="space-y-1 sm:col-span-2">
-                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                      依據規範
-                    </span>
-                    <input
-                      type="text"
-                      maxLength={MANUAL_CODE_MAX_LENGTH}
-                      value={manualDraft.applicableCode}
-                      onChange={(e) =>
-                        setManualDraft((prev) => ({ ...prev, applicableCode: e.target.value }))
-                      }
-                      className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </label>
-                  <label className="space-y-1 sm:col-span-2">
-                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                      支援平台
-                    </span>
-                    <input
-                      type="text"
-                      maxLength={MANUAL_PLATFORMS_MAX_LENGTH}
-                      value={manualDraft.supportedPlatforms}
-                      onChange={(e) =>
-                        setManualDraft((prev) => ({ ...prev, supportedPlatforms: e.target.value }))
-                      }
-                      className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </label>
-                  <label className="space-y-1 sm:col-span-2">
-                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                      快速導覽框標題（選填）
-                    </span>
-                    <input
-                      type="text"
-                      maxLength={MANUAL_QUICK_TITLE_MAX_LENGTH}
-                      value={manualDraft.quickGuideTitle}
-                      onChange={(e) =>
-                        setManualDraft((prev) => ({ ...prev, quickGuideTitle: e.target.value }))
-                      }
-                      className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </label>
-                  <label className="space-y-1 sm:col-span-2">
-                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                      快速導覽框內文（選填）
-                    </span>
-                    <textarea
-                      rows={2}
-                      maxLength={MANUAL_QUICK_BODY_MAX_LENGTH}
-                      value={manualDraft.quickGuideBody}
-                      onChange={(e) =>
-                        setManualDraft((prev) => ({ ...prev, quickGuideBody: e.target.value }))
-                      }
-                      className="w-full rounded-lg border border-slate-300 bg-white p-2 text-xs leading-relaxed dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </label>
-                </div>
-              )}
-            </div>
-
-            {/* Split Chapter Sidebar + Editor */}
-            <div className="grid flex-1 grid-cols-1 overflow-hidden md:grid-cols-[240px_minmax(0,1fr)]">
-              {/* Chapter List */}
-              <div className="flex flex-col border-b border-slate-200 bg-slate-50/40 md:border-r md:border-b-0 dark:border-slate-800 dark:bg-slate-950/30">
-                <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800">
-                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                    說明書章節目錄
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleAddChapter}
-                    className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-blue-700 dark:bg-sky-600 dark:hover:bg-sky-500"
-                  >
-                    <Plus className="h-3 w-3" />
-                    新增章節
-                  </button>
-                </div>
-                <div className="flex max-h-36 gap-1.5 overflow-x-auto p-2 md:max-h-none md:flex-1 md:flex-col md:overflow-y-auto">
-                  {manualDraft.chapters.map((ch, idx) => {
-                    const isActive = idx === selectedChapterIdx;
-                    return (
-                      <button
-                        key={ch.id}
-                        type="button"
-                        onClick={() => setSelectedChapterIdx(idx)}
-                        className={`shrink-0 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors md:w-full ${
-                          isActive
-                            ? 'border-blue-300 bg-blue-50 font-semibold text-blue-900 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-200'
-                            : 'border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/80'
-                        }`}
-                      >
-                        <div className="truncate">{ch.title || `章節 ${idx + 1}`}</div>
-                        <div className="mt-0.5 font-mono text-[10px] text-slate-400">
-                          {ch.body.length.toLocaleString()} 字元
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Active Chapter Editor */}
-              {activeChapter && (
-                <div className="flex flex-1 flex-col overflow-y-auto p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <input
-                      type="text"
-                      maxLength={MANUAL_CHAPTER_TITLE_MAX_LENGTH}
-                      value={activeChapter.title}
-                      onChange={(e) =>
-                        updateChapter(selectedChapterIdx, { title: e.target.value })
-                      }
-                      placeholder="輸入章節標題（例如：一、系統簡介與核心功能）"
-                      className="min-h-[38px] flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setManualPreviewMode((prev) => !prev)}
-                        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium ${
-                          manualPreviewMode
-                            ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
-                            : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        {manualPreviewMode ? '返回編輯' : '排版預覽'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={selectedChapterIdx === 0}
-                        onClick={() => moveChapter(selectedChapterIdx, -1)}
-                        aria-label="上移章節"
-                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={selectedChapterIdx === manualDraft.chapters.length - 1}
-                        onClick={() => moveChapter(selectedChapterIdx, 1)}
-                        aria-label="下移章節"
-                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={manualDraft.chapters.length <= 1}
-                        onClick={() => deleteChapter(selectedChapterIdx)}
-                        aria-label="刪除此章節"
-                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-rose-600 hover:bg-rose-50 disabled:opacity-35 dark:border-slate-700 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {!manualPreviewMode && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className="text-slate-500 dark:text-slate-400">快速插入格式：</span>
-                      {[
-                        { label: '小標題', snippet: '### 小節標題' },
-                        { label: '條列項目', snippet: '- 項目名稱：說明內容' },
-                        { label: '操作步驟', snippet: '1. 步驟標題：詳細操作說明' },
-                        { label: '重點提示框', snippet: '> 提示標題｜補充提醒內容' },
-                        {
-                          label: '雙欄表格',
-                          snippet: '| 項目 | 說明 |\n| --- | --- |\n| 欄位一 | 內容說明 |',
-                        },
-                      ].map((btn) => (
-                        <button
-                          key={btn.label}
-                          type="button"
-                          onClick={() => appendSnippetToChapter(btn.snippet)}
-                          className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-sky-600 dark:hover:text-sky-300"
-                        >
-                          ＋{btn.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {manualPreviewMode ? (
-                    <ChapterMarkupPreview
-                      title={activeChapter.title}
-                      body={activeChapter.body}
-                    />
-                  ) : (
-                    <textarea
-                      value={activeChapter.body}
-                      maxLength={MANUAL_CHAPTER_BODY_MAX_LENGTH}
-                      onChange={(e) =>
-                        updateChapter(selectedChapterIdx, { body: e.target.value })
-                      }
-                      placeholder="輸入章節說明內文..."
-                      className="min-h-[300px] flex-1 w-full rounded-xl border border-slate-300 bg-white p-3.5 font-mono text-xs leading-relaxed text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
         )}
 
         {/* Footer Action Bar */}
@@ -1320,9 +1127,9 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                   onClick={() =>
                     void (tab === 'modules'
                       ? handleConfirmResetModules()
-                      : tab === 'version'
-                        ? handleConfirmResetVersion()
-                        : handleConfirmResetManual())
+                      : tab === 'descriptions'
+                        ? handleConfirmResetDescriptions()
+                        : handleConfirmResetVersion())
                   }
                   className="rounded bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
                 >
@@ -1344,19 +1151,11 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                {tab === 'modules' ? '還原全部上架' : '還原系統預設'}
-              </button>
-            )}
-
-            {tab === 'manual' && (
-              <button
-                type="button"
-                disabled={exportingPreview}
-                onClick={() => void handlePreviewWordExport()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-950"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {exportingPreview ? '產生 Word 中…' : '匯出草稿 Word (.docx)'}
+                {tab === 'modules'
+                  ? '還原全部上架'
+                  : tab === 'descriptions'
+                    ? '還原全部模組說明'
+                    : '還原系統預設'}
               </button>
             )}
           </div>
@@ -1375,9 +1174,9 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
               onClick={() =>
                 void (tab === 'modules'
                   ? handleSaveModules()
-                  : tab === 'version'
-                    ? handleSaveVersion()
-                    : handleSaveManual())
+                  : tab === 'descriptions'
+                    ? handleSaveDescriptions()
+                    : handleSaveVersion())
               }
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
             >
@@ -1386,9 +1185,9 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                 ? '儲存發佈中…'
                 : tab === 'modules'
                   ? '儲存並套用上架設定'
-                  : tab === 'version'
-                    ? '儲存並發佈版本說明'
-                    : '儲存並發佈使用說明書'}
+                  : tab === 'descriptions'
+                    ? '儲存並發佈模組說明'
+                    : '儲存並發佈版本說明'}
             </button>
           </div>
         </div>

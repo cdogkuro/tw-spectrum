@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   BookOpen,
   Box,
   Columns3,
@@ -13,16 +15,35 @@ import {
   Layers,
   LogOut,
   Moon,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Save,
   Shield,
   Sun,
+  Trash2,
   Waves,
   Wind,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import type { ContentAdminTab } from './ContentAdminModal';
 import { PWAInstallButton } from './PWAInstallButton';
+import {
+  isModuleDescriptionDifferentFromDefault,
+  type ModuleDescriptionEntry,
+  type ModuleDescriptionsMap,
+} from '../config/moduleDescriptions';
 import type { PublishedModulesMap } from '../config/moduleVisibility';
 import type { VersionInfoContent } from '../config/version';
+import {
+  MODULE_CAPABILITIES_MAX_ITEMS,
+  MODULE_CAPABILITY_MAX_LENGTH,
+  MODULE_DESC_MAX_LENGTH,
+  MODULE_NAME_MAX_LENGTH,
+  MODULE_STANDARD_MAX_LENGTH,
+} from '../firebase';
+import { sanitizeModuleDescriptionEntry } from '../hooks/useAppDocs';
 import { PLATFORM_MODULES, type ModuleId } from '../modules/registry';
 import type { SavedSpectrumRecord } from '../modules/seismic/types/spectrum';
 import type { SavedWindRecord } from '../modules/wind/types/wind';
@@ -36,8 +57,14 @@ export interface PortalHomeProps {
   onToggleDark: () => void;
   onSelectModule: (moduleId: ModuleId, recordId?: string) => void;
   publishedModules: PublishedModulesMap;
+  moduleDescriptions: ModuleDescriptionsMap;
   moduleVisibilityReady: boolean;
   onToggleModulePublished: (moduleId: ModuleId) => Promise<void>;
+  onSaveSingleModuleDescription: (
+    moduleId: ModuleId,
+    entry: ModuleDescriptionEntry
+  ) => Promise<void>;
+  onResetSingleModuleDescription: (moduleId: ModuleId) => Promise<void>;
   savedSeismicRecords: SavedSpectrumRecord[];
   savedWindRecords: SavedWindRecord[];
   savedFrameRecords: SavedFrameRecord[];
@@ -74,8 +101,11 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   onToggleDark,
   onSelectModule,
   publishedModules,
+  moduleDescriptions,
   moduleVisibilityReady,
   onToggleModulePublished,
+  onSaveSingleModuleDescription,
+  onResetSingleModuleDescription,
   savedSeismicRecords,
   savedWindRecords,
   savedFrameRecords,
@@ -93,6 +123,11 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [previewAsUser, setPreviewAsUser] = useState(false);
   const [togglingModuleId, setTogglingModuleId] = useState<ModuleId | null>(null);
+  const [editingModuleId, setEditingModuleId] = useState<ModuleId | null>(null);
+  const [editDraft, setEditDraft] = useState<ModuleDescriptionEntry | null>(null);
+  const [savingDescription, setSavingDescription] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [confirmResetSingle, setConfirmResetSingle] = useState(false);
 
   const effectiveAdminView = isAdmin && !previewAsUser;
   const awaitingUserVisibility = !isAdmin && !moduleVisibilityReady;
@@ -225,6 +260,100 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
       await onToggleModulePublished(moduleId);
     } finally {
       setTogglingModuleId(null);
+    }
+  };
+
+  const handleStartEditDescription = (moduleId: ModuleId) => {
+    const current = moduleDescriptions[moduleId];
+    setEditingModuleId(moduleId);
+    setEditDraft({
+      name: current.name,
+      codeStandard: current.codeStandard,
+      description: current.description,
+      capabilities: [...current.capabilities],
+    });
+    setEditError(null);
+    setConfirmResetSingle(false);
+  };
+
+  const handleCancelEditDescription = () => {
+    setEditingModuleId(null);
+    setEditDraft(null);
+    setEditError(null);
+    setConfirmResetSingle(false);
+  };
+
+  const handleUpdateDraftCapability = (idx: number, value: string) => {
+    setEditDraft((prev) => {
+      if (!prev) return prev;
+      const nextCaps = prev.capabilities.map((cap, i) => (i === idx ? value : cap));
+      return { ...prev, capabilities: nextCaps };
+    });
+    setEditError(null);
+  };
+
+  const handleAddDraftCapability = () => {
+    setEditDraft((prev) => {
+      if (!prev || prev.capabilities.length >= MODULE_CAPABILITIES_MAX_ITEMS) return prev;
+      return { ...prev, capabilities: [...prev.capabilities, ''] };
+    });
+    setEditError(null);
+  };
+
+  const handleRemoveDraftCapability = (idx: number) => {
+    setEditDraft((prev) => {
+      if (!prev || prev.capabilities.length <= 1) return prev;
+      return { ...prev, capabilities: prev.capabilities.filter((_, i) => i !== idx) };
+    });
+    setEditError(null);
+  };
+
+  const handleMoveDraftCapability = (idx: number, delta: -1 | 1) => {
+    setEditDraft((prev) => {
+      if (!prev) return prev;
+      const target = idx + delta;
+      if (target < 0 || target >= prev.capabilities.length) return prev;
+      const copy = [...prev.capabilities];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(target, 0, moved);
+      return { ...prev, capabilities: copy };
+    });
+  };
+
+  const handleSaveInlineDescription = async (moduleId: ModuleId, moduleCode: string) => {
+    if (!editDraft || savingDescription) return;
+    const check = sanitizeModuleDescriptionEntry(editDraft, `模組 ${moduleCode}`);
+    if (!check.valid || !check.sanitized) {
+      setEditError(check.error || '請檢查模組說明欄位。');
+      return;
+    }
+    setSavingDescription(true);
+    setEditError(null);
+    try {
+      await onSaveSingleModuleDescription(moduleId, check.sanitized);
+      setEditingModuleId(null);
+      setEditDraft(null);
+      setConfirmResetSingle(false);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : '儲存模組說明失敗，請稍後再試。');
+    } finally {
+      setSavingDescription(false);
+    }
+  };
+
+  const handleResetInlineDescription = async (moduleId: ModuleId) => {
+    if (savingDescription) return;
+    setSavingDescription(true);
+    setEditError(null);
+    try {
+      await onResetSingleModuleDescription(moduleId);
+      setEditingModuleId(null);
+      setEditDraft(null);
+      setConfirmResetSingle(false);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : '還原模組說明失敗，請稍後再試。');
+    } finally {
+      setSavingDescription(false);
     }
   };
 
@@ -520,7 +649,15 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setPreviewAsUser((prev) => !prev)}
+                  onClick={() => {
+                    setPreviewAsUser((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        handleCancelEditDescription();
+                      }
+                      return next;
+                    });
+                  }}
                   className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
                     previewAsUser
                       ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
@@ -533,6 +670,14 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                     <Eye className="h-3.5 w-3.5" />
                   )}
                   <span>{previewAsUser ? '返回管理員視角' : '預覽一般使用者視角'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenContentAdmin('descriptions')}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>編輯模組說明</span>
                 </button>
                 <button
                   type="button"
@@ -594,6 +739,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
               {visibleModules.map((mod) => {
                 const isPublished = publishedModules[mod.id];
                 const isToggling = togglingModuleId === mod.id;
+                const desc = moduleDescriptions[mod.id];
+                const isCustomized = isModuleDescriptionDifferentFromDefault(mod.id, desc);
+                const isEditing = effectiveAdminView && editingModuleId === mod.id && editDraft !== null;
                 const modRecordCount =
                   mod.id === 'seismic'
                     ? savedSeismicRecords.length
@@ -610,79 +758,314 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                   <article
                     key={mod.id}
                     className={`flex flex-col justify-between rounded-xl border p-6 transition-colors ${
-                      effectiveAdminView && !isPublished
-                        ? 'border-dashed border-amber-300 bg-amber-50/25 hover:border-amber-400 dark:border-amber-800/80 dark:bg-amber-950/15 dark:hover:border-amber-700'
-                        : 'border-slate-200 bg-white hover:border-blue-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-sky-700'
+                      isEditing
+                        ? 'border-blue-400 bg-white ring-2 ring-blue-500/15 dark:border-sky-500 dark:bg-slate-900 dark:ring-sky-500/20'
+                        : effectiveAdminView && !isPublished
+                          ? 'border-dashed border-amber-300 bg-amber-50/25 hover:border-amber-400 dark:border-amber-800/80 dark:bg-amber-950/15 dark:hover:border-amber-700'
+                          : 'border-slate-200 bg-white hover:border-blue-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-sky-700'
                     }`}
                   >
                     <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-semibold text-blue-700 dark:text-sky-400">
-                            模組 {mod.code}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{mod.codeStandard}</span>
-                        </div>
-                        {effectiveAdminView && (
-                          <span
-                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${
-                              isPublished
-                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                : 'bg-amber-100/90 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
-                            }`}
-                          >
-                            {isPublished ? (
-                              <Eye className="h-3 w-3" />
-                            ) : (
-                              <EyeOff className="h-3 w-3" />
-                            )}
-                            {isPublished ? '已上架' : '已下架（僅管理員可見）'}
-                          </span>
-                        )}
-                      </div>
+                      {isEditing && editDraft ? (
+                        <div className="space-y-3.5">
+                          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className="font-mono font-bold text-blue-700 dark:text-sky-400">
+                                編輯模組 {mod.code} 說明
+                              </span>
+                              {isCustomized && (
+                                <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-sky-950/60 dark:text-sky-300">
+                                  已自訂
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleCancelEditDescription}
+                              aria-label="取消編輯模組說明"
+                              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
 
-                      <div className="mt-3 flex items-start gap-3">
-                        <div
-                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
-                            effectiveAdminView && !isPublished
-                              ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-400'
-                              : 'border-blue-200 bg-blue-50 text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-400'
-                          }`}
-                        >
-                          {mod.id === 'wind' ? (
-                            <Wind className="h-5 w-5" />
-                          ) : mod.id === 'frame' ? (
-                            <Compass className="h-5 w-5" />
-                          ) : mod.id === 'fem3d' ? (
-                            <Box className="h-5 w-5" />
-                          ) : mod.id === 'dynamics' ? (
-                            <Waves className="h-5 w-5" />
-                          ) : mod.id === 'shearwall' ? (
-                            <Columns3 className="h-5 w-5" />
-                          ) : (
-                            <Activity className="h-5 w-5" />
+                          {editError && (
+                            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300">
+                              {editError}
+                            </div>
                           )}
-                        </div>
-                        <h3 className="text-lg font-bold tracking-tight text-slate-950 dark:text-white">
-                          {mod.name}
-                        </h3>
-                      </div>
 
-                      <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                        {mod.description}
-                      </p>
-
-                      <ul className="mt-4 space-y-1.5 border-t border-slate-100 pt-4 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
-                        {mod.capabilities.map((cap, idx) => (
-                          <li key={idx} className="flex items-start gap-2">
-                            <span className="mt-0.5 font-mono text-slate-400 dark:text-slate-500">
-                              —
+                          <label className="block space-y-1">
+                            <span className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                              <span>模組名稱</span>
+                              <span className="font-mono text-[10px] text-slate-400">
+                                {editDraft.name.length}/{MODULE_NAME_MAX_LENGTH}
+                              </span>
                             </span>
-                            <span>{cap}</span>
-                          </li>
-                        ))}
-                      </ul>
+                            <input
+                              type="text"
+                              maxLength={MODULE_NAME_MAX_LENGTH}
+                              value={editDraft.name}
+                              onChange={(e) => {
+                                setEditDraft((prev) =>
+                                  prev ? { ...prev, name: e.target.value } : prev
+                                );
+                                setEditError(null);
+                              }}
+                              className="min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-950 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            />
+                          </label>
+
+                          <label className="block space-y-1">
+                            <span className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                              <span>規範依據／副標題</span>
+                              <span className="font-mono text-[10px] text-slate-400">
+                                {editDraft.codeStandard.length}/{MODULE_STANDARD_MAX_LENGTH}
+                              </span>
+                            </span>
+                            <input
+                              type="text"
+                              maxLength={MODULE_STANDARD_MAX_LENGTH}
+                              value={editDraft.codeStandard}
+                              onChange={(e) => {
+                                setEditDraft((prev) =>
+                                  prev ? { ...prev, codeStandard: e.target.value } : prev
+                                );
+                                setEditError(null);
+                              }}
+                              className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                            />
+                          </label>
+
+                          <label className="block space-y-1">
+                            <span className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                              <span>模組簡介說明</span>
+                              <span className="font-mono text-[10px] text-slate-400">
+                                {editDraft.description.length}/{MODULE_DESC_MAX_LENGTH}
+                              </span>
+                            </span>
+                            <textarea
+                              rows={3}
+                              maxLength={MODULE_DESC_MAX_LENGTH}
+                              value={editDraft.description}
+                              onChange={(e) => {
+                                setEditDraft((prev) =>
+                                  prev ? { ...prev, description: e.target.value } : prev
+                                );
+                                setEditError(null);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs leading-relaxed text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                            />
+                          </label>
+
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                                核心功能項目（{editDraft.capabilities.length}/{MODULE_CAPABILITIES_MAX_ITEMS}）
+                              </span>
+                              <button
+                                type="button"
+                                disabled={editDraft.capabilities.length >= MODULE_CAPABILITIES_MAX_ITEMS}
+                                onClick={handleAddDraftCapability}
+                                className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-40 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                              >
+                                <Plus className="h-3 w-3" />
+                                新增項目
+                              </button>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              {editDraft.capabilities.map((cap, idx) => (
+                                <div key={idx} className="flex items-center gap-1.5">
+                                  <span className="w-4 shrink-0 font-mono text-[11px] text-slate-400">
+                                    {idx + 1}.
+                                  </span>
+                                  <input
+                                    type="text"
+                                    maxLength={MODULE_CAPABILITY_MAX_LENGTH}
+                                    value={cap}
+                                    onChange={(e) =>
+                                      handleUpdateDraftCapability(idx, e.target.value)
+                                    }
+                                    placeholder="輸入功能特色說明…"
+                                    className="min-h-[34px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0}
+                                    onClick={() => handleMoveDraftCapability(idx, -1)}
+                                    aria-label="上移功能項目"
+                                    className="flex h-8 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
+                                  >
+                                    <ArrowUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === editDraft.capabilities.length - 1}
+                                    onClick={() => handleMoveDraftCapability(idx, 1)}
+                                    aria-label="下移功能項目"
+                                    className="flex h-8 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
+                                  >
+                                    <ArrowDown className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={editDraft.capabilities.length <= 1}
+                                    onClick={() => handleRemoveDraftCapability(idx)}
+                                    aria-label="刪除此功能項目"
+                                    className="flex h-8 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 text-rose-600 hover:bg-rose-50 disabled:opacity-30 dark:border-slate-700 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                            <div>
+                              {confirmResetSingle ? (
+                                <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] dark:border-amber-800 dark:bg-amber-950/50">
+                                  <span className="font-medium text-amber-900 dark:text-amber-200">
+                                    確定還原此模組預設？
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={savingDescription}
+                                    onClick={() => void handleResetInlineDescription(mod.id)}
+                                    className="rounded bg-amber-600 px-2 py-0.5 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                                  >
+                                    確定
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmResetSingle(false)}
+                                    className="rounded px-1.5 py-0.5 text-slate-600 hover:bg-white/60 dark:text-slate-300"
+                                  >
+                                    取消
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={savingDescription || !isCustomized}
+                                  onClick={() => setConfirmResetSingle(true)}
+                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  <span>還原預設</span>
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={savingDescription}
+                                onClick={handleCancelEditDescription}
+                                className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingDescription}
+                                onClick={() => void handleSaveInlineDescription(mod.id, mod.code)}
+                                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
+                              >
+                                <Save className="h-3.5 w-3.5" />
+                                <span>{savingDescription ? '儲存中…' : '儲存說明'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-blue-700 dark:text-sky-400">
+                                模組 {mod.code}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{desc.codeStandard}</span>
+                            </div>
+                            {effectiveAdminView && (
+                              <div className="flex items-center gap-1.5">
+                                {isCustomized && (
+                                  <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-sky-950/60 dark:text-sky-300">
+                                    已自訂
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditDescription(mod.id)}
+                                  title={`編輯模組 ${mod.code} 說明`}
+                                  className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                  <span>編輯說明</span>
+                                </button>
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${
+                                    isPublished
+                                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : 'bg-amber-100/90 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {isPublished ? (
+                                    <Eye className="h-3 w-3" />
+                                  ) : (
+                                    <EyeOff className="h-3 w-3" />
+                                  )}
+                                  {isPublished ? '已上架' : '已下架（僅管理員可見）'}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="mt-3 flex items-start gap-3">
+                            <div
+                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
+                                effectiveAdminView && !isPublished
+                                  ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-400'
+                                  : 'border-blue-200 bg-blue-50 text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-400'
+                              }`}
+                            >
+                              {mod.id === 'wind' ? (
+                                <Wind className="h-5 w-5" />
+                              ) : mod.id === 'frame' ? (
+                                <Compass className="h-5 w-5" />
+                              ) : mod.id === 'fem3d' ? (
+                                <Box className="h-5 w-5" />
+                              ) : mod.id === 'dynamics' ? (
+                                <Waves className="h-5 w-5" />
+                              ) : mod.id === 'shearwall' ? (
+                                <Columns3 className="h-5 w-5" />
+                              ) : (
+                                <Activity className="h-5 w-5" />
+                              )}
+                            </div>
+                            <h3 className="text-lg font-bold tracking-tight text-slate-950 dark:text-white">
+                              {desc.name}
+                            </h3>
+                          </div>
+
+                          <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                            {desc.description}
+                          </p>
+
+                          <ul className="mt-4 space-y-1.5 border-t border-slate-100 pt-4 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
+                            {desc.capabilities.map((cap, idx) => (
+                              <li key={idx} className="flex items-start gap-2">
+                                <span className="mt-0.5 font-mono text-slate-400 dark:text-slate-500">
+                                  —
+                                </span>
+                                <span>{cap}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </>
+                      )}
                     </div>
 
                     <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
