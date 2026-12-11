@@ -33,7 +33,12 @@ export const DynamicsMatrixDerivationView: React.FC<DynamicsMatrixDerivationView
   const kScale = isTf ? 1 / G_ACCEL : 1;
   const n = result.storyCount;
 
+  const showCompactMatrices = n <= 8;
+
   const { texM, texK, texPhi, texOrthoM } = useMemo(() => {
+    if (!showCompactMatrices) {
+      return { texM: '', texK: '', texPhi: '', texOrthoM: '' };
+    }
     const phiMat: number[][] = Array.from({ length: n }, (_, row) =>
       result.modes.map((m) => m.phi[row])
     );
@@ -43,9 +48,7 @@ export const DynamicsMatrixDerivationView: React.FC<DynamicsMatrixDerivationView
       texPhi: `[\\Phi] = ${formatMatrixTex(phiMat, 3, 1)}`,
       texOrthoM: `[\\Phi]^T [M] [\\Phi] = ${formatMatrixTex(result.orthogonalityM, 2, 1)}`,
     };
-  }, [result, n, kScale, kUnit]);
-
-  const showCompactMatrices = n <= 8;
+  }, [result, n, kScale, kUnit, showCompactMatrices]);
 
   return (
     <div className="space-y-4">
@@ -152,7 +155,7 @@ export const DynamicsMatrixDerivationView: React.FC<DynamicsMatrixDerivationView
           <MathBlock tex="\Gamma_n = \frac{\{\phi_n\}^T [M] \{1\}}{\{\phi_n\}^T [M] \{\phi_n\}}, \quad M_n^{\text{eff}} = \frac{\left(\{\phi_n\}^T [M] \{1\}\right)^2}{M_n^*}, \quad \rho_{ij} = \frac{8\xi^2(1+r)r^{3/2}}{(1-r^2)^2 + 4\xi^2 r(1+r)^2}" />
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="max-h-[420px] overflow-auto">
           <table className="w-full border-collapse text-xs font-mono tabular-nums">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
@@ -210,7 +213,7 @@ const MatrixScrollTable: React.FC<{
     <div className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
       {title}
     </div>
-    <div className="overflow-x-auto">
+    <div className="max-h-[420px] overflow-auto">
       <table className="w-full border-collapse text-[11px] font-mono tabular-nums">
         <tbody>
           {matrix.map((row, i) => (

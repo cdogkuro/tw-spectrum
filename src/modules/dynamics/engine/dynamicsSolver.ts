@@ -17,9 +17,10 @@ import type {
 } from '../types/dynamics';
 
 export const G_ACCEL = 9.80665; // m/s²
+export const MAX_DYNAMICS_STORIES = 80; // 與 01 號模組最大樓層數（80 層）一致
 
 /**
- * Exact Cyclic Jacobi eigensolver for real symmetric N×N matrix A (N <= 12).
+ * Exact Cyclic Jacobi eigensolver for real symmetric N×N matrix A (N <= 80).
  * Returns eigenvalues sorted ascending and corresponding orthonormal eigenvectors (columns).
  */
 function jacobiSymmetricEigen(A0: number[][]): {
@@ -35,13 +36,17 @@ function jacobiSymmetricEigen(A0: number[][]): {
   const maxSweeps = 120;
   for (let sweep = 0; sweep < maxSweeps; sweep++) {
     let maxOff = 0;
-    for (let p = 0; p < n - 1; p++) {
+    let maxDiag = 1;
+    for (let p = 0; p < n; p++) {
+      const appAbs = Math.abs(A[p][p]);
+      if (appAbs > maxDiag) maxDiag = appAbs;
       for (let q = p + 1; q < n; q++) {
         const apq = Math.abs(A[p][q]);
         if (apq > maxOff) maxOff = apq;
       }
     }
-    if (maxOff < 1e-13) break;
+    const tol = Math.max(1e-12, maxDiag * 1e-12);
+    if (maxOff <= tol) break;
 
     for (let p = 0; p < n - 1; p++) {
       for (let q = p + 1; q < n; q++) {
@@ -135,8 +140,8 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const warnings: string[] = [];
 
   const n = model.stories.length;
-  if (n < 1 || n > 12) {
-    return { result: null, error: '剪力屋架樓層數須介於 1 至 12 層之間。' };
+  if (n < 1 || n > MAX_DYNAMICS_STORIES) {
+    return { result: null, error: `剪力屋架樓層數須介於 1 至 ${MAX_DYNAMICS_STORIES} 層之間。` };
   }
 
   // 1. Resolve story heights, weights, masses, and lateral stiffnesses
@@ -478,22 +483,35 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   }
 
   // 6. Orthogonality Verification Matrices [Φ]^T [M] [Φ] and [Φ]^T [K] [Φ]
+  // Precompute K * φ_b using tridiagonal structure of [K] so even N = 80 runs in < 1 ms
+  const kPhiList: number[][] = modes.map((m) => {
+    const phi = m.phi;
+    const out = new Array<number>(n);
+    for (let i = 0; i < n; i++) {
+      let val = K[i][i] * phi[i];
+      if (i > 0) val += K[i][i - 1] * phi[i - 1];
+      if (i < n - 1) val += K[i][i + 1] * phi[i + 1];
+      out[i] = val;
+    }
+    return out;
+  });
   const orthogonalityM: number[][] = Array.from({ length: n }, () => Array(n).fill(0));
   const orthogonalityK: number[][] = Array.from({ length: n }, () => Array(n).fill(0));
   for (let a = 0; a < n; a++) {
-    for (let b = 0; b < n; b++) {
+    const phiA = modes[a].phi;
+    for (let b = a; b < n; b++) {
+      const phiB = modes[b].phi;
+      const kPhiB = kPhiList[b];
       let mVal = 0;
       let kVal = 0;
       for (let i = 0; i < n; i++) {
-        mVal += modes[a].phi[i] * massesTon[i] * modes[b].phi[i];
-        let kPhiB = 0;
-        for (let j = 0; j < n; j++) {
-          kPhiB += K[i][j] * modes[b].phi[j];
-        }
-        kVal += modes[a].phi[i] * kPhiB;
+        mVal += phiA[i] * massesTon[i] * phiB[i];
+        kVal += phiA[i] * kPhiB[i];
       }
       orthogonalityM[a][b] = mVal;
+      orthogonalityM[b][a] = mVal;
       orthogonalityK[a][b] = kVal;
+      orthogonalityK[b][a] = kVal;
     }
   }
 

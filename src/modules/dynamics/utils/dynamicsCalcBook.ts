@@ -418,7 +418,7 @@ export function buildDynamicsCalcBook(
       tex: `[K] = ${fmtMatrixTex(result.stiffnessMatrix, 1, fScale)}\\;\\text{${kUnit}}`,
       plain: `[K] (${kUnit}) =\n${fmtMatrixPlain(result.stiffnessMatrix, 1, fScale)}`,
     });
-  } else {
+  } else if (n <= 12) {
     blocks.push({
       kind: 'table',
       title: `表 2-3　完整勁度矩陣 [K] 數值表（${n}×${n}，單位 ${kUnit}）`,
@@ -488,27 +488,32 @@ export function buildDynamicsCalcBook(
     alignRightCols: [1, 2, 3, 4],
   });
 
-  // Full mode shape matrix table (both Top-One and Unit-Mass)
+  // Mode shape matrix tables (Top-One and Unit-Mass); for tall buildings (>12F), display leading/included modes to keep A4 layout legible
+  const modeTableModes =
+    n <= 12 ? result.modes : result.modes.slice(0, Math.min(n, Math.max(result.includedModesCount, 12)));
+  const modeTableSuffix =
+    modeTableModes.length < n ? `（共 ${n} 階，表列前 ${modeTableModes.length} 階主要振態）` : '';
+
   blocks.push({
     kind: 'table',
-    title: '表 3-2　振形矩陣 [Φ]（頂層歸一化 φ_N,n = 1.000，由 1F 至 RF）',
-    headers: ['樓層', ...result.modes.map((m) => `Mode ${m.modeNumber} (T=${fmt(m.periodSec, 3)}s)`)],
+    title: `表 3-2　振形矩陣 [Φ]（頂層歸一化 φ_N,n = 1.000，由 1F 至 RF）${modeTableSuffix}`,
+    headers: ['樓層', ...modeTableModes.map((m) => `Mode ${m.modeNumber} (T=${fmt(m.periodSec, 3)}s)`)],
     rows: result.stories.map((s, rowIdx) => [
       s.label,
-      ...result.modes.map((m) => fmt(m.phiTopOne[rowIdx], 4)),
+      ...modeTableModes.map((m) => fmt(m.phiTopOne[rowIdx], 4)),
     ]),
-    alignRightCols: result.modes.map((_, j) => j + 1),
+    alignRightCols: modeTableModes.map((_, j) => j + 1),
   });
 
   blocks.push({
     kind: 'table',
-    title: '表 3-3　質量正交歸一化振形矩陣 [Φ]_unit（滿足 φᵀ[M]φ = 1.000）',
-    headers: ['樓層', ...result.modes.map((m) => `Mode ${m.modeNumber}`)],
+    title: `表 3-3　質量正交歸一化振形矩陣 [Φ]_unit（滿足 φᵀ[M]φ = 1.000）${modeTableSuffix}`,
+    headers: ['樓層', ...modeTableModes.map((m) => `Mode ${m.modeNumber}`)],
     rows: result.stories.map((s, rowIdx) => [
       s.label,
-      ...result.modes.map((m) => fmt(m.phiUnitMass[rowIdx], 5)),
+      ...modeTableModes.map((m) => fmt(m.phiUnitMass[rowIdx], 5)),
     ]),
-    alignRightCols: result.modes.map((_, j) => j + 1),
+    alignRightCols: modeTableModes.map((_, j) => j + 1),
   });
 
   blocks.push({ kind: 'h2', id: 'ch-3-2', text: '3.2 振形正交性驗證（[Φ]ᵀ[M][Φ] 與 [Φ]ᵀ[K][Φ]）' });

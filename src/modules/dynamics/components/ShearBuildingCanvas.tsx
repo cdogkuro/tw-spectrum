@@ -105,17 +105,24 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
     [isDark, safeModeIdx]
   );
 
-  // Common vertical geometry helper for SVG height = 430
-  const svgH = 430;
-  const groundY = 382;
+  // Dynamic vertical geometry: 430px for <= 12 stories, gently taller for high-rise (up to 760px)
+  const n = result.storyCount;
+  const svgH = n <= 12 ? 430 : Math.min(760, 430 + (n - 12) * 18);
+  const groundY = svgH - 48;
   const topMargin = 46;
   const usableH = groundY - topMargin;
-  const n = result.storyCount;
   const totalH = Math.max(1, result.totalHeightM);
+  const avgStoryGapPx = usableH / Math.max(1, n);
+  const labelStep = avgStoryGapPx >= 17 ? 1 : Math.ceil(17 / Math.max(2, avgStoryGapPx));
+  const showStoryLabel = (idx: number) =>
+    idx === 0 || idx === n - 1 || (idx + 1) % labelStep === 0;
+  const slabH = Math.max(5, Math.min(14, avgStoryGapPx * 0.48));
+  const showSlabMassText = slabH >= 10.5;
+  const showColumnKText = avgStoryGapPx - slabH >= 14;
 
   const floorYs = useMemo(
     () => result.stories.map((s) => groundY - (s.elevationM / totalH) * usableH),
-    [result.stories, totalH, usableH]
+    [result.stories, groundY, totalH, usableH]
   );
 
   const sinVal = Math.sin(phase);
@@ -201,7 +208,11 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
 
       {/* Mode Selector Strip (for Single Mode View) */}
       {viewMode === 'single' && (
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 bg-slate-50/70 px-4 py-2 dark:border-slate-800 dark:bg-slate-950/40">
+        <div
+          className={`flex items-center gap-1.5 border-b border-slate-100 bg-slate-50/70 px-4 py-2 dark:border-slate-800 dark:bg-slate-950/40 ${
+            n > 12 ? 'overflow-x-auto flex-nowrap' : 'flex-wrap'
+          }`}
+        >
           {result.modes.map((m, idx) => {
             const active = idx === safeModeIdx;
             const dotColor = MODE_COLORS[idx % MODE_COLORS.length];
@@ -210,7 +221,7 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                 key={m.modeNumber}
                 type="button"
                 onClick={() => onChangeActiveModeIndex(idx)}
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-mono transition-colors cursor-pointer ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-mono transition-colors cursor-pointer ${
                   active
                     ? 'border-blue-500 bg-white font-bold text-slate-950 shadow-xs dark:border-sky-500 dark:bg-slate-800 dark:text-white'
                     : 'border-transparent text-slate-600 hover:bg-white/70 dark:text-slate-400 dark:hover:bg-slate-800/60'
@@ -248,16 +259,19 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                   stroke={palette.grid}
                   strokeWidth={1}
                   strokeDasharray="4 4"
+                  opacity={showStoryLabel(i) ? 1 : 0.45}
                 />
-                <text
-                  x={46}
-                  y={floorYs[i] - 5}
-                  fill={palette.textMuted}
-                  fontSize={11}
-                  fontFamily="ui-monospace, monospace"
-                >
-                  {s.label} ({s.elevationM.toFixed(1)}m)
-                </text>
+                {showStoryLabel(i) && (
+                  <text
+                    x={46}
+                    y={floorYs[i] - 4}
+                    fill={palette.textMuted}
+                    fontSize={n > 12 ? 10 : 11}
+                    fontFamily="ui-monospace, monospace"
+                  >
+                    {s.label} ({s.elevationM.toFixed(1)}m)
+                  </text>
+                )}
               </g>
             ))}
 
@@ -345,27 +359,29 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                           d={leftPath}
                           fill="none"
                           stroke={palette.accent}
-                          strokeWidth={3.5}
+                          strokeWidth={n > 24 ? 2.2 : 3.5}
                           strokeLinecap="round"
                         />
                         <path
                           d={rightPath}
                           fill="none"
                           stroke={palette.accent}
-                          strokeWidth={3.5}
+                          strokeWidth={n > 24 ? 2.2 : 3.5}
                           strokeLinecap="round"
                         />
                         {/* Story stiffness annotation k_i */}
-                        <text
-                          x={cx + (dxBot + dxTop) / 2}
-                          y={(yBot + yTop) / 2 + 4}
-                          textAnchor="middle"
-                          fill={palette.textMuted}
-                          fontSize={10}
-                          fontFamily="ui-monospace, monospace"
-                        >
-                          k{i + 1}={(s.stiffnessKNm * fScale).toFixed(0)}
-                        </text>
+                        {showColumnKText && (
+                          <text
+                            x={cx + (dxBot + dxTop) / 2}
+                            y={(yBot + yTop) / 2 + 4}
+                            textAnchor="middle"
+                            fill={palette.textMuted}
+                            fontSize={10}
+                            fontFamily="ui-monospace, monospace"
+                          >
+                            k{i + 1}={(s.stiffnessKNm * fScale).toFixed(0)}
+                          </text>
+                        )}
                       </g>
                     );
                   })}
@@ -379,25 +395,27 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                       <g key={`slab-${i}`}>
                         <rect
                           x={cx - slabW / 2 + dx}
-                          y={y - 7}
+                          y={y - slabH / 2}
                           width={slabW}
-                          height={14}
-                          rx={3}
+                          height={slabH}
+                          rx={Math.min(3, slabH / 2)}
                           fill={palette.slabFill}
                           stroke={palette.accent}
-                          strokeWidth={2}
+                          strokeWidth={n > 24 ? 1.3 : 2}
                         />
-                        <text
-                          x={cx + dx}
-                          y={y + 3.5}
-                          textAnchor="middle"
-                          fill={palette.textPrimary}
-                          fontSize={10}
-                          fontWeight={700}
-                          fontFamily="ui-monospace, monospace"
-                        >
-                          m{i + 1}={s.massTon.toFixed(1)}t
-                        </text>
+                        {showSlabMassText && (
+                          <text
+                            x={cx + dx}
+                            y={y + 3}
+                            textAnchor="middle"
+                            fill={palette.textPrimary}
+                            fontSize={slabH < 12.5 ? 8.5 : 10}
+                            fontWeight={700}
+                            fontFamily="ui-monospace, monospace"
+                          >
+                            m{i + 1}={s.massTon.toFixed(1)}t
+                          </text>
+                        )}
                       </g>
                     );
                   })}
@@ -480,29 +498,31 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                               <circle
                                 cx={px}
                                 cy={py}
-                                r={4.5}
+                                r={n > 24 ? 3 : 4.5}
                                 fill={palette.slabFill}
                                 stroke={palette.accent}
-                                strokeWidth={2.5}
+                                strokeWidth={n > 24 ? 1.8 : 2.5}
                               />
-                              <text
-                                x={peakX}
-                                y={py + 4}
-                                textAnchor={v >= 0 ? 'start' : 'end'}
-                                fill={palette.textPrimary}
-                                fontSize={11}
-                                fontWeight={600}
-                                fontFamily="ui-monospace, monospace"
-                              >
-                                {mode.phi[i].toFixed(3)}
-                              </text>
+                              {showStoryLabel(i) && (
+                                <text
+                                  x={peakX}
+                                  y={py + 3.5}
+                                  textAnchor={v >= 0 ? 'start' : 'end'}
+                                  fill={palette.textPrimary}
+                                  fontSize={n > 12 ? 10 : 11}
+                                  fontWeight={600}
+                                  fontFamily="ui-monospace, monospace"
+                                >
+                                  {mode.phi[i].toFixed(3)}
+                                </text>
+                              )}
                             </g>
                           );
                         })}
                         {/* Footer modal telemetry inside canvas */}
                         <text
                           x={stickX}
-                          y={408}
+                          y={groundY + 26}
                           textAnchor="middle"
                           fill={palette.textMuted}
                           fontSize={11}
@@ -631,16 +651,16 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                         key={`gd-${i}`}
                         cx={cx + v * maxPx * sVal}
                         cy={floorYs[i]}
-                        r={4}
+                        r={n > 24 ? 2.6 : 4}
                         fill={palette.slabFill}
                         stroke={color}
-                        strokeWidth={2.2}
+                        strokeWidth={n > 24 ? 1.6 : 2.2}
                       />
                     ))}
 
                     <text
                       x={cx}
-                      y={406}
+                      y={groundY + 24}
                       textAnchor="middle"
                       fill={palette.textMuted}
                       fontSize={10.5}
@@ -763,7 +783,10 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                     const yTop = floorYs[i];
                     const yBot = i === 0 ? groundY : floorYs[i - 1];
                     const yMid = (yTop + yBot) / 2;
-                    const storyHpx = Math.max(8, yBot - yTop);
+                    const storyHpx = Math.max(4, yBot - yTop);
+                    const rsaSlabH = Math.max(3, Math.min(8, storyHpx * 0.4));
+                    const barPadOuter = storyHpx >= 14 ? 3 : 1;
+                    const barPadInner = storyHpx >= 18 ? 6 : Math.max(1.5, storyHpx * 0.2);
 
                     const dynForce = (useCqc ? s.forceCqcKN : s.forceSrssKN) * scaleFactor;
                     const arrowLen = Math.max(18, (dynForce / (maxForce * scaleFactor)) * 78);
@@ -776,30 +799,34 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                     const driftW = (driftVal / maxDrift) * driftMaxW;
                     const driftOk = driftVal <= 0.005;
 
+                    const showRsaText = showStoryLabel(i);
+
                     return (
                       <g key={`rsa-row-${i}`}>
                         {/* Frame stick */}
-                        <line x1={frameX - 28} y1={yBot} x2={frameX - 28} y2={yTop} stroke={palette.slabStroke} strokeWidth={2.5} />
-                        <line x1={frameX + 28} y1={yBot} x2={frameX + 28} y2={yTop} stroke={palette.slabStroke} strokeWidth={2.5} />
+                        <line x1={frameX - 28} y1={yBot} x2={frameX - 28} y2={yTop} stroke={palette.slabStroke} strokeWidth={n > 24 ? 1.8 : 2.5} />
+                        <line x1={frameX + 28} y1={yBot} x2={frameX + 28} y2={yTop} stroke={palette.slabStroke} strokeWidth={n > 24 ? 1.8 : 2.5} />
                         <rect
                           x={frameX - 36}
-                          y={yTop - 4}
+                          y={yTop - rsaSlabH / 2}
                           width={72}
-                          height={8}
-                          rx={2}
+                          height={rsaSlabH}
+                          rx={Math.min(2, rsaSlabH / 2)}
                           fill={palette.slabFill}
                           stroke={palette.slabStroke}
-                          strokeWidth={1.5}
+                          strokeWidth={n > 24 ? 1 : 1.5}
                         />
-                        <text
-                          x={frameX + 42}
-                          y={yTop + 3.5}
-                          fill={palette.textMuted}
-                          fontSize={10}
-                          fontFamily="ui-monospace, monospace"
-                        >
-                          {s.label}
-                        </text>
+                        {showRsaText && (
+                          <text
+                            x={frameX + 42}
+                            y={yTop + 3.5}
+                            fill={palette.textMuted}
+                            fontSize={n > 12 ? 9.5 : 10}
+                            fontFamily="ui-monospace, monospace"
+                          >
+                            {s.label}
+                          </text>
+                        )}
 
                         {/* Horizontal Earthquake Force Arrow pushing from left */}
                         <line
@@ -808,87 +835,93 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                           x2={frameX - 42}
                           y2={yTop}
                           stroke="#2563eb"
-                          strokeWidth={2.5}
+                          strokeWidth={n > 24 ? 1.8 : 2.5}
                         />
                         <polygon
-                          points={`${frameX - 38},${yTop} ${frameX - 46},${yTop - 4} ${frameX - 46},${yTop + 4}`}
+                          points={`${frameX - 38},${yTop} ${frameX - 45},${yTop - 3.5} ${frameX - 45},${yTop + 3.5}`}
                           fill="#2563eb"
                         />
-                        <text
-                          x={frameX - 44 - arrowLen}
-                          y={yTop + 3.5}
-                          textAnchor="end"
-                          fill="#2563eb"
-                          fontSize={10}
-                          fontWeight={700}
-                          fontFamily="ui-monospace, monospace"
-                        >
-                          {(dynForce * fScale).toFixed(0)}
-                        </text>
+                        {showRsaText && (
+                          <text
+                            x={frameX - 44 - arrowLen}
+                            y={yTop + 3.5}
+                            textAnchor="end"
+                            fill="#2563eb"
+                            fontSize={n > 12 ? 9.5 : 10}
+                            fontWeight={700}
+                            fontFamily="ui-monospace, monospace"
+                          >
+                            {(dynForce * fScale).toFixed(0)}
+                          </text>
+                        )}
 
                         {/* Story Shear Bar: Static (ghost outline) vs Dynamic RSA (solid) */}
                         <rect
                           x={shearX0}
-                          y={yTop + 3}
+                          y={yTop + barPadOuter}
                           width={Math.max(2, staticShearW)}
-                          height={Math.max(6, storyHpx - 6)}
+                          height={Math.max(3, storyHpx - barPadOuter * 2)}
                           fill="none"
                           stroke="#f59e0b"
-                          strokeWidth={1.8}
+                          strokeWidth={n > 24 ? 1.2 : 1.8}
                           strokeDasharray="4 2"
                         />
                         <rect
                           x={shearX0}
-                          y={yTop + 6}
+                          y={yTop + barPadInner}
                           width={Math.max(2, dynShearW)}
-                          height={Math.max(6, storyHpx - 12)}
+                          height={Math.max(3, storyHpx - barPadInner * 2)}
                           fill="#2563eb"
                           opacity={0.78}
-                          rx={2}
+                          rx={1.5}
                         />
-                        <text
-                          x={shearX0 + Math.max(dynShearW, staticShearW) + 5}
-                          y={yMid + 3.5}
-                          fill={palette.textPrimary}
-                          fontSize={10}
-                          fontFamily="ui-monospace, monospace"
-                        >
-                          {(dynShear * fScale).toFixed(0)}
-                        </text>
+                        {showRsaText && (
+                          <text
+                            x={shearX0 + Math.max(dynShearW, staticShearW) + 5}
+                            y={yMid + 3.5}
+                            fill={palette.textPrimary}
+                            fontSize={n > 12 ? 9.5 : 10}
+                            fontFamily="ui-monospace, monospace"
+                          >
+                            {(dynShear * fScale).toFixed(0)}
+                          </text>
+                        )}
 
                         {/* Inter-story Drift Bar */}
                         <rect
                           x={driftX0}
-                          y={yTop + 6}
+                          y={yTop + barPadInner}
                           width={Math.max(2, driftW)}
-                          height={Math.max(6, storyHpx - 12)}
+                          height={Math.max(3, storyHpx - barPadInner * 2)}
                           fill={driftOk ? '#10b981' : '#e11d48'}
                           opacity={0.82}
-                          rx={2}
+                          rx={1.5}
                         />
-                        <text
-                          x={driftX0 + driftW + 5}
-                          y={yMid + 3.5}
-                          fill={driftOk ? '#059669' : '#e11d48'}
-                          fontSize={10}
-                          fontWeight={700}
-                          fontFamily="ui-monospace, monospace"
-                        >
-                          {(driftVal * 1000).toFixed(2)}‰
-                        </text>
+                        {showRsaText && (
+                          <text
+                            x={driftX0 + driftW + 5}
+                            y={yMid + 3.5}
+                            fill={driftOk ? '#059669' : '#e11d48'}
+                            fontSize={n > 12 ? 9.5 : 10}
+                            fontWeight={700}
+                            fontFamily="ui-monospace, monospace"
+                          >
+                            {(driftVal * 1000).toFixed(2)}‰
+                          </text>
+                        )}
                       </g>
                     );
                   })}
 
                   {/* Legend at bottom */}
                   <g fontSize={10.5} fontFamily="sans-serif">
-                    <rect x={335} y={400} width={12} height={8} fill="#2563eb" opacity={0.8} rx={1} />
-                    <text x={352} y={408} fill={palette.textMuted}>
+                    <rect x={335} y={groundY + 18} width={12} height={8} fill="#2563eb" opacity={0.8} rx={1} />
+                    <text x={352} y={groundY + 26} fill={palette.textMuted}>
                       標定後 {combinationMethod} 動力層剪力
                     </text>
                     <rect
                       x={495}
-                      y={400}
+                      y={groundY + 18}
                       width={12}
                       height={8}
                       fill="none"
@@ -896,7 +929,7 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
                       strokeWidth={1.8}
                       strokeDasharray="3 2"
                     />
-                    <text x={512} y={408} fill={palette.textMuted}>
+                    <text x={512} y={groundY + 26} fill={palette.textMuted}>
                       01 模組靜力法 V_d
                     </text>
                   </g>

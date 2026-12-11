@@ -26,7 +26,7 @@ import {
   DYNAMICS_PRESETS,
   computeColumnStoryStiffnessKNm,
 } from '../data/dynamicsPresets';
-import { G_ACCEL } from '../engine/dynamicsSolver';
+import { G_ACCEL, MAX_DYNAMICS_STORIES } from '../engine/dynamicsSolver';
 import {
   extractShearBuildingFromModule03,
   syncSpectrumFromModule01,
@@ -215,8 +215,8 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
   };
 
   const handleAddStory = () => {
-    if (model.stories.length >= 12) {
-      onToast('剪力屋架最多支援 12 層');
+    if (model.stories.length >= MAX_DYNAMICS_STORIES) {
+      onToast(`剪力屋架最多支援 ${MAX_DYNAMICS_STORIES} 層`);
       return;
     }
     onChangeModel((prev) => {
@@ -547,7 +547,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                   <button
                     type="button"
                     onClick={handleAddStory}
-                    disabled={model.stories.length >= 12}
+                    disabled={model.stories.length >= MAX_DYNAMICS_STORIES}
                     aria-label="增加一層"
                     className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
                   >

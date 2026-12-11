@@ -1,6 +1,6 @@
 import type { FrameModel } from '../../frame/types/frame';
 import type { SpectrumInput } from '../../seismic/types/spectrum';
-import { G_ACCEL } from './dynamicsSolver';
+import { G_ACCEL, MAX_DYNAMICS_STORIES } from './dynamicsSolver';
 import type { ShearBuildingModel, StoryDynamicsInput } from '../types/dynamics';
 
 /**
@@ -28,24 +28,10 @@ export function syncSpectrumFromModule01(
     const storyPairs: Array<{ heightM: number; weightKN: number }> = [];
 
     if (customList.length > 0) {
-      const targetCount = Math.min(12, customList.length);
-      if (customList.length <= 12) {
-        for (const s of customList) {
-          storyPairs.push({ heightM: s.storyHeight, weightKN: s.weight * G_ACCEL });
-        }
-      } else {
-        // 超過 12 層時以連續樓層凝聚成 12 層，完整保留總高度與總重量
-        for (let i = 0; i < targetCount; i++) {
-          const start = Math.floor((i * customList.length) / targetCount);
-          const end = Math.floor(((i + 1) * customList.length) / targetCount);
-          let groupH = 0;
-          let groupWTf = 0;
-          for (let j = start; j < end; j++) {
-            groupH += customList[j].storyHeight;
-            groupWTf += customList[j].weight;
-          }
-          storyPairs.push({ heightM: groupH, weightKN: groupWTf * G_ACCEL });
-        }
+      const targetCount = Math.min(MAX_DYNAMICS_STORIES, customList.length);
+      for (let i = 0; i < targetCount; i++) {
+        const s = customList[i];
+        storyPairs.push({ heightM: s.storyHeight, weightKN: s.weight * G_ACCEL });
       }
       // 確保總高與總重與 01 號模組輸入完全一致（消除殘差）
       const sumH = storyPairs.reduce((acc, p) => acc + p.heightM, 0);
@@ -59,7 +45,10 @@ export function syncSpectrumFromModule01(
         for (const p of storyPairs) p.weightKN *= scaleW;
       }
     } else {
-      const rawCount = Math.max(1, Math.min(12, Math.round(seismicInput.storyCount || 3)));
+      const rawCount = Math.max(
+        1,
+        Math.min(MAX_DYNAMICS_STORIES, Math.round(seismicInput.storyCount || 3))
+      );
       const eachH = targetHeightM / rawCount;
       const eachWKN = targetWeightKN / rawCount;
       for (let i = 0; i < rawCount; i++) {
@@ -68,8 +57,9 @@ export function syncSpectrumFromModule01(
     }
 
     const rawCount = storyPairs.length;
+    const preserveExistingStiffness = currentModel.stories.length === rawCount;
     const builtStories: StoryDynamicsInput[] = storyPairs.map((pair, i) => {
-      const existing = currentModel.stories[i];
+      const existing = preserveExistingStiffness ? currentModel.stories[i] : undefined;
       const ratio = 1 - (i / Math.max(1, rawCount)) * 0.4;
       const defaultK = Math.round(Math.max(30000, pair.weightKN * 110 * ratio));
 
@@ -159,7 +149,7 @@ export function extractShearBuildingFromModule03(
     };
   }
 
-  const storyCount = Math.min(12, elevations.length);
+  const storyCount = Math.min(MAX_DYNAMICS_STORIES, elevations.length);
   const stories: StoryDynamicsInput[] = [];
   let prevY = 0;
 
