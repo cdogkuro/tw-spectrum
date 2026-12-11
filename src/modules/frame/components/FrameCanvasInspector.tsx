@@ -1,6 +1,10 @@
 import React, { useMemo } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
-import { getSupportRestraints } from '../engine/femEngine';
+import {
+  DEFAULT_SEMI_RIGID_KTHETA,
+  getEffectiveSemiRigidKtheta,
+  getSupportRestraints,
+} from '../engine/femEngine';
 import { fmtNum } from '../engine/matrixMath';
 import { extractSymbolicContext, parseSymbolicLoad } from '../engine/symbolicLoad';
 import type {
@@ -65,6 +69,7 @@ const SUPPORT_OPTIONS: Array<{ value: SupportType; label: string }> = [
 
 const INTERNAL_JOINT_OPTIONS: Array<{ value: NodeInternalJoint; label: string }> = [
   { value: 'rigid', label: '剛接（預設）' },
+  { value: 'semi_rigid', label: '半剛接 (旋轉彈簧 kθ)' },
   { value: 'hinge', label: '內鉸接 (M=0)' },
   { value: 'roller', label: '內滾接 (N,M=0)' },
   { value: 'slide_shear', label: '剪力滑接 (V=0)' },
@@ -446,9 +451,15 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
             <select
               value={isFreeNode ? (node.internalJoint ?? 'rigid') : 'rigid'}
               disabled={!isFreeNode}
-              onChange={(e) =>
-                updateNode({ internalJoint: e.target.value as NodeInternalJoint })
-              }
+              onChange={(e) => {
+                const nextJoint = e.target.value as NodeInternalJoint;
+                updateNode({
+                  internalJoint: nextJoint,
+                  ...(nextJoint === 'semi_rigid' && !node.internalJointKtheta
+                    ? { internalJointKtheta: DEFAULT_SEMI_RIGID_KTHETA }
+                    : {}),
+                });
+              }}
               className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-900 dark:disabled:text-slate-500"
             >
               {isFreeNode ? (
@@ -463,6 +474,52 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
             </select>
           </label>
         </div>
+
+        {/* Node-level semi-rigid rotational spring kθ */}
+        {isFreeNode && node.internalJoint === 'semi_rigid' && (
+          <div className="mt-2 rounded-md border border-amber-300/80 bg-amber-50/70 px-2.5 py-2 dark:border-amber-700/70 dark:bg-amber-950/30">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                  接點旋轉剛度 kθ ({fUnit}·m/rad)
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  step={500}
+                  value={getEffectiveSemiRigidKtheta(node.internalJointKtheta)}
+                  onChange={(e) =>
+                    updateNode({
+                      internalJointKtheta: Math.max(1, Number(e.target.value) || DEFAULT_SEMI_RIGID_KTHETA),
+                    })
+                  }
+                  className="w-24 rounded border border-amber-300 bg-white px-1.5 py-0.5 font-mono text-xs text-slate-800 dark:border-amber-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </label>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { label: '柔', val: 2000 },
+                    { label: '中', val: 10000 },
+                    { label: '剛', val: 50000 },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.val}
+                    type="button"
+                    onClick={() => updateNode({ internalJointKtheta: p.val })}
+                    className="rounded border border-amber-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-300"
+                  >
+                    {p.label} {p.val}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="mt-1 text-[10px] text-amber-800/90 dark:text-amber-300/90">
+              本構關係 M = kθ·Δθ：相連桿件於此節點透過旋轉彈簧傳遞彎矩，並產生相對轉角 Δθ。
+            </p>
+          </div>
+        )}
 
         {/* Optional springs row when not all DOFs locked */}
         {!allLocked && (hasKx || hasKy || hasKt) && (
@@ -813,54 +870,134 @@ export const FrameCanvasInspector: React.FC<FrameCanvasInspectorProps> = ({
           <div className="flex items-center rounded-md border border-cyan-200 bg-cyan-50/70 px-2.5 py-1.5 text-[11px] font-medium text-cyan-900 dark:border-cyan-800/70 dark:bg-cyan-950/40 dark:text-cyan-200">
             只受拉桿件（雙端鉸接，受壓自動鬆弛退出工作 N = 0，必計軸向變形 EA）
           </div>
-        ) : !mem.isAxial && (
-          <div className="grid grid-cols-2 gap-1.5">
-            <label className="space-y-0.5">
-              <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                {mem.startNodeId} 端釋放
-              </span>
-              <select
-                value={mem.releaseStart ?? (mem.hingeStart ? 'hinge' : 'rigid')}
-                onChange={(e) => {
-                  const rel = e.target.value as MemberEndRelease;
-                  updateMember({
-                    releaseStart: rel,
-                    hingeStart: rel === 'hinge' || rel === 'roller',
-                  });
-                }}
-                className="w-full rounded border border-slate-300 bg-white px-1 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
-              >
-                {INTERNAL_JOINT_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-0.5">
-              <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                {mem.endNodeId} 端釋放
-              </span>
-              <select
-                value={mem.releaseEnd ?? (mem.hingeEnd ? 'hinge' : 'rigid')}
-                onChange={(e) => {
-                  const rel = e.target.value as MemberEndRelease;
-                  updateMember({
-                    releaseEnd: rel,
-                    hingeEnd: rel === 'hinge' || rel === 'roller',
-                  });
-                }}
-                className="w-full rounded border border-slate-300 bg-white px-1 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
-              >
-                {INTERNAL_JOINT_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        )}
+        ) : !mem.isAxial && (() => {
+          const relS = mem.releaseStart ?? (mem.hingeStart ? 'hinge' : 'rigid');
+          const relE = mem.releaseEnd ?? (mem.hingeEnd ? 'hinge' : 'rigid');
+          const hasSemi = relS === 'semi_rigid' || relE === 'semi_rigid';
+          const nS = model.nodes.find((n) => n.id === mem.startNodeId);
+          const nE = model.nodes.find((n) => n.id === mem.endNodeId);
+          const memL = nS && nE ? Math.hypot(nE.x - nS.x, nE.y - nS.y) : 0;
+          const memEI = model.baseEI * mem.iRel;
+          const fixityPct = (kVal: number): string => {
+            if (memL <= 1e-6 || mem.isRigid) return '—';
+            const p = 1 / (1 + (3 * memEI) / (Math.max(1e-6, kVal) * memL));
+            return `${(p * 100).toFixed(1)}%`;
+          };
+          return (
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    {mem.startNodeId} 端接頭
+                  </span>
+                  <select
+                    value={relS}
+                    onChange={(e) => {
+                      const rel = e.target.value as MemberEndRelease;
+                      updateMember({
+                        releaseStart: rel,
+                        hingeStart: rel === 'hinge' || rel === 'roller',
+                        ...(rel === 'semi_rigid' && !mem.semiRigidKthetaStart
+                          ? { semiRigidKthetaStart: DEFAULT_SEMI_RIGID_KTHETA }
+                          : {}),
+                      });
+                    }}
+                    className="w-full rounded border border-slate-300 bg-white px-1 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    {INTERNAL_JOINT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    {mem.endNodeId} 端接頭
+                  </span>
+                  <select
+                    value={relE}
+                    onChange={(e) => {
+                      const rel = e.target.value as MemberEndRelease;
+                      updateMember({
+                        releaseEnd: rel,
+                        hingeEnd: rel === 'hinge' || rel === 'roller',
+                        ...(rel === 'semi_rigid' && !mem.semiRigidKthetaEnd
+                          ? { semiRigidKthetaEnd: DEFAULT_SEMI_RIGID_KTHETA }
+                          : {}),
+                      });
+                    }}
+                    className="w-full rounded border border-slate-300 bg-white px-1 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    {INTERNAL_JOINT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {hasSemi && (
+                <div className="grid grid-cols-2 gap-1.5 rounded-md border border-amber-300/80 bg-amber-50/70 p-1.5 dark:border-amber-700/70 dark:bg-amber-950/30">
+                  {relS === 'semi_rigid' ? (
+                    <label className="space-y-0.5">
+                      <span className="flex items-center justify-between text-[10px] font-semibold text-amber-900 dark:text-amber-200">
+                        <span>{mem.startNodeId} 端 kθ</span>
+                        <span className="font-mono text-[9px] text-amber-700 dark:text-amber-300">
+                          固接率 {fixityPct(getEffectiveSemiRigidKtheta(mem.semiRigidKthetaStart))}
+                        </span>
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        step={500}
+                        value={getEffectiveSemiRigidKtheta(mem.semiRigidKthetaStart)}
+                        onChange={(e) =>
+                          updateMember({
+                            semiRigidKthetaStart: Math.max(
+                              1,
+                              Number(e.target.value) || DEFAULT_SEMI_RIGID_KTHETA
+                            ),
+                          })
+                        }
+                        className="w-full rounded border border-amber-300 bg-white px-1.5 py-0.5 font-mono text-[11px] dark:border-amber-700 dark:bg-slate-950"
+                      />
+                    </label>
+                  ) : (
+                    <div />
+                  )}
+                  {relE === 'semi_rigid' ? (
+                    <label className="space-y-0.5">
+                      <span className="flex items-center justify-between text-[10px] font-semibold text-amber-900 dark:text-amber-200">
+                        <span>{mem.endNodeId} 端 kθ</span>
+                        <span className="font-mono text-[9px] text-amber-700 dark:text-amber-300">
+                          固接率 {fixityPct(getEffectiveSemiRigidKtheta(mem.semiRigidKthetaEnd))}
+                        </span>
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        step={500}
+                        value={getEffectiveSemiRigidKtheta(mem.semiRigidKthetaEnd)}
+                        onChange={(e) =>
+                          updateMember({
+                            semiRigidKthetaEnd: Math.max(
+                              1,
+                              Number(e.target.value) || DEFAULT_SEMI_RIGID_KTHETA
+                            ),
+                          })
+                        }
+                        className="w-full rounded border border-amber-300 bg-white px-1.5 py-0.5 font-mono text-[11px] dark:border-amber-700 dark:bg-slate-950"
+                      />
+                    </label>
+                  ) : (
+                    <div />
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Member Loads on this member */}

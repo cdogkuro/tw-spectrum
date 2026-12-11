@@ -10,6 +10,7 @@ import type {
   SyntheticMdTableRow,
 } from '../types/frame';
 import {
+  computeMemberFlexuralParams,
   getActiveNodeSprings,
   getSupportRestraints,
   releaseHasShear,
@@ -42,6 +43,8 @@ interface EndDescriptor {
   isHingedAtThisEnd: boolean;
   isSpring?: boolean;
   springKtheta?: number;
+  semiRigidStiffCoeff?: number;
+  semiRigidFixity?: number;
 }
 
 /**
@@ -91,50 +94,17 @@ function buildMemberEnds(
     const startHinged = m.hingeStart || pinEndNodes.has(m.startNodeId);
     const endHinged = m.hingeEnd || pinEndNodes.has(m.endNodeId);
     const isShearReleased = releaseHasShear(m.releaseStart) || releaseHasShear(m.releaseEnd);
+    const fp = computeMemberFlexuralParams(m, startHinged, endHinged);
 
     // Start end (i -> j)
-    let kStart = (4 * m.iRel) / m.length;
-    let coStart = 0.5;
-    let modStart = false;
-    if (isShearReleased) {
-      if (startHinged || endHinged) {
-        kStart = 0;
-        coStart = 0;
-      } else {
-        kStart = m.iRel / m.length;
-        coStart = -1;
-        modStart = true;
-      }
-    } else if (startHinged) {
-      kStart = 0;
-      coStart = 0;
-    } else if (endHinged) {
-      kStart = (3 * m.iRel) / m.length;
-      coStart = 0;
-      modStart = true;
-    }
+    const kStart = (fp.sii * m.iRel) / m.length;
+    const coStart = fp.cofIJ;
+    const modStart = !startHinged && (endHinged || isShearReleased || fp.hasSemiRigid);
 
     // End end (j -> i)
-    let kEnd = (4 * m.iRel) / m.length;
-    let coEnd = 0.5;
-    let modEnd = false;
-    if (isShearReleased) {
-      if (startHinged || endHinged) {
-        kEnd = 0;
-        coEnd = 0;
-      } else {
-        kEnd = m.iRel / m.length;
-        coEnd = -1;
-        modEnd = true;
-      }
-    } else if (endHinged) {
-      kEnd = 0;
-      coEnd = 0;
-    } else if (startHinged) {
-      kEnd = (3 * m.iRel) / m.length;
-      coEnd = 0;
-      modEnd = true;
-    }
+    const kEnd = (fp.sjj * m.iRel) / m.length;
+    const coEnd = fp.cofJI;
+    const modEnd = !endHinged && (startHinged || isShearReleased || fp.hasSemiRigid);
 
     const startIsRigid = Boolean(m.isRigid) && kStart > 1e-12;
     const endIsRigid = Boolean(m.isRigid) && kEnd > 1e-12;
@@ -155,6 +125,8 @@ function buildMemberEnds(
       df: 0,
       isPinModified: modStart,
       isHingedAtThisEnd: startHinged,
+      semiRigidStiffCoeff: fp.hasSemiRigid ? fp.sii : undefined,
+      semiRigidFixity: fp.hasSemiRigid ? fp.pStart : undefined,
     });
 
     ends.push({
@@ -173,6 +145,8 @@ function buildMemberEnds(
       df: 0,
       isPinModified: modEnd,
       isHingedAtThisEnd: endHinged,
+      semiRigidStiffCoeff: fp.hasSemiRigid ? fp.sjj : undefined,
+      semiRigidFixity: fp.hasSemiRigid ? fp.pEnd : undefined,
     });
   }
 
@@ -260,11 +234,13 @@ function buildMemberEnds(
               ? '0（鉸端）'
               : e.isRigid
                 ? '∞（剛性桿 EI = ∞）'
-                : e.coFactor === -1
-                  ? `1(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}（滑接）`
-                  : e.isPinModified
-                    ? `3(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`
-                    : `4(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`,
+                : e.semiRigidStiffCoeff !== undefined
+                  ? `${fmtNum(e.semiRigidStiffCoeff, 3)}(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}（半剛接 p=${fmtNum(e.semiRigidFixity ?? 1, 2)}）`
+                  : e.coFactor === -1
+                    ? `1(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}（滑接）`
+                    : e.isPinModified
+                      ? `3(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`
+                      : `4(${fmtNum(e.iRel, 2)}EI)/${fmtNum(e.length, 2)}`,
         df: cleanZero(e.df, 1e-6),
         cof: cleanZero(e.coFactor, 1e-6),
         isPinModified: e.isPinModified,
@@ -440,24 +416,24 @@ export function solveMomentDistribution(
       } else {
         const thI = startDesc?.isHingedAtThisEnd ? 0 : getForcedThetaCW(m.startNodeId);
         const thJ = endDesc?.isHingedAtThisEnd ? 0 : getForcedThetaCW(m.endNodeId);
+        const fp = computeMemberFlexuralParams(
+          m,
+          Boolean(startDesc?.isHingedAtThisEnd),
+          Boolean(endDesc?.isHingedAtThisEnd)
+        );
+        const kBase = m.iRel / m.length;
 
         if (releaseHasShear(m.releaseStart) || releaseHasShear(m.releaseEnd)) {
           if (!startDesc?.isHingedAtThisEnd && !endDesc?.isHingedAtThisEnd) {
-            rIJ = (m.iRel * (thI - thJ)) / m.length;
-            rJI = -rIJ;
+            rIJ = kBase * (fp.sii * thI + fp.sij * thJ);
+            rJI = kBase * (fp.sij * thI + fp.sjj * thJ);
           }
         } else if (startDesc?.isHingedAtThisEnd && endDesc?.isHingedAtThisEnd) {
           rIJ = 0;
           rJI = 0;
-        } else if (startDesc?.isHingedAtThisEnd) {
-          rIJ = 0;
-          rJI = (3 * m.iRel * (thJ - psi)) / m.length;
-        } else if (endDesc?.isHingedAtThisEnd) {
-          rIJ = (3 * m.iRel * (thI - psi)) / m.length;
-          rJI = 0;
         } else {
-          rIJ = (2 * m.iRel * (2 * thI + thJ - 3 * psi)) / m.length;
-          rJI = (2 * m.iRel * (thI + 2 * thJ - 3 * psi)) / m.length;
+          rIJ = kBase * (fp.sii * thI + fp.sij * thJ - (fp.sii + fp.sij) * psi);
+          rJI = kBase * (fp.sij * thI + fp.sjj * thJ - (fp.sij + fp.sjj) * psi);
         }
       }
 
@@ -1063,13 +1039,23 @@ export function solveMomentDistribution(
     const fThisCW = isStart ? fRawStartCW : fRawEndCW;
     const fFarCW = isStart ? fRawEndCW : fRawStartCW;
 
+    const fpRec = computeMemberFlexuralParams(incMember, incMember.hingeStart, incMember.hingeEnd);
+    const sThis = isStart ? fpRec.sii : fpRec.sjj;
+    const sFar = isStart ? fpRec.sjj : fpRec.sii;
+    const sOff = fpRec.sij;
     if (pinEndNodes.has(farNodeId)) {
-      thetaCWMap[pinNodeId] =
-        psi + (incMember.length / (6 * incMember.EI)) * (-2 * fThisCW + fFarCW);
-    } else {
+      const det = sThis * sFar - sOff * sOff;
+      if (Math.abs(det) > 1e-12) {
+        const rhsThis = -fThisCW;
+        const rhsFar = -fFarCW;
+        thetaCWMap[pinNodeId] =
+          psi + (incMember.length / incMember.EI) * ((sFar * rhsThis - sOff * rhsFar) / det);
+      }
+    } else if (sThis > 1e-12) {
       const thetaFarCW = thetaCWMap[farNodeId] ?? 0;
+      const cofThis = sOff / sThis;
       thetaCWMap[pinNodeId] =
-        -0.5 * thetaFarCW + 1.5 * psi - (incMember.length / (4 * incMember.EI)) * fThisCW;
+        -cofThis * thetaFarCW + (1 + cofThis) * psi - (incMember.length / (sThis * incMember.EI)) * fThisCW;
     }
   }
 

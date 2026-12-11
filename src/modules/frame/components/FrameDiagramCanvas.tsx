@@ -851,6 +851,33 @@ const InternalJointSymbol: React.FC<{
     );
   }
 
+  if (kind === 'semi_rigid') {
+    // Semi-rigid rotational spring (M = kθ·Δθ): prominent 2-turn Archimedean spiral coil inside circular housing
+    const spiralStroke = '#D97706';
+    return (
+      <g transform={`translate(${x}, ${y}) scale(${s})`}>
+        <circle
+          cx={0}
+          cy={0}
+          r={13.5}
+          fill={bg}
+          stroke={spiralStroke}
+          strokeWidth={1.35}
+          strokeDasharray="3.2 2.2"
+        />
+        <path
+          d="M 1.8 0.0 L 1.9 1.1 L 1.3 2.3 L 0.0 3.1 L -1.7 3.0 L -3.4 1.9 L -4.3 0.0 L -4.1 -2.4 L -2.6 -4.4 L 0.0 -5.6 L 3.0 -5.2 L 5.5 -3.2 L 6.8 0.0 L 6.3 3.6 L 3.8 6.6 L 0.0 8.1 L -4.2 7.3 L -7.7 4.4 L -9.3 0.0 L -8.4 -4.9 L -5.1 -8.8 L 0.0 -10.6 L 5.5 -9.5 L 9.9 -5.7 L 11.8 0.0"
+          fill="none"
+          stroke={spiralStroke}
+          strokeWidth={2.2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx={0} cy={0} r={2.0} fill={spiralStroke} />
+      </g>
+    );
+  }
+
   // Rotate to local member axis (in SVG, +X is right, +Y is down => rotate(-angleDeg))
   const tf = `translate(${x}, ${y}) rotate(${-angleDeg}) scale(${s})`;
 
@@ -1217,10 +1244,11 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
   const nodeCenteredJoint = useMemo(() => {
     const priority: Record<MemberEndRelease, number> = {
       rigid: 0,
-      hinge: 1,
-      slide_axial: 2,
-      slide_shear: 3,
-      roller: 4,
+      semi_rigid: 1,
+      hinge: 2,
+      slide_axial: 3,
+      slide_shear: 4,
+      roller: 5,
     };
     const map = new Map<string, { kind: MemberEndRelease; angleDeg: number }>();
     for (const n of result.nodes) {
@@ -2299,6 +2327,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               const symScale = compact ? 0.8 : 1;
               const getFlushOffsetPx = (rel: MemberEndRelease): number => {
                 if (rel === 'hinge') return 6.0 * symScale;
+                if (rel === 'semi_rigid') return 17.5 * symScale;
                 if (rel === 'slide_shear') return 7.5 * symScale;
                 if (rel === 'slide_axial') return 8.2 * symScale;
                 if (rel === 'roller') return 10.8 * symScale;
@@ -2313,29 +2342,75 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                 m.releaseEnd !== 'rigid' && !nodeCenteredJoint.has(m.endNodeId);
               const startFrac = getOffFrac(m.releaseStart);
               const endFrac = getOffFrac(m.releaseEnd);
+              const sxRel = s.x + (e.x - s.x) * startFrac;
+              const syRel = s.y + (e.y - s.y) * startFrac;
+              const exRel = e.x - (e.x - s.x) * endFrac;
+              const eyRel = e.y - (e.y - s.y) * endFrac;
+              // Perpendicular offset for compact kθ label on semi-rigid member ends
+              const nxRel = segLenPx > 1e-3 ? -(e.y - s.y) / segLenPx : 0;
+              const nyRel = segLenPx > 1e-3 ? (e.x - s.x) / segLenPx : -1;
+              const kLabelOff = 22;
               return (
                 <>
                   {showStartRel && (
-                    <InternalJointSymbol
-                      kind={m.releaseStart}
-                      x={s.x + (e.x - s.x) * startFrac}
-                      y={s.y + (e.y - s.y) * startFrac}
-                      angleDeg={angleDeg}
-                      stroke={colors.member}
-                      bg={colors.bg}
-                      compact={compact}
-                    />
+                    <>
+                      <InternalJointSymbol
+                        kind={m.releaseStart}
+                        x={sxRel}
+                        y={syRel}
+                        angleDeg={angleDeg}
+                        stroke={colors.member}
+                        bg={colors.bg}
+                        compact={compact}
+                      />
+                      {mode === 'geometry' &&
+                        !compact &&
+                        m.releaseStart === 'semi_rigid' &&
+                        m.semiRigidKthetaStart && (
+                          <text
+                            x={sxRel + nxRel * kLabelOff}
+                            y={syRel + nyRel * kLabelOff + 3}
+                            textAnchor="middle"
+                            fill={isDark ? '#FBBF24' : '#B45309'}
+                            fontSize={9}
+                            fontWeight={700}
+                            className="font-mono"
+                            pointerEvents="none"
+                          >
+                            kθ={fmtNum(m.semiRigidKthetaStart, 0)}
+                          </text>
+                        )}
+                    </>
                   )}
                   {showEndRel && (
-                    <InternalJointSymbol
-                      kind={m.releaseEnd}
-                      x={e.x - (e.x - s.x) * endFrac}
-                      y={e.y - (e.y - s.y) * endFrac}
-                      angleDeg={angleDeg}
-                      stroke={colors.member}
-                      bg={colors.bg}
-                      compact={compact}
-                    />
+                    <>
+                      <InternalJointSymbol
+                        kind={m.releaseEnd}
+                        x={exRel}
+                        y={eyRel}
+                        angleDeg={angleDeg}
+                        stroke={colors.member}
+                        bg={colors.bg}
+                        compact={compact}
+                      />
+                      {mode === 'geometry' &&
+                        !compact &&
+                        m.releaseEnd === 'semi_rigid' &&
+                        m.semiRigidKthetaEnd && (
+                          <text
+                            x={exRel + nxRel * kLabelOff}
+                            y={eyRel + nyRel * kLabelOff + 3}
+                            textAnchor="middle"
+                            fill={isDark ? '#FBBF24' : '#B45309'}
+                            fontSize={9}
+                            fontWeight={700}
+                            className="font-mono"
+                            pointerEvents="none"
+                          >
+                            kθ={fmtNum(m.semiRigidKthetaEnd, 0)}
+                          </text>
+                        )}
+                    </>
                   )}
                 </>
               );
@@ -2957,15 +3032,34 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               const centered = nodeCenteredJoint.get(n.nodeId);
               if (!centered) return null;
               return (
-                <InternalJointSymbol
-                  kind={centered.kind}
-                  x={pt.x}
-                  y={pt.y}
-                  angleDeg={centered.angleDeg}
-                  stroke={colors.member}
-                  bg={colors.bg}
-                  compact={compact}
-                />
+                <>
+                  <InternalJointSymbol
+                    kind={centered.kind}
+                    x={pt.x}
+                    y={pt.y}
+                    angleDeg={centered.angleDeg}
+                    stroke={colors.member}
+                    bg={colors.bg}
+                    compact={compact}
+                  />
+                  {mode === 'geometry' &&
+                    !compact &&
+                    centered.kind === 'semi_rigid' &&
+                    n.internalJointKtheta && (
+                      <text
+                        x={pt.x}
+                        y={pt.y + 25}
+                        textAnchor="middle"
+                        fill={isDark ? '#FBBF24' : '#B45309'}
+                        fontSize={10}
+                        fontWeight={700}
+                        className="font-mono"
+                        pointerEvents="none"
+                      >
+                        kθ={fmtNum(n.internalJointKtheta, 0)}
+                      </text>
+                    )}
+                </>
               );
             })()}
             {/* Interactive square handle in geometry edit mode (square avoids confusion with hollow hinge circles) */}
@@ -3099,6 +3193,18 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                     fill={colors.bg}
                     stroke={colors.deformed}
                     strokeWidth={1.9}
+                  />
+                )}
+                {(n.internalJoint === 'semi_rigid' ||
+                  nodeCenteredJoint.get(n.nodeId)?.kind === 'semi_rigid') && (
+                  <InternalJointSymbol
+                    kind="semi_rigid"
+                    x={defX}
+                    y={defY}
+                    angleDeg={0}
+                    stroke={colors.deformed}
+                    bg={colors.bg}
+                    compact={true}
                   />
                 )}
                 {lines.map((txt, idx) => (

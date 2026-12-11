@@ -86,6 +86,147 @@ export function releaseHasShear(rel: MemberEndRelease): boolean {
   return rel === 'slide_shear';
 }
 
+export function releaseIsSemiRigid(rel: MemberEndRelease): boolean {
+  return rel === 'semi_rigid';
+}
+
+export const DEFAULT_SEMI_RIGID_KTHETA = 10000;
+
+export function getEffectiveSemiRigidKtheta(raw?: number): number {
+  return raw !== undefined && Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_SEMI_RIGID_KTHETA;
+}
+
+export interface MemberFlexuralStiffnessParams {
+  /** Fixity factor at start end i: 1 (rigid), 0 (hinged/roller), or 1 / (1 + 3EI/(kθi·L)) */
+  pStart: number;
+  /** Fixity factor at end j: 1 (rigid), 0 (hinged/roller), or 1 / (1 + 3EI/(kθj·L)) */
+  pEnd: number;
+  /** Dimensionless stiffness coefficients in M_ij = (EI/L)[sii*θi + sij*θj - (sii+sij)*ψ] + FEM* */
+  sii: number;
+  sij: number;
+  sjj: number;
+  /** Carry-over factor from start i to far end j (= sij / sii = pEnd / 2) */
+  cofIJ: number;
+  /** Carry-over factor from end j to far end i (= sij / sjj = pStart / 2) */
+  cofJI: number;
+  /** Whether either non-hinged end is semi-rigid */
+  hasSemiRigid: boolean;
+  /** Effective rotational spring stiffness at start (Infinity if rigid) */
+  kStart: number;
+  /** Effective rotational spring stiffness at end (Infinity if rigid) */
+  kEnd: number;
+}
+
+/**
+ * Exact semi-rigid beam-column flexural stiffness parameters (Monforton & Wu / Chen & Lui):
+ *   p_i = 1 / (1 + 3EI / (k_{θ,i} L)),  p_j = 1 / (1 + 3EI / (k_{θ,j} L))
+ *   D = 4 - p_i p_j
+ *   s_ii = 12 p_i / D,  s_jj = 12 p_j / D,  s_ij = 6 p_i p_j / D
+ *   COF_{ij} = p_j / 2, COF_{ji} = p_i / 2
+ * Reduces identically to rigid (4, 2, 4; COF=1/2) when p=1 and hinged (3, 0, 0; COF=0) when p=0.
+ */
+export function computeMemberFlexuralParams(
+  m: Pick<
+    MemberResult,
+    | 'EI'
+    | 'length'
+    | 'hingeStart'
+    | 'hingeEnd'
+    | 'releaseStart'
+    | 'releaseEnd'
+    | 'semiRigidKthetaStart'
+    | 'semiRigidKthetaEnd'
+    | 'isRigid'
+    | 'isAxial'
+  >,
+  effHingeStart = m.hingeStart,
+  effHingeEnd = m.hingeEnd
+): MemberFlexuralStiffnessParams {
+  const isShearRel = releaseHasShear(m.releaseStart) || releaseHasShear(m.releaseEnd);
+  if (m.isAxial || (effHingeStart && effHingeEnd)) {
+    return {
+      pStart: 0,
+      pEnd: 0,
+      sii: 0,
+      sij: 0,
+      sjj: 0,
+      cofIJ: 0,
+      cofJI: 0,
+      hasSemiRigid: false,
+      kStart: 0,
+      kEnd: 0,
+    };
+  }
+
+  const semiStart = !effHingeStart && m.releaseStart === 'semi_rigid' && !m.isRigid;
+  const semiEnd = !effHingeEnd && m.releaseEnd === 'semi_rigid' && !m.isRigid;
+  const hasSemiRigid = semiStart || semiEnd;
+
+  const kStart = effHingeStart
+    ? 0
+    : semiStart
+      ? getEffectiveSemiRigidKtheta(m.semiRigidKthetaStart)
+      : Infinity;
+  const kEnd = effHingeEnd
+    ? 0
+    : semiEnd
+      ? getEffectiveSemiRigidKtheta(m.semiRigidKthetaEnd)
+      : Infinity;
+
+  const pStart = effHingeStart
+    ? 0
+    : semiStart && m.length > 1e-9
+      ? 1 / (1 + (3 * m.EI) / (kStart * m.length))
+      : 1;
+  const pEnd = effHingeEnd
+    ? 0
+    : semiEnd && m.length > 1e-9
+      ? 1 / (1 + (3 * m.EI) / (kEnd * m.length))
+      : 1;
+
+  if (isShearRel) {
+    if (effHingeStart || effHingeEnd) {
+      return {
+        pStart,
+        pEnd,
+        sii: 0,
+        sij: 0,
+        sjj: 0,
+        cofIJ: 0,
+        cofJI: 0,
+        hasSemiRigid,
+        kStart,
+        kEnd,
+      };
+    }
+    const flexFactor =
+      1 +
+      (semiStart && m.length > 1e-9 ? m.EI / (kStart * m.length) : 0) +
+      (semiEnd && m.length > 1e-9 ? m.EI / (kEnd * m.length) : 0);
+    const sEq = 1 / flexFactor;
+    return {
+      pStart,
+      pEnd,
+      sii: sEq,
+      sij: -sEq,
+      sjj: sEq,
+      cofIJ: -1,
+      cofJI: -1,
+      hasSemiRigid,
+      kStart,
+      kEnd,
+    };
+  }
+
+  const denom = 4 - pStart * pEnd;
+  const sii = (12 * pStart) / denom;
+  const sjj = (12 * pEnd) / denom;
+  const sij = (6 * pStart * pEnd) / denom;
+  const cofIJ = sii > 1e-12 ? sij / sii : 0;
+  const cofJI = sjj > 1e-12 ? sij / sjj : 0;
+  return { pStart, pEnd, sii, sij, sjj, cofIJ, cofJI, hasSemiRigid, kStart, kEnd };
+}
+
 export function getExplicitMemberRelease(
   m: FrameMember,
   end: 'start' | 'end'
@@ -107,7 +248,7 @@ export function getEffectiveInternalJoint(node: FrameNode): NodeInternalJoint {
 }
 
 function upgradeReleaseWithHinge(rel: MemberEndRelease): MemberEndRelease {
-  if (rel === 'rigid') return 'hinge';
+  if (rel === 'rigid' || rel === 'semi_rigid') return 'hinge';
   if (rel === 'slide_axial') return 'roller';
   return rel;
 }
@@ -198,10 +339,65 @@ export function resolveMemberEndReleases(
           setEnd(incident[i], 'slide_axial');
         }
       }
+    } else if (joint === 'semi_rigid') {
+      // Anchor the first flexural (non-hinged) incident member to the nodal rotation DOF,
+      // and attach remaining flexural incident member(s) via rotational spring k_theta.
+      const flexIncident = incident.filter((item) => !releaseHasMoment(getEnd(item)));
+      if (flexIncident.length >= 2) {
+        for (let i = 1; i < flexIncident.length; i++) {
+          if (getEnd(flexIncident[i]) === 'rigid') {
+            setEnd(flexIncident[i], 'semi_rigid');
+          }
+        }
+      }
     }
   }
 
   return result;
+}
+
+/**
+ * Resolve effective rotational spring stiffnesses (k_theta > 0) for semi-rigid member ends,
+ * combining explicit member-end semi-rigid releases with node-level semi-rigid internal joints.
+ */
+export function resolveMemberSemiRigidStiffnesses(
+  model: FrameModel,
+  resolvedReleases: Map<string, { start: MemberEndRelease; end: MemberEndRelease }>
+): Map<string, { startK: number; endK: number }> {
+  const kMap = new Map<string, { startK: number; endK: number }>();
+  const nodeMap = new Map(model.nodes.map((n) => [n.id, n]));
+
+  for (const m of model.members) {
+    const rel = resolvedReleases.get(m.id) ?? { start: 'rigid', end: 'rigid' };
+    const startNode = nodeMap.get(m.startNodeId);
+    const endNode = nodeMap.get(m.endNodeId);
+
+    let startK = 0;
+    if (rel.start === 'semi_rigid') {
+      if (m.releaseStart === 'semi_rigid' && m.semiRigidKthetaStart && m.semiRigidKthetaStart > 0) {
+        startK = m.semiRigidKthetaStart;
+      } else if (startNode && getEffectiveInternalJoint(startNode) === 'semi_rigid') {
+        startK = getEffectiveSemiRigidKtheta(startNode.internalJointKtheta);
+      } else {
+        startK = getEffectiveSemiRigidKtheta(m.semiRigidKthetaStart);
+      }
+    }
+
+    let endK = 0;
+    if (rel.end === 'semi_rigid') {
+      if (m.releaseEnd === 'semi_rigid' && m.semiRigidKthetaEnd && m.semiRigidKthetaEnd > 0) {
+        endK = m.semiRigidKthetaEnd;
+      } else if (endNode && getEffectiveInternalJoint(endNode) === 'semi_rigid') {
+        endK = getEffectiveSemiRigidKtheta(endNode.internalJointKtheta);
+      } else {
+        endK = getEffectiveSemiRigidKtheta(m.semiRigidKthetaEnd);
+      }
+    }
+
+    kMap.set(m.id, { startK, endK });
+  }
+
+  return kMap;
 }
 
 /** Convert a member load to local axial (q_x) and local transverse (q_y) components */
@@ -365,16 +561,20 @@ export interface CondenseStep {
   pivot: number;
   rowK: number[];
   fVal: number;
+  /** Non-zero when this step condenses a semi-rigid rotational spring k_s in series with internal beam-end DOF */
+  springK?: number;
 }
 
-/** Build local 6x6 beam-column stiffness matrix and apply static condensation for end releases */
+/** Build local 6x6 beam-column stiffness matrix and apply static condensation for end releases & semi-rigid springs */
 export function buildLocalStiffnessAndFem(
   EA: number,
   EI: number,
   L: number,
   rawFem: [number, number, number, number, number, number],
   releaseStart: MemberEndRelease,
-  releaseEnd: MemberEndRelease
+  releaseEnd: MemberEndRelease,
+  semiRigidStartK = 0,
+  semiRigidEndK = 0
 ): {
   kLocal: number[][];
   femLocal: [number, number, number, number, number, number];
@@ -420,12 +620,53 @@ export function buildLocalStiffnessAndFem(
     f = nextF;
   };
 
+  /**
+   * Exact static condensation of an end rotational spring k_s in series with internal beam-end DOF r:
+   * K_rr * d_beam + sum_{j!=r} K_rj * d_j + f_r + k_s * (d_beam - d_node) = 0
+   */
+  const condenseSpringDof = (r: number, ks: number) => {
+    const krr = K[r][r];
+    if (Math.abs(krr) < 1e-12 || ks <= 0) return;
+    const denom = krr + ks;
+    condenseSteps.push({
+      dof: r,
+      pivot: denom,
+      rowK: [...K[r]],
+      fVal: f[r],
+      springK: ks,
+    });
+    const nextK = zeros(6, 6);
+    const nextF = new Array<number>(6).fill(0);
+    for (let i = 0; i < 6; i++) {
+      nextF[i] = i === r ? (ks / denom) * f[r] : f[i] - (K[i][r] / denom) * f[r];
+      for (let j = 0; j < 6; j++) {
+        if (i === r && j === r) {
+          nextK[r][r] = (ks * krr) / denom;
+        } else if (i === r) {
+          nextK[r][j] = (ks * K[r][j]) / denom;
+        } else if (j === r) {
+          nextK[i][r] = (K[i][r] * ks) / denom;
+        } else {
+          nextK[i][j] = K[i][j] - (K[i][r] * K[r][j]) / denom;
+        }
+      }
+    }
+    K = nextK;
+    f = nextF;
+  };
+
   if (releaseHasAxial(releaseStart)) condenseDof(0);
   if (releaseHasShear(releaseStart)) condenseDof(1);
   if (releaseHasMoment(releaseStart)) condenseDof(2);
+  else if (releaseIsSemiRigid(releaseStart) && semiRigidStartK > 0) {
+    condenseSpringDof(2, semiRigidStartK);
+  }
   if (releaseHasAxial(releaseEnd)) condenseDof(3);
   if (releaseHasShear(releaseEnd)) condenseDof(4);
   if (releaseHasMoment(releaseEnd)) condenseDof(5);
+  else if (releaseIsSemiRigid(releaseEnd) && semiRigidEndK > 0) {
+    condenseSpringDof(5, semiRigidEndK);
+  }
 
   return {
     kLocal: K,
@@ -779,6 +1020,8 @@ export function solveFrameDSM(
     hingeEnd: boolean;
     releaseStart: MemberEndRelease;
     releaseEnd: MemberEndRelease;
+    semiRigidKthetaStart: number;
+    semiRigidKthetaEnd: number;
     condenseSteps: CondenseStep[];
     T: number[][];
     kLocal: number[][];
@@ -796,6 +1039,7 @@ export function solveFrameDSM(
     overrides?.customHinges,
     overrides?.customReleases
   );
+  const resolvedSemiRigidK = resolveMemberSemiRigidStiffnesses(model, resolvedReleases);
   const assembledMembers: MemberAssemblyInfo[] = [];
   let totalRigidConstraints = 0;
 
@@ -827,8 +1071,11 @@ export function solveFrameDSM(
       : Math.max(1e-6, effectiveBaseEA * (model.ignoreAxialDeformation ? 1 : aRelSafe));
 
     const rel = resolvedReleases.get(m.id) ?? { start: 'rigid' as MemberEndRelease, end: 'rigid' as MemberEndRelease };
+    const srK = resolvedSemiRigidK.get(m.id) ?? { startK: 0, endK: 0 };
     const releaseStart = rel.start;
     const releaseEnd = rel.end;
+    const semiRigidKthetaStart = isAxial ? 0 : srK.startK;
+    const semiRigidKthetaEnd = isAxial ? 0 : srK.endK;
     const hingeStart = releaseHasMoment(releaseStart);
     const hingeEnd = releaseHasMoment(releaseEnd);
     const isShearReleased = releaseHasShear(releaseStart) || releaseHasShear(releaseEnd);
@@ -842,8 +1089,17 @@ export function solveFrameDSM(
     const loads = isSlack ? [] : rawLoads;
     const rawFem = computeRawFixedEndForces(loads, L, cos, sin);
 
-    // Fixed-end force condensation ratios depend only on L and release type (independent of EI!)
-    const fullCond = buildLocalStiffnessAndFem(EA, EI, L, rawFem, releaseStart, releaseEnd);
+    // Build exact local stiffness & fixed-end forces with end releases and semi-rigid rotational springs
+    const fullCond = buildLocalStiffnessAndFem(
+      EA,
+      EI,
+      L,
+      rawFem,
+      releaseStart,
+      releaseEnd,
+      semiRigidKthetaStart,
+      semiRigidKthetaEnd
+    );
     let femLocal: [number, number, number, number, number, number] = isSlack
       ? [0, 0, 0, 0, 0, 0]
       : fullCond.femLocal;
@@ -949,6 +1205,8 @@ export function solveFrameDSM(
       hingeEnd,
       releaseStart,
       releaseEnd,
+      semiRigidKthetaStart,
+      semiRigidKthetaEnd,
       condenseSteps,
       T,
       kLocal,
@@ -1174,6 +1432,10 @@ export function solveFrameDSM(
       y: node.y,
       support: node.support,
       internalJoint: getEffectiveInternalJoint(node),
+      internalJointKtheta:
+        getEffectiveInternalJoint(node) === 'semi_rigid'
+          ? getEffectiveSemiRigidKtheta(node.internalJointKtheta)
+          : 0,
       springKx: springs[0],
       springKy: springs[1],
       springKtheta: springs[2],
@@ -1239,7 +1501,7 @@ export function solveFrameDSM(
       am.sin
     );
 
-    // Recover actual local end displacements for any condensed/released DOFs via reverse back-substitution
+    // Recover actual local end displacements for any condensed/released/semi-rigid DOFs via reverse back-substitution
     const dRec = [...dLocal];
     for (let sIdx = am.condenseSteps.length - 1; sIdx >= 0; sIdx--) {
       const step = am.condenseSteps[sIdx];
@@ -1248,7 +1510,11 @@ export function solveFrameDSM(
         if (q === step.dof) continue;
         sum += step.rowK[q] * dRec[q];
       }
-      dRec[step.dof] = -sum / step.pivot;
+      if (step.springK && step.springK > 0) {
+        dRec[step.dof] = (step.springK * dRec[step.dof] - sum) / step.pivot;
+      } else {
+        dRec[step.dof] = -sum / step.pivot;
+      }
     }
 
     let u1 = dRec[0];
@@ -1529,6 +1795,8 @@ export function solveFrameDSM(
       hingeEnd: am.hingeEnd,
       releaseStart: am.releaseStart,
       releaseEnd: am.releaseEnd,
+      semiRigidKthetaStart: am.semiRigidKthetaStart,
+      semiRigidKthetaEnd: am.semiRigidKthetaEnd,
       femLocal: am.femLocal,
       endForcesLocal,
       endForcesGlobal,

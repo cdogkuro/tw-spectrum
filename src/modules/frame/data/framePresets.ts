@@ -344,6 +344,79 @@ export const FRAME_PRESETS: FramePresetItem[] = [
       displacementQuery: { nodeId: 'B', dof: 'ux' },
     },
   },
+  {
+    id: 'gerber-influence-beam',
+    name: 'Gerber 複式梁（含內鉸接・影響線經典）',
+    subtitle: '靜定多跨懸伸複式梁（14m）・反力／剪力／彎矩影響線與卡車載重',
+    examTag: '影響線經典',
+    model: {
+      title: 'Gerber 複式梁（含內鉸接・影響線經典）',
+      description:
+        'A(0m) 鉸支承、B(6m) 滾支承、C(8m) 內部鉸接、D(14m) 滾支承之靜定複式梁；適合於「影響線分析」分頁觀察分段直線影響線、內鉸接轉折點、斷面剪力 1.000 跳躍與移動卡車最不利位置。',
+      unitSystem: 'kN-m',
+      baseEI: 25000,
+      baseEA: 2500000,
+      ignoreAxialDeformation: true,
+      nodes: [
+        { id: 'A', x: 0, y: 0, support: 'pin' },
+        { id: 'B', x: 6, y: 0, support: 'roller_x' },
+        { id: 'C', x: 8, y: 0, support: 'free', internalJoint: 'hinge' },
+        { id: 'D', x: 14, y: 0, support: 'roller_x' },
+      ],
+      members: [
+        { id: 'AB', startNodeId: 'A', endNodeId: 'B', iRel: 1, aRel: 1 },
+        { id: 'BC', startNodeId: 'B', endNodeId: 'C', iRel: 1, aRel: 1 },
+        { id: 'CD', startNodeId: 'C', endNodeId: 'D', iRel: 1, aRel: 1 },
+      ],
+      nodalLoads: [],
+      memberLoads: [
+        { id: 'ml-1', memberId: 'AB', type: 'udl', direction: 'global_y', w: 12 },
+        { id: 'ml-2', memberId: 'CD', type: 'point', direction: 'global_y', w: 60, a: 3 },
+      ],
+      displacementQuery: { nodeId: 'C', dof: 'uy' },
+    },
+  },
+  {
+    id: 'semi-rigid-portal-frame',
+    name: '半剛接門型鋼構架（梁柱旋轉彈簧）',
+    subtitle: '梁柱接點設半剛接 kθ=15000（固接率 50%）・彎矩重分配與轉角折點',
+    examTag: '半剛接範例',
+    model: {
+      title: '半剛接門型鋼構架（梁柱旋轉彈簧 kθ）',
+      description:
+        '單跨門型構架（跨度 6 m、柱高 4 m），橫梁 BC 兩端採半剛接旋轉彈簧 kθ = 15000 kN·m/rad（固接率 p = 50%）；可觀察接點處彎矩重分配與變形曲線之相對轉角折點 Δθ = M/kθ。',
+      unitSystem: 'kN-m',
+      baseEI: 20000,
+      baseEA: 2000000,
+      ignoreAxialDeformation: true,
+      nodes: [
+        { id: 'A', x: 0, y: 0, support: 'fixed' },
+        { id: 'B', x: 0, y: 4, support: 'free' },
+        { id: 'C', x: 6, y: 4, support: 'free' },
+        { id: 'D', x: 6, y: 0, support: 'fixed' },
+      ],
+      members: [
+        { id: 'AB', startNodeId: 'A', endNodeId: 'B', iRel: 1, aRel: 1 },
+        {
+          id: 'BC',
+          startNodeId: 'B',
+          endNodeId: 'C',
+          iRel: 1.5,
+          aRel: 1,
+          releaseStart: 'semi_rigid',
+          semiRigidKthetaStart: 15000,
+          releaseEnd: 'semi_rigid',
+          semiRigidKthetaEnd: 15000,
+        },
+        { id: 'CD', startNodeId: 'C', endNodeId: 'D', iRel: 1, aRel: 1 },
+      ],
+      nodalLoads: [{ id: 'nl-1', nodeId: 'B', fx: 30, fy: 0, mz: 0 }],
+      memberLoads: [
+        { id: 'ml-1', memberId: 'BC', type: 'udl', direction: 'global_y', w: 24 },
+      ],
+      displacementQuery: { nodeId: 'B', dof: 'ux' },
+    },
+  },
 ];
 
 export const DEFAULT_FRAME_MODEL: FrameModel = FRAME_PRESETS[1].model;

@@ -819,18 +819,22 @@ export const FrameSummaryTablesView: React.FC<FrameSummaryTablesViewProps> = ({ 
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {result.members.map((m) => {
-                const relTag = (r: typeof m.releaseStart) =>
+                const relTag = (r: typeof m.releaseStart, kTheta?: number) =>
                   r === 'hinge'
                     ? '內鉸'
-                    : r === 'roller'
-                      ? '內滾'
-                      : r === 'slide_shear'
-                        ? '剪滑'
-                        : r === 'slide_axial'
-                          ? '軸滑'
-                          : '';
-                const sTag = relTag(m.releaseStart);
-                const eTag = relTag(m.releaseEnd);
+                    : r === 'semi_rigid'
+                      ? kTheta
+                        ? `半剛接 kθ=${fmtNum(kTheta, 0)}`
+                        : '半剛接'
+                      : r === 'roller'
+                        ? '內滾'
+                        : r === 'slide_shear'
+                          ? '剪滑'
+                          : r === 'slide_axial'
+                            ? '軸滑'
+                            : '';
+                const sTag = relTag(m.releaseStart, m.semiRigidKthetaStart);
+                const eTag = relTag(m.releaseEnd, m.semiRigidKthetaEnd);
                 const releaseHint =
                   sTag || eTag
                     ? `（${[sTag && `${m.startNodeId}:${sTag}`, eTag && `${m.endNodeId}:${eTag}`]

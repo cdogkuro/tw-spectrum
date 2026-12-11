@@ -17,6 +17,7 @@ import {
   releaseHasAxial,
   releaseHasMoment,
   resolveMemberEndReleases,
+  resolveMemberSemiRigidStiffnesses,
   solveFrameDSM,
 } from './femEngine';
 import {
@@ -218,9 +219,11 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
   // Priority 4: Member end internal moment hinges (prefer flexible members over rigid EI=infinity members)
   // and axial-force member cuts (member_axial) for indeterminate trusses / braced frames
   const resolvedRel = resolveMemberEndReleases(model);
+  const resolvedSemiK = resolveMemberSemiRigidStiffnesses(model, resolvedRel);
   const nodeById = new Map(model.nodes.map((n) => [n.id, n]));
   for (const m of model.members) {
     const rel = resolvedRel.get(m.id);
+    const semiK = resolvedSemiK.get(m.id);
     if (m.isAxial || m.tensionOnly) {
       if (!rel || (!releaseHasAxial(rel.start) && !releaseHasAxial(rel.end))) {
         const ns = nodeById.get(m.startNodeId);
@@ -244,27 +247,39 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
     }
     const prio = m.isRigid ? 5 : 4;
     if (!rel || !releaseHasMoment(rel.start)) {
+      const isSemiStart = rel?.start === 'semi_rigid' && semiK && semiK.startK > 0;
       list.push({
         kind: 'member_hinge_start',
         targetId: m.id,
         label: `M_{${m.startNodeId}${m.endNodeId}}`,
-        shortLabel: `桿 ${m.id} ${m.startNodeId}端內鉸`,
-        description: `於桿件 ${m.id} 之 ${m.startNodeId} 端插入內鉸接`,
-        category: 'internal',
+        shortLabel: isSemiStart
+          ? `桿 ${m.id} ${m.startNodeId}端半剛接彎矩`
+          : `桿 ${m.id} ${m.startNodeId}端內鉸`,
+        description: isSemiStart
+          ? `釋放桿件 ${m.id} 之 ${m.startNodeId} 端半剛接旋轉彈簧（計自身彈簧柔度 1/kθ）`
+          : `於桿件 ${m.id} 之 ${m.startNodeId} 端插入內鉸接`,
+        category: isSemiStart ? 'spring' : 'internal',
         unit: mU,
         priority: prio,
+        springStiffness: isSemiStart ? semiK.startK : undefined,
       });
     }
     if (!rel || !releaseHasMoment(rel.end)) {
+      const isSemiEnd = rel?.end === 'semi_rigid' && semiK && semiK.endK > 0;
       list.push({
         kind: 'member_hinge_end',
         targetId: m.id,
         label: `M_{${m.endNodeId}${m.startNodeId}}`,
-        shortLabel: `桿 ${m.id} ${m.endNodeId}端內鉸`,
-        description: `於桿件 ${m.id} 之 ${m.endNodeId} 端插入內鉸接`,
-        category: 'internal',
+        shortLabel: isSemiEnd
+          ? `桿 ${m.id} ${m.endNodeId}端半剛接彎矩`
+          : `桿 ${m.id} ${m.endNodeId}端內鉸`,
+        description: isSemiEnd
+          ? `釋放桿件 ${m.id} 之 ${m.endNodeId} 端半剛接旋轉彈簧（計自身彈簧柔度 1/kθ）`
+          : `於桿件 ${m.id} 之 ${m.endNodeId} 端插入內鉸接`,
+        category: isSemiEnd ? 'spring' : 'internal',
         unit: mU,
         priority: prio,
+        springStiffness: isSemiEnd ? semiK.endK : undefined,
       });
     }
   }
@@ -273,7 +288,7 @@ function buildCandidateReleases(model: FrameModel): CandidateRelease[] {
 }
 
 function addMomentRelease(rel: MemberEndRelease): MemberEndRelease {
-  if (rel === 'rigid') return 'hinge';
+  if (rel === 'rigid' || rel === 'semi_rigid') return 'hinge';
   if (rel === 'slide_axial') return 'roller';
   return rel;
 }
@@ -913,7 +928,8 @@ export function solveForceAndEnergy(
         if (isPrimaryStable(forceModel, restraints, releases)) {
           try {
             const unitRes = solveUnitRedundantOnPrimary(forceModel, restraints, releases, cand);
-            if (hasUnitComplianceWork(unitRes, false)) {
+            const hasSpringEnergy = cand.springStiffness !== undefined && cand.springStiffness > 0;
+            if (hasUnitComplianceWork(unitRes, hasSpringEnergy)) {
               chosenReleases.push(cand);
               usedCandidateKeys.add(candKey(cand));
               continue;
@@ -945,11 +961,52 @@ export function solveForceAndEnergy(
     }
   }
 
-  // Identify retained springs (springs still restrained in the statically determinate primary structure)
+  // Identify retained springs (support springs + member-end semi-rigid rotational springs still active in primary structure)
   const retainedSprings = activeSprings.filter((sp) => {
     const rNode = restraints.get(sp.nodeId);
     return Boolean(rNode && rNode[sp.dofIdx]);
   });
+
+  interface RetainedSemiRigidSpring {
+    memberIdx: number;
+    memberId: string;
+    nodeId: string;
+    isStart: boolean;
+    stiffness: number;
+    label: string;
+    shortName: string;
+  }
+  const retainedSemiRigidSprings: RetainedSemiRigidSpring[] = [];
+  dsmMembers.forEach((m, memberIdx) => {
+    const primRel = releases.get(m.memberId);
+    if (primRel?.start === 'semi_rigid' && m.semiRigidKthetaStart && m.semiRigidKthetaStart > 0) {
+      retainedSemiRigidSprings.push({
+        memberIdx,
+        memberId: m.memberId,
+        nodeId: m.startNodeId,
+        isStart: true,
+        stiffness: m.semiRigidKthetaStart,
+        label: `M_{${m.startNodeId}${m.endNodeId}}`,
+        shortName: `半剛接彈簧 kθ(${m.memberId}·${m.startNodeId}端)`,
+      });
+    }
+    if (primRel?.end === 'semi_rigid' && m.semiRigidKthetaEnd && m.semiRigidKthetaEnd > 0) {
+      retainedSemiRigidSprings.push({
+        memberIdx,
+        memberId: m.memberId,
+        nodeId: m.endNodeId,
+        isStart: false,
+        stiffness: m.semiRigidKthetaEnd,
+        label: `M_{${m.endNodeId}${m.startNodeId}}`,
+        shortName: `半剛接彈簧 kθ(${m.memberId}·${m.endNodeId}端)`,
+      });
+    }
+  });
+  const getSemiRigidMoment = (res: FemCoreOutput, sp: RetainedSemiRigidSpring): number => {
+    const mr = res.members[sp.memberIdx];
+    if (!mr) return 0;
+    return cleanZero(-(sp.isStart ? mr.endForcesLocal[2] : mr.endForcesLocal[5]), 1e-8);
+  };
 
   // Step 2: Solve primary structure under external loads -> M_0(x), N_0(x) and retained spring reactions R_{s,0}
   const primary0 = solveFrameDSM(forceModel, {
@@ -1029,6 +1086,27 @@ export function solveForceAndEnergy(
       }
     }
 
+    for (const sp of retainedSemiRigidSprings) {
+      const m0Val = getSemiRigidMoment(primary0, sp);
+      const miVal = getSemiRigidMoment(unitResultsList[i], sp);
+      const spValEI = cleanZero(((m0Val * miVal) / sp.stiffness) * model.baseEI, 1e-7);
+      if (Math.abs(spValEI) > 1e-9) {
+        d0TotalEI += spValEI;
+        d0Det.push({
+          memberId: sp.shortName,
+          startNodeId: sp.nodeId,
+          endNodeId: sp.nodeId,
+          length: 0,
+          iRel: 1,
+          mAPolyLatex: `${sp.label}^{(${i + 1})} = ${fmtNum(miVal, 3)}`,
+          mBPolyLatex: `${sp.label}^{(0)} = ${fmtNum(m0Val, 3)}`,
+          integralEI: spValEI,
+          integralActual: cleanZero(spValEI / model.baseEI, 1e-10),
+          segmentDetails: [],
+        });
+      }
+    }
+
     delta0VectorEI[i] = cleanZero(d0TotalEI, 1e-7);
     delta0Details.push(d0Det);
 
@@ -1059,6 +1137,27 @@ export function solveForceAndEnergy(
             iRel: 1,
             mAPolyLatex: `${sp.label}^{(${i + 1})} = ${fmtNum(ri, 3)}`,
             mBPolyLatex: `${sp.label}^{(${j + 1})} = ${fmtNum(rj, 3)}`,
+            integralEI: spValEI,
+            integralActual: cleanZero(spValEI / model.baseEI, 1e-10),
+            segmentDetails: [],
+          });
+        }
+      }
+
+      for (const sp of retainedSemiRigidSprings) {
+        const miVal = getSemiRigidMoment(unitResultsList[i], sp);
+        const mjVal = getSemiRigidMoment(unitResultsList[j], sp);
+        const spValEI = cleanZero(((miVal * mjVal) / sp.stiffness) * model.baseEI, 1e-7);
+        if (Math.abs(spValEI) > 1e-9) {
+          dijTotalEI += spValEI;
+          dijDet.push({
+            memberId: sp.shortName,
+            startNodeId: sp.nodeId,
+            endNodeId: sp.nodeId,
+            length: 0,
+            iRel: 1,
+            mAPolyLatex: `${sp.label}^{(${i + 1})} = ${fmtNum(miVal, 3)}`,
+            mBPolyLatex: `${sp.label}^{(${j + 1})} = ${fmtNum(mjVal, 3)}`,
             integralEI: spValEI,
             integralActual: cleanZero(spValEI / model.baseEI, 1e-10),
             segmentDetails: [],
@@ -1198,6 +1297,14 @@ export function solveForceAndEnergy(
     }
     springEnergyEI += 0.5 * ((rActual * rActual) / sp.stiffness) * model.baseEI;
   }
+  // Retained semi-rigid rotational springs strain energy
+  for (const sp of retainedSemiRigidSprings) {
+    let mActual = getSemiRigidMoment(primary0, sp);
+    for (let i = 0; i < r; i++) {
+      mActual += solvedX[i] * getSemiRigidMoment(unitResultsList[i], sp);
+    }
+    springEnergyEI += 0.5 * ((mActual * mActual) / sp.stiffness) * model.baseEI;
+  }
   const strainEnergyEI = cleanZero(0.5 * energyRes.totalEI + springEnergyEI, 1e-6);
   const strainEnergyActual = cleanZero(strainEnergyEI / model.baseEI, 1e-9);
 
@@ -1230,6 +1337,29 @@ export function solveForceAndEnergy(
         iRel: 1,
         mAPolyLatex: `${sp.label} = ${fmtNum(rActual, 3)}`,
         mBPolyLatex: `r_Q / k = ${fmtNum(rQuery, 3)} / ${fmtNum(sp.stiffness, 1)}`,
+        integralEI: spQueryEI,
+        integralActual: cleanZero(spQueryEI / model.baseEI, 1e-10),
+        segmentDetails: [],
+      });
+    }
+  }
+  for (const sp of retainedSemiRigidSprings) {
+    let mActual = getSemiRigidMoment(primary0, sp);
+    for (let i = 0; i < r; i++) {
+      mActual += solvedX[i] * getSemiRigidMoment(unitResultsList[i], sp);
+    }
+    const mQuery = getSemiRigidMoment(primaryQuery, sp);
+    const spQueryEI = cleanZero(((mActual * mQuery) / sp.stiffness) * model.baseEI, 1e-7);
+    if (Math.abs(spQueryEI) > 1e-9) {
+      queryTotalEI += spQueryEI;
+      queryDetails.push({
+        memberId: sp.shortName,
+        startNodeId: sp.nodeId,
+        endNodeId: sp.nodeId,
+        length: 0,
+        iRel: 1,
+        mAPolyLatex: `${sp.label} = ${fmtNum(mActual, 3)}`,
+        mBPolyLatex: `m_Q / k_\\theta = ${fmtNum(mQuery, 3)} / ${fmtNum(sp.stiffness, 1)}`,
         integralEI: spQueryEI,
         integralActual: cleanZero(spQueryEI / model.baseEI, 1e-10),
         segmentDetails: [],

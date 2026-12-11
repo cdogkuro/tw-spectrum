@@ -17,7 +17,7 @@ export interface FrameDraft {
   activeRecordName: string;
   castiglianoConfig?: TrussCastiglianoConfig;
   activeSolutionMethod?: FrameSolutionMethod;
-  activeTab?: 'diagrams' | 'solutions' | 'compare';
+  activeTab?: 'diagrams' | 'solutions' | 'influence' | 'compare';
   updatedAt?: number;
 }
 

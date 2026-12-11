@@ -21,7 +21,11 @@ import type {
   SupportType,
 } from '../types/frame';
 
-import { getSupportRestraints } from '../engine/femEngine';
+import {
+  DEFAULT_SEMI_RIGID_KTHETA,
+  getEffectiveSemiRigidKtheta,
+  getSupportRestraints,
+} from '../engine/femEngine';
 import { extractSymbolicContext, parseSymbolicLoad } from '../engine/symbolicLoad';
 
 function normalizeNumericText(raw: string): string {
@@ -370,6 +374,7 @@ const SUPPORT_OPTIONS: Array<{ value: SupportType; label: string }> = [
 
 const INTERNAL_JOINT_OPTIONS: Array<{ value: NodeInternalJoint; label: string; shortLabel: string }> = [
   { value: 'rigid', label: '剛接（預設）', shortLabel: '剛接' },
+  { value: 'semi_rigid', label: '半剛接 (旋轉彈簧 kθ)', shortLabel: '半剛接 kθ' },
   { value: 'hinge', label: '內鉸接 (M=0)', shortLabel: '內鉸 M=0' },
   { value: 'roller', label: '內滾接 (N,M=0)', shortLabel: '內滾 N,M=0' },
   { value: 'slide_shear', label: '剪力滑接 (V=0)', shortLabel: '剪滑 V=0' },
@@ -1687,11 +1692,15 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                           <select
                             value={isFreeNode ? (node.internalJoint ?? 'rigid') : 'rigid'}
                             disabled={!isFreeNode}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextJoint = e.target.value as NodeInternalJoint;
                               updateNode(idx, {
-                                internalJoint: e.target.value as NodeInternalJoint,
-                              })
-                            }
+                                internalJoint: nextJoint,
+                                ...(nextJoint === 'semi_rigid' && !node.internalJointKtheta
+                                  ? { internalJointKtheta: DEFAULT_SEMI_RIGID_KTHETA }
+                                  : {}),
+                              });
+                            }}
                             aria-label={`節點 ${node.id} 內節點形式`}
                             className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-900 dark:disabled:text-slate-500"
                           >
@@ -1707,6 +1716,46 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                           </select>
                         </label>
                       </div>
+                      {isFreeNode && node.internalJoint === 'semi_rigid' && (
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-amber-300/80 bg-amber-50/75 px-2 py-1.5 dark:border-amber-700/70 dark:bg-amber-950/30">
+                          <label className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-semibold text-amber-900 dark:text-amber-200">
+                              內節點旋轉彈簧 kθ ({fU}·m/rad)
+                            </span>
+                            <NumericInput
+                              min={1}
+                              step={500}
+                              value={getEffectiveSemiRigidKtheta(node.internalJointKtheta)}
+                              fallbackValue={DEFAULT_SEMI_RIGID_KTHETA}
+                              onCommit={(v) =>
+                                updateNode(idx, {
+                                  internalJointKtheta: Math.max(1, v ?? DEFAULT_SEMI_RIGID_KTHETA),
+                                })
+                              }
+                              ariaLabel={`節點 ${node.id} 半剛接旋轉剛度 kθ`}
+                              className="w-20 rounded border border-amber-300 bg-white px-1.5 py-0.5 font-mono text-[11px] dark:border-amber-700 dark:bg-slate-950"
+                            />
+                          </label>
+                          <div className="flex items-center gap-1">
+                            {(
+                              [
+                                { label: '柔', val: 2000 },
+                                { label: '中', val: 10000 },
+                                { label: '剛', val: 50000 },
+                              ] as const
+                            ).map((p) => (
+                              <button
+                                key={p.val}
+                                type="button"
+                                onClick={() => updateNode(idx, { internalJointKtheta: p.val })}
+                                className="rounded border border-amber-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-300"
+                              >
+                                {p.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       {!allLocked && (
                         <div className="grid grid-cols-3 gap-1.5 border-t border-slate-200/70 pt-1.5 dark:border-slate-800/80">
                           <label
@@ -2018,52 +2067,134 @@ export const FrameParameterPanel: React.FC<FrameParameterPanelProps> = ({
                       EA = {m.aRel}·EA₀（必計軸向變形）
                     </span>
                   </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                    <label className="flex items-center gap-1">
-                      <span className="shrink-0 font-mono text-[10px]">{m.startNodeId}端</span>
-                      <select
-                        value={m.releaseStart ?? (m.hingeStart ? 'hinge' : 'rigid')}
-                        onChange={(e) => {
-                          const rel = e.target.value as MemberEndRelease;
-                          updateMember(idx, {
-                            releaseStart: rel,
-                            hingeStart: rel === 'hinge' || rel === 'roller',
-                          });
-                        }}
-                        aria-label={`桿件 ${m.id} ${m.startNodeId} 端內節點釋放`}
-                        className="w-full rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-                      >
-                        {INTERNAL_JOINT_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.shortLabel}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-1">
-                      <span className="shrink-0 font-mono text-[10px]">{m.endNodeId}端</span>
-                      <select
-                        value={m.releaseEnd ?? (m.hingeEnd ? 'hinge' : 'rigid')}
-                        onChange={(e) => {
-                          const rel = e.target.value as MemberEndRelease;
-                          updateMember(idx, {
-                            releaseEnd: rel,
-                            hingeEnd: rel === 'hinge' || rel === 'roller',
-                          });
-                        }}
-                        aria-label={`桿件 ${m.id} ${m.endNodeId} 端內節點釋放`}
-                        className="w-full rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-                      >
-                        {INTERNAL_JOINT_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.shortLabel}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                )}
+                ) : (() => {
+                  const relS = m.releaseStart ?? (m.hingeStart ? 'hinge' : 'rigid');
+                  const relE = m.releaseEnd ?? (m.hingeEnd ? 'hinge' : 'rigid');
+                  const hasSemi = relS === 'semi_rigid' || relE === 'semi_rigid';
+                  const nS = model.nodes.find((n) => n.id === m.startNodeId);
+                  const nE = model.nodes.find((n) => n.id === m.endNodeId);
+                  const memL = nS && nE ? Math.hypot(nE.x - nS.x, nE.y - nS.y) : 0;
+                  const memEI = model.baseEI * m.iRel;
+                  const fixityPct = (kVal: number): string => {
+                    if (memL <= 1e-6 || m.isRigid) return '—';
+                    const p = 1 / (1 + (3 * memEI) / (Math.max(1e-6, kVal) * memL));
+                    return `${(p * 100).toFixed(0)}%`;
+                  };
+                  return (
+                    <div className="space-y-1">
+                      <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        <label className="flex items-center gap-1">
+                          <span className="shrink-0 font-mono text-[10px]">{m.startNodeId}端</span>
+                          <select
+                            value={relS}
+                            onChange={(e) => {
+                              const rel = e.target.value as MemberEndRelease;
+                              updateMember(idx, {
+                                releaseStart: rel,
+                                hingeStart: rel === 'hinge' || rel === 'roller',
+                                ...(rel === 'semi_rigid' && !m.semiRigidKthetaStart
+                                  ? { semiRigidKthetaStart: DEFAULT_SEMI_RIGID_KTHETA }
+                                  : {}),
+                              });
+                            }}
+                            aria-label={`桿件 ${m.id} ${m.startNodeId} 端內節點釋放`}
+                            className="w-full rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                          >
+                            {INTERNAL_JOINT_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex items-center gap-1">
+                          <span className="shrink-0 font-mono text-[10px]">{m.endNodeId}端</span>
+                          <select
+                            value={relE}
+                            onChange={(e) => {
+                              const rel = e.target.value as MemberEndRelease;
+                              updateMember(idx, {
+                                releaseEnd: rel,
+                                hingeEnd: rel === 'hinge' || rel === 'roller',
+                                ...(rel === 'semi_rigid' && !m.semiRigidKthetaEnd
+                                  ? { semiRigidKthetaEnd: DEFAULT_SEMI_RIGID_KTHETA }
+                                  : {}),
+                              });
+                            }}
+                            aria-label={`桿件 ${m.id} ${m.endNodeId} 端內節點釋放`}
+                            className="w-full rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                          >
+                            {INTERNAL_JOINT_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      {hasSemi && (
+                        <div className="grid grid-cols-2 gap-1.5 rounded border border-amber-300/80 bg-amber-50/75 px-1.5 py-1 dark:border-amber-700/70 dark:bg-amber-950/30">
+                          {relS === 'semi_rigid' ? (
+                            <label className="flex flex-col gap-0.5">
+                              <span className="flex items-center justify-between text-[9px] font-semibold text-amber-900 dark:text-amber-200">
+                                <span>{m.startNodeId}端 kθ</span>
+                                <span className="font-mono text-amber-700 dark:text-amber-300">
+                                  p={fixityPct(getEffectiveSemiRigidKtheta(m.semiRigidKthetaStart))}
+                                </span>
+                              </span>
+                              <NumericInput
+                                min={1}
+                                step={500}
+                                value={getEffectiveSemiRigidKtheta(m.semiRigidKthetaStart)}
+                                fallbackValue={DEFAULT_SEMI_RIGID_KTHETA}
+                                onCommit={(v) =>
+                                  updateMember(idx, {
+                                    semiRigidKthetaStart: Math.max(
+                                      1,
+                                      v ?? DEFAULT_SEMI_RIGID_KTHETA
+                                    ),
+                                  })
+                                }
+                                ariaLabel={`桿件 ${m.id} ${m.startNodeId} 端半剛接 kθ`}
+                                className="w-full rounded border border-amber-300 bg-white px-1 py-0.5 font-mono text-[10px] dark:border-amber-700 dark:bg-slate-950"
+                              />
+                            </label>
+                          ) : (
+                            <div />
+                          )}
+                          {relE === 'semi_rigid' ? (
+                            <label className="flex flex-col gap-0.5">
+                              <span className="flex items-center justify-between text-[9px] font-semibold text-amber-900 dark:text-amber-200">
+                                <span>{m.endNodeId}端 kθ</span>
+                                <span className="font-mono text-amber-700 dark:text-amber-300">
+                                  p={fixityPct(getEffectiveSemiRigidKtheta(m.semiRigidKthetaEnd))}
+                                </span>
+                              </span>
+                              <NumericInput
+                                min={1}
+                                step={500}
+                                value={getEffectiveSemiRigidKtheta(m.semiRigidKthetaEnd)}
+                                fallbackValue={DEFAULT_SEMI_RIGID_KTHETA}
+                                onCommit={(v) =>
+                                  updateMember(idx, {
+                                    semiRigidKthetaEnd: Math.max(
+                                      1,
+                                      v ?? DEFAULT_SEMI_RIGID_KTHETA
+                                    ),
+                                  })
+                                }
+                                ariaLabel={`桿件 ${m.id} ${m.endNodeId} 端半剛接 kθ`}
+                                className="w-full rounded border border-amber-300 bg-white px-1 py-0.5 font-mono text-[10px] dark:border-amber-700 dark:bg-slate-950"
+                              />
+                            </label>
+                          ) : (
+                            <div />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
               );
             })}

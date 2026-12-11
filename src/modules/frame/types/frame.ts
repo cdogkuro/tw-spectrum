@@ -11,6 +11,7 @@ export type SupportType =
 /** Internal release condition at a member end or node joint */
 export type MemberEndRelease =
   | 'rigid'       // 剛接（預設，傳遞 N, V, M）
+  | 'semi_rigid'  // 半剛接（旋轉彈簧 k_θ，M = k_θ·Δθ）
   | 'hinge'       // 內鉸接（釋放 M=0，傳遞 N, V）
   | 'roller'      // 內滾接（釋放 N=0, M=0，僅傳遞剪力 V）
   | 'slide_shear' // 內剪力滑接（釋放 V=0，傳遞 N, M）
@@ -52,6 +53,8 @@ export interface FrameNode {
   support: SupportType;
   /** Internal joint connection form at this node (default: 'rigid') */
   internalJoint?: NodeInternalJoint;
+  /** Rotational spring stiffness k_theta for internalJoint === 'semi_rigid' (kN*m/rad or tf*m/rad) */
+  internalJointKtheta?: number;
   /** Horizontal axial/translational spring stiffness kx (kN/m or tf/m) */
   springKx?: number;
   /** Vertical axial/translational spring stiffness ky (kN/m or tf/m) */
@@ -76,6 +79,10 @@ export interface FrameMember {
   releaseStart?: MemberEndRelease;
   /** Member-end internal release at end end (overrides hingeEnd when provided) */
   releaseEnd?: MemberEndRelease;
+  /** Semi-rigid rotational spring stiffness k_theta at start end when releaseStart === 'semi_rigid' */
+  semiRigidKthetaStart?: number;
+  /** Semi-rigid rotational spring stiffness k_theta at end end when releaseEnd === 'semi_rigid' */
+  semiRigidKthetaEnd?: number;
   /** Whether the member is flexurally rigid (EI = infinity, 剛性桿) */
   isRigid?: boolean;
   /** Whether the member is an axial-force / truss bar (軸力桿，雙端鉸接且必考慮軸向變形 EA) */
@@ -203,6 +210,10 @@ export interface MemberResult {
   hingeEnd: boolean;
   releaseStart: MemberEndRelease;
   releaseEnd: MemberEndRelease;
+  /** Resolved semi-rigid rotational spring stiffness k_theta at start end (0 if not semi-rigid) */
+  semiRigidKthetaStart?: number;
+  /** Resolved semi-rigid rotational spring stiffness k_theta at end end (0 if not semi-rigid) */
+  semiRigidKthetaEnd?: number;
   /** Fixed-end forces in local coordinates [Ni, Vi, Mi, Nj, Vj, Mj] (CCW+ moments) */
   femLocal: [number, number, number, number, number, number];
   /** Final member end forces in local coordinates [Ni, Vi, Mi, Nj, Vj, Mj] (CCW+ moments) */
@@ -249,6 +260,8 @@ export interface NodeResult {
   y: number;
   support: SupportType;
   internalJoint: NodeInternalJoint;
+  /** Resolved rotational spring stiffness for semi-rigid internal joint (0 if not semi-rigid) */
+  internalJointKtheta?: number;
   /** Active horizontal spring stiffness kx (0 if none or rigidly restrained) */
   springKx: number;
   /** Active vertical spring stiffness ky (0 if none or rigidly restrained) */
@@ -1182,6 +1195,29 @@ export interface TensionOnlyIterationStep {
   actionNote: string;
 }
 
+export interface TensionOnlyBarePrecheckMember {
+  memberId: string;
+  startNodeId: string;
+  endNodeId: string;
+  /** Endpoint distance change ΔL_0 (m) on the bare primary structure with all tension-only rods removed (+ = stretched, - = shortened) */
+  bareDeltaLM: number;
+  /** First-time predicted status from bare-structure deformation */
+  predictedStatus: 'tension' | 'slack';
+  /** Whether the first-time bare-structure prediction matches the final converged state */
+  matchesFinal: boolean;
+}
+
+export interface TensionOnlyBarePrecheck {
+  /** Whether the structure remains stable when all tension-only rods are temporarily removed */
+  bareStructureStable: boolean;
+  /** Explanation when removing all tension-only rods yields a mechanism */
+  fallbackNote?: string;
+  /** Per-member bare-structure endpoint distance change predictions */
+  members: TensionOnlyBarePrecheckMember[];
+  /** True if every tension-only rod's final state matched the first-time ΔL_0 prediction */
+  allMatchedFirstTry: boolean;
+}
+
 export interface TensionOnlyAnalysisSummary {
   hasTensionOnlyMembers: boolean;
   converged: boolean;
@@ -1192,6 +1228,7 @@ export interface TensionOnlyAnalysisSummary {
   effectiveStaticIndeterminacy: number;
   queryDispAmplificationRatio: number | null;
   querySecantStiffnessRetention: number | null;
+  bareFramePrecheck?: TensionOnlyBarePrecheck;
   steps: TensionOnlyIterationStep[];
   warning?: string;
 }
@@ -1332,7 +1369,7 @@ export interface SavedFrameRecord {
   /** Last active solution method when this problem was saved */
   activeSolutionMethod?: FrameSolutionMethod;
   /** Last active workspace tab when this problem was saved */
-  activeTab?: 'diagrams' | 'solutions' | 'compare';
+  activeTab?: 'diagrams' | 'solutions' | 'influence' | 'compare';
   summary: {
     nodeCount: number;
     memberCount: number;

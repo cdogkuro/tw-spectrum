@@ -16,6 +16,7 @@ import {
   Save,
   Shield,
   Sun,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
@@ -25,6 +26,7 @@ import type { VersionInfoContent } from '../../config/version';
 import { FrameComparisonView } from './components/FrameComparisonView';
 import { FrameDiagramCanvas } from './components/FrameDiagramCanvas';
 import { FrameExportWordModal } from './components/FrameExportWordModal';
+import { FrameInfluenceLineView } from './components/FrameInfluenceLineView';
 import { FrameParameterPanel } from './components/FrameParameterPanel';
 import { FrameSavedRecordsView } from './components/FrameSavedRecordsView';
 import { FrameSolutionsView } from './components/FrameSolutionsView';
@@ -57,7 +59,7 @@ import {
   type SavedFrameRecord,
 } from './types/frame';
 
-type FrameActiveTab = 'diagrams' | 'solutions' | 'compare' | 'saved';
+type FrameActiveTab = 'diagrams' | 'solutions' | 'influence' | 'compare' | 'saved';
 
 export interface FrameModuleProps {
   isDark: boolean;
@@ -298,7 +300,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
     const clonedModel = JSON.parse(JSON.stringify({ ...model, title: name })) as FrameModel;
     const clonedCastigliano = cloneCastiglianoConfig(castiglianoConfig);
     const paramTags = getSavedRecordParamTags(clonedModel, clonedCastigliano);
-    const savedTab: 'diagrams' | 'solutions' | 'compare' =
+    const savedTab: 'diagrams' | 'solutions' | 'influence' | 'compare' =
       activeTab === 'saved' ? 'diagrams' : activeTab;
 
     const record: SavedFrameRecord = {
@@ -419,6 +421,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
               [
                 { id: 'diagrams', label: '內力與變位圖' },
                 { id: 'solutions', label: '考題詳解（12法）' },
+                { id: 'influence', label: '影響線分析' },
                 { id: 'compare', label: '方法對照檢核' },
                 { id: 'saved', label: `已儲存題庫（${savedRecords.length}）` },
               ] as Array<{ id: FrameActiveTab; label: string }>
@@ -613,6 +616,8 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
                     onChangeCastiglianoConfig={setCastiglianoConfig}
                     configLoadToken={configLoadToken}
                   />
+                ) : activeTab === 'influence' ? (
+                  <FrameInfluenceLineView result={result} />
                 ) : (
                   <FrameComparisonView result={result} />
                 )
@@ -627,11 +632,12 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
         aria-label="行動版分頁導覽"
         className="no-print fixed right-0 bottom-0 left-0 z-30 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-sm md:hidden dark:border-slate-800 dark:bg-slate-950/95"
       >
-        <div className="grid grid-cols-4">
+        <div className="grid grid-cols-5">
           {(
             [
               { id: 'diagrams', label: '內力變位', Icon: Layers },
               { id: 'solutions', label: '12法詳解', Icon: FileText },
+              { id: 'influence', label: '影響線', Icon: TrendingUp },
               { id: 'compare', label: '對照檢核', Icon: CheckSquare },
               { id: 'saved', label: '題庫', Icon: Database },
             ] as const

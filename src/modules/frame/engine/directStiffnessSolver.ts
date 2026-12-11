@@ -10,6 +10,7 @@ import type {
   MemberResult,
 } from '../types/frame';
 import {
+  computeMemberFlexuralParams,
   getActiveNodeSprings,
   getEffectiveInternalJoint,
   getSupportRestraints,
@@ -208,7 +209,8 @@ export function solveDirectStiffness(
     const viMod = det.finalVi;
     const vjMod = det.finalVj;
 
-    if (effHingeStart || effHingeEnd) {
+    const fp = computeMemberFlexuralParams(m, effHingeStart, effHingeEnd);
+    if (effHingeStart || effHingeEnd || fp.hasSemiRigid) {
       const iStr = Math.abs(m.iRel - 1) < 1e-6 ? '' : `${fmtNum(m.iRel, 2)}`;
       const lStr = fmtNum(m.length, 2);
       let reason = '';
@@ -222,23 +224,25 @@ export function solveDirectStiffness(
           : '兩端鉸接桿：彎矩勁度 = 0，側移剪力勁度 = 0';
         femNote = `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ, 2)}，FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI, 2)}`;
       } else if (effHingeStart) {
-        reason = `起點 ${m.startNodeId} 為零彎矩端（${condStart ? '支承／鉸端修正' : '內鉸接'}），終點 ${m.endNodeId} 剛接`;
+        reason = fp.hasSemiRigid
+          ? `起點 ${m.startNodeId} 為零彎矩端，終點 ${m.endNodeId} 為半剛接（p_${m.endNodeId} = ${fmtNum(fp.pEnd, 3)}）`
+          : `起點 ${m.startNodeId} 為零彎矩端（${condStart ? '支承／鉸端修正' : '內鉸接'}），終點 ${m.endNodeId} 剛接`;
         stiffnessNote = m.isRigid
           ? `剛性桿（EI = ∞）：起點 M=0，終點轉角與弦轉角耦合 θ_${m.endNodeId} = ψ_${m.memberId}`
-          : `修正勁度：K^*_{${m.endNodeId}${m.startNodeId}} = 3(${iStr}EI)/${lStr}，側移彎矩 -3EIψ/L，側移剪力 3EI/L³`;
-        femNote =
-          !m.isRigid && Math.abs(det.rawSumIJ) > 1e-6
-            ? `FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(det.rawSumJI, 2)} - ½(${fmtNum(det.rawSumIJ, 2)}) = ${fmtNum(femJI, 2)} ${mUnit}`
-            : `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ, 2)} ${mUnit}`;
-      } else {
-        reason = `終點 ${m.endNodeId} 為零彎矩端（${condEnd ? '支承／鉸端修正' : '內鉸接'}），起點 ${m.startNodeId} 剛接`;
+          : `修正勁度：K^*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(fp.sjj, 3)}(${iStr}EI)/${lStr}，側移彎矩 -${fmtNum(fp.sjj, 3)}EIψ/L`;
+        femNote = `FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI, 2)} ${mUnit}`;
+      } else if (effHingeEnd) {
+        reason = fp.hasSemiRigid
+          ? `終點 ${m.endNodeId} 為零彎矩端，起點 ${m.startNodeId} 為半剛接（p_${m.startNodeId} = ${fmtNum(fp.pStart, 3)}）`
+          : `終點 ${m.endNodeId} 為零彎矩端（${condEnd ? '支承／鉸端修正' : '內鉸接'}），起點 ${m.startNodeId} 剛接`;
         stiffnessNote = m.isRigid
           ? `剛性桿（EI = ∞）：終點 M=0，起點轉角與弦轉角耦合 θ_${m.startNodeId} = ψ_${m.memberId}`
-          : `修正勁度：K^*_{${m.startNodeId}${m.endNodeId}} = 3(${iStr}EI)/${lStr}，側移彎矩 -3EIψ/L，側移剪力 3EI/L³`;
-        femNote =
-          !m.isRigid && Math.abs(det.rawSumJI) > 1e-6
-            ? `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(det.rawSumIJ, 2)} - ½(${fmtNum(det.rawSumJI, 2)}) = ${fmtNum(femIJ, 2)} ${mUnit}`
-            : `FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI, 2)} ${mUnit}`;
+          : `修正勁度：K^*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(fp.sii, 3)}(${iStr}EI)/${lStr}，側移彎矩 -${fmtNum(fp.sii, 3)}EIψ/L`;
+        femNote = `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ, 2)} ${mUnit}`;
+      } else {
+        reason = `半剛接旋轉彈簧（p_${m.startNodeId} = ${fmtNum(fp.pStart, 3)}，p_${m.endNodeId} = ${fmtNum(fp.pEnd, 3)}）`;
+        stiffnessNote = `半剛接修正勁度：sᵢᵢ = ${fmtNum(fp.sii, 3)}、sᵢⱼ = ${fmtNum(fp.sij, 3)}、sⱼⱼ = ${fmtNum(fp.sjj, 3)}（乘以 ${iStr}EI/${lStr}）`;
+        femNote = `FEM*_{${m.startNodeId}${m.endNodeId}} = ${fmtNum(femIJ, 2)}，FEM*_{${m.endNodeId}${m.startNodeId}} = ${fmtNum(femJI, 2)} ${mUnit}`;
       }
 
       modifiedMembers.push({
@@ -563,42 +567,50 @@ export function solveDirectStiffness(
       let mji = 0;
       let formulaNote = '';
 
+      const fp = computeMemberFlexuralParams(m, em.effHingeStart, em.effHingeEnd);
       if (em.isShearReleased) {
         if (!em.effHingeStart && !em.effHingeEnd) {
-          mij = kBase * (thI - thJ);
-          mji = kBase * (thJ - thI);
-          formulaNote = `剪力滑接桿：±${iStr}EI/${lStr}`;
+          mij = kBase * (fp.sii * thI + fp.sij * thJ);
+          mji = kBase * (fp.sij * thI + fp.sjj * thJ);
+          formulaNote = fp.hasSemiRigid
+            ? `剪力滑接＋半剛接：±${fmtNum(fp.sii, 3)}(${iStr}EI)/${lStr}`
+            : `剪力滑接桿：±${iStr}EI/${lStr}`;
         }
       } else if (em.effHingeStart && em.effHingeEnd) {
         mij = 0;
         mji = 0;
       } else if (em.effHingeStart) {
         mij = 0;
-        mji = 3 * kBase * (thJ - psi);
+        mji = fp.sjj * kBase * (thJ - psi);
+        const sStr = fmtNum(fp.sjj, 3);
         formulaNote =
           Math.abs(psi) > 1e-9 && Math.abs(thJ) < 1e-9
-            ? `起點零彎矩修正：ψ=${fmtNum(psi, 4)} → M_${m.endNodeId}${m.startNodeId} = -3(${iStr}EI)ψ/${lStr} = ${fmtNum(mji, 3)}EI₀`
+            ? `起點零彎矩修正：ψ=${fmtNum(psi, 4)} → M_${m.endNodeId}${m.startNodeId} = -${sStr}(${iStr}EI)ψ/${lStr} = ${fmtNum(mji, 3)}EI₀`
             : Math.abs(psi) < 1e-9 && Math.abs(thJ - 1) < 1e-7
-              ? `遠端零彎矩修正：3(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀`
-              : `起點零彎矩修正：3(${iStr}EI)/${lStr}·(θ_${m.endNodeId} - ψ) = ${fmtNum(mji, 3)}EI₀`;
+              ? `遠端零彎矩${fp.hasSemiRigid ? '＋半剛接' : ''}修正：${sStr}(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀`
+              : `起點零彎矩修正：${sStr}(${iStr}EI)/${lStr}·(θ_${m.endNodeId} - ψ) = ${fmtNum(mji, 3)}EI₀`;
       } else if (em.effHingeEnd) {
-        mij = 3 * kBase * (thI - psi);
+        mij = fp.sii * kBase * (thI - psi);
         mji = 0;
+        const sStr = fmtNum(fp.sii, 3);
         formulaNote =
           Math.abs(psi) > 1e-9 && Math.abs(thI) < 1e-9
-            ? `終點零彎矩修正：ψ=${fmtNum(psi, 4)} → M_${m.startNodeId}${m.endNodeId} = -3(${iStr}EI)ψ/${lStr} = ${fmtNum(mij, 3)}EI₀`
+            ? `終點零彎矩修正：ψ=${fmtNum(psi, 4)} → M_${m.startNodeId}${m.endNodeId} = -${sStr}(${iStr}EI)ψ/${lStr} = ${fmtNum(mij, 3)}EI₀`
             : Math.abs(psi) < 1e-9 && Math.abs(thI - 1) < 1e-7
-              ? `遠端零彎矩修正：3(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀`
-              : `終點零彎矩修正：3(${iStr}EI)/${lStr}·(θ_${m.startNodeId} - ψ) = ${fmtNum(mij, 3)}EI₀`;
+              ? `遠端零彎矩${fp.hasSemiRigid ? '＋半剛接' : ''}修正：${sStr}(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀`
+              : `終點零彎矩修正：${sStr}(${iStr}EI)/${lStr}·(θ_${m.startNodeId} - ψ) = ${fmtNum(mij, 3)}EI₀`;
       } else {
-        mij = 2 * kBase * (2 * thI + thJ - 3 * psi);
-        mji = 2 * kBase * (thI + 2 * thJ - 3 * psi);
+        mij = kBase * (fp.sii * thI + fp.sij * thJ - (fp.sii + fp.sij) * psi);
+        mji = kBase * (fp.sij * thI + fp.sjj * thJ - (fp.sij + fp.sjj) * psi);
+        const tag = fp.hasSemiRigid
+          ? `半剛接 (p_${m.startNodeId}=${fmtNum(fp.pStart, 2)}, p_${m.endNodeId}=${fmtNum(fp.pEnd, 2)})`
+          : '兩端剛接';
         if (Math.abs(psi) < 1e-9 && Math.abs(thI - 1) < 1e-7 && Math.abs(thJ) < 1e-9) {
-          formulaNote = `兩端剛接：近端 4(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀、遠端 2(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀`;
+          formulaNote = `${tag}：近端 ${fmtNum(fp.sii, 3)}(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀、遠端 ${fmtNum(fp.sij, 3)}(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀`;
         } else if (Math.abs(psi) < 1e-9 && Math.abs(thJ - 1) < 1e-7 && Math.abs(thI) < 1e-9) {
-          formulaNote = `兩端剛接：近端 4(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀、遠端 2(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀`;
+          formulaNote = `${tag}：近端 ${fmtNum(fp.sjj, 3)}(${iStr}EI)/${lStr} = ${fmtNum(mji, 3)}EI₀、遠端 ${fmtNum(fp.sij, 3)}(${iStr}EI)/${lStr} = ${fmtNum(mij, 3)}EI₀`;
         } else if (Math.abs(thI) < 1e-9 && Math.abs(thJ) < 1e-9) {
-          formulaNote = `兩端剛接：ψ=${fmtNum(psi, 4)} → 兩端彎矩 -6(${iStr}EI)ψ/${lStr} = ${fmtNum(mij, 3)}EI₀`;
+          formulaNote = `${tag}：ψ=${fmtNum(psi, 4)} → M_${m.startNodeId}${m.endNodeId} = ${fmtNum(mij, 3)}EI₀、M_${m.endNodeId}${m.startNodeId} = ${fmtNum(mji, 3)}EI₀`;
         } else {
           formulaNote = `耦合單位變位：M_${m.startNodeId}${m.endNodeId} = ${fmtNum(mij, 3)}EI₀、M_${m.endNodeId}${m.startNodeId} = ${fmtNum(mji, 3)}EI₀`;
         }

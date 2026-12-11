@@ -6,6 +6,7 @@ import type {
   MemberResult,
 } from '../types/frame';
 import {
+  computeMemberFlexuralParams,
   computeRawFixedEndForces,
   getUdlInterval,
   projectMemberLoadToLocal,
@@ -83,6 +84,8 @@ export function buildMemberFemDetail(
   const effHingeEnd = m.hingeEnd || condEnd;
   const m0Start = cleanZero(opts?.extMomentStartCW ?? 0, 1e-8);
   const m0End = cleanZero(opts?.extMomentEndCW ?? 0, 1e-8);
+  const flexParams = computeMemberFlexuralParams(m, effHingeStart, effHingeEnd);
+  const baseFlexParams = computeMemberFlexuralParams(m, m.hingeStart, m.hingeEnd);
 
   let boundaryLabel = '雙端固接基準（θᵢ = θⱼ = 0）';
   if (m.isAxial) {
@@ -98,9 +101,17 @@ export function buildMemberFemDetail(
   } else if (effHingeStart && effHingeEnd) {
     boundaryLabel = `兩端（${m.startNodeId}、${m.endNodeId}）鉸接釋放（M = 0）`;
   } else if (effHingeStart) {
-    boundaryLabel = `${m.startNodeId} 端${condStart && !m.hingeStart ? '支承鉸' : '內鉸'}釋放修正（${m.endNodeId} 端固接）`;
+    boundaryLabel =
+      flexParams.hasSemiRigid
+        ? `${m.startNodeId} 端${condStart && !m.hingeStart ? '支承鉸' : '內鉸'}釋放＋${m.endNodeId} 端半剛接（p_${m.endNodeId} = ${fmtNum(flexParams.pEnd, 3)}）`
+        : `${m.startNodeId} 端${condStart && !m.hingeStart ? '支承鉸' : '內鉸'}釋放修正（${m.endNodeId} 端固接）`;
   } else if (effHingeEnd) {
-    boundaryLabel = `${m.endNodeId} 端${condEnd && !m.hingeEnd ? '支承鉸' : '內鉸'}釋放修正（${m.startNodeId} 端固接）`;
+    boundaryLabel =
+      flexParams.hasSemiRigid
+        ? `${m.endNodeId} 端${condEnd && !m.hingeEnd ? '支承鉸' : '內鉸'}釋放＋${m.startNodeId} 端半剛接（p_${m.startNodeId} = ${fmtNum(flexParams.pStart, 3)}）`
+        : `${m.endNodeId} 端${condEnd && !m.hingeEnd ? '支承鉸' : '內鉸'}釋放修正（${m.startNodeId} 端固接）`;
+  } else if (flexParams.hasSemiRigid) {
+    boundaryLabel = `半剛接旋轉彈簧修正（p_${m.startNodeId} = ${fmtNum(flexParams.pStart, 3)}，p_${m.endNodeId} = ${fmtNum(flexParams.pEnd, 3)}）`;
   }
 
   const loads = model.memberLoads.filter((ld) => ld.memberId === m.memberId);
@@ -388,7 +399,8 @@ export function buildMemberFemDetail(
   } else if (condStart) {
     const skipCarry = Boolean(opts?.skipRigidPinCarryOver && m.isRigid);
     const dMij = m0Start - finalFemIJ;
-    const dMji = m.hingeEnd || skipCarry ? 0 : 0.5 * dMij;
+    const cof = m.hingeEnd || skipCarry ? 0 : baseFlexParams.cofIJ;
+    const dMji = cof * dMij;
     finalFemIJ = m0Start;
     finalFemJI = m.hingeEnd ? 0 : finalFemJI + dMji;
     const dVj = (dMij + dMji) / L;
@@ -397,7 +409,8 @@ export function buildMemberFemDetail(
   } else if (condEnd) {
     const skipCarry = Boolean(opts?.skipRigidPinCarryOver && m.isRigid);
     const dMji = m0End - finalFemJI;
-    const dMij = m.hingeStart || skipCarry ? 0 : 0.5 * dMji;
+    const cof = m.hingeStart || skipCarry ? 0 : baseFlexParams.cofJI;
+    const dMij = cof * dMji;
     finalFemIJ = m.hingeStart ? 0 : finalFemIJ + dMij;
     finalFemJI = m0End;
     const dVj = (dMij + dMji) / L;
@@ -412,7 +425,8 @@ export function buildMemberFemDetail(
   finalNi = cleanZero(finalNi, 1e-8);
   finalNj = cleanZero(finalNj, 1e-8);
 
-  const hasBoundaryRelease = isShearReleased || effHingeStart || effHingeEnd;
+  const hasBoundaryRelease =
+    isShearReleased || effHingeStart || effHingeEnd || flexParams.hasSemiRigid;
   const hasNonTrivialEffect =
     loads.length > 0 || Math.abs(m0Start) > 1e-8 || Math.abs(m0End) > 1e-8;
   const releaseModified = !m.isAxial && hasBoundaryRelease && hasNonTrivialEffect;
@@ -491,6 +505,17 @@ export function buildMemberFemDetail(
         modIJLatex = `FEM_{${ij}}^* = 0\\;(\\text{${m.startNodeId} 端鉸接 } M_{${ij}} = 0)`;
         modJILatex = `FEM_{${ji}}^* = FEM_{${ji}}^0 - \\frac{1}{2}\\,FEM_{${ij}}^0 = ${fmtParen(rawSumJI)} - \\frac{1}{2}${fmtParen(rawSumIJ)} = ${fmtRes(finalFemJI)}\\;\\text{${mUnit}}`;
       }
+      const dMsum = cleanZero((finalFemIJ - rawSumIJ) + (finalFemJI - rawSumJI), 1e-8);
+      modShearLatex = `V_{${m.startNodeId}}^* = V_{${m.startNodeId}}^0 - \\frac{\\Delta M_{${ij}} + \\Delta M_{${ji}}}{L} = ${fmtParen(rawSumVi)} - \\frac{${fmtParen(dMsum)}}{${lStr}} = ${fmtRes(finalVi)}\\;\\text{${fUnit}},\\quad V_{${m.endNodeId}}^* = V_{${m.endNodeId}}^0 + \\frac{\\Delta M_{${ij}} + \\Delta M_{${ji}}}{L} = ${fmtRes(finalVj)}\\;\\text{${fUnit}}`;
+    } else if (flexParams.hasSemiRigid) {
+      const pi = flexParams.pStart;
+      const pj = flexParams.pEnd;
+      const piStr = fmtNum(pi, 4);
+      const pjStr = fmtNum(pj, 4);
+      const denomStr = fmtNum(4 - pi * pj, 4);
+      releaseReason = `半剛接旋轉彈簧修正（固接率 p_${m.startNodeId} = ${fmtNum(pi, 3)}，p_${m.endNodeId} = ${fmtNum(pj, 3)}，係數分母 D = 4 - pᵢpⱼ = ${denomStr}）`;
+      modIJLatex = `FEM_{${ij}}^* = \\frac{p_i}{4 - p_i p_j}\\Big[(4 - p_j)FEM_{${ij}}^0 - 2(1 - p_j)FEM_{${ji}}^0\\Big] = \\frac{${piStr}}{${denomStr}}\\Big[(${fmtNum(4 - pj, 4)})${fmtParen(rawSumIJ)} - 2(${fmtNum(1 - pj, 4)})${fmtParen(rawSumJI)}\\Big] = ${fmtRes(finalFemIJ)}\\;\\text{${mUnit}}`;
+      modJILatex = `FEM_{${ji}}^* = \\frac{p_j}{4 - p_i p_j}\\Big[-2(1 - p_i)FEM_{${ij}}^0 + (4 - p_i)FEM_{${ji}}^0\\Big] = \\frac{${pjStr}}{${denomStr}}\\Big[-2(${fmtNum(1 - pi, 4)})${fmtParen(rawSumIJ)} + (${fmtNum(4 - pi, 4)})${fmtParen(rawSumJI)}\\Big] = ${fmtRes(finalFemJI)}\\;\\text{${mUnit}}`;
       const dMsum = cleanZero((finalFemIJ - rawSumIJ) + (finalFemJI - rawSumJI), 1e-8);
       modShearLatex = `V_{${m.startNodeId}}^* = V_{${m.startNodeId}}^0 - \\frac{\\Delta M_{${ij}} + \\Delta M_{${ji}}}{L} = ${fmtParen(rawSumVi)} - \\frac{${fmtParen(dMsum)}}{${lStr}} = ${fmtRes(finalVi)}\\;\\text{${fUnit}},\\quad V_{${m.endNodeId}}^* = V_{${m.endNodeId}}^0 + \\frac{\\Delta M_{${ij}} + \\Delta M_{${ji}}}{L} = ${fmtRes(finalVj)}\\;\\text{${fUnit}}`;
     }

@@ -199,6 +199,7 @@ const SUPPORT_LABELS: Record<SupportType, string> = {
 
 const RELEASE_LABELS: Record<MemberEndRelease, string> = {
   rigid: '剛接',
+  semi_rigid: '半剛接 (旋轉彈簧)',
   hinge: '內鉸 (M=0)',
   roller: '內滾 (N,M=0)',
   slide_shear: '剪力滑接 (V=0)',
@@ -3148,6 +3149,15 @@ function buildStandaloneDiagramSvg(
     if (kind === 'hinge') {
       return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.6" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.9"/>`;
     }
+    if (kind === 'semi_rigid') {
+      return (
+        `<g transform="translate(${cx.toFixed(1)}, ${cy.toFixed(1)})">` +
+        `<circle cx="0" cy="0" r="13.5" fill="#FFFFFF" stroke="#D97706" stroke-width="1.35" stroke-dasharray="3.2 2.2"/>` +
+        `<path d="M 1.8 0.0 L 1.9 1.1 L 1.3 2.3 L 0.0 3.1 L -1.7 3.0 L -3.4 1.9 L -4.3 0.0 L -4.1 -2.4 L -2.6 -4.4 L 0.0 -5.6 L 3.0 -5.2 L 5.5 -3.2 L 6.8 0.0 L 6.3 3.6 L 3.8 6.6 L 0.0 8.1 L -4.2 7.3 L -7.7 4.4 L -9.3 0.0 L -8.4 -4.9 L -5.1 -8.8 L 0.0 -10.6 L 5.5 -9.5 L 9.9 -5.7 L 11.8 0.0" fill="none" stroke="#D97706" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `<circle cx="0" cy="0" r="2.0" fill="#D97706"/>` +
+        `</g>`
+      );
+    }
     const tf = `translate(${cx.toFixed(1)}, ${cy.toFixed(1)}) rotate(${(-angleDeg).toFixed(2)})`;
     if (kind === 'roller') {
       return (
@@ -3190,10 +3200,11 @@ function buildStandaloneDiagramSvg(
   // (explicit node internalJoint, or any non-rigid release shared by collinear members on the same axis)
   const releasePriority: Record<MemberEndRelease, number> = {
     rigid: 0,
-    hinge: 1,
-    slide_axial: 2,
-    slide_shear: 3,
-    roller: 4,
+    semi_rigid: 1,
+    hinge: 2,
+    slide_axial: 3,
+    slide_shear: 4,
+    roller: 5,
   };
   const nodeCenteredJoint = new Map<string, { kind: MemberEndRelease; angleDeg: number }>();
   for (const n of nodes) {
@@ -3416,6 +3427,7 @@ function buildStandaloneDiagramSvg(
   // Draw flush member-end releases for non-centered nodes
   const getWordFlushOffsetPx = (rel: MemberEndRelease): number => {
     if (rel === 'hinge') return 6.0;
+    if (rel === 'semi_rigid') return 17.5;
     if (rel === 'slide_shear') return 7.5;
     if (rel === 'slide_axial') return 8.2;
     if (rel === 'roller') return 10.8;

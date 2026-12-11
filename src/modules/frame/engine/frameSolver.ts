@@ -3,6 +3,8 @@ import type {
   FrameModel,
   QueryDof,
   TensionOnlyAnalysisSummary,
+  TensionOnlyBarePrecheck,
+  TensionOnlyBarePrecheckMember,
   TensionOnlyIterationStep,
   TensionOnlyMemberIterSnapshot,
   TensionOnlyNodeDispSnapshot,
@@ -334,6 +336,46 @@ function solveWithTensionOnly(model: FrameModel): {
       ? Math.min(1, Math.abs(q0 / qFinal))
       : null;
 
+  // Compute bare-structure (all tension-only rods removed) ΔL_0 precheck for intuitive first-time judgment
+  let bareFramePrecheck: TensionOnlyBarePrecheck;
+  try {
+    const bareFem = solveFrameDSM(model, { inactiveMemberIds: new Set(tensionIds) });
+    const bareNodeMap = new Map(bareFem.nodes.map((n) => [n.nodeId, n]));
+    const bareMemberMap = new Map(bareFem.members.map((m) => [m.memberId, m]));
+    const preMembers: TensionOnlyBarePrecheckMember[] = [];
+    for (const id of tensionIds) {
+      const mr = bareMemberMap.get(id);
+      if (!mr) continue;
+      const ni = bareNodeMap.get(mr.startNodeId);
+      const nj = bareNodeMap.get(mr.endNodeId);
+      const bareDeltaL =
+        ni && nj ? (nj.ux - ni.ux) * mr.cos + (nj.uy - ni.uy) * mr.sin : 0;
+      const predictedStatus: 'tension' | 'slack' = bareDeltaL > dispTol ? 'tension' : 'slack';
+      const finalIsTension = !inactiveSet.has(id);
+      preMembers.push({
+        memberId: id,
+        startNodeId: mr.startNodeId,
+        endNodeId: mr.endNodeId,
+        bareDeltaLM: cleanZero(bareDeltaL, 1e-12),
+        predictedStatus,
+        matchesFinal: (predictedStatus === 'tension') === finalIsTension,
+      });
+    }
+    bareFramePrecheck = {
+      bareStructureStable: true,
+      members: preMembers,
+      allMatchedFirstTry: preMembers.every((m) => m.matchesFinal),
+    };
+  } catch {
+    bareFramePrecheck = {
+      bareStructureStable: false,
+      fallbackNote:
+        '移除全部僅受拉桿件後，剩餘主結構將成為不穩定機構（如無剛接之純桁架或全靠拉索穩定系統），故第一時間改用「第 1 步雙向線性試算 N⁽¹⁾」快速篩選：負值者優先判定受壓拔除。',
+      members: [],
+      allMatchedFirstTry: false,
+    };
+  }
+
   return {
     fem,
     tensionOnlySummary: {
@@ -346,6 +388,7 @@ function solveWithTensionOnly(model: FrameModel): {
       effectiveStaticIndeterminacy,
       queryDispAmplificationRatio,
       querySecantStiffnessRetention,
+      bareFramePrecheck,
       steps,
       warning,
     },

@@ -10,7 +10,9 @@ export function fmtNum(v: number, digits = 3): string {
   const c = cleanZero(v, Math.pow(10, -(digits + 3)));
   if (c === 0) return '0';
   const s = c.toFixed(digits);
-  return s.replace(/\.?0+$/, '') || '0';
+  if (digits <= 0) return s === '-0' ? '0' : s;
+  const trimmed = s.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+  return trimmed === '-0' || trimmed === '' ? '0' : trimmed;
 }
 
 export function fmtSigned(v: number, digits = 3): string {

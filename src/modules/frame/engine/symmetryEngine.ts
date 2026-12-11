@@ -15,6 +15,7 @@ import type {
 import { solveDirectStiffness } from './directStiffnessSolver';
 import {
   getEffectiveInternalJoint,
+  getEffectiveSemiRigidKtheta,
   getExplicitMemberRelease,
   getSupportRestraints,
   getUdlInterval,
@@ -119,7 +120,18 @@ function detectVerticalSymmetry(model: FrameModel): SymmetryTopology | null {
     if (!twin) return null;
     if (!sameSupportRestraints(n.support, twin.support)) return null;
     if (!sameSprings(n, twin)) return null;
-    if (getEffectiveInternalJoint(n) !== getEffectiveInternalJoint(twin)) return null;
+    const jointN = getEffectiveInternalJoint(n);
+    const jointTwin = getEffectiveInternalJoint(twin);
+    if (jointN !== jointTwin) return null;
+    if (
+      jointN === 'semi_rigid' &&
+      Math.abs(
+        getEffectiveSemiRigidKtheta(n.internalJointKtheta) -
+          getEffectiveSemiRigidKtheta(twin.internalJointKtheta)
+      ) > 1e-4
+    ) {
+      return null;
+    }
 
     mirrorNodeId.set(n.id, twin.id);
     if (n.x < axisX - TOL) {
@@ -165,6 +177,15 @@ function detectVerticalSymmetry(model: FrameModel): SymmetryTopology | null {
       const relS = getExplicitMemberRelease(m, 'start');
       const relE = getExplicitMemberRelease(m, 'end');
       if (relS !== relE) return null;
+      if (
+        relS === 'semi_rigid' &&
+        Math.abs(
+          getEffectiveSemiRigidKtheta(m.semiRigidKthetaStart) -
+            getEffectiveSemiRigidKtheta(m.semiRigidKthetaEnd)
+        ) > 1e-4
+      ) {
+        return null;
+      }
 
       const storedLeftToRight = sLeft;
       const leftNodeId = storedLeftToRight ? ns.id : ne.id;
@@ -201,11 +222,21 @@ function detectVerticalSymmetry(model: FrameModel): SymmetryTopology | null {
       }
       const cRelS = getExplicitMemberRelease(cand, 'start');
       const cRelE = getExplicitMemberRelease(cand, 'end');
+      const sameEndK = (relA: string, kA: number | undefined, relB: string, kB: number | undefined) =>
+        relA === relB &&
+        (relA !== 'semi_rigid' ||
+          Math.abs(getEffectiveSemiRigidKtheta(kA) - getEffectiveSemiRigidKtheta(kB)) <= 1e-4);
       if (cand.startNodeId === mStart && cand.endNodeId === mEnd) {
-        return cRelS === relS && cRelE === relE;
+        return (
+          sameEndK(cRelS, cand.semiRigidKthetaStart, relS, m.semiRigidKthetaStart) &&
+          sameEndK(cRelE, cand.semiRigidKthetaEnd, relE, m.semiRigidKthetaEnd)
+        );
       }
       if (cand.startNodeId === mEnd && cand.endNodeId === mStart) {
-        return cRelS === relE && cRelE === relS;
+        return (
+          sameEndK(cRelS, cand.semiRigidKthetaStart, relE, m.semiRigidKthetaEnd) &&
+          sameEndK(cRelE, cand.semiRigidKthetaEnd, relS, m.semiRigidKthetaStart)
+        );
       }
       return false;
     });
@@ -504,6 +535,12 @@ function buildHalfModelsAndLoads(
     const leftRel = cm.storedLeftToRight
       ? getExplicitMemberRelease(cm.member, 'start')
       : getExplicitMemberRelease(cm.member, 'end');
+    const leftSemiK =
+      leftRel === 'semi_rigid'
+        ? getEffectiveSemiRigidKtheta(
+            cm.storedLeftToRight ? cm.member.semiRigidKthetaStart : cm.member.semiRigidKthetaEnd
+          )
+        : undefined;
     symDispMembers.push({
       id: cm.halfMemberId,
       startNodeId: cm.leftNodeId,
@@ -513,6 +550,7 @@ function buildHalfModelsAndLoads(
       isRigid: cm.member.isRigid,
       isAxial: cm.member.isAxial,
       releaseStart: leftRel,
+      semiRigidKthetaStart: leftSemiK,
       releaseEnd: cm.member.isAxial ? 'hinge' : 'slide_shear',
     });
     symForceMembers.push({
@@ -524,6 +562,7 @@ function buildHalfModelsAndLoads(
       isRigid: cm.member.isRigid,
       isAxial: cm.member.isAxial,
       releaseStart: leftRel,
+      semiRigidKthetaStart: leftSemiK,
       releaseEnd: 'rigid',
     });
     antiMembers.push({
@@ -535,15 +574,22 @@ function buildHalfModelsAndLoads(
       isRigid: cm.member.isRigid,
       isAxial: cm.member.isAxial,
       releaseStart: leftRel,
+      semiRigidKthetaStart: leftSemiK,
       releaseEnd: 'rigid',
     });
   }
 
   for (const col of topo.centerColumns) {
+    const colRelS = getExplicitMemberRelease(col, 'start');
+    const colRelE = getExplicitMemberRelease(col, 'end');
     const halfCol: FrameMember = {
       ...col,
       iRel: col.iRel / 2,
       aRel: col.aRel / 2,
+      semiRigidKthetaStart:
+        colRelS === 'semi_rigid' ? getEffectiveSemiRigidKtheta(col.semiRigidKthetaStart) / 2 : col.semiRigidKthetaStart,
+      semiRigidKthetaEnd:
+        colRelE === 'semi_rigid' ? getEffectiveSemiRigidKtheta(col.semiRigidKthetaEnd) / 2 : col.semiRigidKthetaEnd,
     };
     antiMembers.push({ ...halfCol });
     if (!omittedColSet.has(col.id)) {

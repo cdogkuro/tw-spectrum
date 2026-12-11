@@ -6,6 +6,7 @@ import type {
   SwayModeInfo,
 } from '../types/frame';
 import {
+  computeMemberFlexuralParams,
   getActiveNodeSprings,
   getSupportRestraints,
   getUdlInterval,
@@ -600,16 +601,17 @@ export function solveSlopeDeflection(
 
     let hingeMode: 'both_fixed' | 'start_hinged' | 'end_hinged' | 'both_hinged' | 'shear_released' =
       'both_fixed';
+    const fp = computeMemberFlexuralParams(m, m.hingeStart, m.hingeEnd);
     if (isShearReleased) {
       hingeMode = 'shear_released';
       if (!m.isRigid && !m.hingeStart && !m.hingeEnd) {
         if (rI !== undefined) {
-          rawMijC[rI] += kBase;
-          rawMjiC[rI] += -kBase;
+          rawMijC[rI] += fp.sii * kBase;
+          rawMjiC[rI] += fp.sij * kBase;
         }
         if (rJ !== undefined) {
-          rawMijC[rJ] += -kBase;
-          rawMjiC[rJ] += kBase;
+          rawMijC[rJ] += fp.sij * kBase;
+          rawMjiC[rJ] += fp.sjj * kBase;
         }
       }
     } else if (m.hingeStart && m.hingeEnd) {
@@ -617,35 +619,35 @@ export function solveSlopeDeflection(
     } else if (m.hingeStart) {
       hingeMode = 'start_hinged';
       if (!m.isRigid) {
-        if (rJ !== undefined) rawMjiC[rJ] += 3 * kBase;
+        if (rJ !== undefined) rawMjiC[rJ] += fp.sjj * kBase;
         for (let s = 0; s < nRawSway; s++) {
           const psi = rawSwayModes[s].memberChordRotations[m.memberId] ?? 0;
-          rawMjiC[nRot + s] += -3 * kBase * psi;
+          rawMjiC[nRot + s] += -fp.sjj * kBase * psi;
         }
       }
     } else if (m.hingeEnd) {
       hingeMode = 'end_hinged';
       if (!m.isRigid) {
-        if (rI !== undefined) rawMijC[rI] += 3 * kBase;
+        if (rI !== undefined) rawMijC[rI] += fp.sii * kBase;
         for (let s = 0; s < nRawSway; s++) {
           const psi = rawSwayModes[s].memberChordRotations[m.memberId] ?? 0;
-          rawMijC[nRot + s] += -3 * kBase * psi;
+          rawMijC[nRot + s] += -fp.sii * kBase * psi;
         }
       }
     } else if (!m.isRigid) {
-      // Standard slope-deflection on flexible member:
+      // Generalized slope-deflection (covers both rigid p=1 [4,2,4] and semi-rigid p∈(0,1) [s_ii, s_ij, s_jj]):
       if (rI !== undefined) {
-        rawMijC[rI] += 4 * kBase;
-        rawMjiC[rI] += 2 * kBase;
+        rawMijC[rI] += fp.sii * kBase;
+        rawMjiC[rI] += fp.sij * kBase;
       }
       if (rJ !== undefined) {
-        rawMijC[rJ] += 2 * kBase;
-        rawMjiC[rJ] += 4 * kBase;
+        rawMijC[rJ] += fp.sij * kBase;
+        rawMjiC[rJ] += fp.sjj * kBase;
       }
       for (let s = 0; s < nRawSway; s++) {
         const psi = rawSwayModes[s].memberChordRotations[m.memberId] ?? 0;
-        rawMijC[nRot + s] += -6 * kBase * psi;
-        rawMjiC[nRot + s] += -6 * kBase * psi;
+        rawMijC[nRot + s] += -(fp.sii + fp.sij) * kBase * psi;
+        rawMjiC[nRot + s] += -(fp.sij + fp.sjj) * kBase * psi;
       }
     }
 
@@ -955,6 +957,12 @@ export function solveSlopeDeflection(
               unknownSymbols
             )}`;
 
+    const fpNote = computeMemberFlexuralParams(me.member, me.member.hingeStart, me.member.hingeEnd);
+    const baseFemNote = describeMemberFemFormula(model, me.member.memberId);
+    const semiNote = fpNote.hasSemiRigid
+      ? `（半剛接固接率 p_${me.member.startNodeId}=${fmtNum(fpNote.pStart, 3)}, p_${me.member.endNodeId}=${fmtNum(fpNote.pEnd, 3)}；修正勁度 sᵢᵢ=${fmtNum(fpNote.sii, 3)}, sᵢⱼ=${fmtNum(fpNote.sij, 3)}, sⱼⱼ=${fmtNum(fpNote.sjj, 3)}）`
+      : '';
+
     return {
       memberId: me.member.memberId,
       startNodeId: me.member.startNodeId,
@@ -967,7 +975,7 @@ export function solveSlopeDeflection(
       hingeMode: me.hingeMode,
       femIJ: cleanZero(me.mij.constTerm, 1e-6),
       femJI: cleanZero(me.mji.constTerm, 1e-6),
-      femFormulaNote: describeMemberFemFormula(model, me.member.memberId),
+      femFormulaNote: `${baseFemNote}${semiNote}`,
       eqIJLatex,
       eqJILatex,
       finalMIJ: valIJ,
