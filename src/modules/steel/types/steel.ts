@@ -1,3 +1,4 @@
+export type SteelDesignCode = 'TW_STEEL' | 'AISC_360';
 export type SteelDesignMethod = 'LRFD' | 'ASD';
 export type SteelUnitSystem = 'kN-m' | 'tf-m';
 export type SteelSectionCategory = 'RH' | 'BH' | 'BOX';
@@ -239,6 +240,7 @@ export interface SteelBasePlateInput {
 export interface SteelDesignModel {
   title: string;
   description: string;
+  designCode?: SteelDesignCode;
   designMethod: SteelDesignMethod;
   unitSystem: SteelUnitSystem;
   subTab: Exclude<SteelSubTab, 'theory' | 'saved'>;
@@ -262,6 +264,7 @@ export interface SteelCheckItem {
 export interface SteelMemberResult {
   section: ComputedSectionProps;
   material: SteelMaterialGrade;
+  designCode: SteelDesignCode;
   designMethod: SteelDesignMethod;
   // Width-thickness classification
   flangeClass: 'Compact' | 'Noncompact' | 'Slender';
@@ -460,6 +463,7 @@ export interface SavedSteelRecord {
   model: SteelDesignModel;
   summary: {
     subTab: Exclude<SteelSubTab, 'theory' | 'saved'>;
+    designCode?: SteelDesignCode;
     designMethod: SteelDesignMethod;
     sectionLabel: string;
     metricLabel: string;

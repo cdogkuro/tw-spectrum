@@ -14,6 +14,7 @@ import type {
   SteelCheckItem,
   SteelConnectionInput,
   SteelConnectionResult,
+  SteelDesignCode,
   SteelDesignMethod,
   SteelMemberInput,
   SteelMemberResult,
@@ -23,6 +24,16 @@ import type {
 } from '../types/steel';
 
 export const KN_PER_TF = 9.80665;
+
+export function getSteelDesignCodeLabel(code: SteelDesignCode = 'TW_STEEL'): string {
+  return code === 'TW_STEEL'
+    ? '台灣鋼構造建築物鋼結構設計技術規範'
+    : 'AISC 360-22 / 341-22 / 358-22';
+}
+
+export function getSteelDesignCodeShortLabel(code: SteelDesignCode = 'TW_STEEL'): string {
+  return code === 'TW_STEEL' ? '台灣規範' : 'AISC 360';
+}
 
 export function formatForce(kn: number, unit: SteelUnitSystem, digits = 1): string {
   if (unit === 'tf-m') {
@@ -64,13 +75,17 @@ export function resolveMemberSection(input: SteelMemberInput): ComputedSectionPr
 
 /**
  * 1. 鋼構構件壓彎雙軸互制 (PMM) 與側向扭轉挫屈 (LTB) 檢核
- * 依據：台灣鋼構造建築物鋼結構設計技術規範 / AISC 360-22 (Ch. B, E, F, G, H) & AISC 341-22 (Table D1.1)
+ * 依據：
+ * - TW_STEEL：台灣鋼構造建築物鋼結構設計技術規範（§2, §3, §4, §5, §7, 第13章耐震）
+ * - AISC_360：AISC 360-22 (Ch. B, D, E, F, G, H) & AISC 341-22 (Table D1.1)
  */
 export function analyzeSteelMember(
   input: SteelMemberInput,
   method: SteelDesignMethod,
-  unit: SteelUnitSystem
+  unit: SteelUnitSystem,
+  code: SteelDesignCode = 'TW_STEEL'
 ): SteelMemberResult {
+  const isTw = code === 'TW_STEEL';
   const sec = resolveMemberSection(input);
   const mat = getSteelMaterial(input.materialId);
   const E = mat.eMpa;
@@ -78,9 +93,13 @@ export function analyzeSteelMember(
   const Fy = mat.fyMpa;
   const sqrtEFy = Math.sqrt(E / Fy);
 
-  // --- Width-Thickness Ratios (AISC 360 Table B4.1b for Flexure) ---
+  // 殘餘應力 Fr（台灣規範表 2.1 / §5.1：熱軋 70 MPa、焊接 115 MPa；AISC 360 統一 FL = 0.7 Fy）
+  const frMpa = sec.category === 'BH' ? 115 : 70;
+  const fLMpa = isTw ? Math.max(Fy - frMpa, 0.5 * Fy) : 0.7 * Fy;
+
+  // --- Width-Thickness Ratios (台灣規範表 2.1 / AISC 360 Table B4.1b) ---
   let flangeLambdaP = 0.38 * sqrtEFy;
-  let flangeLambdaR = 1.0 * sqrtEFy;
+  let flangeLambdaR = isTw ? 0.83 * Math.sqrt(E / fLMpa) : 1.0 * sqrtEFy;
   let webLambdaP = 3.76 * sqrtEFy;
   let webLambdaR = 5.7 * sqrtEFy;
 
@@ -92,7 +111,7 @@ export function analyzeSteelMember(
   } else if (sec.category === 'BH') {
     const kc = Math.min(Math.max(4 / Math.sqrt(sec.webSlenderness), 0.35), 0.76);
     flangeLambdaP = 0.38 * sqrtEFy;
-    flangeLambdaR = 0.95 * Math.sqrt((kc * E) / (0.7 * Fy));
+    flangeLambdaR = 0.95 * Math.sqrt((kc * E) / fLMpa);
   }
 
   const flangeClass: 'Compact' | 'Noncompact' | 'Slender' =
@@ -109,19 +128,31 @@ export function analyzeSteelMember(
         ? 'Noncompact'
         : 'Slender';
 
-  // Seismic ductility limits (AISC 341 Table D1.1)
+  // Seismic ductility limits (台灣規範第 13 章表 13.1 / AISC 341 Table D1.1)
   let seismicLimitFlange: number | null = null;
   let seismicLimitWeb: number | null = null;
   let seismicDuctilityOk = true;
   if (input.seismicDuctility !== 'none') {
     const isHd = input.seismicDuctility === 'hd';
     if (sec.category === 'BOX') {
-      seismicLimitFlange = (isHd ? 0.65 : 1.12) * sqrtEFy;
-      seismicLimitWeb = (isHd ? 0.65 : 1.12) * sqrtEFy;
+      seismicLimitFlange = (isHd ? (isTw ? 0.64 : 0.65) : 1.12) * sqrtEFy;
+      seismicLimitWeb = (isHd ? (isTw ? 0.64 : 0.65) : 1.12) * sqrtEFy;
     } else {
-      seismicLimitFlange = (isHd ? 0.32 : 0.40) * sqrtEFy;
+      seismicLimitFlange = (isHd ? (isTw ? 0.30 : 0.32) : isTw ? 0.38 : 0.40) * sqrtEFy;
       const ca = Math.min(Math.abs(input.puKN * 1000) / (0.9 * Fy * sec.areaMm2), 1.0);
-      if (isHd) {
+      if (isTw) {
+        if (isHd) {
+          seismicLimitWeb =
+            ca <= 0.125
+              ? 3.14 * sqrtEFy * (1 - 1.54 * ca)
+              : Math.max(1.12 * sqrtEFy * (2.33 - ca), 1.49 * sqrtEFy);
+        } else {
+          seismicLimitWeb =
+            ca <= 0.125
+              ? 3.76 * sqrtEFy * (1 - 2.75 * ca)
+              : Math.max(1.12 * sqrtEFy * (2.33 - ca), 1.49 * sqrtEFy);
+        }
+      } else if (isHd) {
         seismicLimitWeb =
           ca <= 0.114
             ? 2.57 * sqrtEFy * (1 - 1.04 * ca)
@@ -137,7 +168,7 @@ export function analyzeSteelMember(
       sec.flangeSlenderness <= seismicLimitFlange && sec.webSlenderness <= seismicLimitWeb;
   }
 
-  // --- Compression / Tension Strength (AISC 360 Ch. E / Ch. D) ---
+  // --- Compression / Tension Strength (台灣規範 §4.2 / §3.1；AISC 360 Ch. E / Ch. D) ---
   const klxMm = Math.max(input.kx * input.lxM * 1000, 1);
   const klyMm = Math.max(input.ky * input.lyM * 1000, 1);
   const klzMm = Math.max(input.lzM * 1000, 1);
@@ -148,7 +179,7 @@ export function analyzeSteelMember(
   const feX = (Math.PI * Math.PI * E) / (klRx * klRx);
   const feY = (Math.PI * Math.PI * E) / (klRy * klRy);
 
-  // Elastic torsional buckling stress Fez (AISC Eq. E4-2)
+  // Elastic torsional buckling stress Fez (台灣規範 §4.2 / AISC Eq. E4-2)
   let feZ = Infinity;
   if (sec.category !== 'BOX') {
     feZ =
@@ -164,10 +195,10 @@ export function analyzeSteelMember(
   }
   if (feZ < feMin) {
     feMin = feZ;
-    governingBucklingMode = '扭轉挫屈 (Torsional E4)';
+    governingBucklingMode = '扭轉挫屈 (Torsional)';
   }
 
-  // Critical compression stress Fcr (AISC Eq. E3-2 / E3-3)
+  // Critical compression stress Fcr (台灣規範 LRFD §4.2 / AISC Eq. E3-2, E3-3)
   let fcrMpa: number;
   if (Fy / feMin <= 2.25) {
     fcrMpa = Math.pow(0.658, Fy / feMin) * Fy;
@@ -175,7 +206,7 @@ export function analyzeSteelMember(
     fcrMpa = 0.877 * feMin;
   }
 
-  // Slender element effective area reduction (AISC E7 simplified)
+  // Slender element effective area reduction
   const compFlangeLimit = sec.category === 'BOX' ? 1.4 * sqrtEFy : 0.56 * sqrtEFy;
   const compWebLimit = sec.category === 'BOX' ? 1.4 * sqrtEFy : 1.49 * sqrtEFy;
   let aeMm2 = sec.areaMm2;
@@ -193,9 +224,28 @@ export function analyzeSteelMember(
 
   const isTension = input.puKN < 0;
   const pnKN = isTension ? (Fy * sec.areaMm2) / 1000 : (fcrMpa * aeMm2) / 1000;
-  const pcKN = applyFactor(pnKN, method, 0.9, 1.67);
+  let pcKN: number;
+  if (isTension) {
+    pcKN = applyFactor(pnKN, method, 0.9, 1.67);
+  } else if (isTw && method === 'ASD') {
+    // 台灣規範 ASD §4.2：依細長比 KL/r 與 Cc = sqrt(2π²E/Fy) 計算容許軸壓應力 Fa
+    const klrEff = Math.sqrt((Math.PI * Math.PI * E) / Math.max(feMin, 1e-6));
+    const cc = Math.sqrt((2 * Math.PI * Math.PI * E) / Fy);
+    let faMpa: number;
+    if (klrEff <= cc) {
+      const rCc = klrEff / cc;
+      const fs = 5 / 3 + (3 * rCc) / 8 - (rCc * rCc * rCc) / 8;
+      faMpa = ((1 - (rCc * rCc) / 2) * Fy) / fs;
+    } else {
+      faMpa = (12 * Math.PI * Math.PI * E) / (23 * klrEff * klrEff);
+    }
+    pcKN = (faMpa * aeMm2) / 1000;
+  } else {
+    // 台灣規範 LRFD §4.2：φc = 0.85；AISC 360：φc = 0.90, Ωc = 1.67
+    pcKN = applyFactor(pnKN, method, isTw ? 0.85 : 0.9, 1.67);
+  }
 
-  // --- Major-Axis Flexure & LTB (AISC 360 Ch. F2 / F3 / F7) ---
+  // --- Major-Axis Flexure & LTB (台灣規範 §5.1 / AISC 360 Ch. F2, F3, F7) ---
   const mpXKNm = (Fy * sec.zxMm3) / 1e6;
   const cb = Math.max(input.cb, 1.0);
   const lbMm = Math.max(input.lbM * 1000, 0);
@@ -204,19 +254,19 @@ export function analyzeSteelMember(
   let lrMm = 0;
 
   if (sec.category === 'BOX') {
-    // Closed rectangular HSS / BOX (AISC F7.4)
+    // Closed rectangular HSS / BOX
     const jaSqrt = Math.sqrt(sec.jMm4 * sec.areaMm2);
     lpMm = (0.13 * E * sec.ryMm * jaSqrt) / (Fy * sec.zxMm3);
-    lrMm = (2.0 * E * sec.ryMm * jaSqrt) / (0.7 * Fy * sec.sxMm3);
+    lrMm = (2.0 * E * sec.ryMm * jaSqrt) / (fLMpa * sec.sxMm3);
   } else {
-    // Doubly symmetric I-shape (AISC F2.2)
+    // Doubly symmetric I-shape
     lpMm = 1.76 * sec.ryMm * sqrtEFy;
     const jcSxh = (sec.jMm4 * 1.0) / (sec.sxMm3 * sec.hoMm);
-    const term1 = (E / (0.7 * Fy)) * jcSxh;
+    const term1 = (E / fLMpa) * jcSxh;
     const term2 = Math.sqrt(
-      jcSxh * jcSxh + 6.76 * Math.pow((0.7 * Fy) / E, 2)
+      jcSxh * jcSxh + 6.76 * Math.pow(fLMpa / E, 2)
     );
-    lrMm = 1.95 * sec.rtsMm * (E / (0.7 * Fy)) * Math.sqrt(jcSxh + term2);
+    lrMm = 1.95 * sec.rtsMm * (E / fLMpa) * Math.sqrt(jcSxh + term2);
     if (!Number.isFinite(lrMm) || lrMm <= lpMm) {
       lrMm = Math.max(lpMm * 2.5, 1.95 * sec.rtsMm * Math.sqrt(term1));
     }
@@ -230,7 +280,7 @@ export function analyzeSteelMember(
       const mInel =
         cb *
         (mpXKNm -
-          (mpXKNm - (0.7 * Fy * sec.sxMm3) / 1e6) *
+          (mpXKNm - (fLMpa * sec.sxMm3) / 1e6) *
             ((lbTestMm - lpMm) / Math.max(lrMm - lpMm, 1)));
       if (lbTestMm <= lrMm) {
         return { mn: Math.min(mInel, mpXKNm), zone: 'Inelastic LTB' };
@@ -243,11 +293,11 @@ export function analyzeSteelMember(
       const mn =
         cb *
         (mpXKNm -
-          (mpXKNm - (0.7 * Fy * sec.sxMm3) / 1e6) *
+          (mpXKNm - (fLMpa * sec.sxMm3) / 1e6) *
             ((lbTestMm - lpMm) / Math.max(lrMm - lpMm, 1)));
       return { mn: Math.min(mn, mpXKNm), zone: 'Inelastic LTB' };
     }
-    // Elastic LTB (AISC Eq. F2-4)
+    // Elastic LTB
     const lbRts = lbTestMm / sec.rtsMm;
     const jcSxh = sec.jMm4 / (sec.sxMm3 * sec.hoMm);
     const fcrLtb =
@@ -261,12 +311,12 @@ export function analyzeSteelMember(
   const mnLtbKNm = ltbEval.mn;
   const ltbZone = ltbEval.zone;
 
-  // Flange Local Buckling (FLB, AISC F3 / F7)
+  // Flange Local Buckling (FLB)
   let mnFlbKNm = mpXKNm;
   if (flangeClass === 'Noncompact') {
     mnFlbKNm =
       mpXKNm -
-      (mpXKNm - (0.7 * Fy * sec.sxMm3) / 1e6) *
+      (mpXKNm - (fLMpa * sec.sxMm3) / 1e6) *
         ((sec.flangeSlenderness - flangeLambdaP) / Math.max(flangeLambdaR - flangeLambdaP, 0.01));
   } else if (flangeClass === 'Slender') {
     const kc = Math.min(Math.max(4 / Math.sqrt(sec.webSlenderness), 0.35), 0.76);
@@ -280,13 +330,13 @@ export function analyzeSteelMember(
   const mnxKNm = Math.min(mpXKNm, mnLtbKNm, mnFlbKNm);
   const mcxKNm = applyFactor(mnxKNm, method, 0.9, 1.67);
 
-  // --- Minor-Axis Flexure (AISC 360 F6 / F7) ---
+  // --- Minor-Axis Flexure ---
   const mpYKNm = Math.min((Fy * sec.zyMm3) / 1e6, (1.6 * Fy * sec.syMm3) / 1e6);
   let mnyKNm = mpYKNm;
   if (flangeClass === 'Noncompact') {
     mnyKNm =
       mpYKNm -
-      (mpYKNm - (0.7 * Fy * sec.syMm3) / 1e6) *
+      (mpYKNm - (fLMpa * sec.syMm3) / 1e6) *
         ((sec.flangeSlenderness - flangeLambdaP) / Math.max(flangeLambdaR - flangeLambdaP, 0.01));
   } else if (flangeClass === 'Slender') {
     const fcrY = (0.69 * E) / (sec.flangeSlenderness * sec.flangeSlenderness);
@@ -294,7 +344,7 @@ export function analyzeSteelMember(
   }
   const mcyKNm = applyFactor(mnyKNm, method, 0.9, 1.67);
 
-  // --- Shear Strength (AISC 360 Ch. G2 / G4) ---
+  // --- Shear Strength (台灣規範 §5.2：LRFD φv=0.90, ASD Fv=0.40Fy；AISC 360 Ch. G2) ---
   const kv = 5.34;
   const hTw = sec.webSlenderness;
   const lim1 = 1.1 * Math.sqrt((kv * E) / Fy);
@@ -303,14 +353,14 @@ export function analyzeSteelMember(
   const awXMm2 = sec.category === 'BOX' ? 2 * (sec.dMm - 2 * sec.tfMm) * sec.twMm : sec.dMm * sec.twMm;
   const awYMm2 = sec.category === 'BOX' ? 2 * (sec.bfMm - 2 * sec.twMm) * sec.tfMm : 2 * sec.bfMm * sec.tfMm * (5 / 6);
 
-  const isRolledFullPhiV = sec.category === 'RH' && hTw <= 2.24 * sqrtEFy;
+  const isRolledFullPhiV = !isTw && sec.category === 'RH' && hTw <= 2.24 * sqrtEFy;
   const phiVx = isRolledFullPhiV ? 1.0 : 0.9;
-  const omegaVx = isRolledFullPhiV ? 1.5 : 1.67;
+  const omegaVx = isTw ? 1.5 : isRolledFullPhiV ? 1.5 : 1.67;
 
   const vnxKN = (0.6 * Fy * awXMm2 * cv1) / 1000;
   const vcxKN = applyFactor(vnxKN, method, phiVx, omegaVx);
   const vnyKN = (0.6 * Fy * awYMm2 * 1.0) / 1000;
-  const vcyKN = applyFactor(vnyKN, method, 0.9, 1.67);
+  const vcyKN = applyFactor(vnyKN, method, 0.9, isTw ? 1.5 : 1.67);
 
   // --- PMM Interaction (AISC 360 H1-1a / H1-1b) ---
   const prKN = Math.abs(input.puKN);
@@ -365,23 +415,37 @@ export function analyzeSteelMember(
   }
 
   const methodPrefix = method === 'LRFD' ? 'φ' : '1/Ω·';
+  const pmmCodeRef = isTw
+    ? pmmFormula === 'H1-1a'
+      ? '台灣鋼構規範 §7.1 (式7.1-1a)'
+      : '台灣鋼構規範 §7.1 (式7.1-1b)'
+    : `AISC 360 ${pmmFormula}`;
   const checks: SteelCheckItem[] = [
     {
       id: 'pmm',
-      title: `雙軸壓彎互制比 (PMM · ${pmmFormula})`,
-      codeRef: `AISC 360 ${pmmFormula}`,
+      title: `雙軸壓彎互制比 (PMM · ${isTw ? (pmmFormula === 'H1-1a' ? '式7.1-1a' : '式7.1-1b') : pmmFormula})`,
+      codeRef: pmmCodeRef,
       demand: `Pr/Pc=${axialRatio.toFixed(2)}, Mrx/Mcx=${flexXRatio.toFixed(2)}, Mry/Mcy=${flexYRatio.toFixed(2)}`,
       capacity: '≤ 1.00',
       ratio: pmmRatio,
       pass: pmmRatio <= 1.0,
-      note: pmmFormula === 'H1-1a' ? 'Pr/Pc ≥ 0.2，採式 H1-1a' : 'Pr/Pc < 0.2，採式 H1-1b',
+      note:
+        pmmFormula === 'H1-1a'
+          ? `Pr/Pc ≥ 0.2，採${isTw ? '式 7.1-1a' : '式 H1-1a'}`
+          : `Pr/Pc < 0.2，採${isTw ? '式 7.1-1b' : '式 H1-1b'}`,
     },
     {
       id: 'axial',
       title: isTension ? '軸向抗拉強度檢核' : `軸向抗壓挫屈檢核 (${governingBucklingMode})`,
-      codeRef: isTension ? 'AISC 360 D2' : 'AISC 360 E3/E4',
+      codeRef: isTw
+        ? isTension
+          ? '台灣鋼構規範 §3.1'
+          : `台灣鋼構規範 §4.2 (${method === 'LRFD' ? 'φc=0.85' : 'Fa'})`
+        : isTension
+          ? 'AISC 360 D2'
+          : 'AISC 360 E3/E4',
       demand: formatForce(prKN, unit),
-      capacity: `${methodPrefix}Pn = ${formatForce(pcKN, unit)}`,
+      capacity: `${isTw && method === 'ASD' && !isTension ? 'Fa·Ae' : `${methodPrefix}Pn`} = ${formatForce(pcKN, unit)}`,
       ratio: axialRatio,
       pass: axialRatio <= 1.0,
       note: isTension ? `Ag=${(sec.areaMm2 / 100).toFixed(1)} cm²` : `KL/rx=${klRx.toFixed(1)}, KL/ry=${klRy.toFixed(1)}, Fcr=${fcrMpa.toFixed(1)} MPa`,
@@ -389,17 +453,17 @@ export function analyzeSteelMember(
     {
       id: 'flex-x',
       title: `強軸抗彎與側向扭轉挫屈 (LTB · ${ltbZone})`,
-      codeRef: sec.category === 'BOX' ? 'AISC 360 F7' : 'AISC 360 F2/F3',
+      codeRef: isTw ? '台灣鋼構規範 §5.1' : sec.category === 'BOX' ? 'AISC 360 F7' : 'AISC 360 F2/F3',
       demand: formatMoment(mrxKNm, unit),
       capacity: `${methodPrefix}Mnx = ${formatMoment(mcxKNm, unit)}`,
       ratio: flexXRatio,
       pass: flexXRatio <= 1.0,
-      note: `Lp=${(lpMm / 1000).toFixed(2)}m, Lr=${(lrMm / 1000).toFixed(2)}m, Lb=${input.lbM.toFixed(2)}m, Cb=${cb.toFixed(2)}`,
+      note: `Lp=${(lpMm / 1000).toFixed(2)}m, Lr=${(lrMm / 1000).toFixed(2)}m, Lb=${input.lbM.toFixed(2)}m, Cb=${cb.toFixed(2)}${isTw ? `, Fr=${frMpa}MPa` : ''}`,
     },
     {
       id: 'flex-y',
       title: '弱軸抗彎強度檢核',
-      codeRef: sec.category === 'BOX' ? 'AISC 360 F7' : 'AISC 360 F6',
+      codeRef: isTw ? '台灣鋼構規範 §5.1' : sec.category === 'BOX' ? 'AISC 360 F7' : 'AISC 360 F6',
       demand: formatMoment(mryKNm, unit),
       capacity: `${methodPrefix}Mny = ${formatMoment(mcyKNm, unit)}`,
       ratio: flexYRatio,
@@ -408,7 +472,7 @@ export function analyzeSteelMember(
     {
       id: 'shear-x',
       title: '腹板強軸抗剪檢核',
-      codeRef: 'AISC 360 G2',
+      codeRef: isTw ? '台灣鋼構規範 §5.2' : 'AISC 360 G2',
       demand: formatForce(vrxKN, unit),
       capacity: `${methodPrefix}Vnx = ${formatForce(vcxKN, unit)}`,
       ratio: shearXRatio,
@@ -418,7 +482,7 @@ export function analyzeSteelMember(
     {
       id: 'shear-y',
       title: '弱軸抗剪檢核',
-      codeRef: 'AISC 360 G2/G4',
+      codeRef: isTw ? '台灣鋼構規範 §5.2' : 'AISC 360 G2/G4',
       demand: formatForce(vryKN, unit),
       capacity: `${methodPrefix}Vny = ${formatForce(vcyKN, unit)}`,
       ratio: shearYRatio,
@@ -431,8 +495,8 @@ export function analyzeSteelMember(
     const webR = sec.webSlenderness / seismicLimitWeb;
     checks.push({
       id: 'seismic-wt',
-      title: `耐震斷面寬厚比檢核 (${input.seismicDuctility === 'hd' ? '高韌性 λhd' : '中韌性 λmd'})`,
-      codeRef: 'AISC 341 Table D1.1',
+      title: `耐震斷面寬厚比檢核 (${input.seismicDuctility === 'hd' ? '高韌性 SMF' : '中韌性 IMF'})`,
+      codeRef: isTw ? '台灣鋼構規範 表13.1' : 'AISC 341 Table D1.1',
       demand: `翼板=${sec.flangeSlenderness.toFixed(1)}, 腹板=${sec.webSlenderness.toFixed(1)}`,
       capacity: `限值 ${seismicLimitFlange.toFixed(1)} / ${seismicLimitWeb.toFixed(1)}`,
       ratio: Math.max(flgR, webR),
@@ -443,6 +507,7 @@ export function analyzeSteelMember(
   return {
     section: sec,
     material: mat,
+    designCode: code,
     designMethod: method,
     flangeClass,
     webClass,
@@ -494,12 +559,16 @@ export function analyzeSteelMember(
 
 /**
  * 2. 梁柱抗彎剛接（含 RBS 削骨式抗彎接頭）設計檢核
- * 依據：AISC 358-22 Ch. 5 (RBS) / Ch. 8 (WUF-W) & AISC 341-22 (SMF) & 台灣鋼構耐震規範
+ * 依據：
+ * - TW_STEEL：台灣鋼構造建築物鋼結構設計技術規範第 13 章 (§13.4 特殊抗彎構架 SMF / §9.7)
+ * - AISC_360：AISC 358-22 Ch. 5 (RBS) / Ch. 8 (WUF-W) & AISC 341-22 (SMF)
  */
 export function analyzeSteelRbsConnection(
   input: SteelRbsInput,
-  unit: SteelUnitSystem
+  unit: SteelUnitSystem,
+  code: SteelDesignCode = 'TW_STEEL'
 ): SteelRbsResult {
+  const isTw = code === 'TW_STEEL';
   const beamItem = getSteelSectionItem(input.beamSectionId);
   const colItem = getSteelSectionItem(input.columnSectionId);
   const beamSec = computeSectionProperties(beamItem);
@@ -507,7 +576,7 @@ export function analyzeSteelRbsConnection(
   const beamMat = getSteelMaterial(input.beamMaterialId);
   const colMat = getSteelMaterial(input.columnMaterialId);
 
-  // RBS Geometric Limits (AISC 358 §5.3.1)
+  // RBS Geometric Limits (台灣規範 §13.4.5 / AISC 358 §5.3.1)
   const aMinMm = 0.5 * beamSec.bfMm;
   const aMaxMm = 0.75 * beamSec.bfMm;
   const bMinMm = 0.65 * beamSec.dMm;
@@ -529,30 +598,29 @@ export function analyzeSteelRbsConnection(
   const shMm = isRbs ? a + b / 2 : 0;
   const lhM = Math.max(input.beamClearSpanM - (2 * shMm) / 1000, 1.5);
 
-  // Reduced plastic section modulus Z_RBS (AISC 358 Eq. 5.8-3)
+  // Reduced plastic section modulus Z_RBS
   const zRbsMm3 = isRbs
     ? Math.max(beamSec.zxMm3 - 2 * c * beamSec.tfMm * (beamSec.dMm - beamSec.tfMm), beamSec.zxMm3 * 0.4)
     : beamSec.zxMm3;
 
-  // Strain hardening factor Cpr (AISC 358 Eq. 2.4-2)
+  // Strain hardening factor Cpr
   const cpr = Math.min((beamMat.fyMpa + beamMat.fuMpa) / (2 * beamMat.fyMpa), 1.2);
 
-  // Probable maximum moment at plastic hinge Mpr (AISC 358 Eq. 5.8-1)
+  // Probable maximum moment at plastic hinge Mpr
   const mprKNm = (cpr * beamMat.ry * beamMat.fyMpa * zRbsMm3) / 1e6;
 
   // Shear at plastic hinge V_RBS
   const vRbsKN = (2 * mprKNm) / lhM + Math.abs(input.vGravityKN);
 
-  // Probable moment at column face Mf (AISC 358 Eq. 5.8-6)
+  // Probable moment at column face Mf
   const mfKNm = mprKNm + vRbsKN * (shMm / 1000);
 
   // Expected plastic moment of full beam section Mpe = Ry * Fy * Zx
   const mpeBeamKNm = (beamMat.ry * beamMat.fyMpa * beamSec.zxMm3) / 1e6;
-  const phiD = 1.0; // AISC 358 §5.8 Step 6: Mf <= phi_d * Mpe (phi_d = 1.0)
+  const phiD = 1.0;
   const columnFaceRatio = isRbs ? mfKNm / (phiD * mpeBeamKNm) : 1.0;
 
-  // Strong Column - Weak Beam (SCWB, AISC 341 E3.4a)
-  // Sum M*_pc = 2 * Z_c * (F_yc - P_uc / A_gc) (above & below column)
+  // Strong Column - Weak Beam (SCWB, 台灣規範 §13.4.3 / AISC 341 E3.4a)
   const colAxialStressMpa = Math.min(
     (Math.abs(input.colAxialPuKN) * 1000) / colSec.areaMm2,
     colMat.fyMpa * 0.9
@@ -560,14 +628,13 @@ export function analyzeSteelRbsConnection(
   const mpcSingleKNm = (colSec.zxMm3 * Math.max(colMat.fyMpa - colAxialStressMpa, 0)) / 1e6;
   const sumMpcKNm = 2 * mpcSingleKNm;
 
-  // Sum M*_pb = nSides * (Mpr + V_RBS * (sh + dc/2))
   const nSides = input.jointSide === 'interior' ? 2 : 1;
   const distToColCenterM = (shMm + colSec.dMm / 2) / 1000;
   const sumMpbKNm = nSides * (mprKNm + vRbsKN * distToColCenterM);
   const scwbRatio = sumMpbKNm > 0 ? sumMpcKNm / sumMpbKNm : 99;
   const scwbOk = scwbRatio >= 1.0;
 
-  // Panel Zone Shear Check (AISC 360 J10.6 & AISC 341 E3.6e)
+  // Panel Zone Shear Check (台灣規範 §9.7 / §13.4.4: φv = 0.90; AISC 341 E3.6e: φv = 1.0)
   const hStoryM = Math.max(input.storyHeightM, 2.5);
   const vColKN = (nSides * (mprKNm + vRbsKN * distToColCenterM)) / hStoryM;
   const pzDemandVuKN = Math.max(
@@ -575,7 +642,6 @@ export function analyzeSteelRbsConnection(
     0
   );
 
-  // Panel zone web thickness (for BOX, 2 webs participate!)
   const tpzMm =
     (colSec.category === 'BOX' ? 2 * colSec.twMm : colSec.twMm) +
     Math.max(input.doublerPlateThicknessMm, 0);
@@ -589,21 +655,22 @@ export function analyzeSteelRbsConnection(
   } else {
     rvPzKN = (basePz * flangeBoost * (1.9 - 1.2 * prColOverPy)) / 1000;
   }
-  const pzCapacityVcKN = 1.0 * rvPzKN; // AISC 341 E3.6e uses phi_v = 1.0 for panel zone
+  const phiPz = isTw ? 0.9 : 1.0;
+  const pzCapacityVcKN = phiPz * rvPzKN;
   const pzRatio = pzCapacityVcKN > 0 ? pzDemandVuKN / pzCapacityVcKN : 99;
 
-  // Continuity plate / Internal Diaphragm minimum thickness (AISC 341 E3.6f)
+  // Continuity plate / Internal Diaphragm minimum thickness
   const minContinuityPlateMm =
     input.jointSide === 'interior'
       ? Math.max(beamSec.tfMm, 12)
       : Math.max(0.5 * beamSec.tfMm, 10);
   const continuityPlateOk = input.continuityPlateThicknessMm >= minContinuityPlateMm;
 
-  // Beam Web Shear Connection Check for V_RBS
+  // Beam Web Shear Connection Check for V_RBS (台灣規範 §5.2 CJP φv = 0.90; AISC 358 φv = 1.0)
   let webConnCapacityKN = 0;
   if (input.webConnType === 'CJP') {
     const awWeb = (beamSec.dMm - 2 * beamSec.tfMm) * beamSec.twMm;
-    webConnCapacityKN = (1.0 * 0.6 * beamMat.fyMpa * awWeb) / 1000;
+    webConnCapacityKN = ((isTw ? 0.9 : 1.0) * 0.6 * beamMat.fyMpa * awWeb) / 1000;
   } else {
     const boltGrade = getBoltGrade(input.webBoltGradeId);
     const ab = (Math.PI * input.webBoltDiaMm * input.webBoltDiaMm) / 4;
@@ -632,7 +699,7 @@ export function analyzeSteelRbsConnection(
     checks.push({
       id: 'rbs-geom',
       title: 'RBS 削骨幾何尺寸規範限值 (a, b, c)',
-      codeRef: 'AISC 358 §5.3.1',
+      codeRef: isTw ? '台灣鋼構規範 §13.4.5' : 'AISC 358 §5.3.1',
       demand: `a=${a} / b=${b} / c=${c} mm`,
       capacity: `a[${aMinMm.toFixed(0)}~${aMaxMm.toFixed(0)}] · b[${bMinMm.toFixed(0)}~${bMaxMm.toFixed(0)}] · c[${cMinMm.toFixed(0)}~${cMaxMm.toFixed(0)}]`,
       ratio: geomOk ? 0.85 : 1.15,
@@ -642,7 +709,7 @@ export function analyzeSteelRbsConnection(
     checks.push({
       id: 'rbs-face',
       title: '柱面需求彎矩檢核 (Mf ≤ φd·Mpe)',
-      codeRef: 'AISC 358 §5.8 Step 6',
+      codeRef: isTw ? '台灣鋼構規範 §13.4.5' : 'AISC 358 §5.8 Step 6',
       demand: `Mf = ${formatMoment(mfKNm, unit)}`,
       capacity: `φd·Mpe = ${formatMoment(phiD * mpeBeamKNm, unit)}`,
       ratio: columnFaceRatio,
@@ -655,7 +722,7 @@ export function analyzeSteelRbsConnection(
     {
       id: 'scwb',
       title: '強柱弱梁檢核 (ΣM*pc / ΣM*pb > 1.0)',
-      codeRef: 'AISC 341 E3.4a',
+      codeRef: isTw ? '台灣鋼構規範 §13.4.3' : 'AISC 341 E3.4a',
       demand: `ΣM*pb = ${formatMoment(sumMpbKNm, unit)}`,
       capacity: `ΣM*pc = ${formatMoment(sumMpcKNm, unit)} (比值 ${scwbRatio.toFixed(2)})`,
       ratio: scwbInverseRatio,
@@ -665,7 +732,7 @@ export function analyzeSteelRbsConnection(
     {
       id: 'panel-zone',
       title: '柱腹板接頭區抗剪檢核 (Panel Zone)',
-      codeRef: 'AISC 360 J10.6 / 341 E3.6e',
+      codeRef: isTw ? '台灣鋼構規範 §9.7 / §13.4.4 (φv=0.9)' : 'AISC 360 J10.6 / 341 E3.6e',
       demand: `Vu,pz = ${formatForce(pzDemandVuKN, unit)}`,
       capacity: `φRv = ${formatForce(pzCapacityVcKN, unit)}`,
       ratio: pzRatio,
@@ -675,7 +742,7 @@ export function analyzeSteelRbsConnection(
     {
       id: 'continuity',
       title: colSec.category === 'BOX' ? '箱型柱內橫隔板厚度檢核' : '柱連續加勁板 (Continuity Plate) 厚度',
-      codeRef: 'AISC 341 E3.6f',
+      codeRef: isTw ? '台灣鋼構規範 §13.4.4' : 'AISC 341 E3.6f',
       demand: `規範最小 ${minContinuityPlateMm.toFixed(1)} mm`,
       capacity: `配置 ${input.continuityPlateThicknessMm.toFixed(1)} mm`,
       ratio: minContinuityPlateMm / Math.max(input.continuityPlateThicknessMm, 1),
@@ -684,7 +751,7 @@ export function analyzeSteelRbsConnection(
     {
       id: 'web-conn',
       title: `梁腹板抗剪接合 (${input.webConnType === 'CJP' ? '全滲透焊接 CJP' : `高強度螺栓 ${input.webBoltCount}-M${input.webBoltDiaMm}`})`,
-      codeRef: 'AISC 358 §5.8 Step 8',
+      codeRef: isTw ? '台灣鋼構規範 §13.4.5 / §5.2' : 'AISC 358 §5.8 Step 8',
       demand: `VRBS = ${formatForce(vRbsKN, unit)}`,
       capacity: `φRn = ${formatForce(webConnCapacityKN, unit)}`,
       ratio: webConnRatio,
@@ -732,13 +799,18 @@ export function analyzeSteelRbsConnection(
 }
 
 /**
- * 3. 剪力接合板、偏心高強度螺栓群與角焊道設計檢核 (AISC 360 Ch. J)
+ * 3. 剪力接合板、偏心高強度螺栓群與角焊道設計檢核
+ * 依據：
+ * - TW_STEEL：台灣鋼構造建築物鋼結構設計技術規範第 9 章 (§9.2 焊接、§9.3 螺栓、§9.4 接合構材)
+ * - AISC_360：AISC 360-22 Ch. J
  */
 export function analyzeSteelConnection(
   input: SteelConnectionInput,
   method: SteelDesignMethod,
-  unit: SteelUnitSystem
+  unit: SteelUnitSystem,
+  code: SteelDesignCode = 'TW_STEEL'
 ): SteelConnectionResult {
+  const isTw = code === 'TW_STEEL';
   const boltGrade = getBoltGrade(input.boltGradeId);
   const plateMat = getSteelMaterial(input.plateMaterialId);
   const electrode = getWeldElectrode(input.weldElectrodeId);
@@ -753,12 +825,12 @@ export function analyzeSteelConnection(
   const plateHeightMm = (nRows - 1) * input.pitchMm + 2 * input.edgeDistVertMm;
   const plateWidthMm = (nCols - 1) * input.gageMm + 2 * input.edgeDistHorizMm;
 
-  // Bolt nominal shear capacity (AISC J3.6)
+  // Bolt nominal shear capacity (台灣規範 §9.3.2 / AISC J3.6)
   const fnv = input.boltThreadsInShearPlane ? boltGrade.fnvThreadsInMpa : boltGrade.fnvMpa;
   const rnShearKN = (fnv * abMm2 * input.shearPlanes) / 1000;
   const phiRnShearKN = applyFactor(rnShearKN, method, 0.75, 2.0);
 
-  // Bolt hole bearing & tearout on shear tab plate (AISC J3.10)
+  // Bolt hole bearing & tearout on shear tab plate (台灣規範 §9.3.6 / AISC J3.10)
   const lcEdge = Math.max(input.edgeDistVertMm - dh / 2, 1);
   const lcInner = Math.max(input.pitchMm - dh, 1);
   const lcMin = Math.min(lcEdge, lcInner);
@@ -767,11 +839,11 @@ export function analyzeSteelConnection(
     1000;
   const phiRnBearingKN = applyFactor(rnBearingKN, method, 0.75, 2.0);
 
-  // Slip-critical capacity (AISC J3.8)
-  const mu = input.fayingSurfaceClass === 'B' ? 0.5 : 0.3;
+  // Slip-critical capacity (台灣規範 §9.3.5 / AISC J3.8)
+  const mu = input.fayingSurfaceClass === 'B' ? 0.5 : isTw ? 0.33 : 0.3;
   const du = 1.13;
   const hf = 1.0;
-  const tbKN = (boltGrade.proofStressMpa * 0.75 * abMm2) / 1000; // Approximate minimum bolt pretension
+  const tbKN = (boltGrade.proofStressMpa * 0.75 * abMm2) / 1000;
   const rnSlipKN = mu * du * hf * tbKN * input.shearPlanes;
   const phiRnSlipKN = applyFactor(rnSlipKN, method, 1.0, 1.5);
 
@@ -779,7 +851,7 @@ export function analyzeSteelConnection(
     ? Math.min(phiRnShearKN, phiRnBearingKN, phiRnSlipKN)
     : Math.min(phiRnShearKN, phiRnBearingKN);
 
-  // Bolt nominal tension capacity (AISC J3.6)
+  // Bolt nominal tension capacity
   const rnTensionKN = (boltGrade.fntMpa * abMm2) / 1000;
   const phiRnTensionKN = applyFactor(rnTensionKN, method, 0.75, 2.0);
 
@@ -819,13 +891,12 @@ export function analyzeSteelConnection(
     };
   });
 
-  // Combined Tension + Shear Interaction (AISC J3.7)
+  // Combined Tension + Shear Interaction
   const perBoltTensionKN = nu / totalBolts;
   const shearUtil = phiRnBoltEffKN > 0 ? maxBoltShearKN / phiRnBoltEffKN : 99;
   const tensUtil = phiRnTensionKN > 0 ? perBoltTensionKN / phiRnTensionKN : 0;
   let boltInteractionRatio = shearUtil;
   if (perBoltTensionKN > 0.01) {
-    // Elliptical / Modified Fnt' interaction check
     boltInteractionRatio = Math.max(
       shearUtil,
       tensUtil,
@@ -833,8 +904,8 @@ export function analyzeSteelConnection(
     );
   }
 
-  // Minimum spacing & edge distance (AISC J3.3 / J3.4)
-  const minPitchMm = Math.ceil(2.67 * db);
+  // Minimum spacing & edge distance (台灣規範 §9.3.3 建議 3d、下限 2.67d / AISC J3.3)
+  const minPitchMm = Math.ceil((isTw ? 3.0 : 2.67) * db);
   const minEdgeMm = Math.ceil(1.5 * db);
   const geometryOk =
     (nRows === 1 || input.pitchMm >= minPitchMm) &&
@@ -842,13 +913,13 @@ export function analyzeSteelConnection(
     input.edgeDistVertMm >= minEdgeMm &&
     input.edgeDistHorizMm >= minEdgeMm;
 
-  // Shear Tab Plate Checks (AISC J4.2 & J4.3)
+  // Shear Tab Plate Checks (台灣規範 §9.4.2 剪力降伏 φ=0.90; AISC J4.2 φ=1.0)
   const agvMm2 = plateHeightMm * input.plateThicknessMm;
   const anvMm2 = Math.max((plateHeightMm - nRows * (dh + 2)) * input.plateThicknessMm, 1);
   const plateGrossShearCapKN = applyFactor(
     (0.6 * plateMat.fyMpa * agvMm2) / 1000,
     method,
-    1.0,
+    isTw ? 0.9 : 1.0,
     1.5
   );
   const plateNetShearCapKN = applyFactor(
@@ -858,7 +929,7 @@ export function analyzeSteelConnection(
     2.0
   );
 
-  // Block Shear Rupture (AISC Eq. J4-5)
+  // Block Shear Rupture (台灣規範 §9.4.3 / AISC Eq. J4-5)
   const lvBlock = (nRows - 1) * input.pitchMm + input.edgeDistVertMm;
   const ltBlock = (nCols - 1) * input.gageMm + input.edgeDistHorizMm;
   const agvBlock = lvBlock * input.plateThicknessMm;
@@ -872,7 +943,7 @@ export function analyzeSteelConnection(
     ) / 1000;
   const blockShearCapKN = applyFactor(rnBlockKN, method, 0.75, 2.0);
 
-  // Fillet Weld Checks (AISC J2.4)
+  // Fillet Weld Checks (台灣規範 §9.2.4 / AISC J2.4)
   const minWeldLegMm =
     input.plateThicknessMm <= 6 ? 3 : input.plateThicknessMm <= 13 ? 5 : input.plateThicknessMm <= 19 ? 6 : 8;
   const maxWeldLegMm = input.plateThicknessMm >= 6 ? input.plateThicknessMm - 2 : input.plateThicknessMm;
@@ -885,7 +956,6 @@ export function analyzeSteelConnection(
   const rnWeldKN =
     (fnwMpa * weldEffectiveThroatMm * input.weldLengthMm * input.weldSides) / 1000;
   const weldCapKN = applyFactor(rnWeldKN, method, 0.75, 2.0);
-  // Resultant demand on weld (combining direct Vu, Nu, and in-plane eccentricity)
   const weldDemandDirectKN = Math.hypot(vu, nu);
   const weldMomentFactor =
     input.weldLengthMm > 0
@@ -911,19 +981,19 @@ export function analyzeSteelConnection(
     {
       id: 'bolt-group',
       title: `高強度螺栓群受力檢核 (${totalBolts}-M${db} ${boltGrade.id})`,
-      codeRef: 'AISC 360 J3.6 / J3.7',
+      codeRef: isTw ? '台灣鋼構規範 §9.3.2 / §9.3.5' : 'AISC 360 J3.6 / J3.7',
       demand: `單栓最大 Rmax=${formatForce(maxBoltShearKN, unit)}${perBoltTensionKN > 0 ? ` · T=${formatForce(perBoltTensionKN, unit)}` : ''}`,
       capacity: `有效承載 ${formatForce(phiRnBoltEffKN, unit)}/栓`,
       ratio: boltInteractionRatio,
       pass: boltInteractionRatio <= 1.0,
       note: input.checkSlipCritical
-        ? `含防滑檢核 (Class ${input.fayingSurfaceClass}, μ=${mu})：剪力 ${formatForce(phiRnShearKN, unit)} / 承壓 ${formatForce(phiRnBearingKN, unit)} / 防滑 ${formatForce(phiRnSlipKN, unit)}`
+        ? `含摩阻型防滑 (Class ${input.fayingSurfaceClass}, μ=${mu})：剪力 ${formatForce(phiRnShearKN, unit)} / 承壓 ${formatForce(phiRnBearingKN, unit)} / 防滑 ${formatForce(phiRnSlipKN, unit)}`
         : `承壓型：單栓剪力 ${formatForce(phiRnShearKN, unit)} / 孔壁承壓 ${formatForce(phiRnBearingKN, unit)}`,
     },
     {
       id: 'bolt-geom',
       title: '螺栓孔距與邊距規範限值',
-      codeRef: 'AISC 360 J3.3 / J3.4',
+      codeRef: isTw ? '台灣鋼構規範 §9.3.3 / §9.3.4' : 'AISC 360 J3.3 / J3.4',
       demand: `距 p=${input.pitchMm} / g=${input.gageMm} · 邊距 ${input.edgeDistVertMm}/${input.edgeDistHorizMm} mm`,
       capacity: `最小孔距 ≥ ${minPitchMm} mm · 最小邊距 ≥ ${minEdgeMm} mm`,
       ratio: geometryOk ? 0.8 : 1.15,
@@ -932,7 +1002,7 @@ export function analyzeSteelConnection(
     {
       id: 'plate-gross',
       title: '接合板全斷面剪力降伏',
-      codeRef: 'AISC 360 J4-3',
+      codeRef: isTw ? '台灣鋼構規範 §9.4.2' : 'AISC 360 J4-3',
       demand: formatForce(vu, unit),
       capacity: formatForce(plateGrossShearCapKN, unit),
       ratio: grossRatio,
@@ -941,7 +1011,7 @@ export function analyzeSteelConnection(
     {
       id: 'plate-net',
       title: '接合板淨斷面剪力斷裂',
-      codeRef: 'AISC 360 J4-4',
+      codeRef: isTw ? '台灣鋼構規範 §9.4.2' : 'AISC 360 J4-4',
       demand: formatForce(vu, unit),
       capacity: formatForce(plateNetShearCapKN, unit),
       ratio: netRatio,
@@ -950,7 +1020,7 @@ export function analyzeSteelConnection(
     {
       id: 'block-shear',
       title: '接合板塊狀剪力撕裂 (Block Shear)',
-      codeRef: 'AISC 360 J4-5',
+      codeRef: isTw ? '台灣鋼構規範 §9.4.3' : 'AISC 360 J4-5',
       demand: formatForce(vu, unit),
       capacity: formatForce(blockShearCapKN, unit),
       ratio: blockRatio,
@@ -959,7 +1029,7 @@ export function analyzeSteelConnection(
     {
       id: 'weld-cap',
       title: `角焊道強度檢核 (${input.weldSides === 2 ? '雙面' : '單面'} w=${input.weldLegMm}mm × L=${input.weldLengthMm}mm)`,
-      codeRef: 'AISC 360 J2.4',
+      codeRef: isTw ? '台灣鋼構規範 §9.2.4' : 'AISC 360 J2.4',
       demand: `含偏心等效 ${formatForce(weldDemandKN, unit)}`,
       capacity: `${formatForce(weldCapKN, unit)} (${electrode.id})`,
       ratio: weldRatio,
@@ -1008,13 +1078,17 @@ export function analyzeSteelConnection(
 
 /**
  * 4. 柱底板 (Base Plate) 與基礎錨栓 (Anchor Rod) 設計檢核
- * 依據：AISC Design Guide 1 (2nd Ed.) / AISC 360 J8 / ACI 318 Ch. 17
+ * 依據：
+ * - TW_STEEL：台灣鋼構造建築物鋼結構設計技術規範 (§9.8 混凝土承壓、§9.3.2) & 混凝土結構設計規範第 17 章
+ * - AISC_360：AISC Design Guide 1 (2nd Ed.) / AISC 360 J8 / ACI 318 Ch. 17
  */
 export function analyzeSteelBasePlate(
   input: SteelBasePlateInput,
   method: SteelDesignMethod,
-  unit: SteelUnitSystem
+  unit: SteelUnitSystem,
+  code: SteelDesignCode = 'TW_STEEL'
 ): SteelBasePlateResult {
+  const isTw = code === 'TW_STEEL';
   const colItem = getSteelSectionItem(input.columnSectionId);
   const colSec = computeSectionProperties(colItem);
   const plateMat = getSteelMaterial(input.plateMaterialId);
@@ -1026,9 +1100,13 @@ export function analyzeSteelBasePlate(
   const a2Mm2 = Math.max(input.pedestalNMm * input.pedestalBMm, a1Mm2);
   const sqrtA2A1 = Math.min(Math.sqrt(a2Mm2 / a1Mm2), 2.0);
 
-  // Concrete bearing strength fp_max (AISC 360 Eq. J8-2)
+  // Concrete bearing strength fp_max (台灣規範 §9.8: LRFD φc=0.60, ASD Fp=0.35fc'√(A2/A1); AISC J8: φc=0.65, Ω=2.31)
   const fpNominalMpa = 0.85 * input.concreteFcMpa * sqrtA2A1;
-  const fpMaxMpa = applyFactor(fpNominalMpa, method, 0.65, 2.31);
+  const fpMaxMpa = isTw
+    ? method === 'LRFD'
+      ? 0.6 * fpNominalMpa
+      : 0.35 * input.concreteFcMpa * sqrtA2A1
+    : applyFactor(fpNominalMpa, method, 0.65, 2.31);
 
   const puN = Math.max(input.puKN * 1000, 1);
   const muNmm = Math.abs(input.muKNm) * 1e6;
@@ -1056,7 +1134,6 @@ export function analyzeSteelBasePlate(
     bearingStressMpa = puN / (B * bearingLengthYMm);
   } else {
     caseLabel = '大偏心壓彎（錨栓受拉）';
-    // AISC DG1 Eq. (3.3.14): Y^2 - 2*(f + N/2)*Y + 2*Pu*(e + f)/q_max = 0
     const bTerm = fMm + N / 2;
     const disc = bTerm * bTerm - (2 * puN * (eccentricityMm + fMm)) / qMaxNPerMm;
     if (disc >= 0) {
@@ -1064,7 +1141,6 @@ export function analyzeSteelBasePlate(
       bearingStressMpa = fpMaxMpa;
       tensionForceTuKN = Math.max((qMaxNPerMm * bearingLengthYMm - puN) / 1000, 0);
     } else {
-      // Plate area too small to reach equilibrium at fpMax — compute required bearing stress exceedance
       bearingLengthYMm = bTerm;
       const requiredQ = (2 * puN * (eccentricityMm + fMm)) / (bTerm * bTerm);
       bearingStressMpa = requiredQ / B;
@@ -1074,7 +1150,7 @@ export function analyzeSteelBasePlate(
 
   const bearingRatio = fpMaxMpa > 0 ? bearingStressMpa / fpMaxMpa : 99;
 
-  // Base plate cantilever lengths m, n, lambda*n' (AISC DG1 §3.1)
+  // Base plate cantilever lengths m, n, lambda*n'
   const dEff = colSec.category === 'BOX' ? 0.95 * colSec.dMm : 0.95 * colSec.dMm;
   const bfEff = colSec.category === 'BOX' ? 0.95 * colSec.bfMm : 0.8 * colSec.bfMm;
   const mMm = Math.max((N - dEff) / 2, 1);
@@ -1095,13 +1171,19 @@ export function analyzeSteelBasePlate(
       ? (bearingStressMpa * lMax * lMax) / 2
       : bearingStressMpa * bearingLengthYMm * (mMm - bearingLengthYMm / 2);
 
-  const phiB = method === 'LRFD' ? 0.9 : 1 / 1.67;
-  const tpCompReqMm = Math.sqrt((4 * Math.max(mplComp, 0)) / (phiB * plateMat.fyMpa));
+  // 台灣規範 ASD 矩形底板容許彎曲應力 Fb = 0.75 Fy（對應 6*Mpl/(0.75*Fy) = 4*Mpl/(0.50*Fy)）；LRFD φb = 0.90
+  const tpCompReqMm =
+    isTw && method === 'ASD'
+      ? Math.sqrt((6 * Math.max(mplComp, 0)) / (0.75 * plateMat.fyMpa))
+      : Math.sqrt((4 * Math.max(mplComp, 0)) / ((method === 'LRFD' ? 0.9 : 1 / 1.67) * plateMat.fyMpa));
 
   // Tension-side bending moment at tension flange (lever arm x = f - d/2 + tf/2)
   const xAnchorLeverMm = Math.max(fMm - (colSec.dMm / 2 - colSec.tfMm / 2), 10);
   const mplTens = tensionForceTuKN > 0 ? (tensionForceTuKN * 1000 * xAnchorLeverMm) / B : 0;
-  const tpTensReqMm = Math.sqrt((4 * Math.max(mplTens, 0)) / (phiB * plateMat.fyMpa));
+  const tpTensReqMm =
+    isTw && method === 'ASD'
+      ? Math.sqrt((6 * Math.max(mplTens, 0)) / (0.75 * plateMat.fyMpa))
+      : Math.sqrt((4 * Math.max(mplTens, 0)) / ((method === 'LRFD' ? 0.9 : 1 / 1.67) * plateMat.fyMpa));
 
   const tpReqMm = Math.max(tpCompReqMm, tpTensReqMm, 12);
   const plateThicknessRatio = tpReqMm / Math.max(input.plateThicknessMm, 1);
@@ -1109,7 +1191,6 @@ export function analyzeSteelBasePlate(
   // Anchor Rod Checks (Tension, Concrete Breakout, Shear)
   const tensionAnchorCount = Math.max(Math.floor(input.anchorTotalCount / 2), 1);
   const anchorAreaMm2 = (Math.PI * input.anchorDiaMm * input.anchorDiaMm) / 4;
-  // AISC 360 Table J3.2 threaded rod Fnt = 0.75 * Fu, Fnv = 0.45 * Fu
   const perAnchorTensKN = applyFactor(
     (0.75 * anchorGrade.fuMpa * anchorAreaMm2) / 1000,
     method,
@@ -1118,7 +1199,6 @@ export function analyzeSteelBasePlate(
   );
   const anchorTensCapTotalKN = perAnchorTensKN * tensionAnchorCount;
 
-  // ACI 318 Ch. 17 Concrete Breakout Strength (simplified group estimate Nb = kc * sqrt(fc') * hef^1.5)
   const nbSingleKN = (10 * Math.sqrt(input.concreteFcMpa) * Math.pow(input.anchorEmbedmentMm, 1.5)) / 1000;
   const groupFactor = Math.min(1 + 0.45 * (tensionAnchorCount - 1), tensionAnchorCount * 0.85);
   const concreteBreakoutCapKN = applyFactor(nbSingleKN * groupFactor, method, 0.7, 2.15);
@@ -1162,7 +1242,7 @@ export function analyzeSteelBasePlate(
     {
       id: 'bp-bearing',
       title: `混凝土支承承壓檢核 (${caseLabel})`,
-      codeRef: 'AISC 360 J8 / DG1',
+      codeRef: isTw ? `台灣鋼構規範 §9.8 (${method === 'LRFD' ? 'φc=0.60' : 'Fp=0.35fc\''})` : 'AISC 360 J8 / DG1',
       demand: `fp = ${bearingStressMpa.toFixed(2)} MPa (受壓長 Y=${bearingLengthYMm.toFixed(0)} mm)`,
       capacity: `fp,max = ${fpMaxMpa.toFixed(2)} MPa (√A2/A1=${sqrtA2A1.toFixed(2)})`,
       ratio: bearingRatio,
@@ -1172,7 +1252,7 @@ export function analyzeSteelBasePlate(
     {
       id: 'bp-thickness',
       title: '柱底板抗彎需求厚度檢核',
-      codeRef: 'AISC DG1 §3.1 / §3.3',
+      codeRef: isTw ? '台灣鋼構規範 §9.8' : 'AISC DG1 §3.1 / §3.3',
       demand: `需求 tp,req = ${tpReqMm.toFixed(1)} mm (壓側 ${tpCompReqMm.toFixed(1)} / 拉側 ${tpTensReqMm.toFixed(1)})`,
       capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id})`,
       ratio: plateThicknessRatio,
@@ -1182,7 +1262,7 @@ export function analyzeSteelBasePlate(
     {
       id: 'anchor-tension',
       title: `受拉錨栓抗拉與混凝土錐體破壞 (${tensionAnchorCount}-M${input.anchorDiaMm} 受拉側)`,
-      codeRef: 'AISC J3.6 / ACI 318 Ch.17',
+      codeRef: isTw ? '台灣鋼構規範 §9.3.2 / 混凝土規範 Ch.17' : 'AISC J3.6 / ACI 318 Ch.17',
       demand: `Tu = ${formatForce(tensionForceTuKN, unit)}`,
       capacity: `鋼材 ${formatForce(anchorTensCapTotalKN, unit)} · 錐體 ${formatForce(concreteBreakoutCapKN, unit)}`,
       ratio: anchorTensRatio,
@@ -1192,7 +1272,7 @@ export function analyzeSteelBasePlate(
     {
       id: 'anchor-shear',
       title: '柱底剪力傳遞（底板摩擦＋錨栓抗剪）',
-      codeRef: 'AISC DG1 §3.5',
+      codeRef: isTw ? '台灣鋼構規範 §9.3.2 / §9.8' : 'AISC DG1 §3.5',
       demand: `Vu = ${formatForce(vuAbs, unit)}`,
       capacity: `摩擦 ${formatForce(frictionShearCapKN, unit)} · 錨栓群 ${formatForce(anchorShearCapTotalKN, unit)}`,
       ratio: shearRatio,
@@ -1342,6 +1422,7 @@ export function createDefaultSteelModel(): import('../types/steel').SteelDesignM
   return {
     title: '鋼構主結構與 RBS 抗彎接頭設計',
     description: '台灣鋼構規範 / AISC 360 & 341 構件 PMM、LTB、RBS 剛接、螺栓群與柱底板計算',
+    designCode: 'TW_STEEL',
     designMethod: 'LRFD',
     unitSystem: 'kN-m',
     subTab: 'member',
