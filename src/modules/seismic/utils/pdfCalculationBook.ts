@@ -52,7 +52,7 @@ const COLORS = {
 
 const PAGE_W = 794; // A4 logical width (96 DPI equivalent)
 const PAGE_H = 1123; // A4 logical height
-const SCALE = 2; // 2x Retina -> 1588 x 2246 px (~192 DPI)
+const SCALE = 3; // 3x HiDPI -> 2382 x 3369 px (~288 DPI print sharpness)
 const MARGIN_X = 44;
 const MARGIN_TOP = 54;
 const MARGIN_BOTTOM = 50;
@@ -92,6 +92,8 @@ class A4PdfComposer {
       throw new Error('無法建立 PDF 繪圖畫布');
     }
     ctx.scale(SCALE, SCALE);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = COLORS.white;
     ctx.fillRect(0, 0, PAGE_W, PAGE_H);
     ctx.textBaseline = 'top';
@@ -570,8 +572,8 @@ class A4PdfComposer {
       if (idx > 0) {
         doc.addPage('a4', 'portrait');
       }
-      const imgData = canvas.toDataURL('image/jpeg', 0.93);
-      doc.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+      const imgData = canvas.toDataURL('image/png');
+      doc.addImage(imgData, 'PNG', 0, 0, 210, 297, undefined, 'FAST');
     });
 
     const blob = doc.output('blob');

@@ -40,6 +40,7 @@ import { MathBlock } from './MathFormula';
 
 interface FrameInfluenceLineViewProps {
   result: FrameAnalysisResult;
+  onSelectionChange?: (selection: { pathId: string; target: InfluenceTarget }) => void;
 }
 
 const SECTION_QUICK_RATIOS: Array<{ label: string; ratio: number }> = [
@@ -50,7 +51,10 @@ const SECTION_QUICK_RATIOS: Array<{ label: string; ratio: number }> = [
   { label: 'L (終點)', ratio: 1 },
 ];
 
-export const FrameInfluenceLineView: React.FC<FrameInfluenceLineViewProps> = ({ result }) => {
+export const FrameInfluenceLineView: React.FC<FrameInfluenceLineViewProps> = ({
+  result,
+  onSelectionChange,
+}) => {
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
 
   const paths = useMemo(() => detectInfluencePaths(result), [result]);
@@ -96,6 +100,12 @@ export const FrameInfluenceLineView: React.FC<FrameInfluenceLineViewProps> = ({ 
     () => paths.find((p) => p.id === selectedPathId) ?? paths[0] ?? null,
     [paths, selectedPathId]
   );
+
+  useEffect(() => {
+    if (activePath && onSelectionChange) {
+      onSelectionChange({ pathId: activePath.id, target });
+    }
+  }, [activePath, target, onSelectionChange]);
 
   const il = useMemo(() => {
     if (!activePath) return null;

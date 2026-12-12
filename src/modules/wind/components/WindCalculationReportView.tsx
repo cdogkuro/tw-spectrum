@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   FileDown,
+  FileText,
   Info,
   Printer,
   Scale,
@@ -20,7 +21,7 @@ import {
 } from '../engine/windEngine';
 import type { WindCalculationResult } from '../types/wind';
 import { logUsageEvent } from '../../../utils/usageLogger';
-import { exportWindWordReport } from '../utils/windReportExport';
+import { exportWindPdfReport, exportWindWordReport } from '../utils/windReportExport';
 
 export interface WindCalculationReportViewProps {
   result: WindCalculationResult;
@@ -56,6 +57,7 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
   onToast,
 }) => {
   const [exportingWord, setExportingWord] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   // 2.12 節互動試算器（針對使用者輸入之同量綱構件效應）
   const [comboDirection, setComboDirection] = useState<'primary' | 'orthogonal'>('primary');
@@ -134,13 +136,31 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
       void logUsageEvent({
         action: 'export_word',
         moduleId: 'wind',
-        detail: `匯出耐風 Word 報告：${projectName || result.input.location}`,
+        detail: `匯出耐風 Word 報告（含高解析圖表）：${projectName || result.input.location}`,
       });
-      onToast?.('已匯出風力計算報告 Word 檔 (.docx)');
+      onToast?.('已匯出風力計算報告 Word 檔 (.docx，含 300-DPI 圖表)');
     } catch {
       onToast?.('匯出 Word 報告失敗，請重試');
     } finally {
       setExportingWord(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await exportWindPdfReport(result, projectName);
+      void logUsageEvent({
+        action: 'export_pdf',
+        moduleId: 'wind',
+        detail: `匯出耐風 PDF 計算書（含高解析圖表）：${projectName || result.input.location}`,
+      });
+      onToast?.('已匯出風力計算書 PDF 檔 (.pdf，含 300-DPI 圖表)');
+    } catch {
+      onToast?.('匯出 PDF 計算書失敗，請重試');
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -166,16 +186,25 @@ export const WindCalculationReportView: React.FC<WindCalculationReportViewProps>
           <button
             type="button"
             onClick={() => void handleExportWord()}
-            disabled={exportingWord}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+            disabled={exportingWord || exportingPdf}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500 cursor-pointer"
           >
             <FileDown className="h-4 w-4" />
-            <span>{exportingWord ? '匯出中…' : '匯出 Word 報告 (.docx)'}</span>
+            <span>{exportingWord ? '匯出中…' : '匯出 Word (.docx)'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExportPdf()}
+            disabled={exportingPdf || exportingWord}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-60 dark:bg-rose-600 dark:hover:bg-rose-500 cursor-pointer"
+          >
+            <FileText className="h-4 w-4" />
+            <span>{exportingPdf ? '產生 PDF…' : '匯出 PDF (.pdf)'}</span>
           </button>
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
           >
             <Printer className="h-4 w-4" />
             <span>列印</span>

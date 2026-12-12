@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Copy,
   FileDown,
+  FileText,
   Info,
   List,
   Loader2,
@@ -15,14 +16,17 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { logUsageEvent } from '../../../utils/usageLogger';
 import { MathBlock } from '../../frame/components/MathFormula';
 import type { DynamicsAnalysisResult, ShearBuildingModel } from '../types/dynamics';
 import {
   buildDynamicsCalcBook,
+  exportDynamicsCalcBookToPdf,
   exportDynamicsCalcBookToWord,
   serializeDynamicsCalcBookToMarkdown,
   type DynamicsCalcBookBlock,
 } from '../utils/dynamicsCalcBook';
+import { buildDynamicsReportCharts } from '../utils/dynamicsChartSvg';
 
 interface DynamicsCalcBookModalProps {
   open: boolean;
@@ -93,6 +97,7 @@ export const DynamicsCalcBookModal: React.FC<DynamicsCalcBookModalProps> = ({
   const [activeTocIdx, setActiveTocIdx] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [exportingWord, setExportingWord] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const blockRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const copiedTimerRef = useRef<number | null>(null);
@@ -142,13 +147,13 @@ export const DynamicsCalcBookModal: React.FC<DynamicsCalcBookModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !exportingWord) {
+      if (e.key === 'Escape' && !exportingWord && !exportingPdf) {
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, exportingWord, onClose]);
+  }, [open, exportingWord, exportingPdf, onClose]);
 
   useEffect(() => {
     return () => {
@@ -192,12 +197,36 @@ export const DynamicsCalcBookModal: React.FC<DynamicsCalcBookModalProps> = ({
   const handleDownloadWord = async () => {
     try {
       setExportingWord(true);
-      await exportDynamicsCalcBookToWord(book);
-      onToast('已匯出結構動力學完整計算書 Word (.docx)');
+      const charts = await buildDynamicsReportCharts(model, result);
+      await exportDynamicsCalcBookToWord(book, charts);
+      void logUsageEvent({
+        action: 'export_word',
+        moduleId: 'dynamics',
+        detail: `匯出結構動力學完整計算書 Word（${book.title}）`,
+      });
+      onToast('已匯出結構動力學完整計算書 Word (.docx，含 300 DPI 圖表)');
     } catch {
       onToast('Word 計算書匯出失敗，請重試');
     } finally {
       setExportingWord(false);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    try {
+      setExportingPdf(true);
+      const charts = await buildDynamicsReportCharts(model, result);
+      await exportDynamicsCalcBookToPdf(book, charts);
+      void logUsageEvent({
+        action: 'export_pdf',
+        moduleId: 'dynamics',
+        detail: `匯出結構動力學完整計算書 PDF（${book.title}）`,
+      });
+      onToast('已匯出結構動力學完整計算書 PDF (.pdf，含 300 DPI 圖表)');
+    } catch {
+      onToast('PDF 計算書匯出失敗，請重試');
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -311,13 +340,27 @@ export const DynamicsCalcBookModal: React.FC<DynamicsCalcBookModalProps> = ({
             className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">列印 / PDF</span>
+            <span className="hidden sm:inline">列印</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleDownloadPdf()}
+            disabled={exportingPdf || exportingWord}
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60 dark:bg-rose-600 dark:hover:bg-rose-500 cursor-pointer"
+          >
+            {exportingPdf ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FileText className="h-3.5 w-3.5" />
+            )}
+            <span>{exportingPdf ? '產生 PDF…' : '下載 PDF'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => void handleDownloadWord()}
-            disabled={exportingWord}
+            disabled={exportingWord || exportingPdf}
             className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500 cursor-pointer"
           >
             {exportingWord ? (

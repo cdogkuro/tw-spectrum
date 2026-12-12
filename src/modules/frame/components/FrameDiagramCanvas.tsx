@@ -311,6 +311,18 @@ function computeAwayMomentArc(
   };
 }
 
+function getSupportGroundDirY(support: NodeResult['support'], memberDirY: number): 1 | -1 {
+  if (support === 'fixed' && memberDirY < -0.15) return -1;
+  return 1;
+}
+
+function getSupportGroundDirX(support: NodeResult['support'], memberDirX: number): -1 | 0 | 1 {
+  if (support === 'fixed_y' || support === 'guided_y' || support === 'roller_y') {
+    return memberDirX < -0.15 ? 1 : -1;
+  }
+  return 0;
+}
+
 const SupportSymbol: React.FC<{
   node: NodeResult;
   sx: number;
@@ -325,7 +337,7 @@ const SupportSymbol: React.FC<{
 
   if (node.support === 'fixed') {
     // Horizontal wall: hatch downward by default; if members extend strictly downward, hatch upward (ceiling)
-    const dir = memberDirY < -0.15 ? -1 : 1;
+    const dir = getSupportGroundDirY(node.support, memberDirY);
     return (
       <g transform={`translate(${sx}, ${sy})`}>
         <line x1={-16} y1={0} x2={16} y2={0} stroke={stroke} strokeWidth={2.5} />
@@ -2843,27 +2855,58 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
             n.support !== 'free' || n.springKx > 0 || n.springKy > 0 || n.springKtheta > 0;
           if (!hasAnySupport) return null;
           const pt = vp.toSvg(n.x, n.y);
-          const ryTop = n.springKy > 0 ? 48 : 22;
-          const ryBot = n.springKy > 0 ? 74 : 48;
+          const incidents = result.members.filter(
+            (m) => m.startNodeId === n.nodeId || m.endNodeId === n.nodeId
+          );
+          let dirX = 0;
+          let dirY = 0;
+          for (const m of incidents) {
+            const sign = m.startNodeId === n.nodeId ? 1 : -1;
+            dirX += sign * m.cos;
+            dirY += sign * m.sin;
+          }
+          const memberDirX = incidents.length > 0 ? dirX / incidents.length : 1;
+          const memberDirY = incidents.length > 0 ? dirY / incidents.length : 1;
+          const groundDirY = getSupportGroundDirY(n.support, memberDirY);
+          const groundDirX = getSupportGroundDirX(n.support, memberDirX);
+
+          const ryNear = n.springKy > 0 ? 48 : 22;
+          const ryFar = n.springKy > 0 ? 74 : 48;
+          const yNear = pt.y + groundDirY * ryNear;
+          const yFar = pt.y + groundDirY * ryFar;
+          const yUpper = Math.min(yNear, yFar);
+          const yLower = Math.max(yNear, yFar);
+
           const rxNear = n.springKx > 0 ? 48 : 16;
           const rxFar = n.springKx > 0 ? 74 : 42;
-          const mzLabelY = n.springKy > 0 ? 86 : 58;
+          const rxSide = groundDirX !== 0 ? groundDirX : -Math.sign(n.rx || 1);
+          const xNear = pt.x + rxSide * rxNear;
+          const xFar = pt.x + rxSide * rxFar;
+          const xLeft = Math.min(xNear, xFar);
+          const xRight = Math.max(xNear, xFar);
+          const rxY =
+            pt.y +
+            (n.springKx > 0 || groundDirX !== 0 ? 0 : groundDirY > 0 ? 8 : -12);
+
+          const mzLabelOffset = n.springKy > 0 ? 86 : 58;
+          const mzLabelY =
+            groundDirY > 0 ? pt.y + mzLabelOffset : pt.y - (mzLabelOffset - 2);
           return (
             <g key={`react-${n.nodeId}`}>
               {Math.abs(n.ry) > 1e-3 && (
                 <>
                   <line
                     x1={pt.x}
-                    y1={pt.y + (n.ry > 0 ? ryBot : ryTop)}
+                    y1={n.ry > 0 ? yLower : yUpper}
                     x2={pt.x}
-                    y2={pt.y + (n.ry > 0 ? ryTop : ryBot)}
+                    y2={n.ry > 0 ? yUpper : yLower}
                     stroke={colors.reaction}
                     strokeWidth={1.8}
                     markerEnd={`url(#${uid}-react)`}
                   />
                   <text
                     x={pt.x + 6}
-                    y={pt.y + ryBot - 4}
+                    y={groundDirY > 0 ? yFar - 4 : yFar + 10}
                     fill={colors.reaction}
                     fontSize={10.5}
                     fontWeight={600}
@@ -2876,18 +2919,18 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               {Math.abs(n.rx) > 1e-3 && (
                 <>
                   <line
-                    x1={pt.x - Math.sign(n.rx) * rxFar}
-                    y1={pt.y + (n.springKx > 0 ? 0 : 8)}
-                    x2={pt.x - Math.sign(n.rx) * rxNear}
-                    y2={pt.y + (n.springKx > 0 ? 0 : 8)}
+                    x1={n.rx > 0 ? xLeft : xRight}
+                    y1={rxY}
+                    x2={n.rx > 0 ? xRight : xLeft}
+                    y2={rxY}
                     stroke={colors.reaction}
                     strokeWidth={1.8}
                     markerEnd={`url(#${uid}-react)`}
                   />
                   <text
-                    x={pt.x - Math.sign(n.rx) * (rxFar + 3)}
-                    y={pt.y + (n.springKx > 0 ? 3 : 11)}
-                    textAnchor={n.rx > 0 ? 'end' : 'start'}
+                    x={pt.x + rxSide * (rxFar + 3)}
+                    y={rxY + 3}
+                    textAnchor={rxSide < 0 ? 'end' : 'start'}
                     fill={colors.reaction}
                     fontSize={10.5}
                     fontWeight={600}
@@ -2899,14 +2942,12 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
               )}
               {Math.abs(n.mz) > 1e-3 &&
                 (() => {
-                  const rayAngles = result.members
-                    .filter((m) => m.startNodeId === n.nodeId || m.endNodeId === n.nodeId)
-                    .map((m) => {
-                      const sign = m.startNodeId === n.nodeId ? 1 : -1;
-                      return Math.atan2(-sign * m.sin, sign * m.cos);
-                    });
+                  const rayAngles = incidents.map((m) => {
+                    const sign = m.startNodeId === n.nodeId ? 1 : -1;
+                    return Math.atan2(-sign * m.sin, sign * m.cos);
+                  });
                   const arcRadius = n.springKtheta > 0 ? 27 : 21;
-                  const arc = computeAwayMomentArc(rayAngles, arcRadius, n.mz > 0, true);
+                  const arc = computeAwayMomentArc(rayAngles, arcRadius, n.mz > 0, groundDirY > 0);
                   return (
                     <g>
                       <g transform={`translate(${pt.x}, ${pt.y})`}>
@@ -2921,7 +2962,7 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                       </g>
                       <text
                         x={pt.x}
-                        y={pt.y + mzLabelY}
+                        y={mzLabelY}
                         textAnchor="middle"
                         fill={colors.reaction}
                         fontSize={10.5}

@@ -26,9 +26,11 @@ import {
 interface FrameWordPreviewModalProps {
   preview: FrameWordPreviewResult;
   exporting: boolean;
+  exportingPdf?: boolean;
   onBack: () => void;
   onClose: () => void;
   onDownload: () => void;
+  onDownloadPdf?: () => void;
 }
 
 interface TocItem {
@@ -141,9 +143,11 @@ function highlightText(text: string, query: string): React.ReactNode {
 export const FrameWordPreviewModal: React.FC<FrameWordPreviewModalProps> = ({
   preview,
   exporting,
+  exportingPdf = false,
   onBack,
   onClose,
   onDownload,
+  onDownloadPdf,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchPos, setActiveMatchPos] = useState(0);
@@ -457,9 +461,9 @@ export const FrameWordPreviewModal: React.FC<FrameWordPreviewModalProps> = ({
             {/* Download Word */}
             <button
               type="button"
-              disabled={exporting}
+              disabled={exporting || exportingPdf}
               onClick={onDownload}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500 cursor-pointer"
             >
               {exporting ? (
                 <>
@@ -474,9 +478,31 @@ export const FrameWordPreviewModal: React.FC<FrameWordPreviewModalProps> = ({
               )}
             </button>
 
+            {/* Download PDF */}
+            {onDownloadPdf && (
+              <button
+                type="button"
+                disabled={exporting || exportingPdf}
+                onClick={onDownloadPdf}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-60 dark:bg-rose-600 dark:hover:bg-rose-500 cursor-pointer"
+              >
+                {exportingPdf ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>產生 PDF…</span>
+                  </>
+                ) : (
+                  <>
+                    <FileText className="h-3.5 w-3.5" />
+                    <span>下載 PDF (.pdf)</span>
+                  </>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
-              disabled={exporting}
+              disabled={exporting || exportingPdf}
               onClick={onClose}
               aria-label="關閉預覽視窗"
               className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800"

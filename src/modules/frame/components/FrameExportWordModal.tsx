@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Check, Eye, FileDown, FileText, Loader2, X } from 'lucide-react';
 import type { FrameAnalysisResult, FrameSolutionMethod } from '../types/frame';
 import type { TrussCastiglianoConfig } from '../engine/trussCastiglianoSolver';
+import { detectInfluencePaths, type InfluenceTarget } from '../engine/influenceLineSolver';
 import { logUsageEvent } from '../../../utils/usageLogger';
 import {
   buildFrameWordPreview,
@@ -9,6 +10,7 @@ import {
   FRAME_EXPORT_METHODS,
   type FrameWordPreviewResult,
 } from '../utils/exportFrameWord';
+import { exportFramePdfReport } from '../utils/exportFramePdf';
 import { FrameWordPreviewModal } from './FrameWordPreviewModal';
 
 interface FrameExportWordModalProps {
@@ -17,6 +19,7 @@ interface FrameExportWordModalProps {
   result: FrameAnalysisResult;
   activeMethod: FrameSolutionMethod;
   castiglianoConfig?: TrussCastiglianoConfig;
+  activeInfluenceSelection?: { pathId: string; target: InfluenceTarget };
   defaultTitle: string;
   onExportSuccess: (fileName: string) => void;
 }
@@ -48,15 +51,23 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
   result,
   activeMethod,
   castiglianoConfig,
+  activeInfluenceSelection,
   defaultTitle,
   onExportSuccess,
 }) => {
+  const hasInfluencePath = useMemo(() => detectInfluencePaths(result).length > 0, [result]);
+
   const [selectedMethods, setSelectedMethods] = useState<FrameSolutionMethod[]>([activeMethod]);
   const [includeSummary, setIncludeSummary] = useState(true);
   const [includeDiagrams, setIncludeDiagrams] = useState(true);
+  const [includeInfluenceLines, setIncludeInfluenceLines] = useState(hasInfluencePath);
+  const [influenceExportMode, setInfluenceExportMode] = useState<'key_set' | 'current_only'>(
+    'key_set'
+  );
   const [includeSymmetry, setIncludeSymmetry] = useState(Boolean(result.symmetry?.isSymmetric));
   const [docTitle, setDocTitle] = useState(defaultTitle);
   const [exporting, setExporting] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [previewData, setPreviewData] = useState<FrameWordPreviewResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -66,13 +77,22 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
       setSelectedMethods([activeMethod]);
       setIncludeSummary(true);
       setIncludeDiagrams(true);
+      setIncludeInfluenceLines(hasInfluencePath);
       setIncludeSymmetry(Boolean(result.symmetry?.isSymmetric));
       setDocTitle(defaultTitle || result.model.title || '平面結構學解答');
       setPreviewData(null);
       setLoadingPreview(false);
+      setExportingPdf(false);
       setErrorMsg(null);
     }
-  }, [isOpen, activeMethod, defaultTitle, result.model.title, result.symmetry?.isSymmetric]);
+  }, [
+    isOpen,
+    activeMethod,
+    defaultTitle,
+    result.model.title,
+    result.symmetry?.isSymmetric,
+    hasInfluencePath,
+  ]);
 
   if (!isOpen) return null;
 
@@ -156,14 +176,20 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
       includeSummary,
       includeSymmetry: includeSymmetry && Boolean(result.symmetry?.isSymmetric),
       includeDiagrams,
+      includeInfluenceLines: includeInfluenceLines && hasInfluencePath,
+      influenceLineSelection: {
+        pathId: activeInfluenceSelection?.pathId,
+        target: activeInfluenceSelection?.target,
+        mode: influenceExportMode,
+      },
       castiglianoConfig,
       documentTitle: docTitle.trim() || defaultTitle,
     };
   };
 
   const handleOpenPreview = async () => {
-    if (selectedMethods.length === 0 && !includeSummary) {
-      setErrorMsg('請至少勾選一種解答方法，或勾選包含分析總表。');
+    if (selectedMethods.length === 0 && !includeSummary && !includeInfluenceLines) {
+      setErrorMsg('請至少勾選一種解答方法、分析總表或影響線分析。');
       return;
     }
     setLoadingPreview(true);
@@ -173,7 +199,7 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
       setPreviewData(preview);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? `Word 預覽產生失敗：${err.message}` : 'Word 預覽產生失敗，請稍後再試。'
+        err instanceof Error ? `計算書預覽產生失敗：${err.message}` : '計算書預覽產生失敗，請稍後再試。'
       );
     } finally {
       setLoadingPreview(false);
@@ -181,8 +207,8 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
   };
 
   const handleExport = async (cachedPreview?: FrameWordPreviewResult) => {
-    if (selectedMethods.length === 0 && !includeSummary) {
-      setErrorMsg('請至少勾選一種解答方法，或勾選包含分析總表。');
+    if (selectedMethods.length === 0 && !includeSummary && !includeInfluenceLines) {
+      setErrorMsg('請至少勾選一種解答方法、分析總表或影響線分析。');
       return;
     }
     setExporting(true);
@@ -192,11 +218,12 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
         ...buildExportPayload(),
         diagramImages: cachedPreview?.diagramImages,
         stepImages: cachedPreview?.stepImages,
+        influenceLineItems: cachedPreview?.influenceLineItems,
       });
       void logUsageEvent({
         action: 'export_word',
         moduleId: 'frame',
-        detail: `匯出結構學 Word 詳解：${docTitle.trim() || defaultTitle}`,
+        detail: `匯出結構學 Word 詳解（含 300-DPI 圖表${includeInfluenceLines ? '與影響線' : ''}）：${docTitle.trim() || defaultTitle}`,
       });
       onExportSuccess(fileName);
       setPreviewData(null);
@@ -210,17 +237,53 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
     }
   };
 
+  const handleExportPdf = async (cachedPreview?: FrameWordPreviewResult) => {
+    if (selectedMethods.length === 0 && !includeSummary && !includeInfluenceLines) {
+      setErrorMsg('請至少勾選一種解答方法、分析總表或影響線分析。');
+      return;
+    }
+    setExportingPdf(true);
+    setErrorMsg(null);
+    try {
+      const fileName = await exportFramePdfReport(
+        {
+          ...buildExportPayload(),
+          diagramImages: cachedPreview?.diagramImages,
+          stepImages: cachedPreview?.stepImages,
+          influenceLineItems: cachedPreview?.influenceLineItems,
+        },
+        cachedPreview
+      );
+      void logUsageEvent({
+        action: 'export_pdf',
+        moduleId: 'frame',
+        detail: `匯出結構學 PDF 計算書（含 300-DPI 圖表${includeInfluenceLines ? '與影響線' : ''}）：${docTitle.trim() || defaultTitle}`,
+      });
+      onExportSuccess(fileName);
+      setPreviewData(null);
+      onClose();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? `PDF 計算書產生失敗：${err.message}` : 'PDF 計算書產生失敗，請稍後再試。'
+      );
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   if (previewData) {
     return (
       <FrameWordPreviewModal
         preview={previewData}
         exporting={exporting}
+        exportingPdf={exportingPdf}
         onBack={() => setPreviewData(null)}
         onClose={() => {
           setPreviewData(null);
           onClose();
         }}
         onDownload={() => void handleExport(previewData)}
+        onDownloadPdf={() => void handleExportPdf(previewData)}
       />
     );
   }
@@ -288,7 +351,7 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
-      onClick={() => !exporting && !loadingPreview && onClose()}
+      onClick={() => !exporting && !exportingPdf && !loadingPreview && onClose()}
       role="dialog"
       aria-modal="true"
       aria-labelledby="frame-export-word-title"
@@ -305,12 +368,12 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
               id="frame-export-word-title"
               className="text-sm font-bold text-slate-950 dark:text-white"
             >
-              匯出結構學詳解 Word 檔（.docx）
+              匯出結構學計算書（Word / PDF）
             </h3>
           </div>
           <button
             type="button"
-            disabled={exporting || loadingPreview}
+            disabled={exporting || exportingPdf || loadingPreview}
             onClick={onClose}
             aria-label="關閉匯出視窗"
             className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800"
@@ -420,8 +483,45 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
                 onChange={(e) => setIncludeDiagrams(e.target.checked)}
                 className="h-4 w-4 rounded border-slate-300 text-blue-600"
               />
-              <span>包含白底高解析結構簡圖、彎矩圖（BMD）與剪力圖（SFD）附圖</span>
+              <span>包含 300-DPI 高解析結構簡圖、BMD、SFD、AFD 與彈性變形曲線附圖</span>
             </label>
+            {hasInfluencePath && (
+              <div className="space-y-1.5 rounded-lg border border-blue-200/80 bg-blue-50/40 p-2.5 dark:border-sky-900/60 dark:bg-sky-950/25">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-100">
+                  <input
+                    type="checkbox"
+                    checked={includeInfluenceLines}
+                    onChange={(e) => setIncludeInfluenceLines(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>包含影響線分析章節與 300-DPI 高解析度影響線圖表（Influence Line）</span>
+                </label>
+                {includeInfluenceLines && (
+                  <div className="flex flex-wrap items-center gap-3 pl-6 text-[11px] text-slate-600 dark:text-slate-300">
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="radio"
+                        name="il-export-mode"
+                        checked={influenceExportMode === 'key_set'}
+                        onChange={() => setInfluenceExportMode('key_set')}
+                        className="h-3.5 w-3.5 text-blue-600"
+                      />
+                      <span>關鍵影響線組（目前項目＋主要反力／斷面彎矩／剪力，至多 3 組）</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="radio"
+                        name="il-export-mode"
+                        checked={influenceExportMode === 'current_only'}
+                        onChange={() => setInfluenceExportMode('current_only')}
+                        className="h-3.5 w-3.5 text-blue-600"
+                      />
+                      <span>僅目前檢視之影響線</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
             {result.symmetry?.isSymmetric && (
               <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
                 <input
@@ -446,22 +546,22 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
         {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3 dark:border-slate-800 dark:bg-slate-950/40">
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            可先預覽完整 Word 內容與附圖，或直接下載 .docx 檔案
+            可先預覽完整計算書與附圖，或直接輸出 Word (.docx)／PDF (.pdf)
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={exporting || loadingPreview}
+              disabled={exporting || exportingPdf || loadingPreview}
               onClick={onClose}
-              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
             >
               取消
             </button>
             <button
               type="button"
-              disabled={exporting || loadingPreview}
+              disabled={exporting || exportingPdf || loadingPreview}
               onClick={() => void handleOpenPreview()}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3.5 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60 dark:border-sky-700 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3.5 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60 dark:border-sky-700 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60 cursor-pointer"
             >
               {loadingPreview ? (
                 <>
@@ -471,25 +571,43 @@ export const FrameExportWordModal: React.FC<FrameExportWordModalProps> = ({
               ) : (
                 <>
                   <Eye className="h-3.5 w-3.5" />
-                  <span>預覽完整解答</span>
+                  <span>預覽計算書</span>
                 </>
               )}
             </button>
             <button
               type="button"
-              disabled={exporting || loadingPreview}
+              disabled={exporting || exportingPdf || loadingPreview}
               onClick={() => void handleExport()}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500 cursor-pointer"
             >
               {exporting ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>產生 Word 檔中…</span>
+                  <span>產生 Word…</span>
                 </>
               ) : (
                 <>
                   <FileDown className="h-3.5 w-3.5" />
-                  <span>匯出 Word 解答 (.docx)</span>
+                  <span>匯出 Word (.docx)</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={exporting || exportingPdf || loadingPreview}
+              onClick={() => void handleExportPdf()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-60 dark:bg-rose-600 dark:hover:bg-rose-500 cursor-pointer"
+            >
+              {exportingPdf ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>產生 PDF…</span>
+                </>
+              ) : (
+                <>
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>匯出 PDF (.pdf)</span>
                 </>
               )}
             </button>

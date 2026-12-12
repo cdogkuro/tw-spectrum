@@ -386,12 +386,18 @@ export async function renderSvgToPngBuffer(
 ): Promise<{ dataUrl: string; bytes: Uint8Array; width: number; height: number } | null> {
   try {
     const rect = svgEl.getBoundingClientRect();
-    const width = Math.max(960, Math.round((rect.width || 880) * 2));
-    const height = Math.max(520, Math.round((rect.height || 430) * 2));
+    const baseW = Math.max(780, rect.width || 880);
+    const baseH = Math.max(380, rect.height || 430);
+    const scale = 3; // 3x HiDPI (~300 DPI print clarity for Word & PDF)
+    const width = Math.max(1680, Math.round(baseW * scale));
+    const height = Math.max(820, Math.round(baseH * scale));
     const cloned = svgEl.cloneNode(true) as SVGSVGElement;
     cloned.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     cloned.setAttribute('width', String(width));
     cloned.setAttribute('height', String(height));
+    if (!cloned.getAttribute('viewBox') && rect.width > 0 && rect.height > 0) {
+      cloned.setAttribute('viewBox', `0 0 ${Math.round(rect.width)} ${Math.round(rect.height)}`);
+    }
 
     const svgString = new XMLSerializer().serializeToString(cloned);
     const url = URL.createObjectURL(new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' }));
@@ -408,6 +414,8 @@ export async function renderSvgToPngBuffer(
           resolve(null);
           return;
         }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.fillStyle = backgroundColor;
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);

@@ -37,6 +37,7 @@ import {
   DEFAULT_TRUSS_CASTIGLIANO_CONFIG,
   type TrussCastiglianoConfig,
 } from './engine/trussCastiglianoSolver';
+import type { InfluenceTarget } from './engine/influenceLineSolver';
 import {
   type FrameDraft,
   createFrameRecordId,
@@ -116,6 +117,9 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
   const [savedRecords, setSavedRecords] = useState<SavedFrameRecord[]>([]);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [exportWordModalOpen, setExportWordModalOpen] = useState(false);
+  const [activeInfluenceSelection, setActiveInfluenceSelection] = useState<
+    { pathId: string; target: InfluenceTarget } | undefined
+  >(undefined);
   const [activeSolutionMethod, setActiveSolutionMethod] = useState<FrameSolutionMethod>(() => {
     const draft = loadFrameDraft();
     return draft?.activeSolutionMethod ?? 'slope_deflection';
@@ -491,11 +495,11 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
               type="button"
               onClick={() => setExportWordModalOpen(true)}
               disabled={!result}
-              title="選擇解法並匯出 Microsoft Word (.docx) 詳解檔案"
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60 whitespace-nowrap"
+              title="匯出高解析度結構學計算書（Word .docx / PDF .pdf，含內力圖與影響線）"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60 whitespace-nowrap cursor-pointer"
             >
               <FileDown className="h-3.5 w-3.5" />
-              <span>匯出 Word 解答</span>
+              <span>匯出 Word / PDF</span>
             </button>
 
             <button
@@ -617,7 +621,10 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
                     configLoadToken={configLoadToken}
                   />
                 ) : activeTab === 'influence' ? (
-                  <FrameInfluenceLineView result={result} />
+                  <FrameInfluenceLineView
+                    result={result}
+                    onSelectionChange={setActiveInfluenceSelection}
+                  />
                 ) : (
                   <FrameComparisonView result={result} />
                 )
@@ -776,7 +783,7 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
           </div>
         </div>
       )}
-      {/* Export Word Modal */}
+      {/* Export Word / PDF Calculation Book Modal */}
       {result && (
         <FrameExportWordModal
           isOpen={exportWordModalOpen}
@@ -784,8 +791,9 @@ export const FrameModule: React.FC<FrameModuleProps> = ({
           result={result}
           activeMethod={activeSolutionMethod}
           castiglianoConfig={castiglianoConfig}
+          activeInfluenceSelection={activeInfluenceSelection}
           defaultTitle={activeRecordName || model.title || '平面結構學解答'}
-          onExportSuccess={(fileName) => showToast(`已匯出 Word 解答檔「${fileName}」`)}
+          onExportSuccess={(fileName) => showToast(`已匯出高解析計算書「${fileName}」`)}
         />
       )}
     </>

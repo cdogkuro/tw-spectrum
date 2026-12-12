@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -626,8 +627,12 @@ export function useAppDocs(): UseAppDocsResult {
         updatedAt: serverTimestamp(),
       };
 
+      let opType = versionCustomized ? OperationType.UPDATE : OperationType.CREATE;
       try {
-        if (versionCustomized) {
+        const existingSnap = await getDoc(ref);
+        const docExists = existingSnap.exists();
+        opType = docExists ? OperationType.UPDATE : OperationType.CREATE;
+        if (docExists) {
           await updateDoc(ref, payload);
         } else {
           await setDoc(ref, {
@@ -639,11 +644,7 @@ export function useAppDocs(): UseAppDocsResult {
         setVersionCustomized(true);
         saveCached(VERSION_CACHE_KEY, check.sanitized);
       } catch (error) {
-        handleFirestoreError(
-          error,
-          versionCustomized ? OperationType.UPDATE : OperationType.CREATE,
-          path
-        );
+        handleFirestoreError(error, opType, path);
       }
     },
     [user, isAdmin, versionCustomized]
@@ -684,8 +685,12 @@ export function useAppDocs(): UseAppDocsResult {
         updatedAt: serverTimestamp(),
       };
 
+      let opType = manualCustomized ? OperationType.UPDATE : OperationType.CREATE;
       try {
-        if (manualCustomized) {
+        const existingSnap = await getDoc(ref);
+        const docExists = existingSnap.exists();
+        opType = docExists ? OperationType.UPDATE : OperationType.CREATE;
+        if (docExists) {
           await updateDoc(ref, payload);
         } else {
           await setDoc(ref, {
@@ -697,11 +702,7 @@ export function useAppDocs(): UseAppDocsResult {
         setManualCustomized(true);
         saveCached(MANUAL_CACHE_KEY, check.sanitized);
       } catch (error) {
-        handleFirestoreError(
-          error,
-          manualCustomized ? OperationType.UPDATE : OperationType.CREATE,
-          path
-        );
+        handleFirestoreError(error, opType, path);
       }
     },
     [user, isAdmin, manualCustomized]
@@ -742,8 +743,12 @@ export function useAppDocs(): UseAppDocsResult {
         updatedAt: serverTimestamp(),
       };
 
+      let opType = moduleVisibilityCustomized ? OperationType.UPDATE : OperationType.CREATE;
       try {
-        if (moduleVisibilityCustomized) {
+        const existingSnap = await getDoc(ref);
+        const docExists = existingSnap.exists();
+        opType = docExists ? OperationType.UPDATE : OperationType.CREATE;
+        if (docExists) {
           await updateDoc(ref, payload);
         } else {
           await setDoc(ref, {
@@ -755,11 +760,7 @@ export function useAppDocs(): UseAppDocsResult {
         setModuleVisibilityCustomized(true);
         saveCached(MODULE_VISIBILITY_CACHE_KEY, check.sanitized);
       } catch (error) {
-        handleFirestoreError(
-          error,
-          moduleVisibilityCustomized ? OperationType.UPDATE : OperationType.CREATE,
-          path
-        );
+        handleFirestoreError(error, opType, path);
       }
     },
     [user, isAdmin, moduleVisibilityCustomized]
@@ -813,8 +814,12 @@ export function useAppDocs(): UseAppDocsResult {
         updatedAt: serverTimestamp(),
       };
 
+      let opType = moduleDescriptionsCustomized ? OperationType.UPDATE : OperationType.CREATE;
       try {
-        if (moduleDescriptionsCustomized) {
+        const existingSnap = await getDoc(ref);
+        const docExists = existingSnap.exists();
+        opType = docExists ? OperationType.UPDATE : OperationType.CREATE;
+        if (docExists) {
           await updateDoc(ref, payload);
         } else {
           await setDoc(ref, {
@@ -826,11 +831,7 @@ export function useAppDocs(): UseAppDocsResult {
         setModuleDescriptionsCustomized(true);
         saveCached(MODULE_DESCRIPTIONS_CACHE_KEY, check.sanitized);
       } catch (error) {
-        handleFirestoreError(
-          error,
-          moduleDescriptionsCustomized ? OperationType.UPDATE : OperationType.CREATE,
-          path
-        );
+        handleFirestoreError(error, opType, path);
       }
     },
     [user, isAdmin, moduleDescriptionsCustomized]

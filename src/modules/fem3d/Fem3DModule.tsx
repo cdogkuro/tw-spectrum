@@ -7,8 +7,11 @@ import {
   BookOpen,
   Box,
   Database,
+  FileDown,
   FileEdit,
+  FileText,
   FolderOpen,
+  Loader2,
   LogOut,
   Moon,
   RotateCcw,
@@ -45,6 +48,10 @@ import type {
   Model3D,
   SavedFem3DRecord,
 } from './types/fem3d';
+import {
+  exportFem3DPdfReport,
+  exportFem3DWordReport,
+} from './utils/fem3dReportExport';
 
 type Fem3DActiveTab = 'viewport' | 'spectrum' | 'forces' | 'saved';
 
@@ -108,6 +115,8 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
+  const [exportingWord, setExportingWord] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   // Auto-save draft to localStorage
   useEffect(() => {
@@ -169,6 +178,48 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
     setSelectedElementId(null);
     setSelectedNodeId(null);
     showToast('已重設為預設 3F RC 空間剛架模型');
+  };
+
+  const handleExportWord = async () => {
+    if (!result) {
+      showToast('目前尚無有效分析結果，無法匯出計算書');
+      return;
+    }
+    try {
+      setExportingWord(true);
+      await exportFem3DWordReport(model, result, activeRecordName || model.title);
+      void logUsageEvent({
+        action: 'export_word',
+        moduleId: 'fem3d',
+        detail: `匯出 3D FEM 分析計算書 Word（${activeRecordName || model.title}）`,
+      });
+      showToast('已匯出 3D 結構動力計算書 Word (.docx，含 300 DPI 圖表)');
+    } catch {
+      showToast('Word 計算書匯出失敗，請重試');
+    } finally {
+      setExportingWord(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (!result) {
+      showToast('目前尚無有效分析結果，無法匯出計算書');
+      return;
+    }
+    try {
+      setExportingPdf(true);
+      await exportFem3DPdfReport(model, result, activeRecordName || model.title);
+      void logUsageEvent({
+        action: 'export_pdf',
+        moduleId: 'fem3d',
+        detail: `匯出 3D FEM 分析計算書 PDF（${activeRecordName || model.title}）`,
+      });
+      showToast('已匯出 3D 結構動力計算書 PDF (.pdf，含 300 DPI 圖表)');
+    } catch {
+      showToast('PDF 計算書匯出失敗，請重試');
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const openSaveModal = () => {
@@ -398,6 +449,34 @@ export const Fem3DModule: React.FC<Fem3DModuleProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleExportWord()}
+              disabled={!result || exportingWord || exportingPdf}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap cursor-pointer"
+            >
+              {exportingWord ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileDown className="h-3.5 w-3.5" />
+              )}
+              <span>{exportingWord ? '產生 Word…' : '匯出 Word'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleExportPdf()}
+              disabled={!result || exportingPdf || exportingWord}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-50 dark:bg-rose-600 dark:hover:bg-rose-500 whitespace-nowrap cursor-pointer"
+            >
+              {exportingPdf ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileText className="h-3.5 w-3.5" />
+              )}
+              <span>{exportingPdf ? '產生 PDF…' : '匯出 PDF'}</span>
+            </button>
+
             <button
               type="button"
               onClick={handleResetDefaults}

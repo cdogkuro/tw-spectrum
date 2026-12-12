@@ -29,6 +29,11 @@ import {
   type TrussCastiglianoConfig,
 } from '../engine/trussCastiglianoSolver';
 import { solveFrameGeneralizedCastigliano } from '../engine/frameCastiglianoSolver';
+import {
+  buildInfluenceLineExportBundle,
+  type FrameInfluenceExportItem,
+  type FrameInfluenceExportSelection,
+} from './influenceLineExport';
 import type {
   DirectStiffnessDerivation,
   ForceEnergyDerivation,
@@ -142,6 +147,9 @@ export interface FrameWordExportOptions {
   includeSummary: boolean;
   includeSymmetry: boolean;
   includeDiagrams?: boolean;
+  includeInfluenceLines?: boolean;
+  influenceLineSelection?: FrameInfluenceExportSelection;
+  influenceLineItems?: FrameInfluenceExportItem[];
   diagramImages?: DiagramImageAsset[];
   stepImages?: Record<string, DiagramImageAsset>;
   castiglianoConfig?: TrussCastiglianoConfig;
@@ -174,6 +182,7 @@ export interface FrameWordPreviewResult {
   blocks: FrameWordPreviewBlock[];
   diagramImages: DiagramImageAsset[];
   stepImages: Record<string, DiagramImageAsset>;
+  influenceLineItems: FrameInfluenceExportItem[];
 }
 
 const previewBlockMap = new WeakMap<Paragraph | Table, FrameWordPreviewBlock>();
@@ -2464,6 +2473,7 @@ function buildFrameWordChildren(options: FrameWordExportOptions): {
     includeSummary,
     includeSymmetry,
     diagramImages = [],
+    influenceLineItems = [],
     stepImages,
     castiglianoConfig,
     documentTitle,
@@ -2976,6 +2986,73 @@ function buildFrameWordChildren(options: FrameWordExportOptions): {
     appendMethodToDoc(children, result, methodId, prefix, stepImages, castiglianoConfig);
   });
 
+  // Influence Line Analysis Section (High-Resolution 300-DPI Influence Line Diagrams)
+  if (influenceLineItems.length > 0) {
+    children.push(makeH1('影響線分析與高解析度影響線圖表（Influence Line）', true));
+    children.push(
+      makeBody(
+        `本節依單位移動載重法與 Müller-Breslau 原理，計算結構沿主移動載重路徑之精確影響線 η(x)（包含黃金分割法極值精化與斷面跳躍點解析），共收錄 ${influenceLineItems.length} 組關鍵影響線圖表與包絡指標。`
+      )
+    );
+    children.push(
+      makeTable(
+        ['影響線目標', '載重路徑', '結構性質', '最大正影響值 max η⁺', '最大負影響值 max η⁻', '正／負面積 (A⁺ / A⁻)'],
+        influenceLineItems.map(({ il }) => [
+          il.targetTitle,
+          il.path.label,
+          il.isStaticallyDeterminate ? '靜定（線性）' : '靜不定（曲線）',
+          `+${fmtNum(il.maxPositive.eta, 4)} @ x=${fmtNum(il.maxPositive.x, 3)}m`,
+          `${fmtNum(il.maxNegative.eta, 4)} @ x=${fmtNum(il.maxNegative.x, 3)}m`,
+          `+${fmtNum(il.positiveArea, 3)} / ${fmtNum(il.negativeArea, 3)} ${il.areaUnit}`,
+        ])
+      )
+    );
+
+    influenceLineItems.forEach(({ il, image }, idx) => {
+      children.push(makeH2(`影響線 ${idx + 1}：${il.targetTitle}`));
+      children.push(
+        makeBody(
+          `移動載重路徑：${il.path.label}（總長 ${fmtNum(il.path.totalLength, 2)} m）｜ 影響值單位：${il.ordinateUnit} ｜ 淨影響面積：${fmtNum(il.netArea, 3)} ${il.areaUnit}`
+        )
+      );
+      children.push(
+        makeImageParagraph(
+          {
+            title: image.title,
+            data: image.bytes,
+            width: image.width,
+            height: image.height,
+          },
+          { before: 60, after: 120 }
+        )
+      );
+      if (il.mullerBreslauSteps.length > 0) {
+        children.push(
+          makeBody(`Müller-Breslau 定性／定量檢核（${il.mullerBreslauTitle}）：`, {
+            bold: true,
+            color: '1D4ED8',
+          })
+        );
+        for (const step of il.mullerBreslauSteps.slice(0, 4)) {
+          children.push(makeBody(`• ${step}`, { indent: 240 }));
+        }
+      }
+      if (il.controlPoints.length > 0) {
+        children.push(
+          makeTable(
+            ['關鍵點', '座標 x (m)', `影響值 η(x) (${il.ordinateUnit})`, '力學說明'],
+            il.controlPoints.slice(0, 12).map((cp) => [
+              cp.label,
+              fmtNum(cp.x, 3),
+              `${cp.eta >= 0 ? '+' : ''}${fmtNum(cp.eta, 4)}`,
+              cp.note,
+            ])
+          )
+        );
+      }
+    });
+  }
+
   // Footer note
   children.push(makeFooterParagraph(`— 平面結構學解題系統（${APP_VERSION}）自動產生 —`));
 
@@ -3020,7 +3097,7 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
  */
 function buildStandaloneDiagramSvg(
   result: FrameAnalysisResult,
-  mode: 'structure' | 'moment' | 'shear' | 'axial'
+  mode: 'structure' | 'moment' | 'shear' | 'axial' | 'deformed'
 ): string {
   const nodes = result.model.nodes;
   const members = result.members;
@@ -3045,6 +3122,7 @@ function buildStandaloneDiagramSvg(
   const toY = (y: number) => H / 2 - (y - cy) * scale;
 
   let maxVal = 1e-6;
+  let maxDispM = 1e-9;
   if (mode === 'moment') {
     for (const m of members) {
       for (const s of m.samples) maxVal = Math.max(maxVal, Math.abs(s.M));
@@ -3053,8 +3131,18 @@ function buildStandaloneDiagramSvg(
     for (const m of members) {
       for (const s of m.samples) maxVal = Math.max(maxVal, Math.abs(s.V));
     }
+  } else if (mode === 'deformed') {
+    for (const m of members) {
+      for (const s of m.samples) {
+        maxDispM = Math.max(maxDispM, Math.hypot(s.ux, s.uy));
+      }
+    }
+    for (const nr of result.nodes) {
+      maxDispM = Math.max(maxDispM, Math.hypot(nr.ux, nr.uy));
+    }
   }
   const diagPx = 54;
+  const defScalePx = maxDispM > 1e-9 ? 46 / maxDispM : 0;
 
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
@@ -3068,10 +3156,12 @@ function buildStandaloneDiagramSvg(
     mode === 'structure'
       ? `結構幾何、支承與外載重簡圖（單位：${fUnit}, ${mUnit}）`
       : mode === 'axial'
-        ? `桁架軸力圖 AFD 與支承反力標註（單位：${fUnit}）`
+        ? `${result.truss.applicable ? '桁架' : '結構'}軸力圖 AFD 與支承反力標註（單位：${fUnit}）`
         : mode === 'moment'
           ? `彎矩圖 BMD（單位：${mUnit}，繪於受壓側／壓力區）`
-          : `剪力圖 SFD（單位：${fUnit}）`;
+          : mode === 'deformed'
+            ? `彈性變形曲線圖（最大位移 δ_max = ${fmtNum(maxDispM * 1000, 3)} mm，視覺放大繪製）`
+            : `剪力圖 SFD（單位：${fUnit}）`;
   parts.push(
     `<text x="16" y="24" font-family="Microsoft JhengHei, sans-serif" font-size="13" font-weight="700" fill="#1E3A8A">${cap}</text>`
   );
@@ -3084,6 +3174,50 @@ function buildStandaloneDiagramSvg(
         `<tspan fill="#059669">→ 綠：支承反力</tspan>` +
       `</text>`
     );
+  } else if (mode === 'deformed') {
+    parts.push(
+      `<text x="${W - 16}" y="24" text-anchor="end" font-family="Microsoft JhengHei, sans-serif" font-size="11" font-weight="600" fill="#475569">` +
+        `<tspan fill="#94A3B8">┅ 灰虛線：原結構</tspan>  ` +
+        `<tspan fill="#7C3AED">━ 紫實線：變形後曲線</tspan>` +
+      `</text>`
+    );
+  }
+
+  // Deformed elastic curve overlay
+  if (mode === 'deformed') {
+    let peakX = 0;
+    let peakY = 0;
+    let peakMm = 0;
+    for (const m of members) {
+      if (m.samples.length < 2) continue;
+      const dPts = m.samples
+        .map((s) => {
+          const sx = toX(s.gx) + s.ux * defScalePx;
+          const sy = toY(s.gy) - s.uy * defScalePx;
+          const magMm = Math.hypot(s.ux, s.uy) * 1000;
+          if (magMm > peakMm) {
+            peakMm = magMm;
+            peakX = sx;
+            peakY = sy;
+          }
+          return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+        })
+        .join(' ');
+      parts.push(
+        `<polyline points="${dPts}" fill="none" stroke="#7C3AED" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>`
+      );
+    }
+    if (peakMm > 1e-4) {
+      const lbl = `δ_max = ${fmtNum(peakMm, 3)} mm`;
+      const bw = Math.max(106, lbl.length * 6.8 + 12);
+      const bx = Math.max(18, Math.min(W - bw - 18, peakX - bw / 2));
+      const by = Math.max(40, peakY - 26);
+      parts.push(
+        `<circle cx="${peakX.toFixed(1)}" cy="${peakY.toFixed(1)}" r="4.2" fill="#7C3AED" stroke="#FFFFFF" stroke-width="1.6"/>`,
+        `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="18" rx="4" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1"/>`,
+        `<text x="${(bx + bw / 2).toFixed(1)}" y="${(by + 12.5).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="10" font-weight="700" fill="#6D28D9">${lbl}</text>`
+      );
+    }
   }
 
   // Diagram fills for M or V
@@ -3281,6 +3415,10 @@ function buildStandaloneDiagramSvg(
           `<rect x="${(mx - pillW / 2).toFixed(1)}" y="${(my - pillH / 2).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH}" rx="4" fill="#FFFFFF" fill-opacity="0.93" stroke="${barStroke}" stroke-width="1"/>` +
           `<text x="${mx.toFixed(1)}" y="${(my + 3.8).toFixed(1)}" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="${isZero ? '#64748B' : barStroke}">${lbl}</text>` +
         `</g>`
+      );
+    } else if (mode === 'deformed') {
+      parts.push(
+        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#94A3B8" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>`
       );
     } else {
       parts.push(
@@ -3786,12 +3924,14 @@ async function svgStringToPngBytes(
         el.onerror = (err) => reject(err);
         el.src = url;
       });
-      const scale = 2; // 2x retina crispness in Word
+      const scale = 3; // 3x HiDPI (~300 DPI print crispness for Word & PDF)
       const canvas = document.createElement('canvas');
       canvas.width = pixelWidth * scale;
       canvas.height = pixelHeight * scale;
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
@@ -3810,17 +3950,37 @@ async function svgStringToPngBytes(
 }
 
 async function buildDiagramAssets(result: FrameAnalysisResult): Promise<DiagramImageAsset[]> {
-  const configs: Array<{ mode: 'structure' | 'moment' | 'shear' | 'axial'; title: string }> =
-    result.truss.applicable
-      ? [
-          { mode: 'structure', title: '2.1 桁架幾何、支承與外載重簡圖' },
-          { mode: 'axial', title: '2.2 桁架軸力圖（AFD）與支承反力標註' },
-        ]
-      : [
-          { mode: 'structure', title: '2.1 結構幾何、支承與外載重簡圖' },
-          { mode: 'moment', title: '2.2 彎矩圖（BMD，繪於受壓側）' },
-          { mode: 'shear', title: '2.3 剪力圖（SFD）' },
-        ];
+  const hasSignificantAxial = result.members.some((m) =>
+    m.samples.some((s) => Math.abs(s.N) > 1e-3)
+  );
+  const hasDeformation = result.nodes.some((n) => Math.hypot(n.ux, n.uy) > 1e-9);
+  const configs: Array<{
+    mode: 'structure' | 'moment' | 'shear' | 'axial' | 'deformed';
+    title: string;
+  }> = result.truss.applicable
+    ? [
+        { mode: 'structure', title: '2.1 桁架幾何、支承與外載重簡圖' },
+        { mode: 'axial', title: '2.2 桁架軸力圖（AFD）與支承反力標註' },
+        ...(hasDeformation
+          ? [{ mode: 'deformed' as const, title: '2.3 桁架彈性變形曲線圖' }]
+          : []),
+      ]
+    : [
+        { mode: 'structure', title: '2.1 結構幾何、支承與外載重簡圖' },
+        { mode: 'moment', title: '2.2 彎矩圖（BMD，繪於受壓側）' },
+        { mode: 'shear', title: '2.3 剪力圖（SFD）' },
+        ...(hasSignificantAxial
+          ? [{ mode: 'axial' as const, title: '2.4 軸力圖（AFD）與支承反力標註' }]
+          : []),
+        ...(hasDeformation
+          ? [
+              {
+                mode: 'deformed' as const,
+                title: hasSignificantAxial ? '2.5 結構彈性變形曲線圖' : '2.4 結構彈性變形曲線圖',
+              },
+            ]
+          : []),
+      ];
   const assets: DiagramImageAsset[] = [];
   for (const cfg of configs) {
     const svg = buildStandaloneDiagramSvg(result, cfg.mode);
@@ -5164,6 +5324,13 @@ export async function buildFrameWordPreview(
   if (options.includeDiagrams && diagramImages.length === 0) {
     diagramImages = await buildDiagramAssets(options.result);
   }
+  let influenceLineItems = options.influenceLineItems ?? [];
+  if (options.includeInfluenceLines && influenceLineItems.length === 0) {
+    influenceLineItems = await buildInfluenceLineExportBundle(
+      options.result,
+      options.influenceLineSelection
+    );
+  }
   const stepImages =
     options.stepImages ??
     (await buildStepDiagramAssets(
@@ -5175,6 +5342,7 @@ export async function buildFrameWordPreview(
   const resolvedOptions: FrameWordExportOptions = {
     ...options,
     diagramImages,
+    influenceLineItems,
     stepImages,
   };
   const { children, titleName, selectedLabels } = buildFrameWordChildren(resolvedOptions);
@@ -5191,6 +5359,7 @@ export async function buildFrameWordPreview(
     blocks,
     diagramImages,
     stepImages,
+    influenceLineItems,
   };
 }
 
@@ -5265,12 +5434,19 @@ export function serializeWordPreviewBlocksToMarkdown(
 
 /**
  * Generates and downloads a Word (.docx) file containing the selected
- * structural analysis solution methods and optional summary / symmetry / diagrams.
+ * structural analysis solution methods and optional summary / symmetry / diagrams / influence lines.
  */
 export async function exportFrameWordReport(options: FrameWordExportOptions): Promise<string> {
   let diagramImages = options.diagramImages ?? [];
   if (options.includeDiagrams && diagramImages.length === 0) {
     diagramImages = await buildDiagramAssets(options.result);
+  }
+  let influenceLineItems = options.influenceLineItems ?? [];
+  if (options.includeInfluenceLines && influenceLineItems.length === 0) {
+    influenceLineItems = await buildInfluenceLineExportBundle(
+      options.result,
+      options.influenceLineSelection
+    );
   }
   const stepImages =
     options.stepImages ??
@@ -5283,6 +5459,7 @@ export async function exportFrameWordReport(options: FrameWordExportOptions): Pr
   const doc = buildFrameWordDocument({
     ...options,
     diagramImages,
+    influenceLineItems,
     stepImages,
   });
 

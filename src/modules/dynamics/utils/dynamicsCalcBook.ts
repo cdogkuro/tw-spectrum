@@ -3,6 +3,7 @@ import {
   BorderStyle,
   Document,
   HeadingLevel,
+  ImageRun,
   Packer,
   Paragraph,
   ShadingType,
@@ -13,12 +14,19 @@ import {
   WidthType,
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
+import {
+  EngineeringPdfComposer,
+  triggerFileDownload,
+  type HiResImageAsset,
+  type PdfCellAlign,
+} from '../../../utils/hiresReportEngine';
 import { PERIOD_METHOD_LABELS } from '../../seismic/engine/spectrumEngine';
 import { G_ACCEL } from '../engine/dynamicsSolver';
 import type {
   DynamicsAnalysisResult,
   ShearBuildingModel,
 } from '../types/dynamics';
+import type { DynamicsReportCharts } from './dynamicsChartSvg';
 
 export type DynamicsCalcBookBlock =
   | { kind: 'h1'; id: string; text: string }
@@ -1396,7 +1404,46 @@ export function serializeDynamicsCalcBookToMarkdown(
   return lines.join('\n');
 }
 
-export async function exportDynamicsCalcBookToWord(book: DynamicsCalcBookDocument): Promise<void> {
+function buildWordChartParagraphs(
+  asset: HiResImageAsset | null,
+  caption: string,
+  font: string
+): Paragraph[] {
+  if (!asset) return [];
+  const imgW = Math.min(560, asset.width);
+  const imgH = Math.round((imgW * asset.height) / Math.max(asset.width, 1));
+  return [
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 120, after: 40 },
+      children: [
+        new ImageRun({
+          data: asset.bytes,
+          transformation: { width: imgW, height: imgH },
+          type: 'png',
+        }),
+      ],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 140 },
+      children: [
+        new TextRun({
+          text: caption,
+          italics: true,
+          size: 17,
+          font,
+          color: '475569',
+        }),
+      ],
+    }),
+  ];
+}
+
+export async function exportDynamicsCalcBookToWord(
+  book: DynamicsCalcBookDocument,
+  charts?: DynamicsReportCharts
+): Promise<void> {
   const FONT = 'Microsoft JhengHei';
   const MONO = 'Consolas';
   const children: Array<Paragraph | Table> = [];
@@ -1437,7 +1484,40 @@ export async function exportDynamicsCalcBookToWord(book: DynamicsCalcBookDocumen
     right: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
   };
 
+  const inserted = { modeShapes: false, responseSpectrum: false, storyShearDrift: false };
+
   for (const b of book.blocks) {
+    if (charts && b.kind === 'h1') {
+      if (b.id === 'ch-4' && !inserted.modeShapes) {
+        children.push(
+          ...buildWordChartParagraphs(
+            charts.modeShapes,
+            '圖 3-1：結構前 N 階模態振形與自然週期特徵圖（300 DPI 高解析度）',
+            FONT
+          )
+        );
+        inserted.modeShapes = true;
+      } else if (b.id === 'ch-6' && !inserted.responseSpectrum) {
+        children.push(
+          ...buildWordChartParagraphs(
+            charts.responseSpectrum,
+            '圖 5-1：台灣耐震設計反應譜與各階模態週期落點圖（300 DPI 高解析度）',
+            FONT
+          )
+        );
+        inserted.responseSpectrum = true;
+      } else if (b.id === 'ch-9' && !inserted.storyShearDrift) {
+        children.push(
+          ...buildWordChartParagraphs(
+            charts.storyShearDrift,
+            '圖 8-1：各樓層設計層剪力（CQC / SRSS / 靜力法）與層間變位角檢核圖（300 DPI 高解析度）',
+            FONT
+          )
+        );
+        inserted.storyShearDrift = true;
+      }
+    }
+
     switch (b.kind) {
       case 'h1':
         children.push(
@@ -1729,6 +1809,36 @@ export async function exportDynamicsCalcBookToWord(book: DynamicsCalcBookDocumen
     }
   }
 
+  if (charts) {
+    if (!inserted.modeShapes) {
+      children.push(
+        ...buildWordChartParagraphs(
+          charts.modeShapes,
+          '附圖 1：結構前 N 階模態振形與自然週期特徵圖（300 DPI 高解析度）',
+          FONT
+        )
+      );
+    }
+    if (!inserted.responseSpectrum) {
+      children.push(
+        ...buildWordChartParagraphs(
+          charts.responseSpectrum,
+          '附圖 2：台灣耐震設計反應譜與各階模態週期落點圖（300 DPI 高解析度）',
+          FONT
+        )
+      );
+    }
+    if (!inserted.storyShearDrift) {
+      children.push(
+        ...buildWordChartParagraphs(
+          charts.storyShearDrift,
+          '附圖 3：各樓層設計層剪力與層間變位角檢核圖（300 DPI 高解析度）',
+          FONT
+        )
+      );
+    }
+  }
+
   const doc = new Document({
     sections: [
       {
@@ -1743,12 +1853,147 @@ export async function exportDynamicsCalcBookToWord(book: DynamicsCalcBookDocumen
   });
 
   const blob = await Packer.toBlob(doc);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${book.fileNameBase}.docx`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerFileDownload(blob, `${book.fileNameBase}.docx`);
+}
+
+export async function exportDynamicsCalcBookToPdf(
+  book: DynamicsCalcBookDocument,
+  charts?: DynamicsReportCharts
+): Promise<void> {
+  await EngineeringPdfComposer.waitForFonts();
+
+  const composer = new EngineeringPdfComposer({
+    docTitle: book.title,
+    headerRightText: '結構動力學與反應譜分析完整計算書',
+    footerLeftText: '模組 05 結構動力學與反應譜系統（300-DPI 高解析度計算書）',
+    appVersion: APP_VERSION,
+  });
+
+  composer.drawCoverHeader(
+    book.title,
+    `${book.subtitle} · 產出時間：${book.generatedAtText}`,
+    [
+      {
+        label: '計算書章節',
+        value: `${book.stats.chapterCount} 章`,
+        sub: '依台灣耐震設計規範編排',
+        accent: 'navy',
+      },
+      {
+        label: '詳解算式',
+        value: `${book.stats.formulaCount} 組`,
+        sub: '完整數值代入推演',
+        accent: 'blue',
+      },
+      {
+        label: '工程數據表',
+        value: `${book.stats.tableCount} 份`,
+        sub: '矩陣、振態與層反應彙整',
+        accent: 'emerald',
+      },
+      {
+        label: '高解析分析圖表',
+        value: '300 DPI',
+        sub: '模態振形／反應譜／剪力檢核',
+        accent: 'violet',
+      },
+    ],
+    'STRUCTURAL DYNAMICS & RESPONSE SPECTRUM CALCULATION REPORT'
+  );
+
+  const inserted = { modeShapes: false, responseSpectrum: false, storyShearDrift: false };
+
+  for (const b of book.blocks) {
+    if (charts && b.kind === 'h1') {
+      if (b.id === 'ch-4' && !inserted.modeShapes && charts.modeShapes) {
+        await composer.drawChartImage(
+          charts.modeShapes,
+          '圖 3-1：結構前 N 階模態振形與自然週期特徵圖（300 DPI）'
+        );
+        inserted.modeShapes = true;
+      } else if (b.id === 'ch-6' && !inserted.responseSpectrum && charts.responseSpectrum) {
+        await composer.drawChartImage(
+          charts.responseSpectrum,
+          '圖 5-1：台灣耐震設計反應譜與各階模態週期落點圖（300 DPI）'
+        );
+        inserted.responseSpectrum = true;
+      } else if (b.id === 'ch-9' && !inserted.storyShearDrift && charts.storyShearDrift) {
+        await composer.drawChartImage(
+          charts.storyShearDrift,
+          '圖 8-1：各樓層設計層剪力（CQC / SRSS / 靜力法）與層間變位角檢核圖（300 DPI）'
+        );
+        inserted.storyShearDrift = true;
+      }
+    }
+
+    switch (b.kind) {
+      case 'h1':
+        composer.drawSectionTitle(b.text);
+        break;
+      case 'h2':
+        composer.drawSubTitle(b.text);
+        break;
+      case 'h3':
+        composer.drawParagraph(b.text, { bold: true, size: 9.6 });
+        break;
+      case 'paragraph':
+        composer.drawParagraph(b.text);
+        break;
+      case 'formula':
+        composer.drawFormulaBox(b.plain, b.label);
+        break;
+      case 'kvGrid': {
+        const kvRows: string[][] = [];
+        for (let i = 0; i < b.items.length; i += 2) {
+          const left = b.items[i];
+          const right = b.items[i + 1];
+          kvRows.push([
+            left.label,
+            left.value,
+            right?.label ?? '',
+            right?.value ?? '',
+          ]);
+        }
+        composer.drawTable(['參數項目', '計算數值 / 設定', '參數項目', '計算數值 / 設定'], kvRows, {
+          colWidths: [20, 30, 20, 30],
+          alignments: ['left', 'left', 'left', 'left'],
+          compact: true,
+        });
+        break;
+      }
+      case 'table': {
+        if (b.title) {
+          composer.drawParagraph(b.title, { bold: true, size: 9.0 });
+        }
+        const rightSet = new Set(b.alignRightCols ?? []);
+        const alignments: PdfCellAlign[] = b.headers.map((_, cIdx) =>
+          rightSet.has(cIdx) ? 'right' : 'left'
+        );
+        composer.drawTable(b.headers, b.rows, {
+          alignments,
+          monoCols: b.alignRightCols,
+          highlightRowIndex: b.highlightLastRow ? b.rows.length - 1 : undefined,
+          compact: b.headers.length >= 6,
+        });
+        break;
+      }
+      case 'callout':
+        composer.drawCallout(b.title, b.lines, b.tone);
+        break;
+    }
+  }
+
+  if (charts) {
+    if (!inserted.modeShapes && charts.modeShapes) {
+      await composer.drawChartImage(charts.modeShapes, '附圖 1：結構模態振形特徵圖（300 DPI）');
+    }
+    if (!inserted.responseSpectrum && charts.responseSpectrum) {
+      await composer.drawChartImage(charts.responseSpectrum, '附圖 2：台灣耐震設計反應譜圖（300 DPI）');
+    }
+    if (!inserted.storyShearDrift && charts.storyShearDrift) {
+      await composer.drawChartImage(charts.storyShearDrift, '附圖 3：樓層剪力與層間變位角檢核圖（300 DPI）');
+    }
+  }
+
+  composer.save(`${book.fileNameBase}.pdf`);
 }

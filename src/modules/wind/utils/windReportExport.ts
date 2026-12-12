@@ -3,6 +3,7 @@ import {
   BorderStyle,
   Document,
   HeadingLevel,
+  ImageRun,
   Packer,
   Paragraph,
   ShadingType,
@@ -13,10 +14,15 @@ import {
   WidthType,
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
+import {
+  EngineeringPdfComposer,
+  sanitizeFileName,
+} from '../../../utils/hiresReportEngine';
 import { ENCLOSURE_NAMES, TERRAIN_NAMES, TOPO_FEATURE_NAMES } from '../data/windCodeData';
 import { KzCoefficient } from '../engine/windEngine';
 import { downloadWindBlob } from '../storage/windStorage';
 import type { WindCalculationResult, WindTableModel } from '../types/wind';
+import { buildWindReportCharts } from './windChartSvg';
 import { buildWindResultTables } from './windResultTables';
 
 function makeHeading(text: string): Paragraph {
@@ -404,6 +410,43 @@ export async function exportWindWordReport(
     }
   }
 
+  // 高解析度風力與剪力彎矩包絡圖表（300-DPI）
+  const charts = await buildWindReportCharts(result);
+  if (charts.length > 0) {
+    children.push(makeHeading('結構耐風分析圖表（300-DPI 高解析度）'));
+    for (const chart of charts) {
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 120, after: 40 },
+          children: [
+            new ImageRun({
+              data: chart.bytes,
+              transformation: {
+                width: chart.width,
+                height: chart.height,
+              },
+              type: 'png',
+            }),
+          ],
+        }),
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 140 },
+          children: [
+            new TextRun({
+              text: chart.title,
+              bold: true,
+              size: 18,
+              color: '334155',
+              font: 'Microsoft JhengHei',
+            }),
+          ],
+        })
+      );
+    }
+  }
+
   // 附錄完整表格
   const tables = buildWindResultTables(result);
   for (const tbl of tables) {
@@ -426,6 +469,181 @@ export async function exportWindWordReport(
   });
 
   const blob = await Packer.toBlob(doc);
-  const safeFile = titleName.replace(/[\\/:*?"<>|]/g, '_');
+  const safeFile = sanitizeFileName(titleName, '風力計算報告');
   downloadWindBlob(blob, `${safeFile}_風力計算報告.docx`);
+}
+
+/**
+ * 匯出高解析度 300-DPI PDF 耐風設計計算書（含樓層風力剖面、剪力與傾倒力矩包絡圖及完整數據表）
+ */
+export async function exportWindPdfReport(
+  result: WindCalculationResult,
+  projectName?: string
+): Promise<void> {
+  await EngineeringPdfComposer.waitForFonts();
+  const titleName = projectName?.trim() || result.input.location || '建築物耐風設計計算書';
+  const methodName =
+    result.method === 'general'
+      ? '一般法（建築物耐風設計規範 2.1～2.12 節）'
+      : '低矮建築物簡化法（建築物耐風設計規範 2.13 節）';
+
+  const composer = new EngineeringPdfComposer({
+    docTitle: titleName,
+    headerRightText: '建築物耐風設計風力計算書',
+    footerLeftText: '依內政部《建築物耐風設計規範及解說》核算 · 模組 02 耐風設計風力系統',
+    appVersion: APP_VERSION,
+  });
+
+  const inp = result.input;
+  const xShearTf = result.base_shear_D / 1000;
+  const xMomTfM = result.overturning_moment_D / 1000;
+  const yShearTf =
+    result.method === 'general'
+      ? (result.directions?.orthogonal.base_shear_D ?? 0) / 1000
+      : result.directions.orthogonal.base_shear_D / 1000;
+
+  composer.drawCoverHeader(
+    `${titleName} — 耐風設計計算書`,
+    `${methodName} ｜ ${inp.location} ｜ 地況 ${inp.terrain} ｜ h×B×L = ${inp.h}×${inp.B}×${inp.L} m`,
+    [
+      {
+        label: '基本設計風速 V₁₀(C)',
+        value: `${inp.v10c.toFixed(1)} m/s`,
+        sub: `用途係數 I = ${inp.I.toFixed(2)}`,
+        accent: 'navy',
+      },
+      {
+        label: 'X 向順風基底剪力 V_Dx',
+        value: `${xShearTf.toFixed(2)} tf`,
+        sub: `${fmt(result.base_shear_D, 1)} kgf`,
+        accent: 'blue',
+      },
+      {
+        label: 'Y 向順風基底剪力 V_Dy',
+        value: `${yShearTf.toFixed(2)} tf`,
+        sub: `X 傾倒力矩 ${xMomTfM.toFixed(1)} tf-m`,
+        accent: 'emerald',
+      },
+      {
+        label: '規範適用性檢核',
+        value: result.applicable ? '符合規範' : '含注意事項',
+        sub: `總層數 ${inp.n_levels} 層 · Kzt(h)=${result.Kzt_h.toFixed(3)}`,
+        accent: result.applicable ? 'emerald' : 'amber',
+      },
+    ],
+    '模組 02 · 台灣建築物耐風設計風力計算系統'
+  );
+
+  // 一、基本參數
+  composer.drawSectionTitle('一、工程基本資料與地形參數');
+  composer.drawTable(
+    ['參數項目', '設定數值', '參數項目', '設定數值'],
+    [
+      ['工程地點', inp.location, '基本風速 V₁₀(C)', `${inp.v10c.toFixed(1)} m/s`],
+      ['用途係數 I', inp.I.toFixed(2), '地況分類', `${inp.terrain}（${TERRAIN_NAMES[inp.terrain]}）`],
+      ['建築物尺寸 h×B×L', `${inp.h} × ${inp.B} × ${inp.L} m`, '樓層數 / 女兒牆高', `${inp.n_levels} 層 / ${inp.parapet_height} m`],
+      ['密閉分類', ENCLOSURE_NAMES[inp.enclosure], '屋頂高度 K(h)', KzCoefficient(inp.h, inp.terrain).toFixed(4)],
+      [
+        '特殊地形加速 Kzt(h)',
+        result.topo_applied && inp.topo_feature
+          ? `${result.Kzt_h.toFixed(4)}（${TOPO_FEATURE_NAMES[inp.topo_feature]}）`
+          : `${result.Kzt_h.toFixed(4)}（平地）`,
+        '分析方法',
+        result.method === 'general' ? '一般法（2.1～2.12 節）' : '低矮建築物簡化法（2.13 節）',
+      ],
+    ],
+    { colWidths: [20, 30, 20, 30] }
+  );
+
+  // 二、高解析度風力與剪力彎矩圖表
+  const charts = await buildWindReportCharts(result);
+  if (charts.length > 0) {
+    composer.drawSectionTitle('二、結構耐風分析高解析度圖表（300-DPI）');
+    for (const chart of charts) {
+      await composer.drawChartImage(chart, chart.title, chart.subtitle, 340);
+    }
+  }
+
+  // 三、各方向控制設計風力與載重組合
+  composer.drawSectionTitle('三、正交來風控制設計風力與 2.12 節載重組合');
+  if (result.method === 'general') {
+    composer.drawTable(
+      ['風向', '順風底剪 V_D (kgf)', '順風傾倒力矩 M_D (kgf-m)', '橫風底剪 V_L (kgf)', '扭轉底扭矩 T (kgf-m)'],
+      [
+        [
+          'X 向（主向）',
+          fmt(result.base_shear_D, 1),
+          fmt(result.overturning_moment_D, 1),
+          fmt(result.crosswind.base_shear_L, 1),
+          fmt(result.torsion.base_torsion, 1),
+        ],
+        [
+          'Y 向（正交向）',
+          fmt(result.directions?.orthogonal.base_shear_D, 1),
+          fmt(result.directions?.orthogonal.overturning_moment_D, 1),
+          fmt(result.crosswind_orthogonal?.base_shear_L, 1),
+          fmt(result.torsion_orthogonal?.base_torsion, 1),
+        ],
+      ],
+      { monoCols: [1, 2, 3, 4], alignments: ['left', 'right', 'right', 'right', 'right'] }
+    );
+  } else {
+    composer.drawTable(
+      ['風向', '順風底剪 V_D (kgf)', '順風傾倒力矩 M_D (kgf-m)', '橫風底剪 V_L (kgf)', '控制底扭矩 T (kgf-m)'],
+      [
+        [
+          'X 向（主向）',
+          fmt(result.base_shear_D, 1),
+          fmt(result.overturning_moment_D, 1),
+          fmt(result.crosswind.base_shear_L, 1),
+          fmt(result.torsion.base_torsion, 1),
+        ],
+        [
+          'Y 向（正交向）',
+          fmt(result.directions.orthogonal.base_shear_D, 1),
+          fmt(result.directions.orthogonal.overturning_moment_D, 1),
+          fmt(result.crosswind_orthogonal.base_shear_L, 1),
+          fmt(result.torsion_orthogonal.base_torsion, 1),
+        ],
+      ],
+      { monoCols: [1, 2, 3, 4], alignments: ['left', 'right', 'right', 'right', 'right'] }
+    );
+  }
+
+  composer.drawFormulaBox(
+    '精確式：W = W̄_D + √[(Ŵ_D − W̄_D)² + (Ŵ_L + Ŵ_T)²]\n線性化式：W = Ŵ_D·[1/(1.128G) + 0.7(1.128G − 1)/(1.128G)] + 0.7(Ŵ_L + Ŵ_T)',
+    '建築物耐風設計規範第 2.12 節風力組合式'
+  );
+  composer.drawParagraph(result.load_combinations.note);
+
+  if (result.warnings.length > 0) {
+    composer.drawCallout('規範適用性與檢核注意事項', result.warnings, 'warning');
+  }
+
+  // 四、完整數據附表
+  const tables = buildWindResultTables(result);
+  if (tables.length > 0) {
+    composer.drawSectionTitle('四、逐層設計風力、剪力與傾倒力矩完整附表', true);
+    for (const tbl of tables) {
+      if (tbl.rows.length === 0) continue;
+      composer.drawSubTitle(tbl.title);
+      composer.drawTable(
+        tbl.columns.map((c) => c.heading),
+        tbl.rows,
+        {
+          alignments: tbl.columns.map((c) => c.align),
+          monoCols: tbl.columns
+            .map((c, idx) => (c.align === 'right' ? idx : -1))
+            .filter((idx) => idx >= 0),
+          compact: tbl.columns.length >= 6,
+        }
+      );
+      if (tbl.footer) {
+        composer.drawParagraph(tbl.footer, { size: 8.2, color: '#64748B' });
+      }
+    }
+  }
+
+  const safeFile = sanitizeFileName(titleName, '風力計算書');
+  composer.save(`${safeFile}_風力計算書.pdf`);
 }

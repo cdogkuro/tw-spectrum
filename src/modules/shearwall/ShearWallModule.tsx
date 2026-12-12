@@ -4,10 +4,12 @@ import {
   BookOpen,
   Columns3,
   Database,
+  FileDown,
   FileEdit,
   FileText,
   FolderOpen,
   Layers,
+  Loader2,
   LogOut,
   Moon,
   RotateCcw,
@@ -42,6 +44,10 @@ import type {
   SavedShearWallRecord,
   ShearWallDeepBeamModel,
 } from './types/shearwall';
+import {
+  exportShearWallPdfReport,
+  exportShearWallWordReport,
+} from './utils/shearwallReportExport';
 
 type ShearWallActiveTab = 'shear_wall' | 'deep_beam' | 'theory' | 'saved';
 
@@ -118,6 +124,8 @@ export const ShearWallModule: React.FC<ShearWallModuleProps> = ({
   const [savedRecords, setSavedRecords] = useState<SavedShearWallRecord[]>([]);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [draftName, setDraftName] = useState('');
+  const [exportingWord, setExportingWord] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [draftNotes, setDraftNotes] = useState('');
 
   // Auto-save draft
@@ -193,6 +201,50 @@ export const ShearWallModule: React.FC<ShearWallModuleProps> = ({
     setActiveRecordName('');
     setActiveTab(next.subMode);
     showToast('已重設為預設剪力牆與深樑範例');
+  };
+
+  const handleExportWord = async () => {
+    try {
+      setExportingWord(true);
+      await exportShearWallWordReport(
+        model,
+        wallResult,
+        beamResult,
+        activeRecordName || model.title
+      );
+      void logUsageEvent({
+        action: 'export_word',
+        moduleId: 'shearwall',
+        detail: `匯出剪力牆與深樑計算書 Word（${activeRecordName || model.title}）`,
+      });
+      showToast('已匯出剪力牆與深樑計算書 Word (.docx，含 300 DPI 圖表)');
+    } catch {
+      showToast('Word 計算書匯出失敗，請重試');
+    } finally {
+      setExportingWord(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    try {
+      setExportingPdf(true);
+      await exportShearWallPdfReport(
+        model,
+        wallResult,
+        beamResult,
+        activeRecordName || model.title
+      );
+      void logUsageEvent({
+        action: 'export_pdf',
+        moduleId: 'shearwall',
+        detail: `匯出剪力牆與深樑計算書 PDF（${activeRecordName || model.title}）`,
+      });
+      showToast('已匯出剪力牆與深樑計算書 PDF (.pdf，含 300 DPI 圖表)');
+    } catch {
+      showToast('PDF 計算書匯出失敗，請重試');
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const openSaveModal = () => {
@@ -381,6 +433,34 @@ export const ShearWallModule: React.FC<ShearWallModuleProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleExportWord()}
+              disabled={exportingWord || exportingPdf}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap cursor-pointer"
+            >
+              {exportingWord ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileDown className="h-3.5 w-3.5" />
+              )}
+              <span>{exportingWord ? '產生 Word…' : '匯出 Word'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleExportPdf()}
+              disabled={exportingPdf || exportingWord}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-50 dark:bg-rose-600 dark:hover:bg-rose-500 whitespace-nowrap cursor-pointer"
+            >
+              {exportingPdf ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileText className="h-3.5 w-3.5" />
+              )}
+              <span>{exportingPdf ? '產生 PDF…' : '匯出 PDF'}</span>
+            </button>
+
             <button
               type="button"
               onClick={handleResetDefaults}
