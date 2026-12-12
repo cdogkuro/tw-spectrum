@@ -24,6 +24,7 @@ import {
   Trash2,
   Waves,
   Wind,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
@@ -51,6 +52,7 @@ import type { SavedFrameRecord } from '../modules/frame/types/frame';
 import type { SavedFem3DRecord } from '../modules/fem3d/types/fem3d';
 import type { SavedDynamicsRecord } from '../modules/dynamics/types/dynamics';
 import type { SavedShearWallRecord } from '../modules/shearwall/types/shearwall';
+import type { SavedSteelRecord } from '../modules/steel/types/steel';
 
 export interface PortalHomeProps {
   isDark: boolean;
@@ -71,6 +73,7 @@ export interface PortalHomeProps {
   savedFem3DRecords: SavedFem3DRecord[];
   savedDynamicsRecords: SavedDynamicsRecord[];
   savedShearWallRecords: SavedShearWallRecord[];
+  savedSteelRecords: SavedSteelRecord[];
   versionInfo: VersionInfoContent;
   onOpenVersionModal: () => void;
   onOpenAllowlistModal: () => void;
@@ -112,6 +115,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   savedFem3DRecords,
   savedDynamicsRecords,
   savedShearWallRecords,
+  savedSteelRecords,
   versionInfo,
   onOpenVersionModal,
   onOpenAllowlistModal,
@@ -156,7 +160,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     (visibleModuleIdSet.has('frame') ? savedFrameRecords.length : 0) +
     (visibleModuleIdSet.has('fem3d') ? savedFem3DRecords.length : 0) +
     (visibleModuleIdSet.has('dynamics') ? savedDynamicsRecords.length : 0) +
-    (visibleModuleIdSet.has('shearwall') ? savedShearWallRecords.length : 0);
+    (visibleModuleIdSet.has('shearwall') ? savedShearWallRecords.length : 0) +
+    (visibleModuleIdSet.has('steel') ? savedSteelRecords.length : 0);
 
   const recentRecords = useMemo(() => {
     const seismicItems = visibleModuleIdSet.has('seismic')
@@ -233,6 +238,17 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           updatedAt: rec.updatedAt,
         }))
       : [];
+    const steelItems = visibleModuleIdSet.has('steel')
+      ? savedSteelRecords.map((rec) => ({
+          id: rec.id,
+          moduleId: 'steel' as ModuleId,
+          moduleLabel: '07 · 鋼構造與抗彎接頭',
+          name: rec.name,
+          siteLabel: `${rec.summary.sectionLabel} · ${rec.summary.designMethod}`,
+          metricLabel: `${rec.summary.metricLabel} (${rec.summary.pass ? 'OK' : 'NG'})`,
+          updatedAt: rec.updatedAt,
+        }))
+      : [];
     return [
       ...seismicItems,
       ...windItems,
@@ -240,6 +256,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
       ...fem3dItems,
       ...dynamicsItems,
       ...shearwallItems,
+      ...steelItems,
     ]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 8);
@@ -250,6 +267,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     savedFem3DRecords,
     savedDynamicsRecords,
     savedShearWallRecords,
+    savedSteelRecords,
     visibleModuleIdSet,
   ]);
 
@@ -386,25 +404,25 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     });
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#090c10] dark:text-[#f1f5f9]">
       {/* Top Bar Contract: 3 clean single-line zones */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 pt-safe px-safe backdrop-blur-sm dark:border-slate-800 dark:bg-slate-950/90">
-        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:gap-8 sm:px-6">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 pt-safe px-safe backdrop-blur-sm dark:border-[#212c3d] dark:bg-[#0f141c]/95">
+        <div className="mx-auto flex h-12 max-w-[1440px] items-center justify-between gap-4 px-4 sm:gap-8 sm:px-6">
           {/* Zone 1: Platform Brand Wordmark */}
           <div className="flex min-w-0 items-center gap-2.5">
             <img
               src="/assets/aistudio/Structural_Beam_Analysis_App_Icon_934625fc.png"
               alt="結構工程計算平台圖示"
-              className="h-7 w-7 shrink-0 rounded-lg object-contain"
+              className="h-6 w-6 shrink-0 rounded-[4px] object-contain"
             />
-            <span className="truncate text-sm font-bold tracking-tight text-slate-950 sm:text-base dark:text-white whitespace-nowrap">
+            <span className="truncate text-sm font-bold tracking-tight text-slate-950 sm:text-[15px] dark:text-[#f1f5f9] whitespace-nowrap">
               結構工程計算平台
             </span>
             <button
               type="button"
               onClick={onOpenVersionModal}
               title={`目前版本 ${versionInfo.currentVersion}（點擊檢視版本紀錄）`}
-              className="shrink-0 font-mono text-xs font-semibold text-slate-500 underline-offset-4 transition-colors hover:text-blue-700 hover:underline dark:text-slate-400 dark:hover:text-sky-300 whitespace-nowrap"
+              className="shrink-0 rounded-[3px] bg-blue-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:bg-[#38bdf8]/10 dark:text-[#38bdf8] dark:hover:bg-[#38bdf8]/20 whitespace-nowrap"
             >
               {versionInfo.currentVersion}
             </button>
@@ -467,9 +485,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
       {/* Main Content Container */}
       <main className="mx-auto max-w-[1200px] px-4 py-8 pb-16 sm:px-6 lg:py-10">
         {/* Workspace Utility Row (Theme, PWA Install, Account, Mobile Admin Actions) */}
-        <div className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span className="font-medium text-slate-800 dark:text-slate-200">
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-[#212c3d]">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-[#8494a7]">
+            <span className="font-medium text-slate-800 dark:text-[#f1f5f9]">
               主頁選單
             </span>
             <span aria-hidden="true">·</span>
@@ -487,7 +505,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
               type="button"
               onClick={onToggleDark}
               aria-label={isDark ? '切換為淺色模式' : '切換為深色模式'}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[5px] border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6] whitespace-nowrap shrink-0"
             >
               {isDark ? (
                 <Sun className="h-4 w-4 text-amber-400" />
@@ -501,9 +519,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
               type="button"
               onClick={onExportManual}
               disabled={exportingManual}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 md:hidden dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[5px] border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 md:hidden dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6] whitespace-nowrap shrink-0"
             >
-              <BookOpen className="h-4 w-4 text-blue-600 dark:text-sky-400" />
+              <BookOpen className="h-4 w-4 text-blue-600 dark:text-[#38bdf8]" />
               <span>使用說明</span>
             </button>
 
@@ -514,23 +532,23 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenContentAdmin('modules')}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 md:hidden dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[5px] border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 md:hidden dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] whitespace-nowrap shrink-0"
                 >
-                  <Layers className="h-4 w-4 text-blue-600 dark:text-sky-400" />
+                  <Layers className="h-4 w-4 text-blue-600 dark:text-[#38bdf8]" />
                   <span>模組上架</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onOpenContentAdmin('version')}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 md:hidden dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[5px] border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 md:hidden dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] whitespace-nowrap shrink-0"
                 >
-                  <FileEdit className="h-4 w-4 text-blue-600 dark:text-sky-400" />
+                  <FileEdit className="h-4 w-4 text-blue-600 dark:text-[#38bdf8]" />
                   <span>說明後台</span>
                 </button>
                 <button
                   type="button"
                   onClick={onOpenAllowlistModal}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 md:hidden dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[5px] border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 md:hidden dark:border-[#3b82f6]/40 dark:bg-[#2563eb]/15 dark:text-[#38bdf8] whitespace-nowrap shrink-0"
                 >
                   <Shield className="h-4 w-4" />
                   <span>白名單</span>
@@ -543,7 +561,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 type="button"
                 onClick={() => void signOut()}
                 title={`目前登入：${user.email}（點擊登出）`}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[5px] border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25 whitespace-nowrap shrink-0"
               >
                 <span className="hidden max-w-[160px] truncate font-mono text-[11px] sm:inline">
                   {user.email}
@@ -558,7 +576,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
         {/* Personalized Welcome Section */}
         <section
           aria-labelledby="portal-welcome-heading"
-          className="mb-10 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
+          className="mb-10 rounded-[8px] border border-slate-200 bg-white p-6 dark:border-[#212c3d] dark:bg-[#0f141c]"
         >
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-4">
@@ -568,22 +586,22 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                   alt={`${displayName} 的頭像`}
                   referrerPolicy="no-referrer"
                   onError={() => setAvatarFailed(true)}
-                  className="h-12 w-12 shrink-0 rounded-full border border-slate-200 object-cover dark:border-slate-700"
+                  className="h-12 w-12 shrink-0 rounded-full border border-slate-200 object-cover dark:border-[#212c3d]"
                 />
               ) : (
                 <div
                   aria-hidden="true"
-                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-blue-200 bg-blue-50 font-mono text-sm font-bold text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300"
+                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-blue-200 bg-blue-50 font-mono text-sm font-bold text-blue-700 dark:border-[#3b82f6]/40 dark:bg-[#2563eb]/15 dark:text-[#38bdf8]"
                 >
                   {getAvatarInitials(displayName)}
                 </div>
               )}
 
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-[#8494a7]">
                   <span>{todayLabel}</span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-medium text-blue-700 dark:text-sky-400">
+                  <span className="font-medium text-blue-700 dark:text-[#38bdf8]">
                     {roleLabel}
                   </span>
                   {user?.email && (
@@ -596,31 +614,31 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
 
                 <h1
                   id="portal-welcome-heading"
-                  className="mt-1.5 text-2xl font-bold tracking-tight text-slate-950 text-balance sm:text-3xl dark:text-white"
+                  className="mt-1.5 text-2xl font-bold tracking-tight text-slate-950 text-balance sm:text-3xl dark:text-[#f1f5f9]"
                 >
                   {greeting}，{displayName}
                 </h1>
 
-                <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-[#8494a7]">
                   歡迎回到結構工程計算平台。請從下方選擇要執行的工程計算模組，或直接開啟最近儲存的本機專案接續分析。
                 </p>
               </div>
             </div>
 
-            <div className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2 border-t border-slate-100 pt-4 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-6 dark:border-slate-800">
+            <div className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2 border-t border-slate-100 pt-4 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-6 dark:border-[#212c3d]">
               <div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">
+                <div className="text-xs text-slate-500 dark:text-[#8494a7]">
                   {effectiveAdminView ? '已上架模組' : '可用模組'}
                 </div>
-                <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-white">
+                <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-[#f1f5f9]">
                   {effectiveAdminView
                     ? `${publishedModuleList.length} / ${PLATFORM_MODULES.length}`
                     : visibleModules.length}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">本機專案</div>
-                <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-white">
+                <div className="text-xs text-slate-500 dark:text-[#8494a7]">本機專案</div>
+                <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-[#38bdf8]">
                   {totalSavedCount}
                 </div>
               </div>
@@ -658,10 +676,10 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                       return next;
                     });
                   }}
-                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-[5px] border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
                     previewAsUser
-                      ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+                      ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-[#3b82f6] dark:bg-[#2563eb]/15 dark:text-[#38bdf8]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6]'
                   }`}
                 >
                   {previewAsUser ? (
@@ -674,7 +692,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenContentAdmin('descriptions')}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[5px] border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6] dark:hover:text-[#38bdf8] whitespace-nowrap"
                 >
                   <Pencil className="h-3.5 w-3.5" />
                   <span>編輯模組說明</span>
@@ -682,7 +700,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenContentAdmin('modules')}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[5px] border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6] dark:hover:text-[#38bdf8] whitespace-nowrap"
                 >
                   <Layers className="h-3.5 w-3.5" />
                   <span>上架下架管理</span>
@@ -692,14 +710,14 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           </div>
 
           {isAdmin && previewAsUser && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-900 dark:border-sky-800/70 dark:bg-sky-950/40 dark:text-sky-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-900 dark:border-[#3b82f6]/40 dark:bg-[#2563eb]/15 dark:text-[#38bdf8]">
               <span>
                 目前正以「一般使用者視角」預覽首頁，僅顯示已上架之 {publishedModuleList.length} 個模組（下架模組與其專案紀錄已隱藏）。
               </span>
               <button
                 type="button"
                 onClick={() => setPreviewAsUser(false)}
-                className="font-semibold underline underline-offset-4 hover:text-blue-700 dark:hover:text-sky-100"
+                className="font-semibold underline underline-offset-4 hover:text-blue-700 dark:hover:text-white"
               >
                 返回管理員視角
               </button>
@@ -707,18 +725,18 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           )}
 
           {awaitingUserVisibility ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-12 text-center dark:border-slate-800 dark:bg-slate-900">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            <div className="flex flex-col items-center justify-center rounded-[8px] border border-slate-200 bg-white px-6 py-12 text-center dark:border-[#212c3d] dark:bg-[#0f141c]">
+              <p className="text-xs font-medium text-slate-500 dark:text-[#8494a7]">
                 正在載入已上架模組清單…
               </p>
             </div>
           ) : visibleModules.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center dark:border-slate-700 dark:bg-slate-900">
-              <Layers className="h-8 w-8 text-slate-400 dark:text-slate-500" />
-              <p className="mt-3 text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <div className="flex flex-col items-center justify-center rounded-[8px] border border-dashed border-slate-300 bg-white px-6 py-12 text-center dark:border-[#212c3d] dark:bg-[#0f141c]">
+              <Layers className="h-8 w-8 text-slate-400 dark:text-[#4c5d73]" />
+              <p className="mt-3 text-sm font-semibold text-slate-900 dark:text-[#f1f5f9]">
                 目前尚無已上架開放的計算模組
               </p>
-              <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
+              <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-[#8494a7]">
                 {isAdmin
                   ? '您目前在「一般使用者視角」預覽中，所有模組皆設定為下架。請開啟「上架下架管理」上架至少一個模組。'
                   : '系統模組目前正在開發維護中，待管理員完成上架後將自動顯示於此。'}
@@ -727,7 +745,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenContentAdmin('modules')}
-                  className="mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700 dark:bg-sky-600 dark:hover:bg-sky-500"
+                  className="mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-[5px] bg-[#2563eb] px-4 text-xs font-semibold text-white hover:bg-blue-500"
                 >
                   <Layers className="h-3.5 w-3.5" />
                   前往模組上架管理
@@ -753,16 +771,18 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                           ? savedFem3DRecords.length
                           : mod.id === 'dynamics'
                             ? savedDynamicsRecords.length
-                            : savedShearWallRecords.length;
+                            : mod.id === 'shearwall'
+                              ? savedShearWallRecords.length
+                              : savedSteelRecords.length;
                 return (
                   <article
                     key={mod.id}
-                    className={`flex flex-col justify-between rounded-xl border p-6 transition-colors ${
+                    className={`flex flex-col justify-between rounded-[8px] border p-6 transition-colors ${
                       isEditing
-                        ? 'border-blue-400 bg-white ring-2 ring-blue-500/15 dark:border-sky-500 dark:bg-slate-900 dark:ring-sky-500/20'
+                        ? 'border-blue-400 bg-white ring-2 ring-blue-500/15 dark:border-[#3b82f6] dark:bg-[#0f141c] dark:ring-[#2563eb]/25'
                         : effectiveAdminView && !isPublished
-                          ? 'border-dashed border-amber-300 bg-amber-50/25 hover:border-amber-400 dark:border-amber-800/80 dark:bg-amber-950/15 dark:hover:border-amber-700'
-                          : 'border-slate-200 bg-white hover:border-blue-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-sky-700'
+                          ? 'border-dashed border-amber-300 bg-amber-50/25 hover:border-amber-400 dark:border-amber-500/40 dark:bg-amber-950/15 dark:hover:border-amber-500/70'
+                          : 'border-slate-200 bg-white hover:border-blue-300 dark:border-[#212c3d] dark:bg-[#0f141c] dark:hover:border-[#3b82f6]'
                     }`}
                   >
                     <div>
@@ -981,9 +1001,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                         </div>
                       ) : (
                         <>
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-[#8494a7]">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono font-semibold text-blue-700 dark:text-sky-400">
+                              <span className="font-mono font-semibold text-blue-700 dark:text-[#38bdf8]">
                                 模組 {mod.code}
                               </span>
                               <span aria-hidden="true">·</span>
@@ -992,7 +1012,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                             {effectiveAdminView && (
                               <div className="flex items-center gap-1.5">
                                 {isCustomized && (
-                                  <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-sky-950/60 dark:text-sky-300">
+                                  <span className="rounded-[3px] bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-[#38bdf8]/10 dark:text-[#38bdf8]">
                                     已自訂
                                   </span>
                                 )}
@@ -1000,16 +1020,16 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                                   type="button"
                                   onClick={() => handleStartEditDescription(mod.id)}
                                   title={`編輯模組 ${mod.code} 說明`}
-                                  className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300"
+                                  className="inline-flex items-center gap-1 rounded-[4px] border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6] dark:hover:text-[#38bdf8]"
                                 >
                                   <Pencil className="h-3 w-3" />
                                   <span>編輯說明</span>
                                 </button>
                                 <span
-                                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${
+                                  className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[11px] font-semibold ${
                                     isPublished
-                                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                      : 'bg-amber-100/90 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400'
+                                      : 'bg-amber-100/90 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
                                   }`}
                                 >
                                   {isPublished ? (
@@ -1025,10 +1045,10 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
 
                           <div className="mt-3 flex items-start gap-3">
                             <div
-                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
+                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] border ${
                                 effectiveAdminView && !isPublished
-                                  ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-400'
-                                  : 'border-blue-200 bg-blue-50 text-blue-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-400'
+                                  ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-400'
+                                  : 'border-blue-200 bg-blue-50 text-blue-700 dark:border-[#3b82f6]/35 dark:bg-[#2563eb]/15 dark:text-[#38bdf8]'
                               }`}
                             >
                               {mod.id === 'wind' ? (
@@ -1041,23 +1061,25 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                                 <Waves className="h-5 w-5" />
                               ) : mod.id === 'shearwall' ? (
                                 <Columns3 className="h-5 w-5" />
+                              ) : mod.id === 'steel' ? (
+                                <Wrench className="h-5 w-5" />
                               ) : (
                                 <Activity className="h-5 w-5" />
                               )}
                             </div>
-                            <h3 className="text-lg font-bold tracking-tight text-slate-950 dark:text-white">
+                            <h3 className="text-lg font-bold tracking-tight text-slate-950 dark:text-[#f1f5f9]">
                               {desc.name}
                             </h3>
                           </div>
 
-                          <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                          <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-[#8494a7]">
                             {desc.description}
                           </p>
 
-                          <ul className="mt-4 space-y-1.5 border-t border-slate-100 pt-4 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
+                          <ul className="mt-4 space-y-1.5 border-t border-slate-100 pt-4 text-xs text-slate-600 dark:border-[#212c3d] dark:text-[#cbd5e1]">
                             {desc.capabilities.map((cap, idx) => (
                               <li key={idx} className="flex items-start gap-2">
-                                <span className="mt-0.5 font-mono text-slate-400 dark:text-slate-500">
+                                <span className="mt-0.5 font-mono text-slate-400 dark:text-[#4c5d73]">
                                   —
                                 </span>
                                 <span>{cap}</span>
@@ -1068,8 +1090,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                       )}
                     </div>
 
-                    <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
-                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-[#212c3d]">
+                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-[#8494a7]">
                         <span
                           className={
                             effectiveAdminView && !isPublished
@@ -1095,10 +1117,10 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                             type="button"
                             disabled={isToggling}
                             onClick={() => void handleQuickToggleModule(mod.id)}
-                            className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${
+                            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-[5px] border px-3 py-2 text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${
                               isPublished
-                                ? 'border-slate-300 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-amber-700 dark:hover:bg-amber-950/40 dark:hover:text-amber-300'
-                                : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950'
+                                ? 'border-slate-300 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-amber-500/60 dark:hover:text-amber-300'
+                                : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-400 dark:hover:bg-emerald-500/25'
                             }`}
                           >
                             {isPublished ? (
@@ -1114,7 +1136,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                         <button
                           type="button"
                           onClick={() => onSelectModule(mod.id)}
-                          className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-sky-600 dark:hover:bg-sky-500 whitespace-nowrap"
+                          className="inline-flex min-h-[40px] items-center gap-2 rounded-[5px] bg-[#2563eb] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3b82f6] whitespace-nowrap"
                         >
                           <span>{effectiveAdminView && !isPublished ? '管理員測試進入' : '進入模組'}</span>
                           <ArrowRight className="h-4 w-4" />
@@ -1127,10 +1149,10 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
 
               {/* Clean Architectural Guide Panel (Admin-only so unpublished module paths are never exposed to regular users) */}
               {effectiveAdminView && (
-                <aside className="flex flex-col justify-between rounded-xl border border-dashed border-slate-300 bg-slate-100/50 p-6 lg:col-span-2 dark:border-slate-800 dark:bg-slate-900/40">
+                <aside className="flex flex-col justify-between rounded-[8px] border border-dashed border-slate-300 bg-slate-100/50 p-6 lg:col-span-2 dark:border-[#212c3d] dark:bg-[#0f141c]/70">
               <div>
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="font-mono font-semibold text-slate-600 dark:text-slate-300">
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-[#8494a7]">
+                  <span className="font-mono font-semibold text-slate-600 dark:text-[#cbd5e1]">
                     模組擴充架構
                   </span>
                   <span aria-hidden="true">·</span>
@@ -1138,7 +1160,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 </div>
 
                 <div className="mt-3 flex items-start gap-3">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] border border-slate-200 bg-white text-slate-600 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#8494a7]">
                     <FolderKanban className="h-5 w-5" />
                   </div>
                   <h3 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
@@ -1193,6 +1215,18 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                       src/modules/dynamics/
                     </dd>
                   </div>
+                  <div className="flex items-baseline justify-between gap-4">
+                    <dt className="text-slate-500 dark:text-slate-400">第 06 模組（剪力牆與深樑）</dt>
+                    <dd className="font-mono text-slate-700 dark:text-slate-300">
+                      src/modules/shearwall/
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-4">
+                    <dt className="text-slate-500 dark:text-slate-400">第 07 模組（鋼構造與接頭）</dt>
+                    <dd className="font-mono text-slate-700 dark:text-slate-300">
+                      src/modules/steel/
+                    </dd>
+                  </div>
                 </dl>
               </div>
 
@@ -1227,12 +1261,12 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           </div>
 
           {recentRecords.length === 0 ? (
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-6 py-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-[8px] border border-slate-200 bg-white px-6 py-5 dark:border-[#212c3d] dark:bg-[#0f141c]">
               <div>
-                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                <p className="text-sm font-medium text-slate-800 dark:text-[#f1f5f9]">
                   目前尚未儲存任何專案紀錄
                 </p>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                <p className="mt-1 text-xs text-slate-500 dark:text-[#8494a7]">
                   進入任一工程計算模組並點擊右上角「儲存專案」後，紀錄將顯示於此處供快速開啟。
                 </p>
               </div>
@@ -1243,7 +1277,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                       key={mod.id}
                       type="button"
                       onClick={() => onSelectModule(mod.id)}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300 whitespace-nowrap"
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[5px] border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6] dark:hover:text-[#38bdf8] whitespace-nowrap"
                     >
                       <span>開啟{mod.shortName}</span>
                       <ArrowRight className="h-3.5 w-3.5" />
@@ -1253,9 +1287,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
               )}
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <div className="overflow-x-auto rounded-[8px] border border-slate-200 bg-white dark:border-[#212c3d] dark:bg-[#0f141c]">
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-[#212c3d] dark:bg-[#0b0f15] dark:text-[#8494a7]">
                   <tr>
                     <th className="px-4 py-3 font-medium">專案名稱</th>
                     <th className="px-4 py-3 font-medium">所屬模組</th>
@@ -1267,32 +1301,32 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                     <th className="px-4 py-3 text-right font-medium">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                <tbody className="divide-y divide-slate-200 dark:divide-[#212c3d]">
                   {recentRecords.map((rec) => (
                     <tr
                       key={`${rec.moduleId}-${rec.id}`}
-                      className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                      className="transition-colors hover:bg-slate-50 dark:hover:bg-[#151c27]"
                     >
-                      <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
+                      <td className="px-4 py-3 font-medium text-slate-900 dark:text-[#f1f5f9]">
                         {rec.name}
                       </td>
-                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
+                      <td className="px-4 py-3 text-slate-600 dark:text-[#cbd5e1]">
                         {rec.moduleLabel}
                       </td>
-                      <td className="hidden px-4 py-3 text-slate-500 sm:table-cell dark:text-slate-400">
+                      <td className="hidden px-4 py-3 text-slate-500 sm:table-cell dark:text-[#8494a7]">
                         {rec.siteLabel}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                      <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-[#38bdf8]">
                         {rec.metricLabel}
                       </td>
-                      <td className="hidden px-4 py-3 text-right font-mono tabular-nums text-slate-500 md:table-cell dark:text-slate-400">
+                      <td className="hidden px-4 py-3 text-right font-mono tabular-nums text-slate-500 md:table-cell dark:text-[#8494a7]">
                         {formatDate(rec.updatedAt)}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <button
                           type="button"
                           onClick={() => onSelectModule(rec.moduleId, rec.id)}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50 dark:text-sky-400 dark:hover:bg-sky-950/60 whitespace-nowrap"
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-[4px] px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50 dark:text-[#38bdf8] dark:hover:bg-[#2563eb]/20 whitespace-nowrap"
                         >
                           <span>開啟</span>
                           <ArrowRight className="h-3.5 w-3.5" />

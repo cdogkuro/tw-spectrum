@@ -18,6 +18,7 @@ import {
   Trash2,
   Waves,
   Wind,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -268,6 +269,7 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
       fem3d: published,
       dynamics: published,
       shearwall: published,
+      steel: published,
     });
     setErrorMsg(null);
   };
@@ -595,6 +597,8 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                           <Waves className="h-5 w-5" />
                         ) : mod.id === 'shearwall' ? (
                           <Columns3 className="h-5 w-5" />
+                        ) : mod.id === 'steel' ? (
+                          <Wrench className="h-5 w-5" />
                         ) : (
                           <Activity className="h-5 w-5" />
                         )}

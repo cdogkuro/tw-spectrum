@@ -29,6 +29,9 @@ import type { SavedDynamicsRecord } from './modules/dynamics/types/dynamics';
 import { ShearWallModule } from './modules/shearwall/ShearWallModule';
 import { listShearWallRecords } from './modules/shearwall/storage/shearwallStorage';
 import type { SavedShearWallRecord } from './modules/shearwall/types/shearwall';
+import { SteelModule } from './modules/steel/SteelModule';
+import { listSteelRecords } from './modules/steel/storage/steelStorage';
+import type { SavedSteelRecord } from './modules/steel/types/steel';
 import { exportUserManualDocx } from './utils/userManualDocx';
 import { logSessionLoginOnce, logUsageEvent } from './utils/usageLogger';
 
@@ -50,18 +53,21 @@ export default function App() {
   const [pendingFem3DRecordId, setPendingFem3DRecordId] = useState<string | null>(null);
   const [pendingDynamicsRecordId, setPendingDynamicsRecordId] = useState<string | null>(null);
   const [pendingShearWallRecordId, setPendingShearWallRecordId] = useState<string | null>(null);
+  const [pendingSteelRecordId, setPendingSteelRecordId] = useState<string | null>(null);
   const [savedSeismicRecords, setSavedSeismicRecords] = useState<SavedSpectrumRecord[]>([]);
   const [savedWindRecords, setSavedWindRecords] = useState<SavedWindRecord[]>([]);
   const [savedFrameRecords, setSavedFrameRecords] = useState<SavedFrameRecord[]>([]);
   const [savedFem3DRecords, setSavedFem3DRecords] = useState<SavedFem3DRecord[]>([]);
   const [savedDynamicsRecords, setSavedDynamicsRecords] = useState<SavedDynamicsRecord[]>([]);
   const [savedShearWallRecords, setSavedShearWallRecords] = useState<SavedShearWallRecord[]>([]);
+  const [savedSteelRecords, setSavedSteelRecords] = useState<SavedSteelRecord[]>([]);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('tw_spectrum_theme') === 'dark';
+      const saved = localStorage.getItem('tw_spectrum_theme');
+      return saved ? saved === 'dark' : true;
     } catch {
-      return false;
+      return true;
     }
   });
 
@@ -111,6 +117,7 @@ export default function App() {
     listFem3DRecords().then(setSavedFem3DRecords).catch(() => {});
     listDynamicsRecords().then(setSavedDynamicsRecords).catch(() => {});
     listShearWallRecords().then(setSavedShearWallRecords).catch(() => {});
+    listSteelRecords().then(setSavedSteelRecords).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -133,7 +140,7 @@ export default function App() {
     }
     const themeColorMetas = document.querySelectorAll('meta[name="theme-color"]');
     themeColorMetas.forEach((meta) => {
-      meta.setAttribute('content', isDark ? '#020617' : '#ffffff');
+      meta.setAttribute('content', isDark ? '#090c10' : '#ffffff');
     });
     try {
       localStorage.setItem('tw_spectrum_theme', isDark ? 'dark' : 'light');
@@ -181,6 +188,8 @@ export default function App() {
         setPendingDynamicsRecordId(recordId);
       } else if (moduleId === 'shearwall' && recordId) {
         setPendingShearWallRecordId(recordId);
+      } else if (moduleId === 'steel' && recordId) {
+        setPendingSteelRecordId(recordId);
       }
       const modMeta = getModuleById(moduleId);
       void logUsageEvent({
@@ -274,6 +283,10 @@ export default function App() {
     setPendingShearWallRecordId(null);
   }, []);
 
+  const handleConsumeInitialSteelRecord = useCallback(() => {
+    setPendingSteelRecordId(null);
+  }, []);
+
   const handleExportUserManual = useCallback(async () => {
     if (exportingManual) return;
     setExportingManual(true);
@@ -307,10 +320,10 @@ export default function App() {
     route !== 'home' && !isAdmin && !publishedModules[route] ? 'home' : route;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#090c10] dark:text-[#f1f5f9]">
       {awaitingDeepLinkVisibilityCheck ? (
         <div className="flex min-h-screen items-center justify-center p-6">
-          <div className="rounded-xl border border-slate-200 bg-white px-6 py-4 text-xs font-medium text-slate-600 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+          <div className="rounded-md border border-slate-200 bg-white px-6 py-4 text-xs font-medium text-slate-600 shadow-sm dark:border-[#212c3d] dark:bg-[#0f141c] dark:text-[#8494a7]">
             正在確認模組開放狀態…
           </div>
         </div>
@@ -331,6 +344,7 @@ export default function App() {
           savedFem3DRecords={savedFem3DRecords}
           savedDynamicsRecords={savedDynamicsRecords}
           savedShearWallRecords={savedShearWallRecords}
+          savedSteelRecords={savedSteelRecords}
           versionInfo={versionInfo}
           onOpenVersionModal={() => setVersionModalOpen(true)}
           onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
@@ -418,6 +432,22 @@ export default function App() {
           showToast={showToast}
           onRecordsChanged={setSavedShearWallRecords}
         />
+      ) : effectiveRoute === 'steel' ? (
+        <SteelModule
+          isDark={isDark}
+          onToggleDark={handleToggleDark}
+          onBackHome={handleBackHome}
+          initialRecordId={pendingSteelRecordId}
+          onConsumeInitialRecord={handleConsumeInitialSteelRecord}
+          versionInfo={versionInfo}
+          onOpenVersionModal={() => setVersionModalOpen(true)}
+          onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
+          onOpenContentAdmin={openContentAdmin}
+          onExportManual={() => void handleExportUserManual()}
+          exportingManual={exportingManual}
+          showToast={showToast}
+          onRecordsChanged={setSavedSteelRecords}
+        />
       ) : (
         <SeismicModule
           isDark={isDark}
@@ -446,10 +476,10 @@ export default function App() {
           aria-labelledby="version-modal-title"
         >
           <div
-            className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-[#212c3d] dark:bg-[#0f141c]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-[#212c3d]">
               <div>
                 <h3
                   id="version-modal-title"

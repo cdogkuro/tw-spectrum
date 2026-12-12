@@ -43,6 +43,8 @@ export interface SectionProps3D {
   J: number;
 }
 
+export type Restraint6 = [boolean, boolean, boolean, boolean, boolean, boolean];
+
 export interface Node3D {
   id: string;
   /** 工程座標 X (m, 平面東西向) */
@@ -52,7 +54,7 @@ export interface Node3D {
   /** 工程座標 Z (m, 垂直高程，0 為地面基面) */
   z: number;
   /** 6 自由度支承束制 [Ux, Uy, Uz, Rx, Ry, Rz] */
-  restraint: [boolean, boolean, boolean, boolean, boolean, boolean];
+  restraint: Restraint6;
   /** 節點額外集中重量 (kN，自動轉為質量 m = W/g) */
   extraWeightKN?: number;
 }

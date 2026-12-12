@@ -53,6 +53,10 @@ export function cloneModuleDescriptions(
       ...source.shearwall,
       capabilities: [...source.shearwall.capabilities],
     },
+    steel: {
+      ...source.steel,
+      capabilities: [...source.steel.capabilities],
+    },
   };
 }
 

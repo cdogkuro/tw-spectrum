@@ -5,6 +5,42 @@
   :root {
     --font-sans: 'Plus Jakarta Sans', 'Noto Sans TC', -apple-system, BlinkMacSystemFont, 'Microsoft JhengHei', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    /* Drafting Light CAD Tokens */
+    --cad-bg: #f4f6fa;
+    --cad-panel: #ffffff;
+    --cad-surface: #f8fafc;
+    --cad-inset: #eef2f7;
+    --cad-strip: #f1f5f9;
+    --cad-border: #d8e1ee;
+    --cad-border-focus: #2563eb;
+    --cad-ink: #0f172a;
+    --cad-ink-muted: #475569;
+    --cad-ink-dim: #64748b;
+    --cad-accent: #2563eb;
+    --cad-accent-bright: #0284c7;
+    --cad-success: #059669;
+    --cad-warning: #d97706;
+    --cad-danger: #dc2626;
+  }
+
+  .dark {
+    /* Variation 2 Obsidian CAD Workstation Tokens */
+    --cad-bg: #090c10;
+    --cad-panel: #0f141c;
+    --cad-surface: #151c27;
+    --cad-inset: #0a0d13;
+    --cad-strip: #0b0f15;
+    --cad-border: #212c3d;
+    --cad-border-focus: #3b82f6;
+    --cad-ink: #f1f5f9;
+    --cad-ink-muted: #8494a7;
+    --cad-ink-dim: #4c5d73;
+    --cad-accent: #2563eb;
+    --cad-accent-bright: #38bdf8;
+    --cad-success: #10b981;
+    --cad-warning: #f59e0b;
+    --cad-danger: #ef4444;
   }
 
   html {
@@ -41,7 +77,7 @@
   }
 }
 
-/* Custom subtle scrollbars for tablet split panels */
+/* Custom subtle scrollbars for CAD split panels */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -57,7 +93,11 @@
 }
 
 .dark ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.45);
+  background: rgba(33, 44, 61, 0.9);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(76, 93, 115, 0.9);
 }
 
 /* Dedicated print layout for PDF report export */

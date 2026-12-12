@@ -1,4 +1,4 @@
-export type ModuleId = 'seismic' | 'wind' | 'frame' | 'fem3d' | 'dynamics' | 'shearwall';
+export type ModuleId = 'seismic' | 'wind' | 'frame' | 'fem3d' | 'dynamics' | 'shearwall' | 'steel';
 
 export interface PlatformModuleMeta {
   id: ModuleId;
@@ -125,6 +125,24 @@ export const PLATFORM_MODULES: PlatformModuleMeta[] = [
       '互動式剪力牆平面配置圖：即時標示質心 CM、剛心 CR、偏心距與各牆剪力方向',
       'Timoshenko 含剪力變形深樑撓度計算與純彎曲（Euler-Bernoulli）對照分析',
       'ACI 318 / 台灣混凝土規範壓拉桿模式（STM）幾何桁架、壓桿／拉桿／節點區檢核與配筋估算',
+    ],
+    status: 'active',
+  },
+  {
+    id: 'steel',
+    code: '07',
+    name: '鋼構造構件與抗彎接頭檢核系統',
+    shortName: '鋼構造與接頭',
+    codeStandard: '台灣鋼構規範 / AISC 360 & 341・LRFD/ASD 雙法',
+    folderPath: 'src/modules/steel/',
+    description:
+      '內建台灣常用 H 型鋼（RH/BH）與箱型柱（BOX）斷面庫，支援 LRFD／ASD 壓彎雙軸互制比（PMM D/C Ratio）與側向扭轉挫屈（LTB）檢核，並整合梁柱抗彎剛接（含 RBS 削骨式接頭）、剪力接合、高強度螺栓群、焊道與柱底板（Base Plate）錨栓設計。',
+    capabilities: [
+      '台灣常用 RH／BH 型鋼與 BOX 箱型柱斷面庫（支援 SN490B／SM570M／A572Gr50 與自訂斷面）',
+      'LRFD／ASD 雙軸壓彎互制（H1-1a/b PMM）與側向扭轉挫屈（LTB）曲線、P-Mx 包絡線繪製',
+      '梁柱剛接與 RBS 削骨式抗彎接頭檢核：塑性鉸 Mpr、強柱弱梁（SCWB）、柱腹板剪力區（Panel Zone）',
+      '剪力板接合、偏心高強度螺栓群（F10T／A325／A490）向量法與角焊道（E70XX／E80XX）檢核',
+      '柱底板（Base Plate）承壓應力、偏心拉拔錨栓設計與 Word／PDF 完整計算書匯出',
     ],
     status: 'active',
   },

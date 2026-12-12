@@ -1,0 +1,2556 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Anchor,
+  ArrowLeft,
+  BookOpen,
+  CheckCircle2,
+  Database,
+  FileDown,
+  FileText,
+  FolderOpen,
+  GitBranch,
+  Layers,
+  Loader2,
+  LogOut,
+  Moon,
+  RotateCcw,
+  Save,
+  Shield,
+  SlidersHorizontal,
+  Sun,
+  Trash2,
+  Wrench,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { useAuth } from '../../auth/AuthContext';
+import type { ContentAdminTab } from '../../components/ContentAdminModal';
+import { PWAInstallButton } from '../../components/PWAInstallButton';
+import type { VersionInfoContent } from '../../config/version';
+import { logUsageEvent } from '../../utils/usageLogger';
+import {
+  BasePlateSvg,
+  BoltConnectionSvg,
+  MemberLtbChartSvg,
+  MemberPmChartSvg,
+  RbsConnectionSvg,
+  SteelSectionSvg,
+} from './components/SteelDiagrams';
+import { SteelTheoryGuideView } from './components/SteelTheoryGuideView';
+import {
+  ANCHOR_DIAMETERS_MM,
+  ANCHOR_ROD_GRADES,
+  BOLT_DIAMETERS_MM,
+  BOLT_GRADES,
+  STEEL_MATERIALS,
+  STEEL_SECTIONS,
+  WELD_ELECTRODES,
+} from './data/steelCatalog';
+import {
+  STEEL_MEMBER_PRESETS,
+  analyzeSteelBasePlate,
+  analyzeSteelConnection,
+  analyzeSteelMember,
+  analyzeSteelRbsConnection,
+  createDefaultSteelModel,
+  formatForce,
+  formatMoment,
+} from './engine/steelDesignEngine';
+import {
+  createSteelRecordId,
+  deleteSteelRecord,
+  listSteelRecords,
+  loadSteelDraft,
+  saveSteelDraft,
+  saveSteelRecord,
+} from './storage/steelStorage';
+import type {
+  SavedSteelRecord,
+  SteelCheckItem,
+  SteelDesignModel,
+  SteelSectionCategory,
+  SteelSubTab,
+} from './types/steel';
+import {
+  exportSteelPdfReport,
+  exportSteelWordReport,
+} from './utils/steelReportExport';
+
+export interface SteelModuleProps {
+  isDark: boolean;
+  onToggleDark: () => void;
+  onBackHome: () => void;
+  initialRecordId?: string | null;
+  onConsumeInitialRecord?: () => void;
+  versionInfo: VersionInfoContent;
+  onOpenVersionModal: () => void;
+  onOpenAllowlistModal: () => void;
+  onOpenContentAdmin: (initialTab: ContentAdminTab) => void;
+  onExportManual: () => void;
+  exportingManual: boolean;
+  showToast: (msg: string) => void;
+  onRecordsChanged?: (records: SavedSteelRecord[]) => void;
+}
+
+const INPUT_CLS =
+  'h-8 w-full rounded-[4px] border border-slate-300 bg-white px-2.5 font-mono text-xs text-slate-900 focus:border-[#3b82f6] focus:outline-none dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]';
+
+const SELECT_CLS =
+  'h-8 w-full rounded-[4px] border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#3b82f6] focus:outline-none dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]';
+
+const LABEL_CLS =
+  'block text-[11px] font-medium text-slate-600 dark:text-[#8494a7] mb-1';
+
+const CARD_CLS =
+  'rounded-[6px] border border-slate-200 bg-white p-4 dark:border-[#212c3d] dark:bg-[#0f141c]';
+
+const CheckTable: React.FC<{ checks: SteelCheckItem[] }> = ({ checks }) => (
+  <div className="overflow-x-auto rounded-[6px] border border-slate-200 bg-white dark:border-[#212c3d] dark:bg-[#0f141c]">
+    <table className="w-full border-collapse text-left text-xs">
+      <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-500 dark:border-[#212c3d] dark:bg-[#0b0f15] dark:text-[#8494a7]">
+        <tr>
+          <th className="px-3.5 py-2.5 font-semibold">規範檢核項目</th>
+          <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">規範條文</th>
+          <th className="px-3 py-2.5 font-semibold">需求 / 設計強度</th>
+          <th className="px-3 py-2.5 text-right font-semibold">D/C 比</th>
+          <th className="px-3.5 py-2.5 text-center font-semibold">結果</th>
+        </tr>
+      </thead>
+      <tbody className="divide-y divide-slate-100 dark:divide-[#212c3d]">
+        {checks.map((ck) => {
+          const pct = Math.min(Math.max(ck.ratio * 100, 0), 100);
+          const barColor = !ck.pass
+            ? 'bg-red-500'
+            : ck.ratio >= 0.85
+              ? 'bg-amber-500'
+              : 'bg-emerald-500';
+          return (
+            <tr
+              key={ck.id}
+              className="transition-colors hover:bg-slate-50 dark:hover:bg-[#151c27]"
+            >
+              <td className="px-3.5 py-2.5">
+                <div className="font-semibold text-slate-900 dark:text-[#f1f5f9]">
+                  {ck.title}
+                </div>
+                {ck.note && (
+                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    {ck.note}
+                  </div>
+                )}
+              </td>
+              <td className="hidden px-3 py-2.5 font-mono text-[11px] text-slate-500 sm:table-cell dark:text-[#8494a7] whitespace-nowrap">
+                {ck.codeRef}
+              </td>
+              <td className="px-3 py-2.5 font-mono text-[11px] text-slate-700 dark:text-[#cbd5e1]">
+                <div>{ck.demand}</div>
+                <div className="text-slate-500 dark:text-[#8494a7]">{ck.capacity}</div>
+              </td>
+              <td className="px-3 py-2.5 text-right">
+                <div
+                  className={`font-mono font-bold tabular-nums ${
+                    !ck.pass
+                      ? 'text-red-600 dark:text-red-400'
+                      : ck.ratio >= 0.85
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {ck.ratio.toFixed(3)}
+                </div>
+                <div className="mt-1 ml-auto h-1.5 w-16 overflow-hidden rounded-full bg-slate-200 dark:bg-[#151c27]">
+                  <div className={`h-full ${barColor}`} style={{ width: `${pct}%` }} />
+                </div>
+              </td>
+              <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
+                {ck.pass ? (
+                  <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    OK
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-red-600 dark:text-red-400">
+                    <XCircle className="h-3.5 w-3.5" />
+                    NG
+                  </span>
+                )}
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  </div>
+);
+
+export const SteelModule: React.FC<SteelModuleProps> = ({
+  isDark,
+  onToggleDark,
+  onBackHome,
+  initialRecordId,
+  onConsumeInitialRecord,
+  versionInfo,
+  onOpenVersionModal,
+  onOpenAllowlistModal,
+  onOpenContentAdmin,
+  onExportManual,
+  exportingManual,
+  showToast,
+  onRecordsChanged,
+}) => {
+  const [model, setModel] = useState<SteelDesignModel>(() => {
+    const draft = loadSteelDraft();
+    return draft?.model ?? createDefaultSteelModel();
+  });
+
+  const [activeTab, setActiveTab] = useState<SteelSubTab>(() => {
+    const draft = loadSteelDraft();
+    return draft?.model?.subTab ?? 'member';
+  });
+
+  const [activeRecordId, setActiveRecordId] = useState<string | null>(() => {
+    const draft = loadSteelDraft();
+    return draft?.activeRecordId ?? null;
+  });
+
+  const [activeRecordName, setActiveRecordName] = useState<string>(() => {
+    const draft = loadSteelDraft();
+    return draft?.activeRecordName ?? '';
+  });
+
+  const [sectionFilter, setSectionFilter] = useState<'ALL' | SteelSectionCategory>('ALL');
+  const [savedRecords, setSavedRecords] = useState<SavedSteelRecord[]>([]);
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [draftName, setDraftName] = useState('');
+  const [draftNotes, setDraftNotes] = useState('');
+  const [exportingWord, setExportingWord] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const { user, isAdmin, pendingRequestCount, signOut } = useAuth();
+
+  // Auto-save draft
+  useEffect(() => {
+    saveSteelDraft({
+      model,
+      activeRecordId,
+      activeRecordName,
+      updatedAt: Date.now(),
+    });
+  }, [model, activeRecordId, activeRecordName]);
+
+  // Load saved records & handle deep-link from Portal Home
+  useEffect(() => {
+    let cancelled = false;
+    listSteelRecords()
+      .then((list) => {
+        if (cancelled) return;
+        setSavedRecords(list);
+        onRecordsChanged?.(list);
+        if (initialRecordId) {
+          const target = list.find((r) => r.id === initialRecordId);
+          if (target) {
+            setModel(target.model);
+            setActiveRecordId(target.id);
+            setActiveRecordName(target.name);
+            setActiveTab(target.model.subTab);
+            showToast(`已載入鋼構造設計專案「${target.name}」`);
+          }
+          onConsumeInitialRecord?.();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [initialRecordId, onConsumeInitialRecord, onRecordsChanged, showToast]);
+
+  // Live computations for all 4 design sub-engines
+  const memberRes = useMemo(
+    () => analyzeSteelMember(model.member, model.designMethod, model.unitSystem),
+    [model.member, model.designMethod, model.unitSystem]
+  );
+
+  const rbsRes = useMemo(
+    () => analyzeSteelRbsConnection(model.rbs, model.unitSystem),
+    [model.rbs, model.unitSystem]
+  );
+
+  const connRes = useMemo(
+    () => analyzeSteelConnection(model.connection, model.designMethod, model.unitSystem),
+    [model.connection, model.designMethod, model.unitSystem]
+  );
+
+  const bpRes = useMemo(
+    () => analyzeSteelBasePlate(model.baseplate, model.designMethod, model.unitSystem),
+    [model.baseplate, model.designMethod, model.unitSystem]
+  );
+
+  const filteredSections = useMemo(
+    () =>
+      sectionFilter === 'ALL'
+        ? STEEL_SECTIONS
+        : STEEL_SECTIONS.filter((s) => s.category === sectionFilter),
+    [sectionFilter]
+  );
+
+  const hBeamSections = useMemo(
+    () => STEEL_SECTIONS.filter((s) => s.category === 'RH' || s.category === 'BH'),
+    []
+  );
+
+  const handleSelectTab = (tab: SteelSubTab) => {
+    setActiveTab(tab);
+    if (tab === 'member' || tab === 'rbs' || tab === 'connection' || tab === 'baseplate') {
+      setModel((prev) => ({ ...prev, subTab: tab }));
+    }
+  };
+
+  const handleReset = () => {
+    const def = createDefaultSteelModel();
+    setModel(def);
+    setActiveRecordId(null);
+    setActiveRecordName('');
+    setActiveTab('member');
+    showToast('已重設為預設台灣鋼構範例參數');
+  };
+
+  const handleAutoRbsGeometry = () => {
+    const beam = rbsRes.beamSection;
+    const a = Math.round((0.6 * beam.bfMm) / 5) * 5;
+    const b = Math.round((0.75 * beam.dMm) / 10) * 10;
+    const c = Math.round((0.2 * beam.bfMm) / 5) * 5;
+    setModel((prev) => ({
+      ...prev,
+      rbs: { ...prev.rbs, rbsAMm: a, rbsBMm: b, rbsCMm: c },
+    }));
+    showToast(`已依 AISC 358 自動建議削骨尺寸：a=${a}, b=${b}, c=${c} mm`);
+  };
+
+  const handleExportWord = async () => {
+    try {
+      setExportingWord(true);
+      await exportSteelWordReport(
+        model,
+        memberRes,
+        rbsRes,
+        connRes,
+        bpRes,
+        activeRecordName || model.title
+      );
+      void logUsageEvent({
+        action: 'export_word',
+        moduleId: 'steel',
+        detail: `匯出鋼構造計算書 Word（${activeRecordName || model.title}）`,
+      });
+      showToast('已匯出鋼構造設計計算書 Word (.docx)');
+    } catch {
+      showToast('Word 計算書匯出失敗，請重試');
+    } finally {
+      setExportingWord(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    try {
+      setExportingPdf(true);
+      await exportSteelPdfReport(
+        model,
+        memberRes,
+        rbsRes,
+        connRes,
+        bpRes,
+        activeRecordName || model.title
+      );
+      void logUsageEvent({
+        action: 'export_pdf',
+        moduleId: 'steel',
+        detail: `匯出鋼構造計算書 PDF（${activeRecordName || model.title}）`,
+      });
+      showToast('已匯出鋼構造設計計算書 PDF (.pdf，含 300 DPI 圖表)');
+    } catch {
+      showToast('PDF 計算書匯出失敗，請重試');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const openSaveModal = () => {
+    setDraftName(activeRecordName || `${memberRes.section.name} 鋼構檢核`);
+    setDraftNotes('');
+    setSaveModalOpen(true);
+  };
+
+  const handleConfirmSave = async (asNew: boolean) => {
+    const cleanName = draftName.trim() || '未命名鋼構設計專案';
+    const existing = !asNew && activeRecordId ? savedRecords.find((r) => r.id === activeRecordId) : null;
+    const id = existing ? existing.id : createSteelRecordId();
+    const activeSub = model.subTab;
+
+    const sectionLabel =
+      activeSub === 'member'
+        ? `${memberRes.section.name} (${memberRes.material.id})`
+        : activeSub === 'rbs'
+          ? `梁 ${rbsRes.beamSection.name} / 柱 ${rbsRes.colSection.name}`
+          : activeSub === 'connection'
+            ? `${connRes.totalBolts}-M${model.connection.boltDiaMm} ${connRes.boltGrade.id}`
+            : `${bpRes.colSection.name} · ${model.baseplate.plateNMm}×${model.baseplate.plateBMm}`;
+
+    const metricLabel =
+      activeSub === 'member'
+        ? `PMM ${memberRes.pmmRatio.toFixed(3)}`
+        : activeSub === 'rbs'
+          ? `SCWB ${rbsRes.scwbRatio.toFixed(2)}`
+          : activeSub === 'connection'
+            ? `D/C ${connRes.governingRatio.toFixed(3)}`
+            : `tp ${bpRes.tpReqMm.toFixed(1)}/${model.baseplate.plateThicknessMm}mm`;
+
+    const pass =
+      activeSub === 'member'
+        ? memberRes.overallPass
+        : activeSub === 'rbs'
+          ? rbsRes.overallPass
+          : activeSub === 'connection'
+            ? connRes.overallPass
+            : bpRes.overallPass;
+
+    const rec: SavedSteelRecord = {
+      id,
+      name: cleanName,
+      notes: draftNotes.trim() || undefined,
+      updatedAt: Date.now(),
+      model: { ...model, title: cleanName },
+      summary: {
+        subTab: activeSub,
+        designMethod: model.designMethod,
+        sectionLabel,
+        metricLabel,
+        pass,
+      },
+    };
+    await saveSteelRecord(rec);
+    const updated = await listSteelRecords();
+    setSavedRecords(updated);
+    onRecordsChanged?.(updated);
+    setActiveRecordId(id);
+    setActiveRecordName(cleanName);
+    setSaveModalOpen(false);
+    void logUsageEvent({
+      action: 'save_record',
+      moduleId: 'steel',
+      detail: `儲存鋼構專案「${cleanName}」`,
+    });
+    showToast(`已儲存專案「${cleanName}」`);
+  };
+
+  const handleLoadRecord = (rec: SavedSteelRecord) => {
+    setModel(rec.model);
+    setActiveRecordId(rec.id);
+    setActiveRecordName(rec.name);
+    setActiveTab(rec.model.subTab);
+    showToast(`已載入專案「${rec.name}」`);
+  };
+
+  const handleDeleteRecord = async (id: string) => {
+    await deleteSteelRecord(id);
+    const updated = await listSteelRecords();
+    setSavedRecords(updated);
+    onRecordsChanged?.(updated);
+    if (activeRecordId === id) {
+      setActiveRecordId(null);
+      setActiveRecordName('');
+    }
+    showToast('已刪除專案紀錄');
+  };
+
+  const numChange = (val: string, fallback = 0) => {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : fallback;
+  };
+
+  const navTabs: Array<{ id: SteelSubTab; label: string; shortLabel: string }> = [
+    { id: 'member', label: '構件 PMM / LTB', shortLabel: '構件' },
+    { id: 'rbs', label: '梁柱剛接 RBS', shortLabel: 'RBS 剛接' },
+    { id: 'connection', label: '螺栓與焊道', shortLabel: '螺栓焊道' },
+    { id: 'baseplate', label: '柱底板錨栓', shortLabel: '柱底板' },
+    { id: 'theory', label: '規範理論', shortLabel: '理論' },
+    { id: 'saved', label: `已存專案 (${savedRecords.length})`, shortLabel: '專案' },
+  ];
+
+  return (
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-[#090c10] dark:text-[#f1f5f9]">
+      {/* Top Technical Header (48px Variation 2 CAD Workstation) */}
+      <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 sm:px-4 dark:border-[#212c3d] dark:bg-[#0f141c]">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onBackHome}
+            className="inline-flex h-7 items-center gap-1.5 rounded-[4px] border border-slate-200 bg-slate-50 px-2.5 font-mono text-[11px] font-medium text-slate-600 transition-colors hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#8494a7] dark:hover:border-[#3b82f6] dark:hover:text-[#f1f5f9] whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">主頁</span>
+          </button>
+
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[4px] bg-[#2563eb] text-white">
+              <Wrench className="h-3.5 w-3.5" />
+            </div>
+            <span className="truncate text-[13px] font-bold tracking-tight text-slate-950 dark:text-[#f1f5f9] whitespace-nowrap">
+              07 · 鋼構造構件與抗彎接頭檢核
+            </span>
+            <button
+              type="button"
+              onClick={onOpenVersionModal}
+              className="hidden rounded-[3px] bg-blue-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-blue-700 sm:inline dark:bg-[#38bdf8]/10 dark:text-[#38bdf8] whitespace-nowrap shrink-0"
+            >
+              {versionInfo.currentVersion}
+            </button>
+          </div>
+        </div>
+
+        {/* Center Navigation Tabs (Desktop) */}
+        <nav className="hidden h-full items-center lg:flex">
+          {navTabs.map((t) => {
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => handleSelectTab(t.id)}
+                className={`flex h-full items-center border-b-2 px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'border-[#38bdf8] bg-gradient-to-b from-transparent to-[#38bdf8]/10 text-blue-700 dark:text-[#f1f5f9]'
+                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
+                }`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Right Compact CAD Actions */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={openSaveModal}
+            className="inline-flex h-7 items-center gap-1.5 rounded-[4px] bg-[#2563eb] px-2.5 font-mono text-[11px] font-semibold text-white transition-colors hover:bg-blue-500 whitespace-nowrap"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">儲存專案</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleDark}
+            aria-label={isDark ? '切換淺色模式' : '切換深色模式'}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] border border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-400 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9]"
+          >
+            {isDark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5" />}
+          </button>
+
+          <PWAInstallButton compact />
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAllowlistModal}
+              title="白名單與後台管理"
+              className="hidden h-7 items-center gap-1 rounded-[4px] border border-slate-200 bg-slate-50 px-2 font-mono text-[11px] font-semibold text-slate-700 hover:border-blue-400 xl:inline-flex dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#38bdf8] whitespace-nowrap"
+            >
+              <Shield className="h-3.5 w-3.5" />
+              {pendingRequestCount > 0 && <span>({pendingRequestCount})</span>}
+            </button>
+          )}
+
+          {user?.email && (
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              title={`登出 (${user.email})`}
+              className="hidden h-7 items-center gap-1 rounded-[4px] border border-red-200 bg-red-50 px-2 font-mono text-[11px] font-semibold text-red-700 hover:bg-red-100 md:inline-flex dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300 whitespace-nowrap"
+            >
+              <LogOut className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Secondary Engineering Toolbar Strip (Design Method, Units, Exports, Admin/Manual) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-100/80 px-3 py-1.5 text-[11px] sm:px-4 dark:border-[#212c3d] dark:bg-[#0b0f15]">
+        <div className="flex flex-wrap items-center gap-2 font-mono">
+          {/* LRFD / ASD Segmented Switch */}
+          <div className="inline-flex rounded-[4px] border border-slate-200 bg-white p-0.5 dark:border-[#212c3d] dark:bg-[#0a0d13]">
+            {(['LRFD', 'ASD'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setModel((prev) => ({ ...prev, designMethod: m }))}
+                className={`rounded-[3px] px-2.5 py-0.5 text-[11px] font-bold transition-colors ${
+                  model.designMethod === m
+                    ? 'bg-[#2563eb] text-white'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+
+          {/* Unit System Segmented Switch */}
+          <div className="inline-flex rounded-[4px] border border-slate-200 bg-white p-0.5 dark:border-[#212c3d] dark:bg-[#0a0d13]">
+            {(['kN-m', 'tf-m'] as const).map((u) => (
+              <button
+                key={u}
+                type="button"
+                onClick={() => setModel((prev) => ({ ...prev, unitSystem: u }))}
+                className={`rounded-[3px] px-2 py-0.5 text-[11px] font-bold transition-colors ${
+                  model.unitSystem === u
+                    ? 'bg-[#2563eb] text-white'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
+                }`}
+              >
+                {u}
+              </button>
+            ))}
+          </div>
+
+          <span className="hidden text-slate-500 md:inline dark:text-[#8494a7]">
+            規範：台灣鋼構規範 / AISC 360-22 & 341-22 & 358-22
+          </span>
+          {activeRecordName && (
+            <span className="hidden text-blue-700 xl:inline dark:text-[#38bdf8]">
+              · 專案：{activeRecordName}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={exportingWord}
+            onClick={() => void handleExportWord()}
+            className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-slate-200 bg-white px-2.5 font-mono text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-50 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6] dark:hover:text-[#38bdf8] whitespace-nowrap"
+          >
+            {exportingWord ? <Loader2 className="h-3 w-3 animate-spin" /> : <FileText className="h-3 w-3" />}
+            Word 計算書
+          </button>
+          <button
+            type="button"
+            disabled={exportingPdf}
+            onClick={() => void handleExportPdf()}
+            className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-slate-200 bg-white px-2.5 font-mono text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-50 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6] dark:hover:text-[#38bdf8] whitespace-nowrap"
+          >
+            {exportingPdf ? <Loader2 className="h-3 w-3 animate-spin" /> : <FileDown className="h-3 w-3" />}
+            PDF 計算書
+          </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-slate-200 bg-white px-2 font-mono text-[11px] font-medium text-slate-600 hover:border-amber-400 hover:text-amber-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#8494a7] dark:hover:text-[#f1f5f9] whitespace-nowrap"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span className="hidden sm:inline">重設</span>
+          </button>
+          <button
+            type="button"
+            disabled={exportingManual}
+            onClick={onExportManual}
+            className="hidden h-7 items-center gap-1 rounded-[4px] border border-slate-200 bg-white px-2 font-mono text-[11px] font-medium text-slate-600 hover:border-blue-400 sm:inline-flex dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#8494a7] dark:hover:text-[#f1f5f9] whitespace-nowrap"
+          >
+            <BookOpen className="h-3 w-3" />
+            說明書
+          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => onOpenContentAdmin('modules')}
+              className="hidden h-7 items-center gap-1 rounded-[4px] border border-slate-200 bg-white px-2 font-mono text-[11px] font-medium text-slate-600 hover:border-blue-400 xl:inline-flex dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#8494a7] dark:hover:text-[#38bdf8] whitespace-nowrap"
+            >
+              <Layers className="h-3 w-3" />
+              後台
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Content Area */}
+      <main className="flex-1 pb-20 lg:pb-8">
+        {/* ================= TAB 1: MEMBER PMM & LTB ================= */}
+        {activeTab === 'member' && (
+          <div className="mx-auto grid max-w-[1520px] grid-cols-1 gap-4 p-4 lg:grid-cols-[360px_1fr]">
+            {/* Left Parameter Dock */}
+            <aside className="space-y-4">
+              {/* Quick Presets */}
+              <div className={CARD_CLS}>
+                <div className="mb-2.5 flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                    台灣常用斷面範例
+                  </span>
+                  <span className="font-mono text-[10.5px] text-slate-500 dark:text-[#8494a7]">
+                    一鍵帶入
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {STEEL_MEMBER_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setModel((prev) => ({ ...prev, member: { ...p.input } }))}
+                      className="w-full rounded-[4px] border border-slate-200 bg-slate-50 px-2.5 py-2 text-left transition-colors hover:border-[#3b82f6] dark:border-[#212c3d] dark:bg-[#151c27] dark:hover:border-[#3b82f6]"
+                    >
+                      <div className="font-mono text-xs font-semibold text-slate-900 dark:text-[#f1f5f9]">
+                        {p.label}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-[#8494a7]">
+                        {p.desc}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Section & Material Selector */}
+              <div className={CARD_CLS}>
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                    斷面庫與鋼材規格
+                  </span>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 dark:text-[#8494a7]">
+                    <input
+                      type="checkbox"
+                      checked={model.member.useCustomSection}
+                      onChange={(e) =>
+                        setModel((prev) => ({
+                          ...prev,
+                          member: { ...prev.member, useCustomSection: e.target.checked },
+                        }))
+                      }
+                      className="accent-[#2563eb]"
+                    />
+                    自訂尺寸
+                  </label>
+                </div>
+
+                {!model.member.useCustomSection ? (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-4 gap-1 rounded-[4px] bg-slate-100 p-0.5 dark:bg-[#0a0d13]">
+                      {(['ALL', 'RH', 'BH', 'BOX'] as const).map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setSectionFilter(cat)}
+                          className={`rounded-[3px] py-1 font-mono text-[11px] font-semibold transition-colors ${
+                            sectionFilter === cat
+                              ? 'bg-[#2563eb] text-white'
+                              : 'text-slate-600 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
+                          }`}
+                        >
+                          {cat === 'ALL' ? '全部' : cat}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div>
+                      <label className={LABEL_CLS}>台灣常用斷面（RH / BH / BOX）</label>
+                      <select
+                        value={model.member.sectionId}
+                        onChange={(e) =>
+                          setModel((prev) => ({
+                            ...prev,
+                            member: { ...prev.member, sectionId: e.target.value },
+                          }))
+                        }
+                        className={SELECT_CLS}
+                      >
+                        {filteredSections.map((sec) => (
+                          <option key={sec.id} value={sec.id}>
+                            {sec.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className={LABEL_CLS}>斷面型式</label>
+                      <select
+                        value={model.member.customCategory}
+                        onChange={(e) =>
+                          setModel((prev) => ({
+                            ...prev,
+                            member: {
+                              ...prev.member,
+                              customCategory: e.target.value as SteelSectionCategory,
+                            },
+                          }))
+                        }
+                        className={SELECT_CLS}
+                      >
+                        <option value="RH">RH 熱軋 H 型鋼</option>
+                        <option value="BH">BH 焊接組合 H 型鋼</option>
+                        <option value="BOX">BOX 焊接箱型柱</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className={LABEL_CLS}>高度 H / d (mm)</label>
+                        <input
+                          type="number"
+                          value={model.member.customD}
+                          onChange={(e) =>
+                            setModel((p) => ({
+                              ...p,
+                              member: { ...p.member, customD: numChange(e.target.value, 500) },
+                            }))
+                          }
+                          className={INPUT_CLS}
+                        />
+                      </div>
+                      <div>
+                        <label className={LABEL_CLS}>寬度 B / bf (mm)</label>
+                        <input
+                          type="number"
+                          value={model.member.customBf}
+                          onChange={(e) =>
+                            setModel((p) => ({
+                              ...p,
+                              member: { ...p.member, customBf: numChange(e.target.value, 250) },
+                            }))
+                          }
+                          className={INPUT_CLS}
+                        />
+                      </div>
+                      <div>
+                        <label className={LABEL_CLS}>
+                          {model.member.customCategory === 'BOX' ? '箱板厚 t (mm)' : '腹板厚 tw (mm)'}
+                        </label>
+                        <input
+                          type="number"
+                          value={model.member.customTw}
+                          onChange={(e) =>
+                            setModel((p) => ({
+                              ...p,
+                              member: { ...p.member, customTw: numChange(e.target.value, 12) },
+                            }))
+                          }
+                          className={INPUT_CLS}
+                        />
+                      </div>
+                      {model.member.customCategory !== 'BOX' && (
+                        <div>
+                          <label className={LABEL_CLS}>翼板厚 tf (mm)</label>
+                          <input
+                            type="number"
+                            value={model.member.customTf}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                member: { ...p.member, customTf: numChange(e.target.value, 20) },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-3 grid grid-cols-1 gap-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>結構鋼材等級</label>
+                    <select
+                      value={model.member.materialId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, materialId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {STEEL_MATERIALS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} (Fy={m.fyMpa} MPa)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className={LABEL_CLS}>耐震寬厚比等級 (AISC 341 Table D1.1)</label>
+                    <select
+                      value={model.member.seismicDuctility}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: {
+                            ...p.member,
+                            seismicDuctility: e.target.value as 'none' | 'md' | 'hd',
+                          },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      <option value="none">一般結構（僅檢核 AISC 360 B4.1）</option>
+                      <option value="md">中韌性構件 (λmd · IMF)</option>
+                      <option value="hd">高韌性構件 (λhd · SMF 特殊抗彎構架)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Design Forces & Unbraced Lengths */}
+              <div className={CARD_CLS}>
+                <div className="mb-3 text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                  設計內力（{model.designMethod} · 輸入單位 kN / kN·m）
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>軸力 Pu (kN, 壓正拉負)</label>
+                    <input
+                      type="number"
+                      value={model.member.puKN}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, puKN: numChange(e.target.value) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>強軸彎矩 Mux (kN·m)</label>
+                    <input
+                      type="number"
+                      value={model.member.muxKNm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, muxKNm: numChange(e.target.value) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>弱軸彎矩 Muy (kN·m)</label>
+                    <input
+                      type="number"
+                      value={model.member.muyKNm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, muyKNm: numChange(e.target.value) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>強軸剪力 Vux (kN)</label>
+                    <input
+                      type="number"
+                      value={model.member.vuxKN}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, vuxKN: numChange(e.target.value) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-4 mb-2.5 border-t border-slate-100 pt-3 text-xs font-bold text-slate-900 dark:border-[#212c3d] dark:text-[#f1f5f9]">
+                  有效挫屈長度與 LTB 參數
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>強軸長度 Lx (m)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={model.member.lxM}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, lxM: numChange(e.target.value, 4) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>有效長度係數 Kx</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      value={model.member.kx}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, kx: numChange(e.target.value, 1) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>弱軸長度 Ly (m)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={model.member.lyM}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, lyM: numChange(e.target.value, 4) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>有效長度係數 Ky</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      value={model.member.ky}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, ky: numChange(e.target.value, 1) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>LTB 無側撐長 Lb (m)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={model.member.lbM}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, lbM: numChange(e.target.value, 4) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>彎矩梯度係數 Cb</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="1"
+                      max="3"
+                      value={model.member.cb}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          member: { ...p.member, cb: numChange(e.target.value, 1) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            {/* Right Results & CAD Diagrams */}
+            <section className="space-y-4 min-w-0">
+              {/* 4-Tile KPI Strip */}
+              <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    PMM 雙軸互制比 ({memberRes.pmmFormula})
+                  </div>
+                  <div
+                    className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                      memberRes.pmmRatio <= 1
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {memberRes.pmmRatio.toFixed(3)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    {memberRes.overallPass ? '綜合檢核 PASS' : '存在超限項目 NG'}
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    設計軸向強度 Pc
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-[#f1f5f9]">
+                    {formatForce(memberRes.pcKN, model.unitSystem)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    Fcr={memberRes.fcrMpa.toFixed(0)} MPa · KL/ry={memberRes.klRy.toFixed(1)}
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    強軸抗彎強度 Mcx (LTB)
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-bold tabular-nums text-blue-700 dark:text-[#38bdf8]">
+                    {formatMoment(memberRes.mcxKNm, model.unitSystem)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    {memberRes.ltbZone} · Lp={memberRes.lpM.toFixed(2)}m
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    斷面分類（翼板 / 腹板）
+                  </div>
+                  <div className="mt-1 font-mono text-base font-bold text-slate-950 dark:text-[#f1f5f9]">
+                    {memberRes.flangeClass} / {memberRes.webClass}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    Ag={(memberRes.section.areaMm2 / 100).toFixed(1)} cm² · Zx={(memberRes.section.zxMm3 / 1e3).toFixed(0)} cm³
+                  </div>
+                </div>
+              </div>
+
+              {/* Interactive CAD Diagrams Row */}
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-[240px_1fr_1fr]">
+                <div className="rounded-[6px] border border-slate-200 bg-white p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
+                  <SteelSectionSvg result={memberRes} isDark={isDark} />
+                </div>
+                <div className="rounded-[6px] border border-slate-200 bg-white p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
+                  <MemberPmChartSvg
+                    input={model.member}
+                    result={memberRes}
+                    unit={model.unitSystem}
+                    isDark={isDark}
+                  />
+                </div>
+                <div className="rounded-[6px] border border-slate-200 bg-white p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
+                  <MemberLtbChartSvg
+                    input={model.member}
+                    result={memberRes}
+                    unit={model.unitSystem}
+                    isDark={isDark}
+                  />
+                </div>
+              </div>
+
+              {/* Section Properties Compact Bar */}
+              <div className="grid grid-cols-3 gap-2 rounded-[6px] border border-slate-200 bg-white p-3 font-mono text-[11px] sm:grid-cols-6 dark:border-[#212c3d] dark:bg-[#0f141c]">
+                <div>
+                  <span className="text-slate-500 dark:text-[#8494a7]">Ix </span>
+                  <strong className="text-slate-900 dark:text-[#f1f5f9]">
+                    {(memberRes.section.ixMm4 / 1e4).toFixed(0)} cm⁴
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-[#8494a7]">Iy </span>
+                  <strong className="text-slate-900 dark:text-[#f1f5f9]">
+                    {(memberRes.section.iyMm4 / 1e4).toFixed(0)} cm⁴
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-[#8494a7]">rx / ry </span>
+                  <strong className="text-slate-900 dark:text-[#f1f5f9]">
+                    {(memberRes.section.rxMm / 10).toFixed(1)}/{(memberRes.section.ryMm / 10).toFixed(1)} cm
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-[#8494a7]">J </span>
+                  <strong className="text-slate-900 dark:text-[#f1f5f9]">
+                    {(memberRes.section.jMm4 / 1e4).toFixed(0)} cm⁴
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-[#8494a7]">b/t </span>
+                  <strong className="text-slate-900 dark:text-[#f1f5f9]">
+                    {memberRes.section.flangeSlenderness.toFixed(1)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-[#8494a7]">h/tw </span>
+                  <strong className="text-slate-900 dark:text-[#f1f5f9]">
+                    {memberRes.section.webSlenderness.toFixed(1)}
+                  </strong>
+                </div>
+              </div>
+
+              {/* Detailed Checks Table */}
+              <CheckTable checks={memberRes.checks} />
+            </section>
+          </div>
+        )}
+
+        {/* ================= TAB 2: BEAM-COLUMN MOMENT CONNECTION (RBS) ================= */}
+        {activeTab === 'rbs' && (
+          <div className="mx-auto grid max-w-[1520px] grid-cols-1 gap-4 p-4 lg:grid-cols-[360px_1fr]">
+            <aside className="space-y-4">
+              <div className={CARD_CLS}>
+                <div className="mb-3 text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                  梁柱抗彎剛接形式與斷面配置
+                </div>
+                <div className="mb-3 grid grid-cols-2 gap-1 rounded-[4px] bg-slate-100 p-0.5 dark:bg-[#0a0d13]">
+                  {(
+                    [
+                      ['RBS', 'RBS 削骨式接頭'],
+                      ['WUF_W', '全滲透焊接 WUF-W'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: { ...p.rbs, connectionType: val },
+                        }))
+                      }
+                      className={`rounded-[3px] py-1.5 text-[11px] font-semibold transition-colors ${
+                        model.rbs.connectionType === val
+                          ? 'bg-[#2563eb] text-white'
+                          : 'text-slate-600 dark:text-[#8494a7]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>鋼梁斷面（RH / BH）</label>
+                    <select
+                      value={model.rbs.beamSectionId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: { ...p.rbs, beamSectionId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {hBeamSections.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>鋼梁材質</label>
+                    <select
+                      value={model.rbs.beamMaterialId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: { ...p.rbs, beamMaterialId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {STEEL_MATERIALS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id} (Fy={m.fyMpa}, Ry={m.ry})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>鋼柱斷面（BOX 箱型柱 / H 型柱）</label>
+                    <select
+                      value={model.rbs.columnSectionId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: { ...p.rbs, columnSectionId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {STEEL_SECTIONS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>鋼柱材質</label>
+                    <select
+                      value={model.rbs.columnMaterialId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: { ...p.rbs, columnMaterialId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {STEEL_MATERIALS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id} (Fy={m.fyMpa} MPa)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {model.rbs.connectionType === 'RBS' && (
+                <div className={CARD_CLS}>
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                      RBS 削骨幾何尺寸 (AISC 358)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAutoRbsGeometry}
+                      className="rounded-[3px] border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10.5px] font-semibold text-blue-700 hover:bg-blue-100 dark:border-[#3b82f6]/40 dark:bg-[#2563eb]/15 dark:text-[#38bdf8]"
+                    >
+                      自動建議
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className={LABEL_CLS}>距離 a (mm)</label>
+                      <input
+                        type="number"
+                        value={model.rbs.rbsAMm}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            rbs: { ...p.rbs, rbsAMm: numChange(e.target.value, 180) },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>削骨長 b (mm)</label>
+                      <input
+                        type="number"
+                        value={model.rbs.rbsBMm}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            rbs: { ...p.rbs, rbsBMm: numChange(e.target.value, 440) },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>削骨深 c (mm)</label>
+                      <input
+                        type="number"
+                        value={model.rbs.rbsCMm}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            rbs: { ...p.rbs, rbsCMm: numChange(e.target.value, 60) },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className={CARD_CLS}>
+                <div className="mb-3 text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                  構架跨度、載重與接頭區細部
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>梁淨跨 L_clear (m)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={model.rbs.beamClearSpanM}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: { ...p.rbs, beamClearSpanM: numChange(e.target.value, 8) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>層高 H_story (m)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={model.rbs.storyHeightM}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: { ...p.rbs, storyHeightM: numChange(e.target.value, 4.2) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>接頭位置</label>
+                    <select
+                      value={model.rbs.jointSide}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: {
+                            ...p.rbs,
+                            jointSide: e.target.value as 'interior' | 'exterior',
+                          },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      <option value="interior">雙側內柱接頭</option>
+                      <option value="exterior">單側外柱接頭</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>重力剪力 Vg (kN)</label>
+                    <input
+                      type="number"
+                      value={model.rbs.vGravityKN}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: { ...p.rbs, vGravityKN: numChange(e.target.value, 180) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>柱軸壓 Pu_col (kN)</label>
+                    <input
+                      type="number"
+                      value={model.rbs.colAxialPuKN}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: { ...p.rbs, colAxialPuKN: numChange(e.target.value, 4000) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>內橫隔板/連續板厚 (mm)</label>
+                    <input
+                      type="number"
+                      value={model.rbs.continuityPlateThicknessMm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: {
+                            ...p.rbs,
+                            continuityPlateThicknessMm: numChange(e.target.value, 25),
+                          },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>腹板補強板厚 (mm)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={model.rbs.doublerPlateThicknessMm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: {
+                            ...p.rbs,
+                            doublerPlateThicknessMm: numChange(e.target.value, 0),
+                          },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>梁腹板接合型式</label>
+                    <select
+                      value={model.rbs.webConnType}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          rbs: { ...p.rbs, webConnType: e.target.value as 'CJP' | 'BOLTED' },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      <option value="CJP">全滲透焊接 (CJP)</option>
+                      <option value="BOLTED">高強度螺栓接合</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            <section className="space-y-4 min-w-0">
+              <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    強柱弱梁比 ΣM*pc / ΣM*pb
+                  </div>
+                  <div
+                    className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                      rbsRes.scwbOk
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {rbsRes.scwbRatio.toFixed(2)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    規範要求 &gt; 1.00 ({rbsRes.scwbOk ? 'PASS' : 'NG'})
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    柱面彎矩比 Mf / φdMpe
+                  </div>
+                  <div
+                    className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                      rbsRes.columnFaceRatio <= 1
+                        ? 'text-blue-700 dark:text-[#38bdf8]'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {rbsRes.columnFaceRatio.toFixed(3)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    Mpr={formatMoment(rbsRes.mprKNm, model.unitSystem, 0)}
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    柱接頭區剪力比 (Panel Zone)
+                  </div>
+                  <div
+                    className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                      rbsRes.pzRatio <= 1
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {rbsRes.pzRatio.toFixed(3)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    Vu={formatForce(rbsRes.pzDemandVuKN, model.unitSystem, 0)}
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    塑鉸設計剪力 VRBS
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-[#f1f5f9]">
+                    {formatForce(rbsRes.vRbsKN, model.unitSystem)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    腹板接合比 {rbsRes.webConnRatio.toFixed(2)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-[6px] border border-slate-200 bg-white p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
+                <RbsConnectionSvg
+                  input={model.rbs}
+                  result={rbsRes}
+                  unit={model.unitSystem}
+                  isDark={isDark}
+                />
+              </div>
+
+              <CheckTable checks={rbsRes.checks} />
+            </section>
+          </div>
+        )}
+
+        {/* ================= TAB 3: SHEAR BOLT GROUP & FILLET WELD ================= */}
+        {activeTab === 'connection' && (
+          <div className="mx-auto grid max-w-[1520px] grid-cols-1 gap-4 p-4 lg:grid-cols-[360px_1fr]">
+            <aside className="space-y-4">
+              <div className={CARD_CLS}>
+                <div className="mb-3 text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                  剪力接合載重與高強度螺栓群
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>設計剪力 Vu (kN)</label>
+                    <input
+                      type="number"
+                      value={model.connection.vuKN}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          connection: { ...p.connection, vuKN: numChange(e.target.value, 400) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>軸拉力 Nu (kN)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={model.connection.nuKN}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          connection: { ...p.connection, nuKN: numChange(e.target.value, 0) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>偏心距 ex (mm)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={model.connection.eccentricityMm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          connection: {
+                            ...p.connection,
+                            eccentricityMm: numChange(e.target.value, 75),
+                          },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>受剪面數</label>
+                    <select
+                      value={model.connection.shearPlanes}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          connection: {
+                            ...p.connection,
+                            shearPlanes: Number(e.target.value) === 2 ? 2 : 1,
+                          },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      <option value={1}>單剪 (1 面)</option>
+                      <option value={2}>雙剪 (2 面)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="mt-3 space-y-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>高強度螺栓等級</label>
+                    <select
+                      value={model.connection.boltGradeId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          connection: { ...p.connection, boltGradeId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {BOLT_GRADES.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className={LABEL_CLS}>螺栓直徑</label>
+                      <select
+                        value={model.connection.boltDiaMm}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            connection: { ...p.connection, boltDiaMm: Number(e.target.value) },
+                          }))
+                        }
+                        className={SELECT_CLS}
+                      >
+                        {BOLT_DIAMETERS_MM.map((d) => (
+                          <option key={d} value={d}>
+                            M{d}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>垂直列數</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="12"
+                        value={model.connection.boltRows}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            connection: { ...p.connection, boltRows: numChange(e.target.value, 4) },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>水平行數</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="4"
+                        value={model.connection.boltCols}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            connection: { ...p.connection, boltCols: numChange(e.target.value, 2) },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className={LABEL_CLS}>垂直孔距 p (mm)</label>
+                      <input
+                        type="number"
+                        value={model.connection.pitchMm}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            connection: { ...p.connection, pitchMm: numChange(e.target.value, 75) },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>水平行距 g (mm)</label>
+                      <input
+                        type="number"
+                        value={model.connection.gageMm}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            connection: { ...p.connection, gageMm: numChange(e.target.value, 75) },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700 dark:text-[#cbd5e1]">
+                      <input
+                        type="checkbox"
+                        checked={model.connection.checkSlipCritical}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            connection: { ...p.connection, checkSlipCritical: e.target.checked },
+                          }))
+                        }
+                        className="accent-[#2563eb]"
+                      />
+                      檢核摩擦防滑 (Slip-Critical)
+                    </label>
+                    {model.connection.checkSlipCritical && (
+                      <select
+                        value={model.connection.fayingSurfaceClass}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            connection: {
+                              ...p.connection,
+                              fayingSurfaceClass: e.target.value as 'A' | 'B',
+                            },
+                          }))
+                        }
+                        className="h-7 rounded-[4px] border border-slate-300 bg-white px-2 text-[11px] dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
+                      >
+                        <option value="A">Class A (μ=0.30)</option>
+                        <option value="B">Class B 噴砂 (μ=0.50)</option>
+                      </select>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className={CARD_CLS}>
+                <div className="mb-3 text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                  剪力接合板與角焊道參數
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>接合板材質</label>
+                    <select
+                      value={model.connection.plateMaterialId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          connection: { ...p.connection, plateMaterialId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {STEEL_MATERIALS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>接合板厚 tp (mm)</label>
+                    <input
+                      type="number"
+                      value={model.connection.plateThicknessMm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          connection: {
+                            ...p.connection,
+                            plateThicknessMm: numChange(e.target.value, 16),
+                          },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className={LABEL_CLS}>焊條規格</label>
+                    <select
+                      value={model.connection.weldElectrodeId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          connection: { ...p.connection, weldElectrodeId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {WELD_ELECTRODES.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>角焊腳 w (mm)</label>
+                    <input
+                      type="number"
+                      value={model.connection.weldLegMm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          connection: { ...p.connection, weldLegMm: numChange(e.target.value, 10) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>焊道長 Lw (mm)</label>
+                    <input
+                      type="number"
+                      value={model.connection.weldLengthMm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          connection: {
+                            ...p.connection,
+                            weldLengthMm: numChange(e.target.value, 360),
+                          },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            <section className="space-y-4 min-w-0">
+              <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    接合總控 D/C 比
+                  </div>
+                  <div
+                    className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                      connRes.overallPass
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {connRes.governingRatio.toFixed(3)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    {connRes.overallPass ? '全部檢核 PASS' : '存在超限項目 NG'}
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    最大單栓合剪力
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-bold tabular-nums text-blue-700 dark:text-[#38bdf8]">
+                    {formatForce(connRes.maxBoltShearKN, model.unitSystem)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    單栓強度 {formatForce(connRes.phiRnBoltEffKN, model.unitSystem)}
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    塊狀剪力強度 (Block Shear)
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-[#f1f5f9]">
+                    {formatForce(connRes.blockShearCapKN, model.unitSystem)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    接合板 {connRes.plateHeightMm.toFixed(0)}×{model.connection.plateThicknessMm}mm
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    角焊道強度比
+                  </div>
+                  <div
+                    className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                      connRes.weldRatio <= 1 && connRes.weldLegOk
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {connRes.weldRatio.toFixed(3)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    強度 {formatForce(connRes.weldCapKN, model.unitSystem)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-[6px] border border-slate-200 bg-white p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
+                <BoltConnectionSvg
+                  input={model.connection}
+                  result={connRes}
+                  unit={model.unitSystem}
+                  isDark={isDark}
+                />
+              </div>
+
+              <CheckTable checks={connRes.checks} />
+            </section>
+          </div>
+        )}
+
+        {/* ================= TAB 4: COLUMN BASE PLATE & ANCHOR RODS ================= */}
+        {activeTab === 'baseplate' && (
+          <div className="mx-auto grid max-w-[1520px] grid-cols-1 gap-4 p-4 lg:grid-cols-[360px_1fr]">
+            <aside className="space-y-4">
+              <div className={CARD_CLS}>
+                <div className="mb-3 text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                  柱斷面與柱底載重
+                </div>
+                <div className="space-y-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>鋼柱斷面（BOX / RH / BH）</label>
+                    <select
+                      value={model.baseplate.columnSectionId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          baseplate: { ...p.baseplate, columnSectionId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {STEEL_SECTIONS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className={LABEL_CLS}>軸壓 Pu (kN)</label>
+                      <input
+                        type="number"
+                        value={model.baseplate.puKN}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            baseplate: { ...p.baseplate, puKN: numChange(e.target.value, 3000) },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>彎矩 Mu (kN·m)</label>
+                      <input
+                        type="number"
+                        value={model.baseplate.muKNm}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            baseplate: { ...p.baseplate, muKNm: numChange(e.target.value, 600) },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>剪力 Vu (kN)</label>
+                      <input
+                        type="number"
+                        value={model.baseplate.vuKN}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            baseplate: { ...p.baseplate, vuKN: numChange(e.target.value, 350) },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className={CARD_CLS}>
+                <div className="mb-3 text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                  柱底板尺寸與基礎墩混凝土
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className={LABEL_CLS}>底板長 N (mm)</label>
+                    <input
+                      type="number"
+                      value={model.baseplate.plateNMm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          baseplate: { ...p.baseplate, plateNMm: numChange(e.target.value, 900) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>底板寬 B (mm)</label>
+                    <input
+                      type="number"
+                      value={model.baseplate.plateBMm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          baseplate: { ...p.baseplate, plateBMm: numChange(e.target.value, 900) },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>底板厚 tp (mm)</label>
+                    <input
+                      type="number"
+                      value={model.baseplate.plateThicknessMm}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          baseplate: {
+                            ...p.baseplate,
+                            plateThicknessMm: numChange(e.target.value, 55),
+                          },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>底板鋼材</label>
+                    <select
+                      value={model.baseplate.plateMaterialId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          baseplate: { ...p.baseplate, plateMaterialId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {STEEL_MATERIALS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id} (Fy={m.fyMpa})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>混凝土 fc' (MPa)</label>
+                    <input
+                      type="number"
+                      value={model.baseplate.concreteFcMpa}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          baseplate: {
+                            ...p.baseplate,
+                            concreteFcMpa: numChange(e.target.value, 28),
+                          },
+                        }))
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className={CARD_CLS}>
+                <div className="mb-3 text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
+                  基礎錨栓配置 (Anchor Rods)
+                </div>
+                <div className="space-y-2.5">
+                  <div>
+                    <label className={LABEL_CLS}>錨栓材質等級</label>
+                    <select
+                      value={model.baseplate.anchorGradeId}
+                      onChange={(e) =>
+                        setModel((p) => ({
+                          ...p,
+                          baseplate: { ...p.baseplate, anchorGradeId: e.target.value },
+                        }))
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {ANCHOR_ROD_GRADES.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.standard})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className={LABEL_CLS}>錨栓直徑</label>
+                      <select
+                        value={model.baseplate.anchorDiaMm}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            baseplate: { ...p.baseplate, anchorDiaMm: Number(e.target.value) },
+                          }))
+                        }
+                        className={SELECT_CLS}
+                      >
+                        {ANCHOR_DIAMETERS_MM.map((d) => (
+                          <option key={d} value={d}>
+                            M{d}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>總錨栓支數（對稱）</label>
+                      <input
+                        type="number"
+                        step="2"
+                        min="4"
+                        max="16"
+                        value={model.baseplate.anchorTotalCount}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            baseplate: {
+                              ...p.baseplate,
+                              anchorTotalCount: numChange(e.target.value, 8),
+                            },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>錨栓邊距 (mm)</label>
+                      <input
+                        type="number"
+                        value={model.baseplate.anchorEdgeDistMm}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            baseplate: {
+                              ...p.baseplate,
+                              anchorEdgeDistMm: numChange(e.target.value, 75),
+                            },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>有效埋深 hef (mm)</label>
+                      <input
+                        type="number"
+                        value={model.baseplate.anchorEmbedmentMm}
+                        onChange={(e) =>
+                          setModel((p) => ({
+                            ...p,
+                            baseplate: {
+                              ...p.baseplate,
+                              anchorEmbedmentMm: numChange(e.target.value, 650),
+                            },
+                          }))
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            <section className="space-y-4 min-w-0">
+              <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    底板需求厚度 tp,req
+                  </div>
+                  <div
+                    className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                      bpRes.plateThicknessRatio <= 1
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {bpRes.tpReqMm.toFixed(1)} mm
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    配置 {model.baseplate.plateThicknessMm} mm ({bpRes.plateThicknessRatio.toFixed(2)})
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    混凝土支承應力 fp
+                  </div>
+                  <div
+                    className={`mt-1 font-mono text-xl font-bold tabular-nums ${
+                      bpRes.bearingRatio <= 1
+                        ? 'text-blue-700 dark:text-[#38bdf8]'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {bpRes.bearingStressMpa.toFixed(2)} MPa
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    限值 {bpRes.fpMaxMpa.toFixed(2)} MPa · Y={bpRes.bearingLengthYMm.toFixed(0)}mm
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    受拉側錨栓總拉力 Tu
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-[#f1f5f9]">
+                    {formatForce(bpRes.tensionForceTuKN, model.unitSystem)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    {bpRes.tensionAnchorCount}-M{model.baseplate.anchorDiaMm} (D/C {bpRes.anchorTensRatio.toFixed(2)})
+                  </div>
+                </div>
+
+                <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
+                    綜合判定狀態
+                  </div>
+                  <div
+                    className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                      bpRes.overallPass
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {bpRes.governingRatio.toFixed(3)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
+                    {bpRes.caseLabel}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-[6px] border border-slate-200 bg-white p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
+                <BasePlateSvg
+                  input={model.baseplate}
+                  result={bpRes}
+                  unit={model.unitSystem}
+                  isDark={isDark}
+                />
+              </div>
+
+              <CheckTable checks={bpRes.checks} />
+            </section>
+          </div>
+        )}
+
+        {/* ================= TAB 5: THEORY GUIDE ================= */}
+        {activeTab === 'theory' && <SteelTheoryGuideView />}
+
+        {/* ================= TAB 6: SAVED PROJECTS ================= */}
+        {activeTab === 'saved' && (
+          <div className="mx-auto max-w-[1160px] space-y-4 px-4 py-6 sm:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-950 dark:text-[#f1f5f9]">
+                  本機已儲存之鋼構設計專案
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-[#8494a7]">
+                  所有專案皆儲存於本機瀏覽器，點擊即可快速載入並接續檢核或匯出計算書
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openSaveModal}
+                className="inline-flex h-9 items-center gap-1.5 rounded-[5px] bg-[#2563eb] px-3.5 text-xs font-semibold text-white hover:bg-blue-500"
+              >
+                <Save className="h-3.5 w-3.5" />
+                儲存目前設計
+              </button>
+            </div>
+
+            {savedRecords.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-[6px] border border-dashed border-slate-300 bg-white px-6 py-12 text-center dark:border-[#212c3d] dark:bg-[#0f141c]">
+                <Database className="h-8 w-8 text-slate-400 dark:text-[#4c5d73]" />
+                <p className="mt-3 text-sm font-semibold text-slate-900 dark:text-[#f1f5f9]">
+                  尚未儲存任何鋼構設計專案
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-[#8494a7]">
+                  完成構件或接頭檢核後點擊右上角「儲存專案」即可留存紀錄。
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-[6px] border border-slate-200 bg-white dark:border-[#212c3d] dark:bg-[#0f141c]">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-[#212c3d] dark:bg-[#0b0f15] dark:text-[#8494a7]">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">專案名稱</th>
+                      <th className="px-4 py-3 font-medium">斷面 / 接頭摘要</th>
+                      <th className="px-4 py-3 font-medium">關鍵指標</th>
+                      <th className="px-4 py-3 text-right font-medium">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-[#212c3d]">
+                    {savedRecords.map((rec) => (
+                      <tr
+                        key={rec.id}
+                        className="hover:bg-slate-50 dark:hover:bg-[#151c27]"
+                      >
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900 dark:text-[#f1f5f9]">
+                            {rec.name}
+                          </div>
+                          {rec.notes && (
+                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-[#8494a7]">
+                              {rec.notes}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-slate-600 dark:text-[#cbd5e1]">
+                          {rec.summary.sectionLabel} · {rec.summary.designMethod}
+                        </td>
+                        <td className="px-4 py-3 font-mono font-semibold">
+                          <span
+                            className={
+                              rec.summary.pass
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-red-600 dark:text-red-400'
+                            }
+                          >
+                            {rec.summary.metricLabel} ({rec.summary.pass ? 'OK' : 'NG'})
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleLoadRecord(rec)}
+                              className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-blue-200 bg-blue-50 px-2.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:border-[#3b82f6]/40 dark:bg-[#2563eb]/15 dark:text-[#38bdf8]"
+                            >
+                              <FolderOpen className="h-3 w-3" />
+                              載入
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteRecord(rec.id)}
+                              aria-label="刪除專案"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] border border-slate-200 text-red-600 hover:bg-red-50 dark:border-[#212c3d] dark:text-red-400 dark:hover:bg-red-500/15"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="fixed right-0 bottom-0 left-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-sm lg:hidden dark:border-[#212c3d] dark:bg-[#0f141c]/95">
+        {(
+          [
+            { id: 'member', label: '構件', icon: SlidersHorizontal },
+            { id: 'rbs', label: 'RBS剛接', icon: GitBranch },
+            { id: 'connection', label: '螺栓焊道', icon: Wrench },
+            { id: 'baseplate', label: '柱底板', icon: Anchor },
+            { id: 'saved', label: '專案', icon: Database },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleSelectTab(item.id)}
+              className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${
+                active
+                  ? 'text-blue-700 dark:text-[#38bdf8]'
+                  : 'text-slate-500 dark:text-[#8494a7]'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Save Project Modal */}
+      {saveModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+          onClick={() => setSaveModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="steel-save-modal-title"
+        >
+          <div
+            className="w-full max-w-md rounded-[8px] border border-slate-200 bg-white p-5 shadow-2xl dark:border-[#212c3d] dark:bg-[#0f141c]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-[#212c3d]">
+              <h3
+                id="steel-save-modal-title"
+                className="text-sm font-bold text-slate-950 dark:text-[#f1f5f9]"
+              >
+                儲存鋼構造設計專案
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSaveModalOpen(false)}
+                className="flex h-7 w-7 items-center justify-center rounded-[4px] text-slate-500 hover:bg-slate-100 dark:text-[#8494a7] dark:hover:bg-[#151c27]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className={LABEL_CLS}>專案名稱</label>
+                <input
+                  type="text"
+                  value={draftName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  className={INPUT_CLS}
+                  placeholder="例如：信義區商辦 1F BOX 600 柱底板檢核"
+                />
+              </div>
+              <div>
+                <label className={LABEL_CLS}>備註（選填）</label>
+                <textarea
+                  rows={2}
+                  value={draftNotes}
+                  onChange={(e) => setDraftNotes(e.target.value)}
+                  className="w-full rounded-[4px] border border-slate-300 bg-white p-2 text-xs text-slate-900 focus:border-[#3b82f6] focus:outline-none dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSaveModalOpen(false)}
+                className="h-8 rounded-[4px] border border-slate-300 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9]"
+              >
+                取消
+              </button>
+              {activeRecordId && (
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmSave(true)}
+                  className="h-8 rounded-[4px] border border-blue-300 bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-[#3b82f6]/50 dark:bg-[#2563eb]/15 dark:text-[#38bdf8]"
+                >
+                  另存新檔
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleConfirmSave(false)}
+                className="h-8 rounded-[4px] bg-[#2563eb] px-3.5 text-xs font-semibold text-white hover:bg-blue-500"
+              >
+                {activeRecordId ? '覆寫儲存' : '確認儲存'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

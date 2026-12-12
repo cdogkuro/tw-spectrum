@@ -317,7 +317,7 @@
       "properties": {
         "publishedModules": {
           "type": "object",
-          "description": "Strict boolean map keyed by registered module IDs (seismic, wind, frame, fem3d, dynamics, shearwall) indicating whether each module is published to regular users."
+          "description": "Strict boolean map keyed by registered module IDs (seismic, wind, frame, fem3d, dynamics, shearwall, steel) indicating whether each module is published to regular users."
         },
         "updatedByUid": {
           "type": "string",
@@ -351,7 +351,7 @@
       "properties": {
         "modules": {
           "type": "object",
-          "description": "Strict map keyed by registered module IDs (seismic, wind, frame, fem3d, dynamics, shearwall), each containing name (1..120), codeStandard (1..160), description (1..1000), and capabilities (1..12 strings, each 1..200)."
+          "description": "Strict map keyed by registered module IDs (seismic, wind, frame, fem3d, dynamics, shearwall, steel), each containing name (1..120), codeStandard (1..160), description (1..1000), and capabilities (1..12 strings, each 1..200)."
         },
         "updatedByUid": {
           "type": "string",
@@ -420,7 +420,7 @@
         "moduleId": {
           "type": "string",
           "description": "Platform module where the event occurred.",
-          "enum": ["portal", "seismic", "wind", "frame", "fem3d", "dynamics", "shearwall"]
+          "enum": ["portal", "seismic", "wind", "frame", "fem3d", "dynamics", "shearwall", "steel"]
         },
         "detail": {
           "type": "string",

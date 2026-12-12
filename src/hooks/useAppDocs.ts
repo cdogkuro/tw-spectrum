@@ -185,6 +185,7 @@ function parseModuleVisibilityDoc(data: Record<string, unknown>): PublishedModul
       typeof raw.dynamics === 'boolean' ? raw.dynamics : DEFAULT_PUBLISHED_MODULES.dynamics,
     shearwall:
       typeof raw.shearwall === 'boolean' ? raw.shearwall : DEFAULT_PUBLISHED_MODULES.shearwall,
+    steel: typeof raw.steel === 'boolean' ? raw.steel : DEFAULT_PUBLISHED_MODULES.steel,
   };
 }
 
@@ -199,7 +200,8 @@ export function sanitizeModuleVisibilityPayload(draft: PublishedModulesMap): {
     typeof draft.frame !== 'boolean' ||
     typeof draft.fem3d !== 'boolean' ||
     typeof draft.dynamics !== 'boolean' ||
-    typeof draft.shearwall !== 'boolean'
+    typeof draft.shearwall !== 'boolean' ||
+    typeof draft.steel !== 'boolean'
   ) {
     return { valid: false, error: '模組上架狀態格式不正確，須為布林值。' };
   }
@@ -212,6 +214,7 @@ export function sanitizeModuleVisibilityPayload(draft: PublishedModulesMap): {
       fem3d: draft.fem3d,
       dynamics: draft.dynamics,
       shearwall: draft.shearwall,
+      steel: draft.steel,
     },
   };
 }
@@ -262,6 +265,7 @@ function parseModuleDescriptionsDoc(data: Record<string, unknown>): ModuleDescri
     fem3d: parseModuleDescriptionEntry(raw.fem3d, DEFAULT_MODULE_DESCRIPTIONS.fem3d),
     dynamics: parseModuleDescriptionEntry(raw.dynamics, DEFAULT_MODULE_DESCRIPTIONS.dynamics),
     shearwall: parseModuleDescriptionEntry(raw.shearwall, DEFAULT_MODULE_DESCRIPTIONS.shearwall),
+    steel: parseModuleDescriptionEntry(raw.steel, DEFAULT_MODULE_DESCRIPTIONS.steel),
   };
 }
 

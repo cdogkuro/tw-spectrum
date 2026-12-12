@@ -1,0 +1,1414 @@
+import {
+  computeSectionProperties,
+  getAnchorRodGrade,
+  getBoltGrade,
+  getSteelMaterial,
+  getSteelSectionItem,
+  getWeldElectrode,
+} from '../data/steelCatalog';
+import type {
+  BoltForcePoint,
+  ComputedSectionProps,
+  SteelBasePlateInput,
+  SteelBasePlateResult,
+  SteelCheckItem,
+  SteelConnectionInput,
+  SteelConnectionResult,
+  SteelDesignMethod,
+  SteelMemberInput,
+  SteelMemberResult,
+  SteelRbsInput,
+  SteelRbsResult,
+  SteelUnitSystem,
+} from '../types/steel';
+
+export const KN_PER_TF = 9.80665;
+
+export function formatForce(kn: number, unit: SteelUnitSystem, digits = 1): string {
+  if (unit === 'tf-m') {
+    return `${(kn / KN_PER_TF).toFixed(digits)} tf`;
+  }
+  return `${kn.toFixed(digits)} kN`;
+}
+
+export function formatMoment(knm: number, unit: SteelUnitSystem, digits = 1): string {
+  if (unit === 'tf-m') {
+    return `${(knm / KN_PER_TF).toFixed(digits)} tf·m`;
+  }
+  return `${knm.toFixed(digits)} kN·m`;
+}
+
+function applyFactor(nominal: number, method: SteelDesignMethod, phi: number, omega: number): number {
+  return method === 'LRFD' ? nominal * phi : nominal / omega;
+}
+
+export function resolveMemberSection(input: SteelMemberInput): ComputedSectionProps {
+  if (input.useCustomSection) {
+    const label =
+      input.customCategory === 'BOX'
+        ? `BOX ${input.customD}×${input.customBf}×${input.customTw}`
+        : `${input.customCategory} ${input.customD}×${input.customBf}×${input.customTw}×${input.customTf}`;
+    return computeSectionProperties({
+      name: label,
+      category: input.customCategory,
+      dMm: input.customD,
+      bfMm: input.customBf,
+      twMm: input.customTw,
+      tfMm: input.customCategory === 'BOX' ? input.customTw : input.customTf,
+      rMm: input.customCategory === 'RH' ? input.customR : 0,
+    });
+  }
+  const item = getSteelSectionItem(input.sectionId);
+  return computeSectionProperties(item);
+}
+
+/**
+ * 1. 鋼構構件壓彎雙軸互制 (PMM) 與側向扭轉挫屈 (LTB) 檢核
+ * 依據：台灣鋼構造建築物鋼結構設計技術規範 / AISC 360-22 (Ch. B, E, F, G, H) & AISC 341-22 (Table D1.1)
+ */
+export function analyzeSteelMember(
+  input: SteelMemberInput,
+  method: SteelDesignMethod,
+  unit: SteelUnitSystem
+): SteelMemberResult {
+  const sec = resolveMemberSection(input);
+  const mat = getSteelMaterial(input.materialId);
+  const E = mat.eMpa;
+  const G = mat.gMpa;
+  const Fy = mat.fyMpa;
+  const sqrtEFy = Math.sqrt(E / Fy);
+
+  // --- Width-Thickness Ratios (AISC 360 Table B4.1b for Flexure) ---
+  let flangeLambdaP = 0.38 * sqrtEFy;
+  let flangeLambdaR = 1.0 * sqrtEFy;
+  let webLambdaP = 3.76 * sqrtEFy;
+  let webLambdaR = 5.7 * sqrtEFy;
+
+  if (sec.category === 'BOX') {
+    flangeLambdaP = 1.12 * sqrtEFy;
+    flangeLambdaR = 1.4 * sqrtEFy;
+    webLambdaP = 2.42 * sqrtEFy;
+    webLambdaR = 5.7 * sqrtEFy;
+  } else if (sec.category === 'BH') {
+    const kc = Math.min(Math.max(4 / Math.sqrt(sec.webSlenderness), 0.35), 0.76);
+    flangeLambdaP = 0.38 * sqrtEFy;
+    flangeLambdaR = 0.95 * Math.sqrt((kc * E) / (0.7 * Fy));
+  }
+
+  const flangeClass: 'Compact' | 'Noncompact' | 'Slender' =
+    sec.flangeSlenderness <= flangeLambdaP
+      ? 'Compact'
+      : sec.flangeSlenderness <= flangeLambdaR
+        ? 'Noncompact'
+        : 'Slender';
+
+  const webClass: 'Compact' | 'Noncompact' | 'Slender' =
+    sec.webSlenderness <= webLambdaP
+      ? 'Compact'
+      : sec.webSlenderness <= webLambdaR
+        ? 'Noncompact'
+        : 'Slender';
+
+  // Seismic ductility limits (AISC 341 Table D1.1)
+  let seismicLimitFlange: number | null = null;
+  let seismicLimitWeb: number | null = null;
+  let seismicDuctilityOk = true;
+  if (input.seismicDuctility !== 'none') {
+    const isHd = input.seismicDuctility === 'hd';
+    if (sec.category === 'BOX') {
+      seismicLimitFlange = (isHd ? 0.65 : 1.12) * sqrtEFy;
+      seismicLimitWeb = (isHd ? 0.65 : 1.12) * sqrtEFy;
+    } else {
+      seismicLimitFlange = (isHd ? 0.32 : 0.40) * sqrtEFy;
+      const ca = Math.min(Math.abs(input.puKN * 1000) / (0.9 * Fy * sec.areaMm2), 1.0);
+      if (isHd) {
+        seismicLimitWeb =
+          ca <= 0.114
+            ? 2.57 * sqrtEFy * (1 - 1.04 * ca)
+            : Math.max(0.88 * sqrtEFy * (2.68 - ca), 1.57 * sqrtEFy);
+      } else {
+        seismicLimitWeb =
+          ca <= 0.114
+            ? 3.96 * sqrtEFy * (1 - 3.04 * ca)
+            : Math.max(1.29 * sqrtEFy * (2.12 - ca), 1.57 * sqrtEFy);
+      }
+    }
+    seismicDuctilityOk =
+      sec.flangeSlenderness <= seismicLimitFlange && sec.webSlenderness <= seismicLimitWeb;
+  }
+
+  // --- Compression / Tension Strength (AISC 360 Ch. E / Ch. D) ---
+  const klxMm = Math.max(input.kx * input.lxM * 1000, 1);
+  const klyMm = Math.max(input.ky * input.lyM * 1000, 1);
+  const klzMm = Math.max(input.lzM * 1000, 1);
+
+  const klRx = klxMm / sec.rxMm;
+  const klRy = klyMm / sec.ryMm;
+
+  const feX = (Math.PI * Math.PI * E) / (klRx * klRx);
+  const feY = (Math.PI * Math.PI * E) / (klRy * klRy);
+
+  // Elastic torsional buckling stress Fez (AISC Eq. E4-2)
+  let feZ = Infinity;
+  if (sec.category !== 'BOX') {
+    feZ =
+      ((Math.PI * Math.PI * E * sec.cwMm6) / (klzMm * klzMm) + G * sec.jMm4) /
+      (sec.ixMm4 + sec.iyMm4);
+  }
+
+  let feMin = feX;
+  let governingBucklingMode = '強軸撓曲挫屈 (X-axis)';
+  if (feY < feMin) {
+    feMin = feY;
+    governingBucklingMode = '弱軸撓曲挫屈 (Y-axis)';
+  }
+  if (feZ < feMin) {
+    feMin = feZ;
+    governingBucklingMode = '扭轉挫屈 (Torsional E4)';
+  }
+
+  // Critical compression stress Fcr (AISC Eq. E3-2 / E3-3)
+  let fcrMpa: number;
+  if (Fy / feMin <= 2.25) {
+    fcrMpa = Math.pow(0.658, Fy / feMin) * Fy;
+  } else {
+    fcrMpa = 0.877 * feMin;
+  }
+
+  // Slender element effective area reduction (AISC E7 simplified)
+  const compFlangeLimit = sec.category === 'BOX' ? 1.4 * sqrtEFy : 0.56 * sqrtEFy;
+  const compWebLimit = sec.category === 'BOX' ? 1.4 * sqrtEFy : 1.49 * sqrtEFy;
+  let aeMm2 = sec.areaMm2;
+  if (sec.flangeSlenderness > compFlangeLimit) {
+    const ratio = compFlangeLimit / sec.flangeSlenderness;
+    const flangeArea = sec.category === 'BOX' ? 2 * (sec.bfMm - 2 * sec.twMm) * sec.tfMm : 2 * sec.bfMm * sec.tfMm;
+    aeMm2 -= flangeArea * (1 - Math.max(ratio, 0.45));
+  }
+  if (sec.webSlenderness > compWebLimit) {
+    const ratio = compWebLimit / sec.webSlenderness;
+    const webArea = (sec.dMm - 2 * sec.tfMm) * sec.twMm * (sec.category === 'BOX' ? 2 : 1);
+    aeMm2 -= webArea * (1 - Math.max(ratio, 0.45));
+  }
+  aeMm2 = Math.max(aeMm2, sec.areaMm2 * 0.4);
+
+  const isTension = input.puKN < 0;
+  const pnKN = isTension ? (Fy * sec.areaMm2) / 1000 : (fcrMpa * aeMm2) / 1000;
+  const pcKN = applyFactor(pnKN, method, 0.9, 1.67);
+
+  // --- Major-Axis Flexure & LTB (AISC 360 Ch. F2 / F3 / F7) ---
+  const mpXKNm = (Fy * sec.zxMm3) / 1e6;
+  const cb = Math.max(input.cb, 1.0);
+  const lbMm = Math.max(input.lbM * 1000, 0);
+
+  let lpMm = 0;
+  let lrMm = 0;
+
+  if (sec.category === 'BOX') {
+    // Closed rectangular HSS / BOX (AISC F7.4)
+    const jaSqrt = Math.sqrt(sec.jMm4 * sec.areaMm2);
+    lpMm = (0.13 * E * sec.ryMm * jaSqrt) / (Fy * sec.zxMm3);
+    lrMm = (2.0 * E * sec.ryMm * jaSqrt) / (0.7 * Fy * sec.sxMm3);
+  } else {
+    // Doubly symmetric I-shape (AISC F2.2)
+    lpMm = 1.76 * sec.ryMm * sqrtEFy;
+    const jcSxh = (sec.jMm4 * 1.0) / (sec.sxMm3 * sec.hoMm);
+    const term1 = (E / (0.7 * Fy)) * jcSxh;
+    const term2 = Math.sqrt(
+      jcSxh * jcSxh + 6.76 * Math.pow((0.7 * Fy) / E, 2)
+    );
+    lrMm = 1.95 * sec.rtsMm * (E / (0.7 * Fy)) * Math.sqrt(jcSxh + term2);
+    if (!Number.isFinite(lrMm) || lrMm <= lpMm) {
+      lrMm = Math.max(lpMm * 2.5, 1.95 * sec.rtsMm * Math.sqrt(term1));
+    }
+  }
+
+  const evalLtbMnKNm = (lbTestMm: number): { mn: number; zone: 'Plastic' | 'Inelastic LTB' | 'Elastic LTB' } => {
+    if (lbTestMm <= lpMm) {
+      return { mn: mpXKNm, zone: 'Plastic' };
+    }
+    if (sec.category === 'BOX') {
+      const mInel =
+        cb *
+        (mpXKNm -
+          (mpXKNm - (0.7 * Fy * sec.sxMm3) / 1e6) *
+            ((lbTestMm - lpMm) / Math.max(lrMm - lpMm, 1)));
+      if (lbTestMm <= lrMm) {
+        return { mn: Math.min(mInel, mpXKNm), zone: 'Inelastic LTB' };
+      }
+      const mElas =
+        (2 * E * cb * Math.sqrt(sec.jMm4 * sec.areaMm2)) / (lbTestMm / sec.ryMm) / 1e6;
+      return { mn: Math.min(mElas, mpXKNm), zone: 'Elastic LTB' };
+    }
+    if (lbTestMm <= lrMm) {
+      const mn =
+        cb *
+        (mpXKNm -
+          (mpXKNm - (0.7 * Fy * sec.sxMm3) / 1e6) *
+            ((lbTestMm - lpMm) / Math.max(lrMm - lpMm, 1)));
+      return { mn: Math.min(mn, mpXKNm), zone: 'Inelastic LTB' };
+    }
+    // Elastic LTB (AISC Eq. F2-4)
+    const lbRts = lbTestMm / sec.rtsMm;
+    const jcSxh = sec.jMm4 / (sec.sxMm3 * sec.hoMm);
+    const fcrLtb =
+      ((cb * Math.PI * Math.PI * E) / (lbRts * lbRts)) *
+      Math.sqrt(1 + 0.078 * jcSxh * lbRts * lbRts);
+    const mn = Math.min((fcrLtb * sec.sxMm3) / 1e6, mpXKNm);
+    return { mn, zone: 'Elastic LTB' };
+  };
+
+  const ltbEval = evalLtbMnKNm(lbMm);
+  const mnLtbKNm = ltbEval.mn;
+  const ltbZone = ltbEval.zone;
+
+  // Flange Local Buckling (FLB, AISC F3 / F7)
+  let mnFlbKNm = mpXKNm;
+  if (flangeClass === 'Noncompact') {
+    mnFlbKNm =
+      mpXKNm -
+      (mpXKNm - (0.7 * Fy * sec.sxMm3) / 1e6) *
+        ((sec.flangeSlenderness - flangeLambdaP) / Math.max(flangeLambdaR - flangeLambdaP, 0.01));
+  } else if (flangeClass === 'Slender') {
+    const kc = Math.min(Math.max(4 / Math.sqrt(sec.webSlenderness), 0.35), 0.76);
+    const fcrFlb =
+      sec.category === 'BOX'
+        ? Fy * Math.pow(flangeLambdaR / sec.flangeSlenderness, 1.5)
+        : (0.9 * E * kc) / (sec.flangeSlenderness * sec.flangeSlenderness);
+    mnFlbKNm = Math.min((fcrFlb * sec.sxMm3) / 1e6, mpXKNm);
+  }
+
+  const mnxKNm = Math.min(mpXKNm, mnLtbKNm, mnFlbKNm);
+  const mcxKNm = applyFactor(mnxKNm, method, 0.9, 1.67);
+
+  // --- Minor-Axis Flexure (AISC 360 F6 / F7) ---
+  const mpYKNm = Math.min((Fy * sec.zyMm3) / 1e6, (1.6 * Fy * sec.syMm3) / 1e6);
+  let mnyKNm = mpYKNm;
+  if (flangeClass === 'Noncompact') {
+    mnyKNm =
+      mpYKNm -
+      (mpYKNm - (0.7 * Fy * sec.syMm3) / 1e6) *
+        ((sec.flangeSlenderness - flangeLambdaP) / Math.max(flangeLambdaR - flangeLambdaP, 0.01));
+  } else if (flangeClass === 'Slender') {
+    const fcrY = (0.69 * E) / (sec.flangeSlenderness * sec.flangeSlenderness);
+    mnyKNm = Math.min((fcrY * sec.syMm3) / 1e6, mpYKNm);
+  }
+  const mcyKNm = applyFactor(mnyKNm, method, 0.9, 1.67);
+
+  // --- Shear Strength (AISC 360 Ch. G2 / G4) ---
+  const kv = 5.34;
+  const hTw = sec.webSlenderness;
+  const lim1 = 1.1 * Math.sqrt((kv * E) / Fy);
+  const cv1 = hTw <= lim1 ? 1.0 : Math.min(1.0, lim1 / hTw);
+
+  const awXMm2 = sec.category === 'BOX' ? 2 * (sec.dMm - 2 * sec.tfMm) * sec.twMm : sec.dMm * sec.twMm;
+  const awYMm2 = sec.category === 'BOX' ? 2 * (sec.bfMm - 2 * sec.twMm) * sec.tfMm : 2 * sec.bfMm * sec.tfMm * (5 / 6);
+
+  const isRolledFullPhiV = sec.category === 'RH' && hTw <= 2.24 * sqrtEFy;
+  const phiVx = isRolledFullPhiV ? 1.0 : 0.9;
+  const omegaVx = isRolledFullPhiV ? 1.5 : 1.67;
+
+  const vnxKN = (0.6 * Fy * awXMm2 * cv1) / 1000;
+  const vcxKN = applyFactor(vnxKN, method, phiVx, omegaVx);
+  const vnyKN = (0.6 * Fy * awYMm2 * 1.0) / 1000;
+  const vcyKN = applyFactor(vnyKN, method, 0.9, 1.67);
+
+  // --- PMM Interaction (AISC 360 H1-1a / H1-1b) ---
+  const prKN = Math.abs(input.puKN);
+  const mrxKNm = Math.abs(input.muxKNm);
+  const mryKNm = Math.abs(input.muyKNm);
+  const vrxKN = Math.abs(input.vuxKN);
+  const vryKN = Math.abs(input.vuyKN);
+
+  const axialRatio = pcKN > 0 ? prKN / pcKN : 99;
+  const flexXRatio = mcxKNm > 0 ? mrxKNm / mcxKNm : 99;
+  const flexYRatio = mcyKNm > 0 ? mryKNm / mcyKNm : 99;
+  const shearXRatio = vcxKN > 0 ? vrxKN / vcxKN : 99;
+  const shearYRatio = vcyKN > 0 ? vryKN / vcyKN : 99;
+
+  const pmmFormula: 'H1-1a' | 'H1-1b' = axialRatio >= 0.2 ? 'H1-1a' : 'H1-1b';
+  const pmmRatio =
+    axialRatio >= 0.2
+      ? axialRatio + (8 / 9) * (flexXRatio + flexYRatio)
+      : axialRatio / 2 + (flexXRatio + flexYRatio);
+
+  const governingRatio = Math.max(pmmRatio, shearXRatio, shearYRatio);
+  const overallPass = governingRatio <= 1.0 && seismicDuctilityOk;
+
+  // Build LTB Curve (0 to max(Lr * 1.6, Lb * 1.35))
+  const maxLbChartM = Math.max((lrMm / 1000) * 1.65, input.lbM * 1.35, 6);
+  const ltbCurve: Array<{ lbM: number; mcKNm: number }> = [];
+  const steps = 40;
+  for (let i = 0; i <= steps; i++) {
+    const lbValM = (maxLbChartM * i) / steps;
+    const mnVal = Math.min(evalLtbMnKNm(lbValM * 1000).mn, mnFlbKNm);
+    ltbCurve.push({
+      lbM: lbValM,
+      mcKNm: applyFactor(mnVal, method, 0.9, 1.67),
+    });
+  }
+
+  // Build P-Mx Interaction Envelope Curve (considering current My ratio)
+  const pmCurve: Array<{ mxKNm: number; pKN: number }> = [];
+  const pSteps = 24;
+  for (let i = 0; i <= pSteps; i++) {
+    const prFrac = i / pSteps;
+    let mxFrac = 0;
+    if (prFrac >= 0.2) {
+      mxFrac = Math.max(0, (1 - prFrac) * (9 / 8) - flexYRatio);
+    } else {
+      mxFrac = Math.max(0, 1 - prFrac / 2 - flexYRatio);
+    }
+    pmCurve.push({
+      pKN: prFrac * pcKN,
+      mxKNm: Math.min(mxFrac, 1.0) * mcxKNm,
+    });
+  }
+
+  const methodPrefix = method === 'LRFD' ? 'φ' : '1/Ω·';
+  const checks: SteelCheckItem[] = [
+    {
+      id: 'pmm',
+      title: `雙軸壓彎互制比 (PMM · ${pmmFormula})`,
+      codeRef: `AISC 360 ${pmmFormula}`,
+      demand: `Pr/Pc=${axialRatio.toFixed(2)}, Mrx/Mcx=${flexXRatio.toFixed(2)}, Mry/Mcy=${flexYRatio.toFixed(2)}`,
+      capacity: '≤ 1.00',
+      ratio: pmmRatio,
+      pass: pmmRatio <= 1.0,
+      note: pmmFormula === 'H1-1a' ? 'Pr/Pc ≥ 0.2，採式 H1-1a' : 'Pr/Pc < 0.2，採式 H1-1b',
+    },
+    {
+      id: 'axial',
+      title: isTension ? '軸向抗拉強度檢核' : `軸向抗壓挫屈檢核 (${governingBucklingMode})`,
+      codeRef: isTension ? 'AISC 360 D2' : 'AISC 360 E3/E4',
+      demand: formatForce(prKN, unit),
+      capacity: `${methodPrefix}Pn = ${formatForce(pcKN, unit)}`,
+      ratio: axialRatio,
+      pass: axialRatio <= 1.0,
+      note: isTension ? `Ag=${(sec.areaMm2 / 100).toFixed(1)} cm²` : `KL/rx=${klRx.toFixed(1)}, KL/ry=${klRy.toFixed(1)}, Fcr=${fcrMpa.toFixed(1)} MPa`,
+    },
+    {
+      id: 'flex-x',
+      title: `強軸抗彎與側向扭轉挫屈 (LTB · ${ltbZone})`,
+      codeRef: sec.category === 'BOX' ? 'AISC 360 F7' : 'AISC 360 F2/F3',
+      demand: formatMoment(mrxKNm, unit),
+      capacity: `${methodPrefix}Mnx = ${formatMoment(mcxKNm, unit)}`,
+      ratio: flexXRatio,
+      pass: flexXRatio <= 1.0,
+      note: `Lp=${(lpMm / 1000).toFixed(2)}m, Lr=${(lrMm / 1000).toFixed(2)}m, Lb=${input.lbM.toFixed(2)}m, Cb=${cb.toFixed(2)}`,
+    },
+    {
+      id: 'flex-y',
+      title: '弱軸抗彎強度檢核',
+      codeRef: sec.category === 'BOX' ? 'AISC 360 F7' : 'AISC 360 F6',
+      demand: formatMoment(mryKNm, unit),
+      capacity: `${methodPrefix}Mny = ${formatMoment(mcyKNm, unit)}`,
+      ratio: flexYRatio,
+      pass: flexYRatio <= 1.0,
+    },
+    {
+      id: 'shear-x',
+      title: '腹板強軸抗剪檢核',
+      codeRef: 'AISC 360 G2',
+      demand: formatForce(vrxKN, unit),
+      capacity: `${methodPrefix}Vnx = ${formatForce(vcxKN, unit)}`,
+      ratio: shearXRatio,
+      pass: shearXRatio <= 1.0,
+      note: `h/tw=${sec.webSlenderness.toFixed(1)}, Cv1=${cv1.toFixed(2)}`,
+    },
+    {
+      id: 'shear-y',
+      title: '弱軸抗剪檢核',
+      codeRef: 'AISC 360 G2/G4',
+      demand: formatForce(vryKN, unit),
+      capacity: `${methodPrefix}Vny = ${formatForce(vcyKN, unit)}`,
+      ratio: shearYRatio,
+      pass: shearYRatio <= 1.0,
+    },
+  ];
+
+  if (input.seismicDuctility !== 'none' && seismicLimitFlange && seismicLimitWeb) {
+    const flgR = sec.flangeSlenderness / seismicLimitFlange;
+    const webR = sec.webSlenderness / seismicLimitWeb;
+    checks.push({
+      id: 'seismic-wt',
+      title: `耐震斷面寬厚比檢核 (${input.seismicDuctility === 'hd' ? '高韌性 λhd' : '中韌性 λmd'})`,
+      codeRef: 'AISC 341 Table D1.1',
+      demand: `翼板=${sec.flangeSlenderness.toFixed(1)}, 腹板=${sec.webSlenderness.toFixed(1)}`,
+      capacity: `限值 ${seismicLimitFlange.toFixed(1)} / ${seismicLimitWeb.toFixed(1)}`,
+      ratio: Math.max(flgR, webR),
+      pass: seismicDuctilityOk,
+    });
+  }
+
+  return {
+    section: sec,
+    material: mat,
+    designMethod: method,
+    flangeClass,
+    webClass,
+    flangeLambdaP,
+    flangeLambdaR,
+    webLambdaP,
+    webLambdaR,
+    seismicDuctilityOk,
+    seismicLimitFlange,
+    seismicLimitWeb,
+    klRx,
+    klRy,
+    feX,
+    feY,
+    feZ,
+    fcrMpa,
+    governingBucklingMode,
+    pnKN,
+    pcKN,
+    mpXKNm,
+    lpM: lpMm / 1000,
+    lrM: lrMm / 1000,
+    ltbZone,
+    mnLtbKNm,
+    mnFlbKNm,
+    mnxKNm,
+    mcxKNm,
+    mnyKNm,
+    mcyKNm,
+    cv1,
+    vnxKN,
+    vcxKN,
+    vnyKN,
+    vcyKN,
+    axialRatio,
+    flexXRatio,
+    flexYRatio,
+    shearXRatio,
+    shearYRatio,
+    pmmFormula,
+    pmmRatio,
+    governingRatio,
+    overallPass,
+    checks,
+    ltbCurve,
+    pmCurve,
+  };
+}
+
+/**
+ * 2. 梁柱抗彎剛接（含 RBS 削骨式抗彎接頭）設計檢核
+ * 依據：AISC 358-22 Ch. 5 (RBS) / Ch. 8 (WUF-W) & AISC 341-22 (SMF) & 台灣鋼構耐震規範
+ */
+export function analyzeSteelRbsConnection(
+  input: SteelRbsInput,
+  unit: SteelUnitSystem
+): SteelRbsResult {
+  const beamItem = getSteelSectionItem(input.beamSectionId);
+  const colItem = getSteelSectionItem(input.columnSectionId);
+  const beamSec = computeSectionProperties(beamItem);
+  const colSec = computeSectionProperties(colItem);
+  const beamMat = getSteelMaterial(input.beamMaterialId);
+  const colMat = getSteelMaterial(input.columnMaterialId);
+
+  // RBS Geometric Limits (AISC 358 §5.3.1)
+  const aMinMm = 0.5 * beamSec.bfMm;
+  const aMaxMm = 0.75 * beamSec.bfMm;
+  const bMinMm = 0.65 * beamSec.dMm;
+  const bMaxMm = 0.85 * beamSec.dMm;
+  const cMinMm = 0.1 * beamSec.bfMm;
+  const cMaxMm = 0.25 * beamSec.bfMm;
+
+  const isRbs = input.connectionType === 'RBS';
+  const a = isRbs ? input.rbsAMm : 0;
+  const b = isRbs ? input.rbsBMm : 0;
+  const c = isRbs ? input.rbsCMm : 0;
+
+  const aOk = !isRbs || (a >= aMinMm - 0.5 && a <= aMaxMm + 0.5);
+  const bOk = !isRbs || (b >= bMinMm - 0.5 && b <= bMaxMm + 0.5);
+  const cOk = !isRbs || (c >= cMinMm - 0.5 && c <= cMaxMm + 0.5);
+  const geomOk = aOk && bOk && cOk;
+
+  const cutRadiusMm = isRbs && c > 0 ? (4 * c * c + b * b) / (8 * c) : 0;
+  const shMm = isRbs ? a + b / 2 : 0;
+  const lhM = Math.max(input.beamClearSpanM - (2 * shMm) / 1000, 1.5);
+
+  // Reduced plastic section modulus Z_RBS (AISC 358 Eq. 5.8-3)
+  const zRbsMm3 = isRbs
+    ? Math.max(beamSec.zxMm3 - 2 * c * beamSec.tfMm * (beamSec.dMm - beamSec.tfMm), beamSec.zxMm3 * 0.4)
+    : beamSec.zxMm3;
+
+  // Strain hardening factor Cpr (AISC 358 Eq. 2.4-2)
+  const cpr = Math.min((beamMat.fyMpa + beamMat.fuMpa) / (2 * beamMat.fyMpa), 1.2);
+
+  // Probable maximum moment at plastic hinge Mpr (AISC 358 Eq. 5.8-1)
+  const mprKNm = (cpr * beamMat.ry * beamMat.fyMpa * zRbsMm3) / 1e6;
+
+  // Shear at plastic hinge V_RBS
+  const vRbsKN = (2 * mprKNm) / lhM + Math.abs(input.vGravityKN);
+
+  // Probable moment at column face Mf (AISC 358 Eq. 5.8-6)
+  const mfKNm = mprKNm + vRbsKN * (shMm / 1000);
+
+  // Expected plastic moment of full beam section Mpe = Ry * Fy * Zx
+  const mpeBeamKNm = (beamMat.ry * beamMat.fyMpa * beamSec.zxMm3) / 1e6;
+  const phiD = 1.0; // AISC 358 §5.8 Step 6: Mf <= phi_d * Mpe (phi_d = 1.0)
+  const columnFaceRatio = isRbs ? mfKNm / (phiD * mpeBeamKNm) : 1.0;
+
+  // Strong Column - Weak Beam (SCWB, AISC 341 E3.4a)
+  // Sum M*_pc = 2 * Z_c * (F_yc - P_uc / A_gc) (above & below column)
+  const colAxialStressMpa = Math.min(
+    (Math.abs(input.colAxialPuKN) * 1000) / colSec.areaMm2,
+    colMat.fyMpa * 0.9
+  );
+  const mpcSingleKNm = (colSec.zxMm3 * Math.max(colMat.fyMpa - colAxialStressMpa, 0)) / 1e6;
+  const sumMpcKNm = 2 * mpcSingleKNm;
+
+  // Sum M*_pb = nSides * (Mpr + V_RBS * (sh + dc/2))
+  const nSides = input.jointSide === 'interior' ? 2 : 1;
+  const distToColCenterM = (shMm + colSec.dMm / 2) / 1000;
+  const sumMpbKNm = nSides * (mprKNm + vRbsKN * distToColCenterM);
+  const scwbRatio = sumMpbKNm > 0 ? sumMpcKNm / sumMpbKNm : 99;
+  const scwbOk = scwbRatio >= 1.0;
+
+  // Panel Zone Shear Check (AISC 360 J10.6 & AISC 341 E3.6e)
+  const hStoryM = Math.max(input.storyHeightM, 2.5);
+  const vColKN = (nSides * (mprKNm + vRbsKN * distToColCenterM)) / hStoryM;
+  const pzDemandVuKN = Math.max(
+    (nSides * mfKNm) / ((beamSec.dMm - beamSec.tfMm) / 1000) - vColKN,
+    0
+  );
+
+  // Panel zone web thickness (for BOX, 2 webs participate!)
+  const tpzMm =
+    (colSec.category === 'BOX' ? 2 * colSec.twMm : colSec.twMm) +
+    Math.max(input.doublerPlateThicknessMm, 0);
+  const prColOverPy = (Math.abs(input.colAxialPuKN) * 1000) / (colMat.fyMpa * colSec.areaMm2);
+  let rvPzKN = 0;
+  const basePz = 0.6 * colMat.fyMpa * colSec.dMm * tpzMm;
+  const flangeBoost =
+    1 + (3 * colSec.bfMm * colSec.tfMm * colSec.tfMm) / (beamSec.dMm * colSec.dMm * tpzMm);
+  if (prColOverPy <= 0.75) {
+    rvPzKN = (basePz * flangeBoost) / 1000;
+  } else {
+    rvPzKN = (basePz * flangeBoost * (1.9 - 1.2 * prColOverPy)) / 1000;
+  }
+  const pzCapacityVcKN = 1.0 * rvPzKN; // AISC 341 E3.6e uses phi_v = 1.0 for panel zone
+  const pzRatio = pzCapacityVcKN > 0 ? pzDemandVuKN / pzCapacityVcKN : 99;
+
+  // Continuity plate / Internal Diaphragm minimum thickness (AISC 341 E3.6f)
+  const minContinuityPlateMm =
+    input.jointSide === 'interior'
+      ? Math.max(beamSec.tfMm, 12)
+      : Math.max(0.5 * beamSec.tfMm, 10);
+  const continuityPlateOk = input.continuityPlateThicknessMm >= minContinuityPlateMm;
+
+  // Beam Web Shear Connection Check for V_RBS
+  let webConnCapacityKN = 0;
+  if (input.webConnType === 'CJP') {
+    const awWeb = (beamSec.dMm - 2 * beamSec.tfMm) * beamSec.twMm;
+    webConnCapacityKN = (1.0 * 0.6 * beamMat.fyMpa * awWeb) / 1000;
+  } else {
+    const boltGrade = getBoltGrade(input.webBoltGradeId);
+    const ab = (Math.PI * input.webBoltDiaMm * input.webBoltDiaMm) / 4;
+    const perBolt = (0.75 * boltGrade.fnvMpa * ab) / 1000;
+    webConnCapacityKN = perBolt * Math.max(input.webBoltCount, 1);
+  }
+  const webConnRatio = webConnCapacityKN > 0 ? vRbsKN / webConnCapacityKN : 99;
+
+  const scwbInverseRatio = scwbRatio > 0 ? 1 / scwbRatio : 99;
+  const governingRatio = Math.max(
+    isRbs ? columnFaceRatio : 0,
+    scwbInverseRatio,
+    pzRatio,
+    webConnRatio
+  );
+  const overallPass =
+    geomOk &&
+    (!isRbs || columnFaceRatio <= 1.0) &&
+    scwbOk &&
+    pzRatio <= 1.0 &&
+    continuityPlateOk &&
+    webConnRatio <= 1.0;
+
+  const checks: SteelCheckItem[] = [];
+  if (isRbs) {
+    checks.push({
+      id: 'rbs-geom',
+      title: 'RBS 削骨幾何尺寸規範限值 (a, b, c)',
+      codeRef: 'AISC 358 §5.3.1',
+      demand: `a=${a} / b=${b} / c=${c} mm`,
+      capacity: `a[${aMinMm.toFixed(0)}~${aMaxMm.toFixed(0)}] · b[${bMinMm.toFixed(0)}~${bMaxMm.toFixed(0)}] · c[${cMinMm.toFixed(0)}~${cMaxMm.toFixed(0)}]`,
+      ratio: geomOk ? 0.85 : 1.15,
+      pass: geomOk,
+      note: `切削圓弧半徑 R = ${cutRadiusMm.toFixed(1)} mm，ZRBS = ${(zRbsMm3 / 1e3).toFixed(0)} cm³`,
+    });
+    checks.push({
+      id: 'rbs-face',
+      title: '柱面需求彎矩檢核 (Mf ≤ φd·Mpe)',
+      codeRef: 'AISC 358 §5.8 Step 6',
+      demand: `Mf = ${formatMoment(mfKNm, unit)}`,
+      capacity: `φd·Mpe = ${formatMoment(phiD * mpeBeamKNm, unit)}`,
+      ratio: columnFaceRatio,
+      pass: columnFaceRatio <= 1.0,
+      note: `塑鉸彎矩 Mpr=${formatMoment(mprKNm, unit)}，Cpr=${cpr.toFixed(2)}`,
+    });
+  }
+
+  checks.push(
+    {
+      id: 'scwb',
+      title: '強柱弱梁檢核 (ΣM*pc / ΣM*pb > 1.0)',
+      codeRef: 'AISC 341 E3.4a',
+      demand: `ΣM*pb = ${formatMoment(sumMpbKNm, unit)}`,
+      capacity: `ΣM*pc = ${formatMoment(sumMpcKNm, unit)} (比值 ${scwbRatio.toFixed(2)})`,
+      ratio: scwbInverseRatio,
+      pass: scwbOk,
+      note: input.jointSide === 'interior' ? '雙側內柱接頭' : '單側外柱接頭',
+    },
+    {
+      id: 'panel-zone',
+      title: '柱腹板接頭區抗剪檢核 (Panel Zone)',
+      codeRef: 'AISC 360 J10.6 / 341 E3.6e',
+      demand: `Vu,pz = ${formatForce(pzDemandVuKN, unit)}`,
+      capacity: `φRv = ${formatForce(pzCapacityVcKN, unit)}`,
+      ratio: pzRatio,
+      pass: pzRatio <= 1.0,
+      note: `接頭區總腹板厚 tpz = ${tpzMm.toFixed(1)} mm（含補強板 ${input.doublerPlateThicknessMm} mm）`,
+    },
+    {
+      id: 'continuity',
+      title: colSec.category === 'BOX' ? '箱型柱內橫隔板厚度檢核' : '柱連續加勁板 (Continuity Plate) 厚度',
+      codeRef: 'AISC 341 E3.6f',
+      demand: `規範最小 ${minContinuityPlateMm.toFixed(1)} mm`,
+      capacity: `配置 ${input.continuityPlateThicknessMm.toFixed(1)} mm`,
+      ratio: minContinuityPlateMm / Math.max(input.continuityPlateThicknessMm, 1),
+      pass: continuityPlateOk,
+    },
+    {
+      id: 'web-conn',
+      title: `梁腹板抗剪接合 (${input.webConnType === 'CJP' ? '全滲透焊接 CJP' : `高強度螺栓 ${input.webBoltCount}-M${input.webBoltDiaMm}`})`,
+      codeRef: 'AISC 358 §5.8 Step 8',
+      demand: `VRBS = ${formatForce(vRbsKN, unit)}`,
+      capacity: `φRn = ${formatForce(webConnCapacityKN, unit)}`,
+      ratio: webConnRatio,
+      pass: webConnRatio <= 1.0,
+    }
+  );
+
+  return {
+    beamSection: beamSec,
+    beamMaterial: beamMat,
+    colSection: colSec,
+    colMaterial: colMat,
+    aMinMm,
+    aMaxMm,
+    bMinMm,
+    bMaxMm,
+    cMinMm,
+    cMaxMm,
+    geomOk,
+    cutRadiusMm,
+    shMm,
+    lhM,
+    zRbsMm3,
+    cpr,
+    mprKNm,
+    vRbsKN,
+    mfKNm,
+    mpeBeamKNm,
+    columnFaceRatio,
+    sumMpcKNm,
+    sumMpbKNm,
+    scwbRatio,
+    scwbOk,
+    pzDemandVuKN,
+    pzCapacityVcKN,
+    pzRatio,
+    minContinuityPlateMm,
+    continuityPlateOk,
+    webConnCapacityKN,
+    webConnRatio,
+    governingRatio,
+    overallPass,
+    checks,
+  };
+}
+
+/**
+ * 3. 剪力接合板、偏心高強度螺栓群與角焊道設計檢核 (AISC 360 Ch. J)
+ */
+export function analyzeSteelConnection(
+  input: SteelConnectionInput,
+  method: SteelDesignMethod,
+  unit: SteelUnitSystem
+): SteelConnectionResult {
+  const boltGrade = getBoltGrade(input.boltGradeId);
+  const plateMat = getSteelMaterial(input.plateMaterialId);
+  const electrode = getWeldElectrode(input.weldElectrodeId);
+
+  const nRows = Math.max(Math.round(input.boltRows), 1);
+  const nCols = Math.max(Math.round(input.boltCols), 1);
+  const totalBolts = nRows * nCols;
+  const db = input.boltDiaMm;
+  const dh = db + 2; // Standard metric hole diameter (d + 2mm)
+  const abMm2 = (Math.PI * db * db) / 4;
+
+  const plateHeightMm = (nRows - 1) * input.pitchMm + 2 * input.edgeDistVertMm;
+  const plateWidthMm = (nCols - 1) * input.gageMm + 2 * input.edgeDistHorizMm;
+
+  // Bolt nominal shear capacity (AISC J3.6)
+  const fnv = input.boltThreadsInShearPlane ? boltGrade.fnvThreadsInMpa : boltGrade.fnvMpa;
+  const rnShearKN = (fnv * abMm2 * input.shearPlanes) / 1000;
+  const phiRnShearKN = applyFactor(rnShearKN, method, 0.75, 2.0);
+
+  // Bolt hole bearing & tearout on shear tab plate (AISC J3.10)
+  const lcEdge = Math.max(input.edgeDistVertMm - dh / 2, 1);
+  const lcInner = Math.max(input.pitchMm - dh, 1);
+  const lcMin = Math.min(lcEdge, lcInner);
+  const rnBearingKN =
+    (Math.min(1.2 * lcMin * input.plateThicknessMm * plateMat.fuMpa, 2.4 * db * input.plateThicknessMm * plateMat.fuMpa)) /
+    1000;
+  const phiRnBearingKN = applyFactor(rnBearingKN, method, 0.75, 2.0);
+
+  // Slip-critical capacity (AISC J3.8)
+  const mu = input.fayingSurfaceClass === 'B' ? 0.5 : 0.3;
+  const du = 1.13;
+  const hf = 1.0;
+  const tbKN = (boltGrade.proofStressMpa * 0.75 * abMm2) / 1000; // Approximate minimum bolt pretension
+  const rnSlipKN = mu * du * hf * tbKN * input.shearPlanes;
+  const phiRnSlipKN = applyFactor(rnSlipKN, method, 1.0, 1.5);
+
+  const phiRnBoltEffKN = input.checkSlipCritical
+    ? Math.min(phiRnShearKN, phiRnBearingKN, phiRnSlipKN)
+    : Math.min(phiRnShearKN, phiRnBearingKN);
+
+  // Bolt nominal tension capacity (AISC J3.6)
+  const rnTensionKN = (boltGrade.fntMpa * abMm2) / 1000;
+  const phiRnTensionKN = applyFactor(rnTensionKN, method, 0.75, 2.0);
+
+  // Eccentric bolt group forces (Elastic vector superposition)
+  const coords: Array<{ row: number; col: number; x: number; y: number }> = [];
+  for (let r = 0; r < nRows; r++) {
+    for (let c = 0; c < nCols; c++) {
+      const x = (c - (nCols - 1) / 2) * input.gageMm;
+      const y = ((nRows - 1) / 2 - r) * input.pitchMm;
+      coords.push({ row: r + 1, col: c + 1, x, y });
+    }
+  }
+  const sumR2 = coords.reduce((acc, pt) => acc + pt.x * pt.x + pt.y * pt.y, 0);
+  const vu = Math.abs(input.vuKN);
+  const nu = Math.max(input.nuKN, 0);
+  const mEccKNmm = vu * Math.abs(input.eccentricityMm);
+
+  let maxBoltShearKN = 0;
+  const boltForces: BoltForcePoint[] = coords.map((pt) => {
+    const directVy = vu / totalBolts;
+    const directVx = 0;
+    const rotVx = sumR2 > 1e-6 ? (mEccKNmm * pt.y) / sumR2 : 0;
+    const rotVy = sumR2 > 1e-6 ? (mEccKNmm * pt.x) / sumR2 : 0;
+    const vx = directVx + rotVx;
+    const vy = directVy + rotVy;
+    const resultant = Math.hypot(vx, vy);
+    if (resultant > maxBoltShearKN) maxBoltShearKN = resultant;
+    return {
+      row: pt.row,
+      col: pt.col,
+      xMm: pt.x,
+      yMm: pt.y,
+      vxKN: vx,
+      vyKN: vy,
+      resultantKN: resultant,
+      utilization: phiRnBoltEffKN > 0 ? resultant / phiRnBoltEffKN : 99,
+    };
+  });
+
+  // Combined Tension + Shear Interaction (AISC J3.7)
+  const perBoltTensionKN = nu / totalBolts;
+  const shearUtil = phiRnBoltEffKN > 0 ? maxBoltShearKN / phiRnBoltEffKN : 99;
+  const tensUtil = phiRnTensionKN > 0 ? perBoltTensionKN / phiRnTensionKN : 0;
+  let boltInteractionRatio = shearUtil;
+  if (perBoltTensionKN > 0.01) {
+    // Elliptical / Modified Fnt' interaction check
+    boltInteractionRatio = Math.max(
+      shearUtil,
+      tensUtil,
+      Math.hypot(shearUtil, tensUtil)
+    );
+  }
+
+  // Minimum spacing & edge distance (AISC J3.3 / J3.4)
+  const minPitchMm = Math.ceil(2.67 * db);
+  const minEdgeMm = Math.ceil(1.5 * db);
+  const geometryOk =
+    (nRows === 1 || input.pitchMm >= minPitchMm) &&
+    (nCols === 1 || input.gageMm >= minPitchMm) &&
+    input.edgeDistVertMm >= minEdgeMm &&
+    input.edgeDistHorizMm >= minEdgeMm;
+
+  // Shear Tab Plate Checks (AISC J4.2 & J4.3)
+  const agvMm2 = plateHeightMm * input.plateThicknessMm;
+  const anvMm2 = Math.max((plateHeightMm - nRows * (dh + 2)) * input.plateThicknessMm, 1);
+  const plateGrossShearCapKN = applyFactor(
+    (0.6 * plateMat.fyMpa * agvMm2) / 1000,
+    method,
+    1.0,
+    1.5
+  );
+  const plateNetShearCapKN = applyFactor(
+    (0.6 * plateMat.fuMpa * anvMm2) / 1000,
+    method,
+    0.75,
+    2.0
+  );
+
+  // Block Shear Rupture (AISC Eq. J4-5)
+  const lvBlock = (nRows - 1) * input.pitchMm + input.edgeDistVertMm;
+  const ltBlock = (nCols - 1) * input.gageMm + input.edgeDistHorizMm;
+  const agvBlock = lvBlock * input.plateThicknessMm;
+  const anvBlock = Math.max((lvBlock - (nRows - 0.5) * (dh + 2)) * input.plateThicknessMm, 1);
+  const antBlock = Math.max((ltBlock - (nCols - 0.5) * (dh + 2)) * input.plateThicknessMm, 1);
+  const ubs = nCols === 1 ? 1.0 : 0.5;
+  const rnBlockKN =
+    Math.min(
+      0.6 * plateMat.fuMpa * anvBlock + ubs * plateMat.fuMpa * antBlock,
+      0.6 * plateMat.fyMpa * agvBlock + ubs * plateMat.fuMpa * antBlock
+    ) / 1000;
+  const blockShearCapKN = applyFactor(rnBlockKN, method, 0.75, 2.0);
+
+  // Fillet Weld Checks (AISC J2.4)
+  const minWeldLegMm =
+    input.plateThicknessMm <= 6 ? 3 : input.plateThicknessMm <= 13 ? 5 : input.plateThicknessMm <= 19 ? 6 : 8;
+  const maxWeldLegMm = input.plateThicknessMm >= 6 ? input.plateThicknessMm - 2 : input.plateThicknessMm;
+  const weldLegOk = input.weldLegMm >= minWeldLegMm && input.weldLegMm <= maxWeldLegMm;
+
+  const weldEffectiveThroatMm = 0.7071 * input.weldLegMm;
+  const thetaRad = (Math.min(Math.max(input.weldLoadAngleDeg, 0), 90) * Math.PI) / 180;
+  const directionalFactor = 1 + 0.5 * Math.pow(Math.sin(thetaRad), 1.5);
+  const fnwMpa = 0.6 * electrode.fexxMpa * directionalFactor;
+  const rnWeldKN =
+    (fnwMpa * weldEffectiveThroatMm * input.weldLengthMm * input.weldSides) / 1000;
+  const weldCapKN = applyFactor(rnWeldKN, method, 0.75, 2.0);
+  // Resultant demand on weld (combining direct Vu, Nu, and in-plane eccentricity)
+  const weldDemandDirectKN = Math.hypot(vu, nu);
+  const weldMomentFactor =
+    input.weldLengthMm > 0
+      ? Math.sqrt(1 + Math.pow((6 * input.eccentricityMm) / input.weldLengthMm, 2))
+      : 1;
+  const weldDemandKN = weldDemandDirectKN * weldMomentFactor;
+  const weldRatio = weldCapKN > 0 ? weldDemandKN / weldCapKN : 99;
+
+  const grossRatio = plateGrossShearCapKN > 0 ? vu / plateGrossShearCapKN : 99;
+  const netRatio = plateNetShearCapKN > 0 ? vu / plateNetShearCapKN : 99;
+  const blockRatio = blockShearCapKN > 0 ? vu / blockShearCapKN : 99;
+
+  const governingRatio = Math.max(
+    boltInteractionRatio,
+    grossRatio,
+    netRatio,
+    blockRatio,
+    weldRatio
+  );
+  const overallPass = governingRatio <= 1.0 && geometryOk && weldLegOk;
+
+  const checks: SteelCheckItem[] = [
+    {
+      id: 'bolt-group',
+      title: `高強度螺栓群受力檢核 (${totalBolts}-M${db} ${boltGrade.id})`,
+      codeRef: 'AISC 360 J3.6 / J3.7',
+      demand: `單栓最大 Rmax=${formatForce(maxBoltShearKN, unit)}${perBoltTensionKN > 0 ? ` · T=${formatForce(perBoltTensionKN, unit)}` : ''}`,
+      capacity: `有效承載 ${formatForce(phiRnBoltEffKN, unit)}/栓`,
+      ratio: boltInteractionRatio,
+      pass: boltInteractionRatio <= 1.0,
+      note: input.checkSlipCritical
+        ? `含防滑檢核 (Class ${input.fayingSurfaceClass}, μ=${mu})：剪力 ${formatForce(phiRnShearKN, unit)} / 承壓 ${formatForce(phiRnBearingKN, unit)} / 防滑 ${formatForce(phiRnSlipKN, unit)}`
+        : `承壓型：單栓剪力 ${formatForce(phiRnShearKN, unit)} / 孔壁承壓 ${formatForce(phiRnBearingKN, unit)}`,
+    },
+    {
+      id: 'bolt-geom',
+      title: '螺栓孔距與邊距規範限值',
+      codeRef: 'AISC 360 J3.3 / J3.4',
+      demand: `距 p=${input.pitchMm} / g=${input.gageMm} · 邊距 ${input.edgeDistVertMm}/${input.edgeDistHorizMm} mm`,
+      capacity: `最小孔距 ≥ ${minPitchMm} mm · 最小邊距 ≥ ${minEdgeMm} mm`,
+      ratio: geometryOk ? 0.8 : 1.15,
+      pass: geometryOk,
+    },
+    {
+      id: 'plate-gross',
+      title: '接合板全斷面剪力降伏',
+      codeRef: 'AISC 360 J4-3',
+      demand: formatForce(vu, unit),
+      capacity: formatForce(plateGrossShearCapKN, unit),
+      ratio: grossRatio,
+      pass: grossRatio <= 1.0,
+    },
+    {
+      id: 'plate-net',
+      title: '接合板淨斷面剪力斷裂',
+      codeRef: 'AISC 360 J4-4',
+      demand: formatForce(vu, unit),
+      capacity: formatForce(plateNetShearCapKN, unit),
+      ratio: netRatio,
+      pass: netRatio <= 1.0,
+    },
+    {
+      id: 'block-shear',
+      title: '接合板塊狀剪力撕裂 (Block Shear)',
+      codeRef: 'AISC 360 J4-5',
+      demand: formatForce(vu, unit),
+      capacity: formatForce(blockShearCapKN, unit),
+      ratio: blockRatio,
+      pass: blockRatio <= 1.0,
+    },
+    {
+      id: 'weld-cap',
+      title: `角焊道強度檢核 (${input.weldSides === 2 ? '雙面' : '單面'} w=${input.weldLegMm}mm × L=${input.weldLengthMm}mm)`,
+      codeRef: 'AISC 360 J2.4',
+      demand: `含偏心等效 ${formatForce(weldDemandKN, unit)}`,
+      capacity: `${formatForce(weldCapKN, unit)} (${electrode.id})`,
+      ratio: weldRatio,
+      pass: weldRatio <= 1.0 && weldLegOk,
+      note: weldLegOk
+        ? `有效喉厚 te=${weldEffectiveThroatMm.toFixed(1)}mm，焊腳符合 [${minWeldLegMm}~${maxWeldLegMm}] mm`
+        : `焊腳尺寸 w=${input.weldLegMm}mm 超出規範建議範圍 [${minWeldLegMm}~${maxWeldLegMm}] mm`,
+    },
+  ];
+
+  return {
+    boltGrade,
+    plateMaterial: plateMat,
+    weldElectrode: electrode,
+    totalBolts,
+    plateHeightMm,
+    plateWidthMm,
+    abMm2,
+    phiRnShearKN,
+    phiRnBearingKN,
+    phiRnSlipKN,
+    phiRnBoltEffKN,
+    phiRnTensionKN,
+    maxBoltShearKN,
+    perBoltTensionKN,
+    boltInteractionRatio,
+    boltForces,
+    minPitchMm,
+    minEdgeMm,
+    geometryOk,
+    plateGrossShearCapKN,
+    plateNetShearCapKN,
+    blockShearCapKN,
+    minWeldLegMm,
+    maxWeldLegMm,
+    weldLegOk,
+    weldEffectiveThroatMm,
+    weldCapKN,
+    weldDemandKN,
+    weldRatio,
+    governingRatio,
+    overallPass,
+    checks,
+  };
+}
+
+/**
+ * 4. 柱底板 (Base Plate) 與基礎錨栓 (Anchor Rod) 設計檢核
+ * 依據：AISC Design Guide 1 (2nd Ed.) / AISC 360 J8 / ACI 318 Ch. 17
+ */
+export function analyzeSteelBasePlate(
+  input: SteelBasePlateInput,
+  method: SteelDesignMethod,
+  unit: SteelUnitSystem
+): SteelBasePlateResult {
+  const colItem = getSteelSectionItem(input.columnSectionId);
+  const colSec = computeSectionProperties(colItem);
+  const plateMat = getSteelMaterial(input.plateMaterialId);
+  const anchorGrade = getAnchorRodGrade(input.anchorGradeId);
+
+  const N = Math.max(input.plateNMm, colSec.dMm + 40);
+  const B = Math.max(input.plateBMm, colSec.bfMm + 40);
+  const a1Mm2 = N * B;
+  const a2Mm2 = Math.max(input.pedestalNMm * input.pedestalBMm, a1Mm2);
+  const sqrtA2A1 = Math.min(Math.sqrt(a2Mm2 / a1Mm2), 2.0);
+
+  // Concrete bearing strength fp_max (AISC 360 Eq. J8-2)
+  const fpNominalMpa = 0.85 * input.concreteFcMpa * sqrtA2A1;
+  const fpMaxMpa = applyFactor(fpNominalMpa, method, 0.65, 2.31);
+
+  const puN = Math.max(input.puKN * 1000, 1);
+  const muNmm = Math.abs(input.muKNm) * 1e6;
+  const eccentricityMm = muNmm / puN;
+
+  // Critical eccentricity e_crit = N/2 - Pr / (2 * q_max)
+  const qMaxNPerMm = fpMaxMpa * B;
+  const eCritMm = Math.max(N / 2 - puN / (2 * qMaxNPerMm), 0);
+
+  let caseLabel: SteelBasePlateResult['caseLabel'] = '純壓／同心受壓';
+  let bearingLengthYMm = N;
+  let bearingStressMpa = puN / a1Mm2;
+  let tensionForceTuKN = 0;
+
+  // Distance from column center to tension anchor rod f
+  const fMm = Math.max(N / 2 - input.anchorEdgeDistMm, colSec.dMm / 2);
+
+  if (eccentricityMm < 1.0) {
+    caseLabel = '純壓／同心受壓';
+    bearingLengthYMm = N;
+    bearingStressMpa = puN / a1Mm2;
+  } else if (eccentricityMm <= eCritMm) {
+    caseLabel = '小偏心受壓（全斷面受壓）';
+    bearingLengthYMm = Math.max(N - 2 * eccentricityMm, 1);
+    bearingStressMpa = puN / (B * bearingLengthYMm);
+  } else {
+    caseLabel = '大偏心壓彎（錨栓受拉）';
+    // AISC DG1 Eq. (3.3.14): Y^2 - 2*(f + N/2)*Y + 2*Pu*(e + f)/q_max = 0
+    const bTerm = fMm + N / 2;
+    const disc = bTerm * bTerm - (2 * puN * (eccentricityMm + fMm)) / qMaxNPerMm;
+    if (disc >= 0) {
+      bearingLengthYMm = Math.max(bTerm - Math.sqrt(disc), 10);
+      bearingStressMpa = fpMaxMpa;
+      tensionForceTuKN = Math.max((qMaxNPerMm * bearingLengthYMm - puN) / 1000, 0);
+    } else {
+      // Plate area too small to reach equilibrium at fpMax — compute required bearing stress exceedance
+      bearingLengthYMm = bTerm;
+      const requiredQ = (2 * puN * (eccentricityMm + fMm)) / (bTerm * bTerm);
+      bearingStressMpa = requiredQ / B;
+      tensionForceTuKN = Math.max((requiredQ * bearingLengthYMm - puN) / 1000, 0);
+    }
+  }
+
+  const bearingRatio = fpMaxMpa > 0 ? bearingStressMpa / fpMaxMpa : 99;
+
+  // Base plate cantilever lengths m, n, lambda*n' (AISC DG1 §3.1)
+  const dEff = colSec.category === 'BOX' ? 0.95 * colSec.dMm : 0.95 * colSec.dMm;
+  const bfEff = colSec.category === 'BOX' ? 0.95 * colSec.bfMm : 0.8 * colSec.bfMm;
+  const mMm = Math.max((N - dEff) / 2, 1);
+  const nMm = Math.max((B - bfEff) / 2, 1);
+  const nPrimeMm = Math.sqrt(colSec.dMm * colSec.bfMm) / 4;
+  const xParam = Math.min(
+    ((4 * colSec.dMm * colSec.bfMm) / Math.pow(colSec.dMm + colSec.bfMm, 2)) *
+      Math.min(bearingRatio, 1.0),
+    1.0
+  );
+  const lambdaFactor = Math.min((2 * Math.sqrt(xParam)) / (1 + Math.sqrt(1 - xParam)), 1.0);
+  const lambdaNPrimeMm = colSec.category === 'BOX' ? 0 : lambdaFactor * nPrimeMm;
+
+  // Compression-side bending moment per unit width Mpl (N-mm/mm)
+  const lMax = Math.max(mMm, nMm, lambdaNPrimeMm);
+  const mplComp =
+    bearingLengthYMm >= mMm
+      ? (bearingStressMpa * lMax * lMax) / 2
+      : bearingStressMpa * bearingLengthYMm * (mMm - bearingLengthYMm / 2);
+
+  const phiB = method === 'LRFD' ? 0.9 : 1 / 1.67;
+  const tpCompReqMm = Math.sqrt((4 * Math.max(mplComp, 0)) / (phiB * plateMat.fyMpa));
+
+  // Tension-side bending moment at tension flange (lever arm x = f - d/2 + tf/2)
+  const xAnchorLeverMm = Math.max(fMm - (colSec.dMm / 2 - colSec.tfMm / 2), 10);
+  const mplTens = tensionForceTuKN > 0 ? (tensionForceTuKN * 1000 * xAnchorLeverMm) / B : 0;
+  const tpTensReqMm = Math.sqrt((4 * Math.max(mplTens, 0)) / (phiB * plateMat.fyMpa));
+
+  const tpReqMm = Math.max(tpCompReqMm, tpTensReqMm, 12);
+  const plateThicknessRatio = tpReqMm / Math.max(input.plateThicknessMm, 1);
+
+  // Anchor Rod Checks (Tension, Concrete Breakout, Shear)
+  const tensionAnchorCount = Math.max(Math.floor(input.anchorTotalCount / 2), 1);
+  const anchorAreaMm2 = (Math.PI * input.anchorDiaMm * input.anchorDiaMm) / 4;
+  // AISC 360 Table J3.2 threaded rod Fnt = 0.75 * Fu, Fnv = 0.45 * Fu
+  const perAnchorTensKN = applyFactor(
+    (0.75 * anchorGrade.fuMpa * anchorAreaMm2) / 1000,
+    method,
+    0.75,
+    2.0
+  );
+  const anchorTensCapTotalKN = perAnchorTensKN * tensionAnchorCount;
+
+  // ACI 318 Ch. 17 Concrete Breakout Strength (simplified group estimate Nb = kc * sqrt(fc') * hef^1.5)
+  const nbSingleKN = (10 * Math.sqrt(input.concreteFcMpa) * Math.pow(input.anchorEmbedmentMm, 1.5)) / 1000;
+  const groupFactor = Math.min(1 + 0.45 * (tensionAnchorCount - 1), tensionAnchorCount * 0.85);
+  const concreteBreakoutCapKN = applyFactor(nbSingleKN * groupFactor, method, 0.7, 2.15);
+
+  const effTensCapKN = Math.min(anchorTensCapTotalKN, concreteBreakoutCapKN);
+  const anchorTensRatio = tensionForceTuKN > 0 ? tensionForceTuKN / effTensCapKN : 0;
+
+  // Base Shear Transfer: Friction + Anchor Rod Shear
+  const frictionShearCapKN =
+    applyFactor((input.frictionCoeff * puN) / 1000, method, 0.75, 2.0);
+  const perAnchorShearKN = applyFactor(
+    (0.45 * anchorGrade.fuMpa * anchorAreaMm2) / 1000,
+    method,
+    0.75,
+    2.0
+  );
+  const anchorShearCapTotalKN = perAnchorShearKN * Math.max(input.anchorTotalCount, 2);
+  const vuAbs = Math.abs(input.vuKN);
+  const residualShearKN = Math.max(vuAbs - frictionShearCapKN, 0);
+  const shearRatio =
+    residualShearKN <= 0
+      ? vuAbs / Math.max(frictionShearCapKN, 1)
+      : residualShearKN / Math.max(anchorShearCapTotalKN, 1);
+
+  const anchorShearOnlyRatio = residualShearKN / Math.max(anchorShearCapTotalKN, 1);
+  const anchorInteractionRatio =
+    anchorTensRatio > 0 && anchorShearOnlyRatio > 0
+      ? Math.pow(anchorTensRatio, 5 / 3) + Math.pow(anchorShearOnlyRatio, 5 / 3)
+      : Math.max(anchorTensRatio, anchorShearOnlyRatio);
+
+  const governingRatio = Math.max(
+    bearingRatio,
+    plateThicknessRatio,
+    anchorTensRatio,
+    shearRatio,
+    anchorInteractionRatio
+  );
+  const overallPass = governingRatio <= 1.0;
+
+  const checks: SteelCheckItem[] = [
+    {
+      id: 'bp-bearing',
+      title: `混凝土支承承壓檢核 (${caseLabel})`,
+      codeRef: 'AISC 360 J8 / DG1',
+      demand: `fp = ${bearingStressMpa.toFixed(2)} MPa (受壓長 Y=${bearingLengthYMm.toFixed(0)} mm)`,
+      capacity: `fp,max = ${fpMaxMpa.toFixed(2)} MPa (√A2/A1=${sqrtA2A1.toFixed(2)})`,
+      ratio: bearingRatio,
+      pass: bearingRatio <= 1.0,
+      note: `偏心距 e=${eccentricityMm.toFixed(0)} mm vs 臨界偏心 e_crit=${eCritMm.toFixed(0)} mm`,
+    },
+    {
+      id: 'bp-thickness',
+      title: '柱底板抗彎需求厚度檢核',
+      codeRef: 'AISC DG1 §3.1 / §3.3',
+      demand: `需求 tp,req = ${tpReqMm.toFixed(1)} mm (壓側 ${tpCompReqMm.toFixed(1)} / 拉側 ${tpTensReqMm.toFixed(1)})`,
+      capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id})`,
+      ratio: plateThicknessRatio,
+      pass: plateThicknessRatio <= 1.0,
+      note: `懸臂長度 m=${mMm.toFixed(0)} mm, n=${nMm.toFixed(0)} mm`,
+    },
+    {
+      id: 'anchor-tension',
+      title: `受拉錨栓抗拉與混凝土錐體破壞 (${tensionAnchorCount}-M${input.anchorDiaMm} 受拉側)`,
+      codeRef: 'AISC J3.6 / ACI 318 Ch.17',
+      demand: `Tu = ${formatForce(tensionForceTuKN, unit)}`,
+      capacity: `鋼材 ${formatForce(anchorTensCapTotalKN, unit)} · 錐體 ${formatForce(concreteBreakoutCapKN, unit)}`,
+      ratio: anchorTensRatio,
+      pass: anchorTensRatio <= 1.0,
+      note: `埋置深度 hef=${input.anchorEmbedmentMm} mm`,
+    },
+    {
+      id: 'anchor-shear',
+      title: '柱底剪力傳遞（底板摩擦＋錨栓抗剪）',
+      codeRef: 'AISC DG1 §3.5',
+      demand: `Vu = ${formatForce(vuAbs, unit)}`,
+      capacity: `摩擦 ${formatForce(frictionShearCapKN, unit)} · 錨栓群 ${formatForce(anchorShearCapTotalKN, unit)}`,
+      ratio: shearRatio,
+      pass: shearRatio <= 1.0,
+      note:
+        residualShearKN <= 0
+          ? '軸壓摩擦力即足以抵抗基底剪力'
+          : `扣除摩擦後由錨栓承受剩餘剪力 ${formatForce(residualShearKN, unit)}`,
+    },
+  ];
+
+  return {
+    colSection: colSec,
+    plateMaterial: plateMat,
+    anchorGrade,
+    a1Mm2,
+    a2Mm2,
+    sqrtA2A1,
+    fpMaxMpa,
+    eccentricityMm,
+    eCritMm,
+    caseLabel,
+    bearingLengthYMm,
+    bearingStressMpa,
+    bearingRatio,
+    tensionForceTuKN,
+    mMm,
+    nMm,
+    lambdaNPrimeMm,
+    xAnchorLeverMm,
+    tpCompReqMm,
+    tpTensReqMm,
+    tpReqMm,
+    plateThicknessRatio,
+    tensionAnchorCount,
+    anchorAreaMm2,
+    anchorTensCapTotalKN,
+    concreteBreakoutCapKN,
+    anchorTensRatio,
+    frictionShearCapKN,
+    anchorShearCapTotalKN,
+    shearRatio,
+    anchorInteractionRatio,
+    governingRatio,
+    overallPass,
+    checks,
+  };
+}
+
+/** 預設範例庫 */
+export const STEEL_MEMBER_PRESETS: Array<{
+  id: string;
+  label: string;
+  desc: string;
+  input: SteelMemberInput;
+}> = [
+  {
+    id: 'box-col-smf',
+    label: 'BOX 600×600×28 耐震箱型柱',
+    desc: 'SN490B · 高韌性耐震柱雙軸壓彎檢核',
+    input: {
+      sectionId: 'BOX-600x600x28',
+      useCustomSection: false,
+      customCategory: 'BOX',
+      customD: 600,
+      customBf: 600,
+      customTw: 28,
+      customTf: 28,
+      customR: 0,
+      materialId: 'SN490B',
+      puKN: 4800,
+      muxKNm: 980,
+      muyKNm: 420,
+      vuxKN: 380,
+      vuyKN: 190,
+      lxM: 4.2,
+      kx: 1.0,
+      lyM: 4.2,
+      ky: 1.0,
+      lzM: 4.2,
+      lbM: 4.2,
+      cb: 1.0,
+      seismicDuctility: 'hd',
+    },
+  },
+  {
+    id: 'rh-beam-ltb',
+    label: 'RH 588×300×12×20 大跨度主梁 (LTB)',
+    desc: 'SN490B · 無側撐長 Lb=4.5m 側向扭轉挫屈檢核',
+    input: {
+      sectionId: 'RH-588x300x12x20',
+      useCustomSection: false,
+      customCategory: 'RH',
+      customD: 588,
+      customBf: 300,
+      customTw: 12,
+      customTf: 20,
+      customR: 24,
+      materialId: 'SN490B',
+      puKN: 120,
+      muxKNm: 780,
+      muyKNm: 35,
+      vuxKN: 340,
+      vuyKN: 20,
+      lxM: 9.0,
+      kx: 1.0,
+      lyM: 4.5,
+      ky: 1.0,
+      lzM: 4.5,
+      lbM: 4.5,
+      cb: 1.14,
+      seismicDuctility: 'md',
+    },
+  },
+  {
+    id: 'bh-girder',
+    label: 'BH 800×300×14×28 焊接大梁',
+    desc: 'SM570M · 廠房重載主梁抗彎與剪力檢核',
+    input: {
+      sectionId: 'BH-800x300x14x28',
+      useCustomSection: false,
+      customCategory: 'BH',
+      customD: 800,
+      customBf: 300,
+      customTw: 14,
+      customTf: 28,
+      customR: 0,
+      materialId: 'SM570M',
+      puKN: 250,
+      muxKNm: 2250,
+      muyKNm: 80,
+      vuxKN: 720,
+      vuyKN: 45,
+      lxM: 12.0,
+      kx: 1.0,
+      lyM: 4.0,
+      ky: 1.0,
+      lzM: 4.0,
+      lbM: 4.0,
+      cb: 1.25,
+      seismicDuctility: 'none',
+    },
+  },
+];
+
+export function createDefaultSteelModel(): import('../types/steel').SteelDesignModel {
+  return {
+    title: '鋼構主結構與 RBS 抗彎接頭設計',
+    description: '台灣鋼構規範 / AISC 360 & 341 構件 PMM、LTB、RBS 剛接、螺栓群與柱底板計算',
+    designMethod: 'LRFD',
+    unitSystem: 'kN-m',
+    subTab: 'member',
+    member: { ...STEEL_MEMBER_PRESETS[0].input },
+    rbs: {
+      connectionType: 'RBS',
+      beamSectionId: 'RH-588x300x12x20',
+      beamMaterialId: 'SN490B',
+      columnSectionId: 'BOX-600x600x28',
+      columnMaterialId: 'SM570M',
+      beamClearSpanM: 8.4,
+      storyHeightM: 4.2,
+      jointSide: 'interior',
+      vGravityKN: 185,
+      colAxialPuKN: 4200,
+      rbsAMm: 180,
+      rbsBMm: 440,
+      rbsCMm: 60,
+      continuityPlateThicknessMm: 25,
+      doublerPlateThicknessMm: 0,
+      webConnType: 'CJP',
+      webBoltGradeId: 'F10T',
+      webBoltDiaMm: 22,
+      webBoltCount: 6,
+    },
+    connection: {
+      vuKN: 460,
+      nuKN: 60,
+      eccentricityMm: 85,
+      boltGradeId: 'F10T',
+      boltDiaMm: 22,
+      boltThreadsInShearPlane: false,
+      shearPlanes: 1,
+      checkSlipCritical: true,
+      fayingSurfaceClass: 'A',
+      boltRows: 5,
+      boltCols: 2,
+      pitchMm: 75,
+      gageMm: 75,
+      edgeDistVertMm: 45,
+      edgeDistHorizMm: 45,
+      plateMaterialId: 'SN490B',
+      plateThicknessMm: 16,
+      weldElectrodeId: 'E70XX',
+      weldLegMm: 10,
+      weldSides: 2,
+      weldLengthMm: 380,
+      weldLoadAngleDeg: 0,
+    },
+    baseplate: {
+      columnSectionId: 'BOX-600x600x28',
+      puKN: 3600,
+      muKNm: 780,
+      vuKN: 420,
+      plateNMm: 900,
+      plateBMm: 900,
+      plateThicknessMm: 55,
+      plateMaterialId: 'SN490B',
+      pedestalNMm: 1200,
+      pedestalBMm: 1200,
+      concreteFcMpa: 28,
+      anchorGradeId: 'F1554-55',
+      anchorDiaMm: 42,
+      anchorTotalCount: 8,
+      anchorEdgeDistMm: 75,
+      anchorEmbedmentMm: 650,
+      frictionCoeff: 0.45,
+    },
+  };
+}

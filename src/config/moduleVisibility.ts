@@ -9,4 +9,5 @@ export const DEFAULT_PUBLISHED_MODULES: PublishedModulesMap = {
   fem3d: true,
   dynamics: true,
   shearwall: true,
+  steel: true,
 };
