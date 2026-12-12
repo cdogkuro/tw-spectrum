@@ -55,6 +55,8 @@ import {
   createDefaultSteelModel,
   formatForce,
   formatMoment,
+  getSteelDesignCodeLabel,
+  getSteelDesignCodeShortLabel,
 } from './engine/steelDesignEngine';
 import {
   createSteelRecordId,
@@ -264,25 +266,27 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
     };
   }, [initialRecordId, onConsumeInitialRecord, onRecordsChanged, showToast]);
 
+  const designCode = model.designCode ?? 'TW_STEEL';
+
   // Live computations for all 4 design sub-engines
   const memberRes = useMemo(
-    () => analyzeSteelMember(model.member, model.designMethod, model.unitSystem),
-    [model.member, model.designMethod, model.unitSystem]
+    () => analyzeSteelMember(model.member, model.designMethod, model.unitSystem, designCode),
+    [model.member, model.designMethod, model.unitSystem, designCode]
   );
 
   const rbsRes = useMemo(
-    () => analyzeSteelRbsConnection(model.rbs, model.unitSystem),
-    [model.rbs, model.unitSystem]
+    () => analyzeSteelRbsConnection(model.rbs, model.unitSystem, designCode),
+    [model.rbs, model.unitSystem, designCode]
   );
 
   const connRes = useMemo(
-    () => analyzeSteelConnection(model.connection, model.designMethod, model.unitSystem),
-    [model.connection, model.designMethod, model.unitSystem]
+    () => analyzeSteelConnection(model.connection, model.designMethod, model.unitSystem, designCode),
+    [model.connection, model.designMethod, model.unitSystem, designCode]
   );
 
   const bpRes = useMemo(
-    () => analyzeSteelBasePlate(model.baseplate, model.designMethod, model.unitSystem),
-    [model.baseplate, model.designMethod, model.unitSystem]
+    () => analyzeSteelBasePlate(model.baseplate, model.designMethod, model.unitSystem, designCode),
+    [model.baseplate, model.designMethod, model.unitSystem, designCode]
   );
 
   const filteredSections = useMemo(
@@ -578,6 +582,29 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
       {/* Secondary Engineering Toolbar Strip (Design Method, Units, Exports, Admin/Manual) */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-100/80 px-3 py-1.5 text-[11px] sm:px-4 dark:border-[#212c3d] dark:bg-[#0b0f15]">
         <div className="flex flex-wrap items-center gap-2 font-mono">
+          {/* Design Code Segmented Switch (TW_STEEL / AISC_360) */}
+          <div className="inline-flex rounded-[4px] border border-slate-200 bg-white p-0.5 dark:border-[#212c3d] dark:bg-[#0a0d13]">
+            {(
+              [
+                { id: 'TW_STEEL', label: '台灣規範' },
+                { id: 'AISC_360', label: 'AISC 360' },
+              ] as const
+            ).map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setModel((prev) => ({ ...prev, designCode: c.id }))}
+                className={`rounded-[3px] px-2.5 py-0.5 text-[11px] font-bold transition-colors ${
+                  designCode === c.id
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+
           {/* LRFD / ASD Segmented Switch */}
           <div className="inline-flex rounded-[4px] border border-slate-200 bg-white p-0.5 dark:border-[#212c3d] dark:bg-[#0a0d13]">
             {(['LRFD', 'ASD'] as const).map((m) => (
@@ -615,7 +642,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
           </div>
 
           <span className="hidden text-slate-500 md:inline dark:text-[#8494a7]">
-            規範：台灣鋼構規範 / AISC 360-22 & 341-22 & 358-22
+            規範：{getSteelDesignCodeLabel(designCode)}
           </span>
           {activeRecordName && (
             <span className="hidden text-blue-700 xl:inline dark:text-[#38bdf8]">
@@ -2398,7 +2425,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           )}
                         </td>
                         <td className="px-4 py-3 font-mono text-slate-600 dark:text-[#cbd5e1]">
-                          {rec.summary.sectionLabel} · {rec.summary.designMethod}
+                          {rec.summary.sectionLabel} · {getSteelDesignCodeShortLabel(rec.summary.designCode)} · {rec.summary.designMethod}
                         </td>
                         <td className="px-4 py-3 font-mono font-semibold">
                           <span

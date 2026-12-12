@@ -23,7 +23,13 @@ import {
   type HiResImageAsset,
   type PdfCellAlign,
 } from '../../../utils/hiresReportEngine';
-import { formatForce, formatMoment, KN_PER_TF } from '../engine/steelDesignEngine';
+import {
+  formatForce,
+  formatMoment,
+  getSteelDesignCodeLabel,
+  getSteelDesignCodeShortLabel,
+  KN_PER_TF,
+} from '../engine/steelDesignEngine';
 import type {
   SteelBasePlateResult,
   SteelCheckItem,
@@ -224,7 +230,7 @@ export async function exportSteelWordReport(
       spacing: { after: 200 },
       children: [
         new TextRun({
-          text: `專案名稱：${title}  |  設計法：${model.designMethod}  |  單位制：${model.unitSystem}  |  系統版本：${APP_VERSION}`,
+          text: `專案名稱：${title}  |  規範：${getSteelDesignCodeLabel(model.designCode)}  |  設計法：${model.designMethod}  |  單位制：${model.unitSystem}  |  系統版本：${APP_VERSION}`,
           size: 20,
           font: FONT,
           color: '475569',
@@ -344,7 +350,7 @@ export async function exportSteelPdfReport(
 
   composer.drawCoverHeader(
     title,
-    `設計法：${model.designMethod} · 單位制：${model.unitSystem} · 構件：${memberRes.section.name} (${memberRes.material.id})`,
+    `規範：${getSteelDesignCodeShortLabel(model.designCode)} · 設計法：${model.designMethod} · 單位制：${model.unitSystem} · 構件：${memberRes.section.name} (${memberRes.material.id})`,
     [
       {
         label: '構件 PMM 互制比',
