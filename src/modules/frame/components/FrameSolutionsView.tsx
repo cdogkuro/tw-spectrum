@@ -395,20 +395,60 @@ const UnitDisplacementDiagramSvg: React.FC<{
       ? nodes.find((n) => Math.abs(unitCase.nodalPattern[n.id]?.thetaCW ?? 0) > 1e-6)
       : undefined;
 
+  const isHorizSway =
+    unitCase.kind === 'sway' &&
+    (unitCase.primaryDir === 'ux' ||
+      (unitCase.primaryDir !== 'uy' &&
+        nodes.some((n) => Math.abs(unitCase.nodalPattern[n.id]?.ux ?? 0) > 1e-5)));
+
   const activeSwayNode =
     unitCase.kind === 'sway'
-      ? nodes.reduce<typeof nodes[number] | undefined>((best, n) => {
-          const p = unitCase.nodalPattern[n.id];
-          if (!p) return best;
-          const mag = Math.hypot(p.ux, p.uy);
-          if (mag < 1e-6) return best;
-          if (!best) return n;
-          const bp = unitCase.nodalPattern[best.id];
-          const bMag = bp ? Math.hypot(bp.ux, bp.uy) : 0;
-          if (mag > bMag + 1e-6) return n;
-          if (Math.abs(mag - bMag) < 1e-6 && n.y >= best.y && n.x <= best.x) return n;
-          return best;
-        }, undefined)
+      ? (() => {
+          if (isHorizSway) {
+            // Prefer a node with pure horizontal unit displacement (ux = 1, uy = 0), then primaryNodeId, then max |ux|
+            const pureUnitX = nodes
+              .filter((n) => {
+                const p = unitCase.nodalPattern[n.id];
+                return p && Math.abs(p.ux - 1) < 1e-4 && Math.abs(p.uy) < 1e-4;
+              })
+              .sort((a, b) => (Math.abs(b.y - a.y) > 1e-6 ? b.y - a.y : a.x - b.x));
+            if (pureUnitX.length > 0) return pureUnitX[0];
+
+            if (unitCase.primaryNodeId) {
+              const pn = nodes.find((n) => n.id === unitCase.primaryNodeId);
+              if (pn && Math.abs(unitCase.nodalPattern[pn.id]?.ux ?? 0) > 1e-5) return pn;
+            }
+
+            return nodes.reduce<typeof nodes[number] | undefined>((best, n) => {
+              const p = unitCase.nodalPattern[n.id];
+              if (!p || Math.abs(p.ux) < 1e-6) return best;
+              if (!best) return n;
+              const bp = unitCase.nodalPattern[best.id];
+              const bUx = bp ? Math.abs(bp.ux) : 0;
+              if (Math.abs(p.ux) > bUx + 1e-6) return n;
+              if (Math.abs(Math.abs(p.ux) - bUx) < 1e-6 && n.y >= best.y && n.x <= best.x) return n;
+              return best;
+            }, undefined);
+          }
+
+          if (unitCase.primaryNodeId) {
+            const pn = nodes.find((n) => n.id === unitCase.primaryNodeId);
+            if (pn) return pn;
+          }
+
+          return nodes.reduce<typeof nodes[number] | undefined>((best, n) => {
+            const p = unitCase.nodalPattern[n.id];
+            if (!p) return best;
+            const mag = Math.hypot(p.ux, p.uy);
+            if (mag < 1e-6) return best;
+            if (!best) return n;
+            const bp = unitCase.nodalPattern[best.id];
+            const bMag = bp ? Math.hypot(bp.ux, bp.uy) : 0;
+            if (mag > bMag + 1e-6) return n;
+            if (Math.abs(mag - bMag) < 1e-6 && n.y >= best.y && n.x <= best.x) return n;
+            return best;
+          }, undefined);
+        })()
       : undefined;
 
   return (
@@ -548,7 +588,7 @@ const UnitDisplacementDiagramSvg: React.FC<{
         );
       })()}
 
-      {/* Active sway displacement indicator */}
+      {/* Active sway displacement indicator (strictly horizontal arrow for horizontal sway DOFs) */}
       {activeSwayNode && (() => {
         const p = unitCase.nodalPattern[activeSwayNode.id];
         if (!p) return null;
@@ -556,6 +596,52 @@ const UnitDisplacementDiagramSvg: React.FC<{
         const y0 = toY(activeSwayNode.y);
         const x1 = toX(activeSwayNode.x + p.ux * dispVisScale);
         const y1 = toY(activeSwayNode.y + p.uy * dispVisScale);
+        const swayLabel = `${unitCase.symbol.replace('\\Delta', 'Δ').replace('_', '')}=1`;
+
+        if (isHorizSway) {
+          const hLen = Math.abs(x1 - x0);
+          if (hLen < 2) return null;
+          const dirX = x1 >= x0 ? 1 : -1;
+          const yArrow = Math.max(18, y0 - 9);
+          const ax = x1 - dirX * 5;
+          const hasVertCoupling = Math.abs(y1 - y0) > 1.5;
+          return (
+            <g>
+              {hasVertCoupling && (
+                <line
+                  x1={x1}
+                  y1={y0}
+                  x2={x1}
+                  y2={y1}
+                  className="stroke-rose-500/60 dark:stroke-rose-400/60"
+                  strokeWidth={1}
+                  strokeDasharray="2.5 2"
+                />
+              )}
+              <line
+                x1={x0}
+                y1={yArrow}
+                x2={x1}
+                y2={yArrow}
+                className="stroke-rose-600 dark:stroke-rose-400"
+                strokeWidth={1.6}
+              />
+              <polygon
+                points={`${x1},${yArrow} ${ax},${yArrow - 3} ${ax},${yArrow + 3}`}
+                className="fill-rose-600 dark:fill-rose-400"
+              />
+              <text
+                x={(x0 + x1) / 2}
+                y={Math.max(11, yArrow - 5)}
+                textAnchor="middle"
+                className="fill-rose-600 font-mono text-[9.5px] font-bold dark:fill-rose-400"
+              >
+                {swayLabel}
+              </text>
+            </g>
+          );
+        }
+
         const len = Math.hypot(x1 - x0, y1 - y0);
         if (len < 2) return null;
         const ux = (x1 - x0) / len;
@@ -582,7 +668,7 @@ const UnitDisplacementDiagramSvg: React.FC<{
               textAnchor="middle"
               className="fill-rose-600 font-mono text-[9.5px] font-bold dark:fill-rose-400"
             >
-              Δ=1
+              {swayLabel}
             </text>
           </g>
         );
@@ -679,7 +765,10 @@ const SyntheticMdTable: React.FC<{
   columns: SyntheticMdColumn[];
   rows: SyntheticMdTableRow[];
   mUnit: string;
-}> = ({ columns, rows, mUnit }) => {
+  title?: string;
+  originJointIds?: string[];
+  arrivalJointIds?: string[];
+}> = ({ columns, rows, mUnit, title, originJointIds, arrivalJointIds }) => {
   const nodeGroups: Array<{ nodeId: string; count: number }> = [];
   for (const col of columns) {
     const last = nodeGroups[nodeGroups.length - 1];
@@ -689,12 +778,14 @@ const SyntheticMdTable: React.FC<{
       nodeGroups.push({ nodeId: col.nodeId, count: 1 });
     }
   }
+  const originSet = new Set(originJointIds ?? []);
+  const arrivalSet = new Set(arrivalJointIds ?? []);
 
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="font-semibold text-slate-900 dark:text-white">
-          綜合彎矩分配總表（精確一次分配，無須逐次反覆迭代）
+          {title ?? '綜合彎矩分配表'}
         </div>
         <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
           順時針（CW）為正 · 單位：{mUnit}
@@ -705,15 +796,29 @@ const SyntheticMdTable: React.FC<{
           <thead>
             <tr className="border-b border-slate-200 bg-slate-100/80 text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
               <th className="px-3 py-2 text-left font-sans font-semibold">節點</th>
-              {nodeGroups.map((g, i) => (
-                <th
-                  key={`${g.nodeId}-${i}`}
-                  colSpan={g.count}
-                  className="border-l border-slate-200 px-2 py-2 text-center font-bold dark:border-slate-800"
-                >
-                  節點 {g.nodeId}
-                </th>
-              ))}
+              {nodeGroups.map((g, i) => {
+                const isOrigin = originSet.has(g.nodeId);
+                const isArrival = arrivalSet.has(g.nodeId);
+                return (
+                  <th
+                    key={`${g.nodeId}-${i}`}
+                    colSpan={g.count}
+                    className="border-l border-slate-200 px-2 py-2 text-center font-bold dark:border-slate-800"
+                  >
+                    <span>節點 {g.nodeId}</span>
+                    {isOrigin && (
+                      <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                        出發點
+                      </span>
+                    )}
+                    {isArrival && !isOrigin && (
+                      <span className="ml-1.5 rounded bg-blue-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-blue-800 dark:bg-sky-950/70 dark:text-sky-300">
+                        到達點
+                      </span>
+                    )}
+                  </th>
+                );
+              })}
             </tr>
             <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
               <th className="px-3 py-1.5 text-left font-sans font-medium">桿端</th>
@@ -728,37 +833,76 @@ const SyntheticMdTable: React.FC<{
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-            {rows.map((row, idx) => (
-              <tr
-                key={`${row.label}-${idx}`}
-                className={
-                  row.type === 'total'
-                    ? 'bg-blue-50/80 font-bold text-blue-950 dark:bg-sky-950/40 dark:text-sky-100'
-                    : row.type === 'df' || row.type === 'cof'
-                      ? 'bg-slate-50/70 text-slate-600 dark:bg-slate-950/30 dark:text-slate-400'
-                      : row.type === 'sway_expr'
-                        ? 'bg-amber-50/40 text-amber-900 dark:bg-amber-950/20 dark:text-amber-200'
-                        : ''
-                }
-              >
-                <td className="px-3 py-1.5 text-left font-sans font-medium whitespace-nowrap">
-                  {row.label}
-                </td>
-                {columns.map((c) => (
-                  <td
-                    key={c.key}
-                    className="border-l border-slate-200/60 px-2.5 py-1.5 dark:border-slate-800/80"
-                  >
-                    {row.type === 'sway_expr'
-                      ? (row.textValues?.[c.key] ?? '0')
-                      : fmtNum(
-                          row.values?.[c.key] ?? 0,
+            {rows.map((row, idx) => {
+              const isSymbolic =
+                row.type === 'sway_expr' ||
+                row.type === 'sym_dist' ||
+                row.type === 'sym_co' ||
+                row.type === 'sym_total';
+              return (
+                <tr
+                  key={`${row.label}-${idx}`}
+                  className={
+                    row.type === 'total' || row.type === 'sym_total'
+                      ? 'bg-blue-50/80 font-bold text-blue-950 dark:bg-sky-950/40 dark:text-sky-100'
+                      : row.type === 'df' || row.type === 'cof'
+                        ? 'bg-slate-50/70 text-slate-600 dark:bg-slate-950/30 dark:text-slate-400'
+                        : row.type === 'sway_expr'
+                          ? 'bg-amber-50/40 text-amber-900 dark:bg-amber-950/20 dark:text-amber-200'
+                          : row.type === 'sym_dist'
+                            ? 'bg-emerald-50/35 text-emerald-950 dark:bg-emerald-950/20 dark:text-emerald-200'
+                            : row.type === 'sym_co'
+                              ? 'bg-violet-50/35 text-violet-950 dark:bg-violet-950/20 dark:text-violet-200'
+                              : ''
+                  }
+                >
+                  <td className="px-3 py-1.5 text-left font-sans font-medium whitespace-nowrap">
+                    {row.label}
+                  </td>
+                  {columns.map((c) => {
+                    const badge = row.cellBadges?.[c.key];
+                    if (isSymbolic) {
+                      const txt = row.textValues?.[c.key] ?? '0';
+                      const isZero = txt === '0';
+                      return (
+                        <td
+                          key={c.key}
+                          className={`border-l border-slate-200/60 px-2.5 py-1.5 whitespace-nowrap dark:border-slate-800/80 ${
+                            isZero && !badge ? 'text-slate-400 dark:text-slate-600' : ''
+                          }`}
+                        >
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {badge && (
+                              <span className="font-sans text-[11px] font-bold text-blue-600 dark:text-sky-400">
+                                {badge}
+                              </span>
+                            )}
+                            <span>{txt}</span>
+                          </div>
+                        </td>
+                      );
+                    }
+                    const val = row.values?.[c.key] ?? 0;
+                    const isZero = Math.abs(val) < 1e-6;
+                    return (
+                      <td
+                        key={c.key}
+                        className={`border-l border-slate-200/60 px-2.5 py-1.5 dark:border-slate-800/80 ${
+                          isZero && row.type !== 'total' && row.type !== 'df'
+                            ? 'text-slate-400 dark:text-slate-600'
+                            : ''
+                        }`}
+                      >
+                        {fmtNum(
+                          val,
                           row.type === 'df' ? 4 : row.type === 'cof' ? 2 : 3
                         )}
-                  </td>
-                ))}
-              </tr>
-            ))}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -2256,19 +2400,26 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
 
   const isForceMethod = method === 'consistent_deformation' || method === 'least_work';
   const isEnergyDispMethod = method === 'unit_load' || method === 'castigliano';
-  const isDispHandMethod =
-    method === 'slope_deflection' ||
-    method === 'moment_distribution' ||
-    method === 'direct_stiffness';
+  const isDispDofHandMethod =
+    method === 'slope_deflection' || method === 'direct_stiffness';
 
   const activeDispCount = ds.applicable
     ? ds.dofs.length
     : result.staticCheck.kinematicIndeterminacyInext;
   const activeForceCount = fe.applicable ? fe.indeterminacy : result.staticCheck.staticIndeterminacy;
   const activeFullDofCount = result.staticCheck.freeDofCount;
+  const mdUnknownCount = md.applicable
+    ? md.seedVars.length + md.swayParams.length
+    : activeDispCount;
+  const fullMdUnknownCount = fullResult.momentDistribution.applicable
+    ? fullResult.momentDistribution.seedVars.length + fullResult.momentDistribution.swayParams.length
+    : fullResult.directStiffness.applicable
+      ? fullResult.directStiffness.dofs.length
+      : fullResult.staticCheck.kinematicIndeterminacyInext;
 
   const omitDetailedSteps =
-    (isDispHandMethod && activeDispCount > 3) ||
+    (isDispDofHandMethod && activeDispCount > 3) ||
+    (method === 'moment_distribution' && mdUnknownCount > 3) ||
     (method === 'matrix_stiffness' && activeFullDofCount > 3) ||
     ((isForceMethod || isEnergyDispMethod) && activeForceCount > 3);
 
@@ -2282,7 +2433,20 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
             : '已省略詳細手算計算步驟，僅提供最終內力與反力結果。';
       return `考場上限（≤ 3 度靜不定）：目前靜不定度為 ${activeForceCount} 度，超出 3 度上限，故不展開詳細計算步驟。${altHint}`;
     }
-    if (isDispHandMethod && activeDispCount > 3) {
+    if (method === 'moment_distribution' && mdUnknownCount > 3) {
+      const detailParts: string[] = [];
+      if (md.applicable) {
+        if (md.seedVars.length > 0) detailParts.push(`出發點未知數 ${md.seedVars.length} 個`);
+        if (md.swayParams.length > 0) detailParts.push(`側移未知數 ${md.swayParams.length} 個`);
+      }
+      const breakdown = detailParts.length > 0 ? `（${detailParts.join('＋')}）` : '';
+      const altHint =
+        !isHalfView && symmetry?.isSymmetric
+          ? '建議切換上方「對稱／反對稱半結構」降低未知數個數。'
+          : '已省略詳細推導步驟，直接列出最終內力與支承反力結果。';
+      return `綜合彎矩分配法未知數上限（≤ 3 個未知數）：目前需聯立求解 ${mdUnknownCount} 個未知數${breakdown}，超過 3 個上限，故不展開詳細計算步驟。${altHint}`;
+    }
+    if (isDispDofHandMethod && activeDispCount > 3) {
       const altHint =
         activeForceCount <= 3
           ? `建議考場改採力法（僅 ${activeForceCount} 度靜不定，≤ 3 可顯示詳細手算步驟）。`
@@ -2655,15 +2819,24 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
         <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
           <span>目前檢視：{result.model.title}</span>
           <span aria-hidden="true">·</span>
-          <span>
-            力法靜不定度 r = {activeForceCount}
-            {activeForceCount <= 3 ? '（≤3 可手算）' : '（>3 逾考場上限）'}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            位法動不定度 = {activeDispCount}
-            {activeDispCount <= 3 ? '（≤3 可手算）' : '（>3 逾考場上限）'}
-          </span>
+          {method === 'moment_distribution' ? (
+            <span>
+              綜合分配未知數 = {mdUnknownCount}
+              {mdUnknownCount <= 3 ? '（≤3 展開詳解）' : '（>3 省略詳解）'}
+            </span>
+          ) : (
+            <>
+              <span>
+                力法靜不定度 r = {activeForceCount}
+                {activeForceCount <= 3 ? '（≤3 可手算）' : '（>3 逾考場上限）'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                位法動不定度 = {activeDispCount}
+                {activeDispCount <= 3 ? '（≤3 可手算）' : '（>3 逾考場上限）'}
+              </span>
+            </>
+          )}
           <span aria-hidden="true">·</span>
           <span>獨立側移數 s = {result.staticCheck.swayModeCount}</span>
           <span aria-hidden="true">·</span>
@@ -2767,7 +2940,9 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
                   }`}
                 >
-                  完整原結構（位 {symmetry.fullDispDofCount} / 力 {symmetry.fullForceIndeterminacy}）
+                  {method === 'moment_distribution'
+                    ? `完整原結構（未知數 ${fullMdUnknownCount}）`
+                    : `完整原結構（位 ${symmetry.fullDispDofCount} / 力 ${symmetry.fullForceIndeterminacy}）`}
                 </button>
               </div>
 
@@ -2944,10 +3119,14 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
         <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
             <h3 className="text-sm font-bold text-slate-950 dark:text-white">
-              最終分析結果彙總（逾 3 度靜不定／3 自由度，已省略詳細手算步驟）
+              {method === 'moment_distribution'
+                ? `最終分析結果彙總（綜合彎矩分配法未知數達 ${mdUnknownCount} 個 > 3，已省略詳細計算步驟）`
+                : '最終分析結果彙總（逾 3 度靜不定／3 自由度，已省略詳細手算步驟）'}
             </h3>
             <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              r = {activeForceCount} · 動不定度 = {activeDispCount} · 全自由度 = {activeFullDofCount}
+              {method === 'moment_distribution'
+                ? `出發點未知數 = ${md.seedVars.length} · 側移未知數 = ${md.swayParams.length} · 合計未知數 = ${mdUnknownCount}`
+                : `r = ${activeForceCount} · 動不定度 = ${activeDispCount} · 全自由度 = ${activeFullDofCount}`}
             </span>
           </div>
           <div className="mt-3.5 space-y-4 text-xs">
@@ -3043,20 +3222,38 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
             <>
               <StepCard stepNum={1} title="運動自由度判別（節點轉角與獨立側移）">
                 <p>
-                  忽略桿件軸向變形，本結構共有{' '}
+                  忽略桿件軸向變形並消去零彎矩鉸接端轉角自由度後，本結構共有{' '}
                   <strong className="font-mono">{sd.unknownSymbols.length}</strong> 個未知變位自由度（其中獨立側移模態{' '}
                   <strong className="font-mono">{sd.swayModes.length}</strong> 個）：
                 </p>
-                <div className="flex flex-wrap gap-x-5 gap-y-1.5 rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50">
-                  {sd.unknownSymbols.map((sym, i) => (
-                    <span key={sym} className="inline-flex items-center gap-1.5">
-                      <MathInline tex={sym} />
-                      <span className="text-slate-500 dark:text-slate-400">
-                        （{sd.unknownDescriptions[i]}）
+                {sd.unknownSymbols.length > 0 ? (
+                  <div className="flex flex-wrap gap-x-5 gap-y-1.5 rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50">
+                    {sd.unknownSymbols.map((sym, i) => (
+                      <span key={sym} className="inline-flex items-center gap-1.5">
+                        <MathInline tex={sym} />
+                        <span className="text-slate-500 dark:text-slate-400">
+                          （{sd.unknownDescriptions[i]}）
+                        </span>
                       </span>
-                    </span>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-950/50 dark:text-slate-300">
+                    所有鉸接端均已由傾角變位修正式消去，本結構無剩餘未知變位自由度，可直接由修正固端彎矩求得桿端彎矩。
+                  </div>
+                )}
+                {sd.condensedNodes && sd.condensedNodes.length > 0 && (
+                  <div className="space-y-1 rounded-lg border border-amber-200/80 bg-amber-50/50 p-3 text-xs text-amber-950 dark:border-amber-800/50 dark:bg-amber-950/20 dark:text-amber-200">
+                    <div className="font-semibold">
+                      鉸接／零彎矩端不取轉角自由度（對應桿件改採傾角變位修正式）：
+                    </div>
+                    <ul className="list-disc space-y-0.5 pl-4 text-[11px]">
+                      {sd.condensedNodes.map((cn) => (
+                        <li key={cn.nodeId}>{cn.reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {sd.swayModes.length === 0 ? (
                   <p className="text-slate-500 dark:text-slate-400">
                     幾何檢核結果：無獨立側移（所有桿件弦轉角 <MathInline tex="\psi_{ij} = 0" />）。
@@ -3081,7 +3278,8 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
               <StepCard stepNum={2} title="各桿件固端彎矩（FEM）計算（順時針 CW 為正）">
                 <p>
                   先假設各節點轉角與側移均受鎖定（<MathInline tex="\theta_i = \theta_j = \psi_{ij} = 0" />
-                  ），依各桿跨內載重列出雙端固接基準固端彎矩公式並代入數值（若桿端設有內鉸或剪力滑接，則併列靜力釋放修正過程）：
+                  ），依各桿跨內載重列出雙端固接基準固端彎矩公式並代入數值（若桿端為外端鉸支／滾支、內鉸或剪力滑接，則併列靜力釋放修正過程{' '}
+                  <MathInline tex="FEM_{ij}^* = FEM_{ij}^0 - \frac{1}{2}FEM_{ji}^0" />）：
                 </p>
                 <MemberFemDerivationBlock
                   femDetails={sd.femDetails}
@@ -3120,6 +3318,14 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
 
               <StepCard stepNum={3} title="建立各桿件傾角變位方程式（M、θ、ψ 均以順時針為正）">
                 <MathBlock tex="M_{ij} = FEM_{ij} + \frac{2EI}{L}\left(2\theta_i + \theta_j - 3\psi_{ij}\right),\qquad M_{ji} = FEM_{ji} + \frac{2EI}{L}\left(\theta_i + 2\theta_j - 3\psi_{ij}\right)" />
+                {sd.memberEquations.some(
+                  (me) =>
+                    me.isModifiedPinEquation ||
+                    me.hingeMode === 'start_hinged' ||
+                    me.hingeMode === 'end_hinged'
+                ) && (
+                  <MathBlock tex="\text{鉸接端修正式（遠端 } M_{ji}=0\text{）：}\quad M_{ij} = FEM_{ij}^* + \frac{3EI}{L}\left(\theta_i - \psi_{ij}\right),\qquad M_{ji} = 0" />
+                )}
                 <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-slate-950/40">
                   {sd.memberEquations.map((me) => (
                     <div key={me.memberId} className="space-y-1 border-b border-slate-200/60 pb-2 last:border-b-0 last:pb-0 dark:border-slate-800">
@@ -3130,6 +3336,10 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                           : me.isRigid
                             ? 'EI = ∞ 剛性桿'
                             : `${fmtNum(me.iRel, 2)}I`}
+                        {me.isModifiedPinEquation &&
+                        (me.hingeMode === 'start_hinged' || me.hingeMode === 'end_hinged')
+                          ? ' · 採鉸接端修正式 3EI/L'
+                          : ''}
                         ）
                       </div>
                       <MathBlock tex={me.eqIJLatex} />
@@ -3215,7 +3425,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
         </div>
       )}
 
-      {/* ================= 2. 綜合彎矩分配法（精確一次分配法） ================= */}
+      {/* ================= 2. 綜合彎矩分配法（出發點假設 ΣD.M、近端分配遠端傳遞倒推法） ================= */}
       {effectiveScope !== 'superpose' && method === 'moment_distribution' && (
         <div className="space-y-4">
           {md.warning && (
@@ -3225,12 +3435,12 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
             </div>
           )}
 
-          <StepCard stepNum={1} title="桿端勁度因子 K、分配係數 DF 與傳遞係數 COF">
+          <StepCard stepNum={1} title="計算各桿勁度比 K、分配係數 μ（DF）與傳遞係數 COF">
             <p>
-              綜合彎矩分配法將無窮次分配與傳遞綜合為<strong>精確一次分配</strong>（免除傳統逐次反覆迭代誤差）。遠端剛接／固定端取{' '}
-              <MathInline tex="K = \frac{4EI}{L}" />（<MathInline tex="COF = +\frac{1}{2}" />）；遠端為真實鉸端或滾支端則修正為{' '}
+              綜合彎矩分配法以「近端依分配係數 <MathInline tex="\mu" /> 分配（<MathInline tex="\Sigma\text{D.M}" />）、遠端依傳遞係數 <MathInline tex="COF" /> 傳遞（<MathInline tex="\Sigma\text{C.O.M}" />）」之精神，先在分配表內由「出發點」假設未知數並逐步倒推至「到達點」，填完所有符號欄位後，再以到達點彎矩平衡求解。遠端剛接／固定端取{' '}
+              <MathInline tex="K = \frac{4EI}{L}" />（<MathInline tex="COF = +\frac{1}{2}" />）；遠端真實鉸端或滾支端修正為{' '}
               <MathInline tex="K^* = \frac{3EI}{L}" />（<MathInline tex="COF = 0" />，以 * 標註）；桿內剪力滑接取{' '}
-              <MathInline tex="K^* = \frac{EI}{L}" />（<MathInline tex="COF = -1" />）；剛性桿（<MathInline tex="EI = \infty" />）完全承受節點不平衡彎矩（同節點彈性桿 <MathInline tex="DF = 0" />）。
+              <MathInline tex="K^* = \frac{EI}{L}" />（<MathInline tex="COF = -1" />）。
             </p>
             <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
               <table className="w-full border-collapse text-left text-xs">
@@ -3240,7 +3450,7 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                     <th className="px-3 py-2 font-medium">桿端</th>
                     <th className="px-3 py-2 font-medium">勁度公式</th>
                     <th className="px-3 py-2 text-right font-medium">相對 K / EI₀</th>
-                    <th className="px-3 py-2 text-right font-medium">分配係數 DF</th>
+                    <th className="px-3 py-2 text-right font-medium">分配係數 μ (DF)</th>
                     <th className="px-3 py-2 text-right font-medium">傳遞係數 COF</th>
                   </tr>
                 </thead>
@@ -3280,143 +3490,242 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
             stepNum={2}
             title={
               md.hasSway
-                ? '固端彎矩 FEM⁰、節點初始不平衡彎矩 U⁰ 與側移固端彎矩代數式 FEM^Δ'
-                : '固端彎矩 FEM⁰ 與各自由節點初始不平衡彎矩 U⁰'
+                ? '計算固端彎矩 FEM⁰ 與側移固端彎矩代數式 FEM^Δ'
+                : '計算各桿件固端彎矩（Fixed-End Moment, FEM⁰）'
             }
           >
             <p>
-              先鎖住所有自由節點與側移自由度，逐桿計算外載重產生之固端彎矩{' '}
+              先鎖住各自由節點轉角與側移，計算外載重產生之固端彎矩{' '}
               <MathInline tex="FEM_{ij}^0" />（遠端真實鉸端先釋放修正{' '}
               <MathInline tex="FEM_{ij}^{0*} = FEM_{ij}^0 - \frac{1}{2}FEM_{ji}^0" />
               ）：
             </p>
             <MemberFemDerivationBlock femDetails={md.femDetails} mUnit={mUnit} fUnit={fUnit} />
-            <p className="pt-1">
-              再求各自由轉動節點之初始不平衡彎矩{' '}
-              <MathInline tex="U_i^0 = \sum_j FEM_{ij}^0 - M_{i,\text{外}}^{\text{CW}}" />：
-            </p>
-            {md.jointUnknowns.length > 0 ? (
-              <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-                {md.jointUnknowns.map((ju) => (
-                  <div
-                    key={ju.nodeId}
-                    className="border-b border-slate-200/70 pb-1.5 last:border-b-0 last:pb-0 dark:border-slate-800"
-                  >
-                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      自由節點 {ju.nodeId}：
-                    </div>
-                    <MathBlock tex={ju.unbalancedLatex} />
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-slate-500 dark:text-slate-400">
-                本結構無自由轉動節點（所有節點皆受彎矩束制或已凝縮為鉸端）。
-              </p>
-            )}
 
             {md.hasSway && (
-              <div className="space-y-2 rounded-lg border border-amber-200/80 bg-amber-50/50 p-3.5 dark:border-amber-800/50 dark:bg-amber-950/20">
+              <div className="space-y-3 rounded-lg border border-amber-200/80 bg-amber-50/50 p-3.5 dark:border-amber-800/50 dark:bg-amber-950/20">
                 <div className="font-semibold text-amber-950 dark:text-amber-200">
-                  側移固端彎矩代數化（免除傳統兩階段分開迭代，直接令側移基準彎矩為未知數{' '}
-                  <MathInline tex={md.swayParams.map((sp) => sp.symbol).join(',\\;')} />）：
+                  側移固端彎矩計算過程（令側移基準彎矩為{' '}
+                  <MathInline tex={md.swayParams.map((sp) => sp.symbol).join(',\\;')} />
+                  ，一併列入綜合分配表進行分配傳遞）：
                 </div>
                 {md.swayParams.map((sp) => (
-                  <div key={sp.modeIndex} className="space-y-1 text-xs">
-                    <div>
-                      <span className="font-semibold">{sp.description}：</span>
-                      令 <MathInline tex={sp.relationLatex} />，則各側移桿端之側移固端彎矩為：
+                  <div key={sp.modeIndex} className="space-y-2.5 text-xs">
+                    <div className="font-semibold text-amber-900 dark:text-amber-200">
+                      {sp.description}
                     </div>
-                    <div className="pl-2">
-                      {sp.swayFemLatex.length > 0 ? (
-                        <MathInline
-                          tex={sp.swayFemLatex
-                            .map((item) => `FEM_{${item.key}}^{\\Delta} = ${item.expr}`)
-                            .join(',\\quad ')}
-                        />
-                      ) : (
-                        <span className="text-slate-500">
-                          本模態僅涉及平移彈簧變位，桿端側移固端彎矩為 0。
-                        </span>
-                      )}
-                    </div>
+                    {sp.memberSteps.length > 0 ? (
+                      <>
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                            (1) 各側移桿件弦轉角與固端彎矩公式代入（兩端剛接採{' '}
+                            <MathInline tex="-\frac{6EI}{L}\psi" />，遠端凝縮鉸支採{' '}
+                            <MathInline tex="-\frac{3EI}{L}\psi" />）：
+                          </div>
+                          {sp.memberSteps.map((ms) => (
+                            <div
+                              key={ms.memberId}
+                              className="rounded-md border border-amber-200/70 bg-white/75 p-2.5 dark:border-amber-800/40 dark:bg-slate-950/40"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
+                                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                  {ms.memberLabel}
+                                  <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">
+                                    — {ms.endConditionNote}
+                                  </span>
+                                </span>
+                                <span className="text-amber-800 dark:text-amber-300">
+                                  <MathInline tex={ms.chordRotationLatex} />
+                                </span>
+                              </div>
+                              <div className="mt-1.5">
+                                <MathBlock tex={ms.rawFemLatex} />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="space-y-1.5 rounded-md border border-amber-200/70 bg-white/75 p-2.5 dark:border-amber-800/40 dark:bg-slate-950/40">
+                          <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                            (2) 設定側移基準未知數{' '}
+                            <MathInline tex={sp.symbol} /> 並換算各桿端比例係數：
+                          </div>
+                          <MathBlock tex={sp.scaleReasonLatex ?? sp.relationLatex} />
+                          <div className="space-y-1">
+                            {sp.memberSteps.map((ms) => (
+                              <MathBlock key={`ratio-${ms.memberId}`} tex={ms.ratioLatex} />
+                            ))}
+                          </div>
+                        </div>
+
+                        {sp.swayFemLatex.length > 0 && (
+                          <div className="rounded-md bg-amber-100/60 px-2.5 py-1.5 text-[11px] text-amber-950 dark:bg-amber-900/25 dark:text-amber-100">
+                            <span className="font-semibold">彙整填入綜合分配表：</span>
+                            <MathInline
+                              tex={sp.swayFemLatex
+                                .map((item) => `FEM_{${item.key}}^{\\Delta} = ${item.expr}`)
+                                .join(',\\quad ')}
+                            />
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="pl-2 text-slate-500">
+                        本模態僅涉及平移彈簧變位，桿端側移固端彎矩為 0。
+                      </div>
+                    )}
                   </div>
                 ))}
-              </div>
-            )}
-          </StepCard>
-
-          <StepCard stepNum={3} title="建立綜合總分配平衡方程式並一次求解精確未知數">
-            <p>
-              設各自由節點 <MathInline tex="i" /> 歷經無窮次分配與傳遞後之<strong>總分配彎矩</strong>為{' '}
-              <MathInline tex="D_i = \sum_{n=1}^{\infty}(-U_i^{(n)})" />，則任意桿端最終彎矩可由綜合公式一次寫成：
-            </p>
-            <MathBlock
-              tex={
-                md.hasSway
-                  ? 'M_{ij} = FEM_{ij}^0 + FEM_{ij}^{\\Delta}(S) + \\underbrace{DF_{ij}\\,D_i}_{\\Sigma DM_{ij}} + \\underbrace{COF_{ji}\\,DF_{ji}\\,D_j}_{\\Sigma CM_{ij}}'
-                  : 'M_{ij} = FEM_{ij}^0 + \\underbrace{DF_{ij}\\,D_i}_{\\Sigma DM_{ij}} + \\underbrace{COF_{ji}\\,DF_{ji}\\,D_j}_{\\Sigma CM_{ij}}'
-              }
-            />
-
-            {md.equations.length > 0 ? (
-              <div className="space-y-2.5">
-                {md.equations.map((eq, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-950/40"
-                  >
-                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      ({idx + 1}) <MathInline tex={eq.title} />
-                    </div>
-                    <MathBlock tex={eq.symbolicLatex} />
-                    <MathBlock tex={`\\Rightarrow\\; ${eq.expandedLatex}`} />
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-slate-500 dark:text-slate-400">
-                本結構無未知總分配彎矩與側移參數，固端彎矩即為最終精確解。
-              </p>
-            )}
-
-            {md.twoJointLoopNote && (
-              <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-300">
-                <div className="font-semibold text-slate-900 dark:text-white">
-                  無窮等比傳遞迴路檢視（節點 {md.twoJointLoopNote.jointA} ↔ {md.twoJointLoopNote.jointB}）：
-                </div>
-                <MathBlock tex={md.twoJointLoopNote.formulaLatex} />
-              </div>
-            )}
-
-            {md.applicable && (md.jointUnknowns.length > 0 || md.swayParams.length > 0) && (
-              <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3.5 dark:border-sky-800/60 dark:bg-sky-950/30">
-                <div className="font-semibold text-blue-950 dark:text-sky-100">
-                  一次求解得精確總分配彎矩{md.hasSway ? '與側移參數' : ''}：
-                </div>
-                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {md.jointUnknowns.map((ju) => (
-                    <div key={ju.nodeId} className="font-mono text-xs text-blue-900 dark:text-sky-200">
-                      <MathInline
-                        tex={`${ju.symbol} = ${fmtNum(ju.solvedD, 3)}\\;\\text{${mUnit}} \\quad (\\theta_{${ju.nodeId}} = ${fmtNum(ju.solvedThetaCW, 6)}\\;\\text{rad})`}
-                      />
-                    </div>
-                  ))}
-                  {md.swayParams.map((sp) => (
-                    <div key={sp.modeIndex} className="font-mono text-xs text-blue-900 dark:text-sky-200">
-                      <MathInline
-                        tex={`${sp.symbol} = ${fmtNum(sp.solvedS, 3)}\\;\\text{${mUnit}} \\quad (${sp.swaySymbol} = ${fmtNum(sp.solvedDelta, 6)}\\;\\text{m})`}
-                      />
-                    </div>
-                  ))}
-                </div>
               </div>
             )}
           </StepCard>
 
           {md.applicable && (
-            <StepCard stepNum={4} title="綜合彎矩分配總表與平衡檢核">
-              <SyntheticMdTable columns={md.columns} rows={md.tableRows} mUnit={mUnit} />
+            <StepCard
+              stepNum={3}
+              title="綜合彎矩分配表推導（出發點假設 ΣD.M → 近端分配、遠端傳遞 ΣC.O.M → 平衡倒推至到達點）"
+            >
+              {md.propagationSteps.length > 0 ? (
+                <>
+                  <p>
+                    不先建立聯立矩陣，而是直接在綜合彎矩分配表中取節點{' '}
+                    <strong className="font-mono text-emerald-700 dark:text-emerald-400">
+                      {md.originJointIds.join('、')}
+                    </strong>{' '}
+                    為「出發點」，依「近端分配（<MathInline tex="\Sigma\text{D.M}" />）、遠端傳遞（
+                    <MathInline tex="\Sigma\text{C.O.M}" />）」及出發點彎矩平衡倒推至「到達點」節點{' '}
+                    <strong className="font-mono text-blue-700 dark:text-sky-400">
+                      {md.arrivalJointIds.join('、')}
+                    </strong>
+                    （表格內標記之 <span className="font-bold text-blue-600 dark:text-sky-400">①②③…</span> 對應下方逐箭頭推導步驟）：
+                  </p>
+
+                  <SyntheticMdTable
+                    columns={md.columns}
+                    rows={md.symbolicTableRows}
+                    mUnit={mUnit}
+                    title="符號綜合彎矩分配表（先填滿 ΣD.M、ΣC.O.M 與 ΣM 代數式，再求解未知數）"
+                    originJointIds={md.originJointIds}
+                    arrivalJointIds={md.arrivalJointIds}
+                  />
+
+                  <div className="space-y-2.5 pt-1">
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      逐箭頭推導過程（對應上表 ① → {md.propagationSteps[md.propagationSteps.length - 1]?.arrowBadge ?? '①'}）：
+                    </div>
+                    {md.propagationSteps.map((step) => (
+                      <div
+                        key={step.arrowIndex}
+                        className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/40"
+                      >
+                        <div className="flex items-start gap-2">
+                          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white dark:bg-sky-500 dark:text-slate-950">
+                            {step.arrowBadge}
+                          </span>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                              {step.title}
+                            </div>
+                            <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                              {step.description}
+                            </p>
+                            {step.formulasLatex.map((tex, fIdx) => (
+                              <MathBlock key={fIdx} tex={tex} />
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className="text-slate-500 dark:text-slate-400">
+                  本結構無自由轉動節點（無須執行近端分配與遠端傳遞），各桿端彎矩直接由固端彎矩決定。
+                </p>
+              )}
+            </StepCard>
+          )}
+
+          {md.applicable && (
+            <StepCard
+              stepNum={4}
+              title={
+                md.hasSway
+                  ? `由「到達點」節點 ${md.arrivalJointIds.join('、') || '—'} 彎矩平衡與側移剪力平衡求解未知數`
+                  : `由「到達點」節點 ${md.arrivalJointIds.join('、') || '—'} 彎矩平衡求解未知數`
+              }
+            >
+              {md.equations.length > 0 ? (
+                <>
+                  <p>
+                    完成步驟 3 之符號綜合分配表後，將「到達點」各桿端之總彎矩代數式{' '}
+                    <MathInline tex="\Sigma M" /> 代入到達點彎矩平衡方程式
+                    {md.hasSway ? '（並聯立側移剪力平衡條件）' : ''}，即可解出未知數{' '}
+                    <MathInline
+                      tex={[...md.seedVars.map((sv) => sv.symbol), ...md.swayParams.map((sp) => sp.symbol)].join(',\\;')}
+                    />
+                    ：
+                  </p>
+                  <div className="space-y-2.5">
+                    {md.equations.map((eq, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-950/40"
+                      >
+                        <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          ({idx + 1}) <MathInline tex={eq.title} />
+                        </div>
+                        <MathBlock tex={eq.symbolicLatex} />
+                        <MathBlock tex={`\\Rightarrow\\; ${eq.expandedLatex}`} />
+                      </div>
+                    ))}
+                  </div>
+
+                  {(md.seedVars.length > 0 || md.swayParams.length > 0) && (
+                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3.5 dark:border-sky-800/60 dark:bg-sky-950/30">
+                      <div className="font-semibold text-blue-950 dark:text-sky-100">
+                        解得未知數數值：
+                      </div>
+                      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {md.seedVars.map((sv) => (
+                          <div key={sv.index} className="font-mono text-xs text-blue-900 dark:text-sky-200">
+                            <MathInline
+                              tex={`${sv.symbol} = ${fmtNum(sv.solvedValue, 4)}\\;\\text{${mUnit}} \\quad (\\text{出發點 } ${sv.originJointId})`}
+                            />
+                          </div>
+                        ))}
+                        {md.swayParams.map((sp) => (
+                          <div key={sp.modeIndex} className="font-mono text-xs text-blue-900 dark:text-sky-200">
+                            <MathInline
+                              tex={`${sp.symbol} = ${fmtNum(sp.solvedS, 3)}\\;\\text{${mUnit}} \\quad (${sp.swaySymbol} = ${fmtNum(sp.solvedDelta, 6)}\\;\\text{m})`}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-slate-500 dark:text-slate-400">
+                  本結構無未知數需聯立求解，固端彎矩即為最終精確解。
+                </p>
+              )}
+            </StepCard>
+          )}
+
+          {md.applicable && (
+            <StepCard stepNum={5} title="代回綜合彎矩分配表求最終桿端彎矩與平衡檢核">
+              <p>
+                將步驟 4 求得之未知數數值代回步驟 3 符號表中之{' '}
+                <MathInline tex="\Sigma\text{D.M}" />、<MathInline tex="\Sigma\text{C.O.M}" /> 與{' '}
+                <MathInline tex="\Sigma M" /> 各欄，即得各桿端最終彎矩：
+              </p>
+              <SyntheticMdTable
+                columns={md.columns}
+                rows={md.tableRows}
+                mUnit={mUnit}
+                title="綜合彎矩分配最終數值總表"
+              />
               {md.jointBalanceChecks.length > 0 && (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-slate-50 px-3 py-2 font-mono text-[11px] text-slate-600 dark:bg-slate-950/50 dark:text-slate-300">
                   <span className="font-sans font-semibold text-slate-800 dark:text-slate-200">
@@ -3436,9 +3745,11 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
           )}
 
           {md.applicable && (
-            <StepCard stepNum={5} title="由總分配彎矩 Dᵢ 與側移參數反求各節點轉角與位移">
+            <StepCard stepNum={6} title="由各節點總分配彎矩 Dᵢ 與側移參數反求轉角與位移">
               <p>
-                綜合彎矩分配法求得各自由節點總分配彎矩 <MathInline tex="D_i" /> 後，可直接由勁度關係一次反求各節點轉角與側移量（若有採修正勁度 <MathInline tex="K^* = 3EI/L" /> 凝縮之鉸端節點，則由桿端彎矩為零之條件 <MathInline tex="M_{pq}=0" /> 回代求其轉角）：
+                由各自由節點之總分配彎矩 <MathInline tex="D_i = \sum_j (\Sigma\text{D.M})_{ij}" />{' '}
+                與勁度關係反求節點轉角與側移量（採修正勁度 <MathInline tex="K^* = 3EI/L" />{' '}
+                凝縮之鉸端節點，則由桿端零彎矩條件 <MathInline tex="M_{pq}=0" /> 回代求轉角）：
               </p>
               <MathBlock
                 tex={
@@ -3447,6 +3758,30 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                     : '\\theta_i^{\\text{CW}} = \\frac{D_i}{\\sum K_i}, \\qquad \\theta_i^{\\text{CCW}} = -\\theta_i^{\\text{CW}}'
                 }
               />
+              {md.displacementSteps.length > 0 && (
+                <div className="space-y-3">
+                  {md.displacementSteps.map((step, sIdx) => (
+                    <div
+                      key={`${step.category}-${sIdx}`}
+                      className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-slate-950/40"
+                    >
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        {step.title}
+                      </div>
+                      {step.description && (
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                          {step.description}
+                        </p>
+                      )}
+                      <div className="mt-2 space-y-1.5">
+                        {step.formulasLatex.map((tex, fIdx) => (
+                          <MathBlock key={fIdx} tex={tex} />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               <NodalDisplacementSummaryTable
                 nodeIds={result.nodes.map((n) => n.nodeId)}
                 displacements={md.nodalDisplacements}
@@ -3677,6 +4012,40 @@ export const FrameSolutionsView: React.FC<FrameSolutionsViewProps> = ({
                         <UnitDisplacementDiagramSvg result={result} unitCase={uc} />
 
                         <div className="min-w-0 flex-1 space-y-2.5">
+                          {uc.kind === 'sway' && (() => {
+                            const movedEntries = result.model.nodes
+                              .map((n) => ({ id: n.id, p: uc.nodalPattern[n.id] }))
+                              .filter(
+                                ({ p }) =>
+                                  p && (Math.abs(p.ux) > 1e-5 || Math.abs(p.uy) > 1e-5)
+                              );
+                            const hasInclinedCoupling =
+                              uc.primaryDir === 'ux' &&
+                              movedEntries.some(
+                                ({ p }) => p && (Math.abs(p.uy) > 1e-4 || Math.abs(p.ux - 1) > 1e-4)
+                              );
+                            if (!hasInclinedCoupling) return null;
+                            const patLatex = movedEntries
+                              .map(({ id, p }) => {
+                                const parts: string[] = [];
+                                if (Math.abs(p!.ux) > 1e-5) {
+                                  parts.push(`u_{x,${id}}=${fmtNum(p!.ux, 3)}`);
+                                }
+                                if (Math.abs(p!.uy) > 1e-5) {
+                                  parts.push(`u_{y,${id}}=${fmtNum(p!.uy, 3)}`);
+                                }
+                                return parts.join(',\\;');
+                              })
+                              .join(',\\quad ');
+                            return (
+                              <div className="rounded bg-blue-50/70 px-2.5 py-1.5 text-[11px] text-blue-950 ring-1 ring-blue-200/70 dark:bg-sky-950/30 dark:text-sky-200 dark:ring-sky-800/50">
+                                <span className="mr-1.5 font-semibold">
+                                  水平側移幾何連動（{uc.symbol.replace('\\Delta', 'Δ').replace('_', '')}=1）：
+                                </span>
+                                <MathInline tex={patLatex} />
+                              </div>
+                            );
+                          })()}
                           {uc.memberEffects.length > 0 && (
                             <div>
                               <div className="mb-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">

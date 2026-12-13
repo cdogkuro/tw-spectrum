@@ -115,20 +115,24 @@ export const STEEL_SECTIONS: SteelSectionCatalogItem[] = [
   { id: 'BOX-800x800x40', name: 'BOX 800×800×40', category: 'BOX', dMm: 800, bfMm: 800, twMm: 40, tfMm: 40, rMm: 0 },
 ];
 
+const TF_CM2_TO_MPA = 98.0665;
+const KN_PER_TF_CATALOG = 9.80665;
+
 export const BOLT_GRADES: BoltGradeSpec[] = [
   {
     id: 'F10T',
     name: 'F10T / S10T 高強度螺栓（台灣主流）',
-    standard: 'CNS 12209 / JIS B1186',
-    fntMpa: 750,
-    fnvMpa: 450,
-    fnvThreadsInMpa: 372,
+    standard: 'CNS 11328 / CNS 12209（台灣 LRFD 表 10.3-2）',
+    // 台灣 LRFD 表 10.3-2：拉力 7.50 tf/cm²、螺紋外剪力 5.00 tf/cm²、螺紋內剪力 4.00 tf/cm²
+    fntMpa: Number((7.5 * TF_CM2_TO_MPA).toFixed(2)),
+    fnvMpa: Number((5.0 * TF_CM2_TO_MPA).toFixed(2)),
+    fnvThreadsInMpa: Number((4.0 * TF_CM2_TO_MPA).toFixed(2)),
     proofStressMpa: 700,
   },
   {
     id: 'A325',
     name: 'ASTM F3125 Gr. A325 (Group A)',
-    standard: 'AISC 360 Table J3.2',
+    standard: 'AISC 360 Table J3.2 / 台灣 LRFD 表 C10.3-2',
     fntMpa: 620,
     fnvMpa: 469,
     fnvThreadsInMpa: 372,
@@ -137,13 +141,129 @@ export const BOLT_GRADES: BoltGradeSpec[] = [
   {
     id: 'A490',
     name: 'ASTM F3125 Gr. A490 (Group B)',
-    standard: 'AISC 360 Table J3.2',
+    standard: 'AISC 360 Table J3.2 / 台灣 LRFD 表 C10.3-2',
     fntMpa: 780,
     fnvMpa: 579,
     fnvThreadsInMpa: 469,
     proofStressMpa: 725,
   },
 ];
+
+/** 台灣 LRFD 表 10.3-1：F10T(S10T) 高強度螺栓最小預拉力 Tb (tf) */
+export const TW_F10T_MIN_PRETENSION_TF: Record<number, number> = {
+  12: 5.9,
+  16: 10.6,
+  20: 16.5,
+  22: 19.9,
+  24: 23.7,
+  27: 30.0,
+  30: 37.1,
+};
+
+/** 台灣 LRFD 表 C10.3-1：ASTM A325 / A490 螺栓最小預拉力參考 (tf) */
+const TW_A325_MIN_PRETENSION_TF: Record<number, number> = {
+  13: 5.4,
+  16: 8.6,
+  19: 12.7,
+  22: 17.7,
+  25: 23.2,
+  28: 25.4,
+  32: 32.2,
+  35: 38.6,
+  38: 46.8,
+};
+
+const TW_A490_MIN_PRETENSION_TF: Record<number, number> = {
+  13: 6.8,
+  16: 10.9,
+  19: 15.9,
+  22: 22.2,
+  25: 29.1,
+  28: 36.3,
+  32: 46.3,
+  35: 54.9,
+  38: 67.2,
+};
+
+/** 依設計規範回傳螺栓標稱拉力與剪力應力強度 (MPa) */
+export function getBoltStrengthForCode(
+  id: string,
+  code: 'TW_STEEL' | 'AISC_360'
+): { fntMpa: number; fnvMpa: number; fnvThreadsInMpa: number } {
+  const base = getBoltGrade(id);
+  if (code === 'TW_STEEL') {
+    // 台灣 LRFD 表 10.3-2 & 表 C10.3-2 (tf/cm² → MPa)
+    if (base.id === 'F10T') {
+      return {
+        fntMpa: 7.5 * TF_CM2_TO_MPA,
+        fnvMpa: 5.0 * TF_CM2_TO_MPA,
+        fnvThreadsInMpa: 4.0 * TF_CM2_TO_MPA,
+      };
+    }
+    if (base.id === 'A325') {
+      return {
+        fntMpa: 6.3 * TF_CM2_TO_MPA,
+        fnvMpa: 4.2 * TF_CM2_TO_MPA,
+        fnvThreadsInMpa: 3.36 * TF_CM2_TO_MPA,
+      };
+    }
+    if (base.id === 'A490') {
+      return {
+        fntMpa: 7.95 * TF_CM2_TO_MPA,
+        fnvMpa: 5.25 * TF_CM2_TO_MPA,
+        fnvThreadsInMpa: 4.2 * TF_CM2_TO_MPA,
+      };
+    }
+  }
+  return {
+    fntMpa: base.fntMpa,
+    fnvMpa: base.fnvMpa,
+    fnvThreadsInMpa: base.fnvThreadsInMpa,
+  };
+}
+
+/** 計算高強度螺栓最小預拉力 Tb (kN)：台灣規範優先查表 10.3-1 / C10.3-1 */
+export function getBoltMinPretensionKN(
+  id: string,
+  diaMm: number,
+  code: 'TW_STEEL' | 'AISC_360'
+): number {
+  const grade = getBoltGrade(id);
+  if (code === 'TW_STEEL') {
+    if (grade.id === 'F10T' && TW_F10T_MIN_PRETENSION_TF[diaMm] !== undefined) {
+      return TW_F10T_MIN_PRETENSION_TF[diaMm] * KN_PER_TF_CATALOG;
+    }
+    if (grade.id === 'A325' && TW_A325_MIN_PRETENSION_TF[diaMm] !== undefined) {
+      return TW_A325_MIN_PRETENSION_TF[diaMm] * KN_PER_TF_CATALOG;
+    }
+    if (grade.id === 'A490' && TW_A490_MIN_PRETENSION_TF[diaMm] !== undefined) {
+      return TW_A490_MIN_PRETENSION_TF[diaMm] * KN_PER_TF_CATALOG;
+    }
+  }
+  const abMm2 = (Math.PI * diaMm * diaMm) / 4;
+  return (grade.proofStressMpa * 0.75 * abMm2) / 1000;
+}
+
+/** 台灣 LRFD 表 10.3-7 標準型螺栓孔最小邊距 (mm) */
+export function getTwBoltMinEdgeDistMm(diaMm: number): {
+  rolledOrThermal: number;
+  sheared: number;
+} {
+  const table: Record<number, { rolledOrThermal: number; sheared: number }> = {
+    13: { rolledOrThermal: 19.0, sheared: 22.0 },
+    16: { rolledOrThermal: 22.0, sheared: 28.5 },
+    20: { rolledOrThermal: 25.0, sheared: 32.0 },
+    22: { rolledOrThermal: 28.5, sheared: 38.0 },
+    24: { rolledOrThermal: 32.0, sheared: 44.5 },
+    27: { rolledOrThermal: 38.0, sheared: 50.0 },
+    30: { rolledOrThermal: 41.0, sheared: 57.0 },
+  };
+  if (table[diaMm]) return table[diaMm];
+  return {
+    rolledOrThermal: Math.ceil(1.25 * diaMm),
+    sheared: Math.ceil(1.75 * diaMm),
+  };
+}
 
 export const BOLT_DIAMETERS_MM = [16, 20, 22, 24, 27, 30] as const;
 

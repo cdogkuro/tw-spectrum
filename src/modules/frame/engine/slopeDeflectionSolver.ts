@@ -1,6 +1,7 @@
 import type {
   FrameModel,
   MemberResult,
+  SlopeDeflectionCondensedNode,
   SlopeDeflectionDerivation,
   SlopeDeflectionMemberEq,
   SwayModeInfo,
@@ -8,6 +9,7 @@ import type {
 import {
   computeMemberFlexuralParams,
   getActiveNodeSprings,
+  getEffectiveInternalJoint,
   getSupportRestraints,
   getUdlInterval,
   releaseHasAxial,
@@ -27,13 +29,51 @@ import {
 import { buildMemberFemDetail } from './femDetailBuilder';
 
 /**
+ * Helper to format a clear human-readable description for a sway mode,
+ * explicitly naming the controlling horizontal (or vertical) translation DOF.
+ */
+function buildSwayModeDescription(
+  modeIdx: number,
+  primaryNodeId: string | undefined,
+  primaryDir: 'ux' | 'uy',
+  nodalPattern: Record<string, { ux: number; uy: number }>,
+  movedNodes: string[],
+  nodeOrder: string[],
+  extraSuffix = ''
+): string {
+  if (primaryDir === 'ux') {
+    const unitXNodes = nodeOrder.filter((id) => Math.abs((nodalPattern[id]?.ux ?? 0) - 1) < 1e-4);
+    const refNodes = unitXNodes.length > 0 ? unitXNodes : primaryNodeId ? [primaryNodeId] : [];
+    const hasCoupledMotion = movedNodes.some((id) => {
+      const p = nodalPattern[id];
+      if (!p) return false;
+      return Math.abs(p.uy) > 1e-4 || Math.abs(p.ux - 1) > 1e-4;
+    });
+    const refLabel = refNodes.length > 0 ? `取節點 ${refNodes.join('、')} 水平自由度 uₓ = 1` : '';
+    const coupledLabel = hasCoupledMotion && movedNodes.length > 0 ? `；連動節點：${movedNodes.join('、')}` : '';
+    const body = `${refLabel}${coupledLabel}${extraSuffix}`;
+    return body ? `水平側移模態 ${modeIdx + 1}（${body}）` : `水平側移模態 ${modeIdx + 1}`;
+  }
+  const unitYNodes = nodeOrder.filter((id) => Math.abs((nodalPattern[id]?.uy ?? 0) - 1) < 1e-4);
+  const refNodes = unitYNodes.length > 0 ? unitYNodes : primaryNodeId ? [primaryNodeId] : [];
+  const refLabel = refNodes.length > 0 ? `取節點 ${refNodes.join('、')} 豎向自由度 uᵧ = 1` : '';
+  const otherMoved = movedNodes.filter((id) => !refNodes.includes(id));
+  const coupledLabel = otherMoved.length > 0 ? `；連動節點：${otherMoved.join('、')}` : '';
+  const body = `${refLabel}${coupledLabel}${extraSuffix}`;
+  return body ? `豎向變位模態 ${modeIdx + 1}（${body}）` : `豎向變位模態 ${modeIdx + 1}`;
+}
+
+/**
  * Extract exact independent inextensible sway modes of a 2D plane frame.
- * Normalizes each mode so the largest horizontal (or vertical) translation is +1.
+ * Prioritizes horizontal translation DOFs (u_x) as the independent sway variables
+ * (especially for inclined-leg / gabled frames), falling back to vertical DOFs (u_y)
+ * only for purely vertical sway modes.
  */
 export function extractSwayModes(model: FrameModel, members: MemberResult[]): SwayModeInfo[] {
+  const nNodes = model.nodes.length;
   const nodeIdx = new Map<string, number>();
   model.nodes.forEach((n, i) => nodeIdx.set(n.id, i));
-  const numCols = model.nodes.length * 2;
+  const numCols = nNodes * 2;
   const rows: number[][] = [];
 
   // Support translational restraints
@@ -65,30 +105,45 @@ export function extractSwayModes(model: FrameModel, members: MemberResult[]): Sw
     rows.push(r);
   }
 
-  const rawBasis = computeNullspaceBasis(rows, numCols);
-  if (rawBasis.length === 0) return [];
+  // Column permutation: place all u_y columns FIRST (so RREF eliminates vertical displacements as
+  // dependent pivot variables whenever possible) and all u_x columns LAST (so horizontal displacements
+  // are chosen as the independent free sway DOFs). Within the u_x block, sort higher-y apex/ridge
+  // nodes earlier so lower eave/story horizontal DOFs sit furthest right and become the free DOFs.
+  const uyCols = Array.from({ length: nNodes }, (_, i) => i * 2 + 1);
+  const uxNodeOrder = Array.from({ length: nNodes }, (_, i) => i).sort((a, b) => {
+    const dy = model.nodes[b].y - model.nodes[a].y;
+    if (Math.abs(dy) > 1e-6) return dy;
+    return a - b;
+  });
+  const uxCols = uxNodeOrder.map((i) => i * 2);
+  const perm = [...uyCols, ...uxCols];
 
-  // Normalize each basis vector cleanly (prefer positive +X roof/top displacement = 1)
-  return rawBasis.map((vec, modeIdx) => {
-    let bestAmp = 0;
-    let bestSigned = 1;
-    for (let i = 0; i < model.nodes.length; i++) {
-      const ux = vec[i * 2];
-      if (Math.abs(ux) > bestAmp + 1e-6) {
-        bestAmp = Math.abs(ux);
-        bestSigned = ux;
-      }
+  const rowsPerm = rows.map((row) => perm.map((origCol) => row[origCol]));
+  const { basis: basisPerm, freeCols: freeColsPerm } = computeNullspaceWithFreeCols(
+    rowsPerm,
+    numCols,
+    1e-9
+  );
+  if (basisPerm.length === 0) return [];
+
+  const nodeOrder = model.nodes.map((n) => n.id);
+
+  // Map each permuted basis vector back to original [ux0, uy0, ...] coordinates
+  const rawModes = basisPerm.map((vecPerm, k) => {
+    const origVec = new Array<number>(numCols).fill(0);
+    for (let j = 0; j < numCols; j++) {
+      origVec[perm[j]] = cleanZero(vecPerm[j], 1e-8);
     }
-    if (bestAmp < 1e-6) {
-      for (let i = 0; i < vec.length; i++) {
-        if (Math.abs(vec[i]) > bestAmp + 1e-6) {
-          bestAmp = Math.abs(vec[i]);
-          bestSigned = vec[i];
-        }
-      }
-    }
-    const scale = Math.abs(bestSigned) > 1e-9 ? 1 / bestSigned : 1;
-    const norm = vec.map((v) => cleanZero(v * scale, 1e-8));
+    const origFreeCol = perm[freeColsPerm[k]];
+    const primaryNodeIndex = Math.floor(origFreeCol / 2);
+    const primaryDir: 'ux' | 'uy' = origFreeCol % 2 === 0 ? 'ux' : 'uy';
+    const primaryNodeId = model.nodes[primaryNodeIndex]?.id;
+
+    // vecPerm[freeColsPerm[k]] is already +1, so primary DOF is already normalized to +1!
+    // Safety fallback only if numerically non-unit:
+    const leadVal = origVec[origFreeCol];
+    const scale = Math.abs(leadVal) > 1e-9 ? 1 / leadVal : 1;
+    const norm = origVec.map((v) => cleanZero(v * scale, 1e-8));
 
     const nodalPattern: Record<string, { ux: number; uy: number }> = {};
     const movedNodes: string[] = [];
@@ -111,18 +166,49 @@ export function extractSwayModes(model: FrameModel, members: MemberResult[]): Sw
       memberChordRotations[m.memberId] = cleanZero((vi - vj) / m.length, 1e-9);
     }
 
-    const symbol = rawBasis.length === 1 ? '\\Delta' : `\\Delta_${modeIdx + 1}`;
-    const desc =
-      movedNodes.length > 0
-        ? `獨立側移模態 ${modeIdx + 1}（受影響節點：${movedNodes.join('、')}）`
-        : `獨立側移模態 ${modeIdx + 1}`;
+    // Earliest node index that reaches +1 in primary direction (for deterministic mode ordering)
+    const firstUnitIdx = model.nodes.findIndex((n) => {
+      const val = primaryDir === 'ux' ? nodalPattern[n.id].ux : nodalPattern[n.id].uy;
+      return Math.abs(val - 1) < 1e-4;
+    });
+
+    return {
+      primaryNodeId,
+      primaryDir,
+      sortNodeIdx: firstUnitIdx >= 0 ? firstUnitIdx : primaryNodeIndex,
+      nodalPattern,
+      movedNodes,
+      memberChordRotations,
+    };
+  });
+
+  // Order horizontal sway modes first (in node order), followed by purely vertical modes
+  rawModes.sort((a, b) => {
+    const dirRankA = a.primaryDir === 'ux' ? 0 : 1;
+    const dirRankB = b.primaryDir === 'ux' ? 0 : 1;
+    if (dirRankA !== dirRankB) return dirRankA - dirRankB;
+    return a.sortNodeIdx - b.sortNodeIdx;
+  });
+
+  return rawModes.map((rm, modeIdx) => {
+    const symbol = rawModes.length === 1 ? '\\Delta' : `\\Delta_${modeIdx + 1}`;
+    const desc = buildSwayModeDescription(
+      modeIdx,
+      rm.primaryNodeId,
+      rm.primaryDir,
+      rm.nodalPattern,
+      rm.movedNodes,
+      nodeOrder
+    );
 
     return {
       index: modeIdx,
       symbol,
       description: desc,
-      nodalPattern,
-      memberChordRotations,
+      nodalPattern: rm.nodalPattern,
+      memberChordRotations: rm.memberChordRotations,
+      primaryNodeId: rm.primaryNodeId,
+      primaryDir: rm.primaryDir,
     };
   });
 }
@@ -281,6 +367,15 @@ export function buildRigidKinematicReduction(
       }
     }
 
+    const nodeOrder = model.nodes.map((n) => n.id);
+    const hasHoriz = model.nodes.some((n) => Math.abs(nodalPattern[n.id]?.ux ?? 0) > 1e-5);
+    const primaryDir: 'ux' | 'uy' = hasHoriz ? 'ux' : 'uy';
+    const primaryNodeId =
+      model.nodes.find((n) => {
+        const val = primaryDir === 'ux' ? nodalPattern[n.id]?.ux ?? 0 : nodalPattern[n.id]?.uy ?? 0;
+        return Math.abs(val - 1) < 1e-4;
+      })?.id ?? movedNodes[0];
+
     const symbol = nSwayRed === 1 ? '\\Delta' : `\\Delta_${sRedIdx + 1}`;
     const symbolPlain = nSwayRed === 1 ? 'Δ' : `Δ${sRedIdx + 1}`;
     const coupleTag =
@@ -289,10 +384,15 @@ export function buildRigidKinematicReduction(
             .map((cr) => `θ_${cr.nodeId}=${fmtNum(cr.coeff, 3)}${symbolPlain}`)
             .join('、')}`
         : '';
-    const description =
-      movedNodes.length > 0
-        ? `獨立側移模態 ${sRedIdx + 1}（受影響節點：${movedNodes.join('、')}${coupleTag}）`
-        : `獨立側移模態 ${sRedIdx + 1}${coupleTag ? `（${coupleTag.slice(1)}）` : ''}`;
+    const description = buildSwayModeDescription(
+      sRedIdx,
+      primaryNodeId,
+      primaryDir,
+      nodalPattern,
+      movedNodes,
+      nodeOrder,
+      coupleTag
+    );
 
     return {
       basisColIndex: k,
@@ -302,6 +402,8 @@ export function buildRigidKinematicReduction(
         description,
         nodalPattern,
         memberChordRotations,
+        primaryNodeId,
+        primaryDir,
       },
       coupledRotations,
     };
@@ -518,23 +620,101 @@ export function solveSlopeDeflection(
       : members;
   const inextMemberMap = new Map(inextMembers.map((m) => [m.memberId, m]));
 
-  // Determine unreduced unknown joint rotations (nodes without rotational restraint that have >= 1 non-hinged incident member)
+  // Helper: CW+ external nodal moment at a node (nl.mz is CW+)
+  const getExtMomentCW = (nodeId: string): number =>
+    cleanZero(
+      model.nodalLoads
+        .filter((nl) => nl.nodeId === nodeId)
+        .reduce((acc, nl) => acc + nl.mz, 0),
+      1e-8
+    );
+
+  // 1. Identify zero-moment condensed nodes (pin/roller exterior supports, internal hinges, or member-hinge ends
+  //    leaving <= 1 continuous member end without k_theta) so they do NOT take rotational DOFs
+  //    and instead use the modified 3EI/L slope-deflection equation!
+  const condensedNodeIds = new Set<string>();
+  const condensedNodes: SlopeDeflectionCondensedNode[] = [];
   const freeRotNodes: string[] = [];
   const rotIndexMap = new Map<string, number>();
 
   for (const node of model.nodes) {
     const [, , mRestrained] = getSupportRestraints(node.support);
     if (mRestrained) continue;
-    const incident = members.filter(
+
+    const [, , kTheta] = getActiveNodeSprings(node);
+    const allIncident = members.filter(
+      (m) => m.startNodeId === node.id || m.endNodeId === node.id
+    );
+    const rigidIncident = members.filter(
       (m) =>
         (m.startNodeId === node.id && !m.hingeStart) ||
         (m.endNodeId === node.id && !m.hingeEnd)
     );
-    if (incident.length > 0) {
-      rotIndexMap.set(node.id, freeRotNodes.length);
-      freeRotNodes.push(node.id);
+
+    // Case A: All incident members are already hinged at this node (internal hinge / member hinges)
+    if (rigidIncident.length === 0) {
+      if (allIncident.length > 0) {
+        const effJoint = getEffectiveInternalJoint(node);
+        condensedNodes.push({
+          nodeId: node.id,
+          reason:
+            effJoint === 'hinge'
+              ? `節點 ${node.id} 為內鉸接（M = 0），不取轉角自由度，相連桿件採鉸端傾角變位修正式`
+              : `節點 ${node.id} 所連桿端均為鉸接（M = 0），不取轉角自由度`,
+        });
+      }
+      continue;
     }
+
+    // Case B: Exterior pin/roller support (or node with another hinged member) leaving exactly 1 continuous member end, no k_theta
+    if (rigidIncident.length === 1 && kTheta <= 0) {
+      const targetMember = rigidIncident[0];
+      const isShearRel =
+        releaseHasShear(targetMember.releaseStart) || releaseHasShear(targetMember.releaseEnd);
+      const isPinSupport = node.support === 'pin';
+      const isRollerSupport = node.support === 'roller_x' || node.support === 'roller_y';
+      const hasOtherHingedMember = allIncident.length > 1;
+
+      if (!isShearRel && (isPinSupport || isRollerSupport || hasOtherHingedMember)) {
+        condensedNodeIds.add(node.id);
+        const kindLabel = isPinSupport
+          ? '外端鉸支承'
+          : isRollerSupport
+            ? '外端滾支承'
+            : '內鉸接相鄰單桿端';
+        const extM = getExtMomentCW(node.id);
+        const momentLabel =
+          Math.abs(extM) > 1e-6 ? `已知端彎矩 M = ${fmtNum(extM, 2)}` : 'M = 0';
+        condensedNodes.push({
+          nodeId: node.id,
+          reason: `節點 ${node.id} 為${kindLabel}（${momentLabel}），不取轉角自由度 θ_${node.id}，桿件 ${targetMember.memberId} 改採傾角變位修正式（3EI/L）`,
+          modifiedMemberId: targetMember.memberId,
+        });
+        continue;
+      }
+    }
+
+    rotIndexMap.set(node.id, freeRotNodes.length);
+    freeRotNodes.push(node.id);
   }
+
+  // Build effective hinge states & modified FEM details for all members
+  const effHingeMap = new Map<string, { start: boolean; end: boolean }>();
+  const femDetails = members.map((m) => {
+    const isShearRel = releaseHasShear(m.releaseStart) || releaseHasShear(m.releaseEnd);
+    const condStart = !isShearRel && !m.hingeStart && condensedNodeIds.has(m.startNodeId);
+    const condEnd = !isShearRel && !m.hingeEnd && condensedNodeIds.has(m.endNodeId);
+    effHingeMap.set(m.memberId, {
+      start: m.hingeStart || condStart,
+      end: m.hingeEnd || condEnd,
+    });
+    return buildMemberFemDetail(model, m, {
+      condStart,
+      condEnd,
+      extMomentStartCW: condStart ? getExtMomentCW(m.startNodeId) : 0,
+      extMomentEndCW: condEnd ? getExtMomentCW(m.endNodeId) : 0,
+    });
+  });
 
   const nRot = freeRotNodes.length;
   const nRawSway = rawSwayModes.length;
@@ -545,7 +725,8 @@ export function solveSlopeDeflection(
     members,
     freeRotNodes,
     rotIndexMap,
-    rawSwayModes
+    rawSwayModes,
+    effHingeMap
   );
 
   const nUnk = red.basis.length;
@@ -585,26 +766,39 @@ export function solveSlopeDeflection(
   const memberExprs: Array<{
     member: MemberResult;
     hingeMode: 'both_fixed' | 'start_hinged' | 'end_hinged' | 'both_hinged' | 'shear_released';
+    condStart: boolean;
+    condEnd: boolean;
+    effHingeStart: boolean;
+    effHingeEnd: boolean;
+    femIJ0: number;
+    femJI0: number;
     mij: MomentExpr;
     mji: MomentExpr;
   }> = [];
 
-  for (const m of members) {
+  members.forEach((m, mIdx) => {
     const kBase = m.iRel / m.length; // EI / (EI_0 * L) = iRel / L
     const rI = rotIndexMap.get(m.startNodeId);
     const rJ = rotIndexMap.get(m.endNodeId);
     const rawMijC = new Array<number>(nRawUnk).fill(0);
     const rawMjiC = new Array<number>(nRawUnk).fill(0);
-    const femIJ = cleanZero(-m.femLocal[2], 1e-8);
-    const femJI = cleanZero(-m.femLocal[5], 1e-8);
+    const femIJ0 = cleanZero(-m.femLocal[2], 1e-8);
+    const femJI0 = cleanZero(-m.femLocal[5], 1e-8);
+    const det = femDetails[mIdx];
+    const femIJ = det.finalFemIJ;
+    const femJI = det.finalFemJI;
     const isShearReleased = releaseHasShear(m.releaseStart) || releaseHasShear(m.releaseEnd);
+    const condStart = !isShearReleased && !m.hingeStart && condensedNodeIds.has(m.startNodeId);
+    const condEnd = !isShearReleased && !m.hingeEnd && condensedNodeIds.has(m.endNodeId);
+    const effHingeStart = m.hingeStart || condStart;
+    const effHingeEnd = m.hingeEnd || condEnd;
 
     let hingeMode: 'both_fixed' | 'start_hinged' | 'end_hinged' | 'both_hinged' | 'shear_released' =
       'both_fixed';
-    const fp = computeMemberFlexuralParams(m, m.hingeStart, m.hingeEnd);
+    const fp = computeMemberFlexuralParams(m, effHingeStart, effHingeEnd);
     if (isShearReleased) {
       hingeMode = 'shear_released';
-      if (!m.isRigid && !m.hingeStart && !m.hingeEnd) {
+      if (!m.isRigid && !effHingeStart && !effHingeEnd) {
         if (rI !== undefined) {
           rawMijC[rI] += fp.sii * kBase;
           rawMjiC[rI] += fp.sij * kBase;
@@ -614,9 +808,9 @@ export function solveSlopeDeflection(
           rawMjiC[rJ] += fp.sjj * kBase;
         }
       }
-    } else if (m.hingeStart && m.hingeEnd) {
+    } else if (effHingeStart && effHingeEnd) {
       hingeMode = 'both_hinged';
-    } else if (m.hingeStart) {
+    } else if (effHingeStart) {
       hingeMode = 'start_hinged';
       if (!m.isRigid) {
         if (rJ !== undefined) rawMjiC[rJ] += fp.sjj * kBase;
@@ -625,7 +819,7 @@ export function solveSlopeDeflection(
           rawMjiC[nRot + s] += -fp.sjj * kBase * psi;
         }
       }
-    } else if (m.hingeEnd) {
+    } else if (effHingeEnd) {
       hingeMode = 'end_hinged';
       if (!m.isRigid) {
         if (rI !== undefined) rawMijC[rI] += fp.sii * kBase;
@@ -667,10 +861,16 @@ export function solveSlopeDeflection(
     memberExprs.push({
       member: m,
       hingeMode,
+      condStart,
+      condEnd,
+      effHingeStart,
+      effHingeEnd,
+      femIJ0,
+      femJI0,
       mij: { constTerm: femIJ, rawCoeffs: rawMijC, coeffs: mijC },
       mji: { constTerm: femJI, rawCoeffs: rawMjiC, coeffs: mjiC },
     });
-  }
+  });
 
   // First assemble unreduced A_raw (from flexible members & springs) and b_raw (from all external & FEM loads)
   const Araw = zeros(nRawUnk, nRawUnk);
@@ -679,20 +879,15 @@ export function solveSlopeDeflection(
   freeRotNodes.forEach((nodeId, rIdx) => {
     const nodeObj = model.nodes.find((n) => n.id === nodeId);
     const [, , kTheta] = nodeObj ? getActiveNodeSprings(nodeObj) : [0, 0, 0];
-    const extMzCW = cleanZero(
-      model.nodalLoads
-        .filter((nl) => nl.nodeId === nodeId)
-        .reduce((acc, nl) => acc + nl.mz, 0),
-      1e-8
-    );
+    const extMzCW = getExtMomentCW(nodeId);
 
     let constSum = 0;
     for (const me of memberExprs) {
-      if (me.member.startNodeId === nodeId && !me.member.hingeStart) {
+      if (me.member.startNodeId === nodeId && !me.effHingeStart) {
         constSum += me.mij.constTerm;
         for (let u = 0; u < nRawUnk; u++) Araw[rIdx][u] += me.mij.rawCoeffs[u];
       }
-      if (me.member.endNodeId === nodeId && !me.member.hingeEnd) {
+      if (me.member.endNodeId === nodeId && !me.effHingeEnd) {
         constSum += me.mji.constTerm;
         for (let u = 0; u < nRawUnk; u++) Araw[rIdx][u] += me.mji.rawCoeffs[u];
       }
@@ -785,11 +980,11 @@ export function solveSlopeDeflection(
       const symTerms: string[] = [];
       let constSum = 0;
       for (const me of memberExprs) {
-        if (me.member.startNodeId === nodeId && !me.member.hingeStart) {
+        if (me.member.startNodeId === nodeId && !me.effHingeStart) {
           symTerms.push(`M_{${me.member.startNodeId}${me.member.endNodeId}}`);
           constSum += me.mij.constTerm;
         }
-        if (me.member.endNodeId === nodeId && !me.member.hingeEnd) {
+        if (me.member.endNodeId === nodeId && !me.effHingeEnd) {
           symTerms.push(`M_{${me.member.endNodeId}${me.member.startNodeId}}`);
           constSum += me.mji.constTerm;
         }
@@ -848,8 +1043,8 @@ export function solveSlopeDeflection(
         const m = me.member;
         const rI = rotIndexMap.get(m.startNodeId);
         const rJ = rotIndexMap.get(m.endNodeId);
-        const thI = rI !== undefined && !m.hingeStart ? vec[rI] : 0;
-        const thJ = rJ !== undefined && !m.hingeEnd ? vec[rJ] : 0;
+        const thI = rI !== undefined && !me.effHingeStart ? vec[rI] : 0;
+        const thJ = rJ !== undefined && !me.effHingeEnd ? vec[rJ] : 0;
         let psi = 0;
         if (me.hingeMode !== 'shear_released') {
           for (let s = 0; s < nRawSway; s++) {
@@ -878,8 +1073,6 @@ export function solveSlopeDeflection(
     }
   }
 
-  const femDetails = members.map((m) => buildMemberFemDetail(model, m));
-
   const solEI = nUnk === 0 ? [] : solveLinearSystem(A, b);
   if (!solEI) {
     return {
@@ -889,6 +1082,7 @@ export function solveSlopeDeflection(
       unknownDescriptions,
       unknownValuesEI: [],
       unknownValuesActual: [],
+      condensedNodes,
       swayModes,
       femDetails,
       memberEquations: [],
@@ -929,36 +1123,68 @@ export function solveSlopeDeflection(
     }
     endMoments[me.member.memberId] = { mij: valIJ, mji: valJI };
 
+    const isModPin = me.condStart || me.condEnd;
+    const condensedEndNodeId = me.condStart
+      ? me.member.startNodeId
+      : me.condEnd
+        ? me.member.endNodeId
+        : undefined;
+
+    const modTagIJ =
+      me.effHingeEnd && !me.effHingeStart
+        ? `\\;(\\text{遠端 } ${me.member.endNodeId} \\text{ 鉸接修正式})`
+        : '';
+    const modTagJI =
+      me.effHingeStart && !me.effHingeEnd
+        ? `\\;(\\text{遠端 } ${me.member.startNodeId} \\text{ 鉸接修正式})`
+        : '';
+
     const eqIJLatex = me.member.isAxial
       ? `M_{${me.member.startNodeId}${me.member.endNodeId}} = 0\\;(\\text{軸力桿，計軸向變形 } EA = ${fmtNum(me.member.EA, 0)})`
       : me.member.isRigid
         ? me.hingeMode === 'start_hinged' || me.hingeMode === 'both_hinged'
-          ? `M_{${me.member.startNodeId}${me.member.endNodeId}} = 0\\;(\\text{剛性桿鉸端})`
+          ? `M_{${me.member.startNodeId}${me.member.endNodeId}} = ${fmtNum(me.mij.constTerm, 3)}\\;(\\text{剛性桿鉸端})`
           : `M_{${me.member.startNodeId}${me.member.endNodeId}}\\;(\\text{剛性桿 } EI=\\infty\\text{，無彎曲變形，由節點／靜力平衡得 } ${fmtNum(valIJ, 3)})`
         : me.hingeMode === 'start_hinged' || me.hingeMode === 'both_hinged'
-          ? `M_{${me.member.startNodeId}${me.member.endNodeId}} = 0\\;(\\text{鉸端})`
+          ? me.condStart
+            ? Math.abs(me.mij.constTerm) < 1e-6
+              ? `M_{${me.member.startNodeId}${me.member.endNodeId}} = 0\\;(\\text{鉸接端，不取轉角自由度})`
+              : `M_{${me.member.startNodeId}${me.member.endNodeId}} = ${fmtNum(me.mij.constTerm, 3)}\\;(\\text{鉸接端外力偶，不取轉角自由度})`
+            : `M_{${me.member.startNodeId}${me.member.endNodeId}} = 0\\;(\\text{內鉸端})`
           : `M_{${me.member.startNodeId}${me.member.endNodeId}} = ${formatLinearCombinationLatex(
               me.mij.constTerm,
               me.mij.coeffs,
               unknownSymbols
-            )}`;
+            )}${modTagIJ}`;
 
     const eqJILatex = me.member.isAxial
       ? `M_{${me.member.endNodeId}${me.member.startNodeId}} = 0\\;(\\text{軸力桿，僅傳遞軸力 } N = ${fmtNum(me.member.maxAbsN.value, 3)})`
       : me.member.isRigid
         ? me.hingeMode === 'end_hinged' || me.hingeMode === 'both_hinged'
-          ? `M_{${me.member.endNodeId}${me.member.startNodeId}} = 0\\;(\\text{剛性桿鉸端})`
+          ? `M_{${me.member.endNodeId}${me.member.startNodeId}} = ${fmtNum(me.mji.constTerm, 3)}\\;(\\text{剛性桿鉸端})`
           : `M_{${me.member.endNodeId}${me.member.startNodeId}}\\;(\\text{剛性桿 } EI=\\infty\\text{，無彎曲變形，由節點／靜力平衡得 } ${fmtNum(valJI, 3)})`
         : me.hingeMode === 'end_hinged' || me.hingeMode === 'both_hinged'
-          ? `M_{${me.member.endNodeId}${me.member.startNodeId}} = 0\\;(\\text{鉸端})`
+          ? me.condEnd
+            ? Math.abs(me.mji.constTerm) < 1e-6
+              ? `M_{${me.member.endNodeId}${me.member.startNodeId}} = 0\\;(\\text{鉸接端，不取轉角自由度})`
+              : `M_{${me.member.endNodeId}${me.member.startNodeId}} = ${fmtNum(me.mji.constTerm, 3)}\\;(\\text{鉸接端外力偶，不取轉角自由度})`
+            : `M_{${me.member.endNodeId}${me.member.startNodeId}} = 0\\;(\\text{內鉸端})`
           : `M_{${me.member.endNodeId}${me.member.startNodeId}} = ${formatLinearCombinationLatex(
               me.mji.constTerm,
               me.mji.coeffs,
               unknownSymbols
-            )}`;
+            )}${modTagJI}`;
 
-    const fpNote = computeMemberFlexuralParams(me.member, me.member.hingeStart, me.member.hingeEnd);
+    const fpNote = computeMemberFlexuralParams(me.member, me.effHingeStart, me.effHingeEnd);
     const baseFemNote = describeMemberFemFormula(model, me.member.memberId);
+    const condNote =
+      me.condStart && me.condEnd
+        ? `；兩端鉸支修正 FEM*`
+        : me.condStart
+          ? `；${me.member.startNodeId} 端鉸支修正 FEM*`
+          : me.condEnd
+            ? `；${me.member.endNodeId} 端鉸支修正 FEM*`
+            : '';
     const semiNote = fpNote.hasSemiRigid
       ? `（半剛接固接率 p_${me.member.startNodeId}=${fmtNum(fpNote.pStart, 3)}, p_${me.member.endNodeId}=${fmtNum(fpNote.pEnd, 3)}；修正勁度 sᵢᵢ=${fmtNum(fpNote.sii, 3)}, sᵢⱼ=${fmtNum(fpNote.sij, 3)}, sⱼⱼ=${fmtNum(fpNote.sjj, 3)}）`
       : '';
@@ -973,9 +1199,11 @@ export function solveSlopeDeflection(
       isRigid: me.member.isRigid,
       isAxial: me.member.isAxial,
       hingeMode: me.hingeMode,
+      isModifiedPinEquation: isModPin,
+      condensedEndNodeId,
       femIJ: cleanZero(me.mij.constTerm, 1e-6),
       femJI: cleanZero(me.mji.constTerm, 1e-6),
-      femFormulaNote: `${baseFemNote}${semiNote}`,
+      femFormulaNote: `${baseFemNote}${condNote}${semiNote}`,
       eqIJLatex,
       eqJILatex,
       finalMIJ: valIJ,
@@ -990,6 +1218,57 @@ export function solveSlopeDeflection(
   // Format signed note helper check (suppress unused warning if needed)
   void fmtSigned;
 
+  // Reconstruct nodal rotations (CW+ first, then convert to CCW+) including back-solving condensed pin/roller ends!
+  const thetaCWMap: Record<string, number> = {};
+  for (const node of model.nodes) {
+    const rIdx = rotIndexMap.get(node.id);
+    thetaCWMap[node.id] = rIdx !== undefined ? rawSolEI[rIdx] / model.baseEI : 0;
+  }
+
+  for (const me of memberExprs) {
+    if (!me.condStart && !me.condEnd) continue;
+    const m = me.member;
+    let psi = 0;
+    for (let s = 0; s < nRawSway; s++) {
+      psi += (rawSwayModes[s].memberChordRotations[m.memberId] ?? 0) * (rawSolEI[nRot + s] / model.baseEI);
+    }
+    if (m.isRigid) {
+      if (me.condStart && !m.hingeStart) thetaCWMap[m.startNodeId] = psi;
+      if (me.condEnd && !m.hingeEnd) thetaCWMap[m.endNodeId] = psi;
+      continue;
+    }
+
+    const EI = model.baseEI * m.iRel;
+    if (EI <= 0) continue;
+
+    const finalM = endMoments[m.memberId];
+    const dMi = finalM.mij - me.femIJ0;
+    const dMj = finalM.mji - me.femJI0;
+    const fpRaw = computeMemberFlexuralParams(m, m.hingeStart, m.hingeEnd);
+
+    if (me.condStart && me.condEnd) {
+      const detS = fpRaw.sii * fpRaw.sjj - fpRaw.sij * fpRaw.sij;
+      if (Math.abs(detS) > 1e-9) {
+        thetaCWMap[m.startNodeId] =
+          psi + (m.length / (EI * detS)) * (fpRaw.sjj * dMi - fpRaw.sij * dMj);
+        thetaCWMap[m.endNodeId] =
+          psi + (m.length / (EI * detS)) * (fpRaw.sii * dMj - fpRaw.sij * dMi);
+      }
+    } else if (me.condStart) {
+      if (Math.abs(fpRaw.sii) > 1e-9) {
+        const thJ = m.hingeEnd ? 0 : (thetaCWMap[m.endNodeId] ?? 0);
+        thetaCWMap[m.startNodeId] =
+          ((fpRaw.sii + fpRaw.sij) * psi - fpRaw.sij * thJ + (m.length / EI) * dMi) / fpRaw.sii;
+      }
+    } else if (me.condEnd) {
+      if (Math.abs(fpRaw.sjj) > 1e-9) {
+        const thI = m.hingeStart ? 0 : (thetaCWMap[m.startNodeId] ?? 0);
+        thetaCWMap[m.endNodeId] =
+          ((fpRaw.sij + fpRaw.sjj) * psi - fpRaw.sij * thI + (m.length / EI) * dMj) / fpRaw.sjj;
+      }
+    }
+  }
+
   const nodalDisplacements: Record<string, { ux: number; uy: number; theta: number }> = {};
   for (const node of model.nodes) {
     let ux = 0;
@@ -1002,9 +1281,8 @@ export function solveSlopeDeflection(
         uy += pat.uy * deltaActual;
       }
     }
-    const rIdx = rotIndexMap.get(node.id);
     // Slope-deflection solves CW+ rotation; convert to global CCW+ convention for consistency with DSM
-    const thetaCCW = rIdx !== undefined ? -rawSolEI[rIdx] / model.baseEI : 0;
+    const thetaCCW = -(thetaCWMap[node.id] ?? 0);
     nodalDisplacements[node.id] = {
       ux: cleanZero(ux, 1e-10),
       uy: cleanZero(uy, 1e-10),
@@ -1019,6 +1297,7 @@ export function solveSlopeDeflection(
     unknownDescriptions,
     unknownValuesEI: solEI.map((v) => cleanZero(v, 1e-6)),
     unknownValuesActual: solEI.map((v) => cleanZero(v / model.baseEI, 1e-9)),
+    condensedNodes,
     swayModes,
     femDetails,
     memberEquations,

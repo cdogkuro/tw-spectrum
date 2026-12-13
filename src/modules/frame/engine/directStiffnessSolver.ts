@@ -730,6 +730,7 @@ export function solveDirectStiffness(
       }
     }
 
+    const swayModeForCase = dof.kind === 'sway' ? swayModeByBasisCol.get(j) : undefined;
     unitCases.push({
       dofIndex: j,
       symbol: dof.symbol,
@@ -740,6 +741,8 @@ export function solveDirectStiffness(
       columnBar: colBar,
       columnExplanations,
       nodalPattern,
+      primaryNodeId: swayModeForCase?.primaryNodeId,
+      primaryDir: swayModeForCase?.primaryDir,
     });
   }
 

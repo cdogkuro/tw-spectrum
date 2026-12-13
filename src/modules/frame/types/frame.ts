@@ -461,6 +461,9 @@ export interface DirectStiffnessUnitCase {
   }>;
   /** Nodal deformation pattern for rendering the unit displacement SVG diagram */
   nodalPattern: Record<string, { ux: number; uy: number; thetaCW: number }>;
+  /** For sway DOFs: primary controlling node and translation direction ('ux' preferred for frames) */
+  primaryNodeId?: string;
+  primaryDir?: 'ux' | 'uy';
 }
 
 export interface DirectStiffnessCondensedNode {
@@ -539,6 +542,9 @@ export interface SwayModeInfo {
   nodalPattern: Record<string, { ux: number; uy: number }>;
   /** Chord rotation psi_m = (v_j - v_i) / L for unit sway on each member */
   memberChordRotations: Record<string, number>;
+  /** Primary controlling node and direction for this sway DOF ('ux' prioritized over 'uy') */
+  primaryNodeId?: string;
+  primaryDir?: 'ux' | 'uy';
 }
 
 export interface SlopeDeflectionMemberEq {
@@ -551,6 +557,9 @@ export interface SlopeDeflectionMemberEq {
   isRigid?: boolean;
   isAxial?: boolean;
   hingeMode: 'both_fixed' | 'start_hinged' | 'end_hinged' | 'both_hinged' | 'shear_released';
+  /** True when an exterior pin/roller/zero-moment end was statically condensed to use the 3EI/L modified equation */
+  isModifiedPinEquation?: boolean;
+  condensedEndNodeId?: string;
   femIJ: number;
   femJI: number;
   femFormulaNote: string;
@@ -560,6 +569,12 @@ export interface SlopeDeflectionMemberEq {
   finalMJI: number;
 }
 
+export interface SlopeDeflectionCondensedNode {
+  nodeId: string;
+  reason: string;
+  modifiedMemberId?: string;
+}
+
 export interface SlopeDeflectionDerivation {
   applicable: boolean;
   warning?: string;
@@ -567,6 +582,8 @@ export interface SlopeDeflectionDerivation {
   unknownDescriptions: string[];
   unknownValuesEI: number[];
   unknownValuesActual: number[];
+  /** Zero-moment pin/roller/hinged nodes excluded from rotational DOFs (handled via modified 3EI/L equations) */
+  condensedNodes?: SlopeDeflectionCondensedNode[];
   swayModes: SwayModeInfo[];
   /** Detailed step-by-step FEM calculation per member */
   femDetails: MemberFemStepDetail[];
@@ -597,6 +614,15 @@ export interface SyntheticMdColumn {
   isSpring?: boolean;
 }
 
+export interface SyntheticMdSwayFemMemberStep {
+  memberId: string;
+  memberLabel: string;
+  endConditionNote: string;
+  chordRotationLatex: string;
+  rawFemLatex: string;
+  ratioLatex: string;
+}
+
 export interface SyntheticMdSwayModeParam {
   modeIndex: number;
   symbol: string;
@@ -604,6 +630,8 @@ export interface SyntheticMdSwayModeParam {
   description: string;
   scaleEI: number;
   relationLatex: string;
+  scaleReasonLatex?: string;
+  memberSteps: SyntheticMdSwayFemMemberStep[];
   swayFemLatex: Array<{ key: string; expr: string; phi: number }>;
   solvedS: number;
   solvedDelta: number;
@@ -630,9 +658,60 @@ export interface SyntheticMdEquation {
 
 export interface SyntheticMdTableRow {
   label: string;
-  type: 'df' | 'cof' | 'fem' | 'sway_expr' | 'sway_val' | 'dist' | 'co' | 'total';
+  type:
+    | 'df'
+    | 'cof'
+    | 'fem'
+    | 'sway_expr'
+    | 'sway_val'
+    | 'dist'
+    | 'co'
+    | 'total'
+    | 'sym_dist'
+    | 'sym_co'
+    | 'sym_total';
   values?: Record<string, number>;
   textValues?: Record<string, string>;
+  /** Optional circled arrow badge per end key (e.g. "①", "④", "⑤") linking table cells to derivation steps */
+  cellBadges?: Record<string, string>;
+}
+
+export interface SyntheticMdPropagationStep {
+  /** Circled arrow number (1 -> ①, 2 -> ②, ...) */
+  arrowIndex: number;
+  arrowBadge: string;
+  /** Semantic category matching textbook workflow */
+  kind:
+    | 'seed_assign_and_co'
+    | 'origin_sum_known'
+    | 'origin_balance_deduce'
+    | 'origin_backcalc_co'
+    | 'arrival_infer_dm'
+    | 'arrival_ratio_dm'
+    | 'arrival_co_far'
+    | 'arrival_sum_total';
+  jointId: string;
+  targetJointId?: string;
+  title: string;
+  description: string;
+  formulasLatex: string[];
+}
+
+export interface SyntheticMdSeedVar {
+  index: number;
+  symbol: string;
+  plainSymbol: string;
+  originJointId: string;
+  scaleFactor: number;
+  solvedValue: number;
+  assignmentSummaryLatex: string;
+}
+
+export interface SyntheticMdDisplacementStep {
+  category: 'free_joint_rotation' | 'sway_displacement' | 'pin_end_rotation' | 'nodal_translation';
+  title: string;
+  description?: string;
+  formulasLatex: string[];
 }
 
 export interface MomentDistributionDerivation {
@@ -661,6 +740,15 @@ export interface MomentDistributionDerivation {
       isSpring?: boolean;
     }>;
   }>;
+  /** Seed unknown variable(s) (x, y, ...) assumed at starting joint(s) ("出發點") */
+  seedVars: SyntheticMdSeedVar[];
+  /** Ordered starting joint(s) ("出發點") and arrival joint(s) ("到達點") */
+  originJointIds: string[];
+  arrivalJointIds: string[];
+  /** Numbered step-by-step propagation arrows (①→②→③→④→⑤→⑥→⑦→⑧) filling the symbolic table BEFORE solving */
+  propagationSteps: SyntheticMdPropagationStep[];
+  /** Symbolic 綜合彎矩分配表 filled with algebraic expressions in x (and S) BEFORE solving equations */
+  symbolicTableRows: SyntheticMdTableRow[];
   jointUnknowns: SyntheticMdJointUnknown[];
   swayParams: SyntheticMdSwayModeParam[];
   twoJointLoopNote?: {
@@ -669,8 +757,10 @@ export interface MomentDistributionDerivation {
     ratio: number;
     formulaLatex: string;
   };
+  /** Final equilibrium equations at arrival joint(s) (and sway shear equilibrium) solved AFTER filling the symbolic table */
   equations: SyntheticMdEquation[];
   columns: SyntheticMdColumn[];
+  /** Numerical final 綜合彎矩分配總表 obtained by substituting solved x (and S) back into the symbolic table */
   tableRows: SyntheticMdTableRow[];
   jointBalanceChecks: Array<{
     nodeId: string;
@@ -678,6 +768,8 @@ export interface MomentDistributionDerivation {
     externalMomentCW: number;
     residual: number;
   }>;
+  /** Step-by-step derivation formulas for back-calculating rotations, sway displacements, and pin-end rotations */
+  displacementSteps: SyntheticMdDisplacementStep[];
   endMoments: Record<string, { mij: number; mji: number }>;
   /** Reconstructed nodal displacements & rotations (ux right+, uy up+, theta CCW+) */
   nodalDisplacements: Record<string, { ux: number; uy: number; theta: number }>;

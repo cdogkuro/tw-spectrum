@@ -2,8 +2,11 @@ import {
   computeSectionProperties,
   getAnchorRodGrade,
   getBoltGrade,
+  getBoltMinPretensionKN,
+  getBoltStrengthForCode,
   getSteelMaterial,
   getSteelSectionItem,
+  getTwBoltMinEdgeDistMm,
   getWeldElectrode,
 } from '../data/steelCatalog';
 import type {
@@ -666,15 +669,15 @@ export function analyzeSteelRbsConnection(
       : Math.max(0.5 * beamSec.tfMm, 10);
   const continuityPlateOk = input.continuityPlateThicknessMm >= minContinuityPlateMm;
 
-  // Beam Web Shear Connection Check for V_RBS (台灣規範 §5.2 CJP φv = 0.90; AISC 358 φv = 1.0)
+  // Beam Web Shear Connection Check for V_RBS (台灣 LRFD §10.2.4 / §10.3.1; AISC 358 φv = 1.0)
   let webConnCapacityKN = 0;
   if (input.webConnType === 'CJP') {
     const awWeb = (beamSec.dMm - 2 * beamSec.tfMm) * beamSec.twMm;
     webConnCapacityKN = ((isTw ? 0.9 : 1.0) * 0.6 * beamMat.fyMpa * awWeb) / 1000;
   } else {
-    const boltGrade = getBoltGrade(input.webBoltGradeId);
+    const boltStrength = getBoltStrengthForCode(input.webBoltGradeId, code);
     const ab = (Math.PI * input.webBoltDiaMm * input.webBoltDiaMm) / 4;
-    const perBolt = (0.75 * boltGrade.fnvMpa * ab) / 1000;
+    const perBolt = (0.75 * boltStrength.fnvMpa * ab) / 1000;
     webConnCapacityKN = perBolt * Math.max(input.webBoltCount, 1);
   }
   const webConnRatio = webConnCapacityKN > 0 ? vRbsKN / webConnCapacityKN : 99;
@@ -732,7 +735,7 @@ export function analyzeSteelRbsConnection(
     {
       id: 'panel-zone',
       title: '柱腹板接頭區抗剪檢核 (Panel Zone)',
-      codeRef: isTw ? '台灣鋼構規範 §9.7 / §13.4.4 (φv=0.9)' : 'AISC 360 J10.6 / 341 E3.6e',
+      codeRef: isTw ? '台灣鋼構規範 §13.4.4 / LRFD §11.1.7 (φv=0.9)' : 'AISC 360 J10.6 / 341 E3.6e',
       demand: `Vu,pz = ${formatForce(pzDemandVuKN, unit)}`,
       capacity: `φRv = ${formatForce(pzCapacityVcKN, unit)}`,
       ratio: pzRatio,
@@ -751,7 +754,11 @@ export function analyzeSteelRbsConnection(
     {
       id: 'web-conn',
       title: `梁腹板抗剪接合 (${input.webConnType === 'CJP' ? '全滲透焊接 CJP' : `高強度螺栓 ${input.webBoltCount}-M${input.webBoltDiaMm}`})`,
-      codeRef: isTw ? '台灣鋼構規範 §13.4.5 / §5.2' : 'AISC 358 §5.8 Step 8',
+      codeRef: isTw
+        ? input.webConnType === 'CJP'
+          ? '台灣鋼構規範 §13.4.5 / LRFD §10.2.4'
+          : '台灣鋼構規範 §13.4.5 / LRFD §10.3.1'
+        : 'AISC 358 §5.8 Step 8',
       demand: `VRBS = ${formatForce(vRbsKN, unit)}`,
       capacity: `φRn = ${formatForce(webConnCapacityKN, unit)}`,
       ratio: webConnRatio,
@@ -801,7 +808,7 @@ export function analyzeSteelRbsConnection(
 /**
  * 3. 剪力接合板、偏心高強度螺栓群與角焊道設計檢核
  * 依據：
- * - TW_STEEL：台灣鋼構造建築物鋼結構設計技術規範第 9 章 (§9.2 焊接、§9.3 螺栓、§9.4 接合構材)
+ * - TW_STEEL：台灣鋼構造建築物鋼結構設計技術規範（LRFD 第 10 章：§10.2 銲接、§10.3 螺栓、§10.4 斷裂與塊狀撕裂、§10.5 連接元件）
  * - AISC_360：AISC 360-22 Ch. J
  */
 export function analyzeSteelConnection(
@@ -812,6 +819,7 @@ export function analyzeSteelConnection(
 ): SteelConnectionResult {
   const isTw = code === 'TW_STEEL';
   const boltGrade = getBoltGrade(input.boltGradeId);
+  const boltStrength = getBoltStrengthForCode(input.boltGradeId, code);
   const plateMat = getSteelMaterial(input.plateMaterialId);
   const electrode = getWeldElectrode(input.weldElectrodeId);
 
@@ -819,40 +827,56 @@ export function analyzeSteelConnection(
   const nCols = Math.max(Math.round(input.boltCols), 1);
   const totalBolts = nRows * nCols;
   const db = input.boltDiaMm;
-  const dh = db + 2; // Standard metric hole diameter (d + 2mm)
+  // 台灣 LRFD 表 10.3-5 標準孔徑為 d + 1.5 mm（淨面積另加 1.5 mm）；AISC 公制標準孔 d + 2 mm
+  const dh = isTw ? db + 1.5 : db + 2;
+  const netHoleWidth = isTw ? dh + 1.5 : dh + 2;
   const abMm2 = (Math.PI * db * db) / 4;
 
   const plateHeightMm = (nRows - 1) * input.pitchMm + 2 * input.edgeDistVertMm;
   const plateWidthMm = (nCols - 1) * input.gageMm + 2 * input.edgeDistHorizMm;
 
-  // Bolt nominal shear capacity (台灣規範 §9.3.2 / AISC J3.6)
-  const fnv = input.boltThreadsInShearPlane ? boltGrade.fnvThreadsInMpa : boltGrade.fnvMpa;
+  const vu = Math.abs(input.vuKN);
+  const nu = Math.max(input.nuKN, 0);
+  const perBoltTensionKN = nu / totalBolts;
+
+  // Bolt nominal shear capacity (台灣 LRFD §10.3.1 表 10.3-2 / AISC J3.6)
+  const fnv = input.boltThreadsInShearPlane
+    ? boltStrength.fnvThreadsInMpa
+    : boltStrength.fnvMpa;
   const rnShearKN = (fnv * abMm2 * input.shearPlanes) / 1000;
   const phiRnShearKN = applyFactor(rnShearKN, method, 0.75, 2.0);
 
-  // Bolt hole bearing & tearout on shear tab plate (台灣規範 §9.3.6 / AISC J3.10)
+  // Bolt hole bearing & tearout on shear tab plate (台灣 LRFD §10.3.9 式 10.3-2 / AISC J3.10)
   const lcEdge = Math.max(input.edgeDistVertMm - dh / 2, 1);
   const lcInner = Math.max(input.pitchMm - dh, 1);
   const lcMin = Math.min(lcEdge, lcInner);
   const rnBearingKN =
-    (Math.min(1.2 * lcMin * input.plateThicknessMm * plateMat.fuMpa, 2.4 * db * input.plateThicknessMm * plateMat.fuMpa)) /
-    1000;
+    (Math.min(
+      1.2 * lcMin * input.plateThicknessMm * plateMat.fuMpa,
+      2.4 * db * input.plateThicknessMm * plateMat.fuMpa
+    )) / 1000;
   const phiRnBearingKN = applyFactor(rnBearingKN, method, 0.75, 2.0);
 
-  // Slip-critical capacity (台灣規範 §9.3.5 / AISC J3.8)
+  // Slip-critical capacity (台灣 LRFD §10.3.6 式 10.3-1 & §10.3.7 拉剪折減 / AISC J3.8 & J3.9)
   const mu = input.fayingSurfaceClass === 'B' ? 0.5 : isTw ? 0.33 : 0.3;
   const du = 1.13;
   const hf = 1.0;
-  const tbKN = (boltGrade.proofStressMpa * 0.75 * abMm2) / 1000;
-  const rnSlipKN = mu * du * hf * tbKN * input.shearPlanes;
+  const tbKN = getBoltMinPretensionKN(input.boltGradeId, db, code);
+  const slipTensionFactor =
+    nu > 0.01
+      ? method === 'LRFD'
+        ? Math.max(1 - nu / (du * tbKN * totalBolts), 0)
+        : Math.max(1 - nu / (0.8 * tbKN * totalBolts), 0)
+      : 1.0;
+  const rnSlipKN = mu * du * hf * tbKN * input.shearPlanes * slipTensionFactor;
   const phiRnSlipKN = applyFactor(rnSlipKN, method, 1.0, 1.5);
 
   const phiRnBoltEffKN = input.checkSlipCritical
     ? Math.min(phiRnShearKN, phiRnBearingKN, phiRnSlipKN)
     : Math.min(phiRnShearKN, phiRnBearingKN);
 
-  // Bolt nominal tension capacity
-  const rnTensionKN = (boltGrade.fntMpa * abMm2) / 1000;
+  // Bolt nominal tension capacity (台灣 LRFD §10.3.1 表 10.3-2 / AISC J3.6)
+  const rnTensionKN = (boltStrength.fntMpa * abMm2) / 1000;
   const phiRnTensionKN = applyFactor(rnTensionKN, method, 0.75, 2.0);
 
   // Eccentric bolt group forces (Elastic vector superposition)
@@ -865,8 +889,6 @@ export function analyzeSteelConnection(
     }
   }
   const sumR2 = coords.reduce((acc, pt) => acc + pt.x * pt.x + pt.y * pt.y, 0);
-  const vu = Math.abs(input.vuKN);
-  const nu = Math.max(input.nuKN, 0);
   const mEccKNmm = vu * Math.abs(input.eccentricityMm);
 
   let maxBoltShearKN = 0;
@@ -891,31 +913,55 @@ export function analyzeSteelConnection(
     };
   });
 
-  // Combined Tension + Shear Interaction
-  const perBoltTensionKN = nu / totalBolts;
+  // Combined Tension + Shear Interaction (台灣 LRFD §10.3.4 表 10.3-3 / C10.3-3；其餘採橢圓互制)
   const shearUtil = phiRnBoltEffKN > 0 ? maxBoltShearKN / phiRnBoltEffKN : 99;
   const tensUtil = phiRnTensionKN > 0 ? perBoltTensionKN / phiRnTensionKN : 0;
   let boltInteractionRatio = shearUtil;
   if (perBoltTensionKN > 0.01) {
-    boltInteractionRatio = Math.max(
-      shearUtil,
-      tensUtil,
-      Math.hypot(shearUtil, tensUtil)
-    );
+    if (isTw && method === 'LRFD') {
+      // 表 10.3-3 / 表 C10.3-3 線性互制式：ft <= φFt (φ=0.75, 單位 tf/cm²)
+      const abCm2 = abMm2 / 100;
+      const fvTfCm2 = maxBoltShearKN / Math.max(input.shearPlanes, 1) / KN_PER_TF / abCm2;
+      const ftTfCm2 = perBoltTensionKN / KN_PER_TF / abCm2;
+      const slope = input.boltThreadsInShearPlane ? 2.5 : 2.0;
+      const [cInt, fCap] =
+        boltGrade.id === 'F10T'
+          ? [9.8, 7.5]
+          : boltGrade.id === 'A325'
+            ? [8.19, 6.3]
+            : [10.29, 7.9];
+      const ftLimitTfCm2 = Math.min(cInt - slope * fvTfCm2, fCap);
+      const phiFtTfCm2 = 0.75 * Math.max(ftLimitTfCm2, 0);
+      const twTensShearRatio = phiFtTfCm2 > 1e-6 ? ftTfCm2 / phiFtTfCm2 : 99;
+      boltInteractionRatio = Math.max(shearUtil, tensUtil, twTensShearRatio);
+    } else {
+      boltInteractionRatio = Math.max(
+        shearUtil,
+        tensUtil,
+        Math.hypot(shearUtil, tensUtil)
+      );
+    }
   }
 
-  // Minimum spacing & edge distance (台灣規範 §9.3.3 建議 3d、下限 2.67d / AISC J3.3)
+  // Minimum & maximum spacing / edge distance (台灣 LRFD §10.3.11, §10.3.12 表 10.3-7, §10.3.13 / AISC J3.3~J3.5)
   const minPitchMm = Math.ceil((isTw ? 3.0 : 2.67) * db);
-  const minEdgeMm = Math.ceil(1.5 * db);
-  const geometryOk =
-    (nRows === 1 || input.pitchMm >= minPitchMm) &&
-    (nCols === 1 || input.gageMm >= minPitchMm) &&
+  const twEdges = getTwBoltMinEdgeDistMm(db);
+  const minEdgeMm = isTw ? twEdges.rolledOrThermal : Math.ceil(1.5 * db);
+  const maxEdgeMm = Math.min(12 * input.plateThicknessMm, 150);
+  const maxPitchMm = Math.min(24 * input.plateThicknessMm, 300);
+  const spacingOk =
+    (nRows === 1 || (input.pitchMm >= minPitchMm && input.pitchMm <= maxPitchMm)) &&
+    (nCols === 1 || (input.gageMm >= minPitchMm && input.gageMm <= maxPitchMm));
+  const edgeOk =
     input.edgeDistVertMm >= minEdgeMm &&
-    input.edgeDistHorizMm >= minEdgeMm;
+    input.edgeDistHorizMm >= minEdgeMm &&
+    input.edgeDistVertMm <= maxEdgeMm &&
+    input.edgeDistHorizMm <= maxEdgeMm;
+  const geometryOk = spacingOk && edgeOk;
 
-  // Shear Tab Plate Checks (台灣規範 §9.4.2 剪力降伏 φ=0.90; AISC J4.2 φ=1.0)
+  // Shear Tab Plate Checks (台灣 LRFD §10.5.2 式 10.5-3 剪力降伏 φ=0.90, 式 10.5-4 剪力斷裂 φ=0.75; AISC J4.2 φ=1.0)
   const agvMm2 = plateHeightMm * input.plateThicknessMm;
-  const anvMm2 = Math.max((plateHeightMm - nRows * (dh + 2)) * input.plateThicknessMm, 1);
+  const anvMm2 = Math.max((plateHeightMm - nRows * netHoleWidth) * input.plateThicknessMm, 1);
   const plateGrossShearCapKN = applyFactor(
     (0.6 * plateMat.fyMpa * agvMm2) / 1000,
     method,
@@ -929,33 +975,78 @@ export function analyzeSteelConnection(
     2.0
   );
 
-  // Block Shear Rupture (台灣規範 §9.4.3 / AISC Eq. J4-5)
+  // Block Shear Rupture (台灣 LRFD §10.4 (3) 式 10.4-3 / 10.4-4；AISC 360 Eq. J4-5)
   const lvBlock = (nRows - 1) * input.pitchMm + input.edgeDistVertMm;
   const ltBlock = (nCols - 1) * input.gageMm + input.edgeDistHorizMm;
   const agvBlock = lvBlock * input.plateThicknessMm;
-  const anvBlock = Math.max((lvBlock - (nRows - 0.5) * (dh + 2)) * input.plateThicknessMm, 1);
-  const antBlock = Math.max((ltBlock - (nCols - 0.5) * (dh + 2)) * input.plateThicknessMm, 1);
-  const ubs = nCols === 1 ? 1.0 : 0.5;
-  const rnBlockKN =
-    Math.min(
-      0.6 * plateMat.fuMpa * anvBlock + ubs * plateMat.fuMpa * antBlock,
-      0.6 * plateMat.fyMpa * agvBlock + ubs * plateMat.fuMpa * antBlock
-    ) / 1000;
+  const agtBlock = ltBlock * input.plateThicknessMm;
+  const anvBlock = Math.max((lvBlock - (nRows - 0.5) * netHoleWidth) * input.plateThicknessMm, 1);
+  const antBlock = Math.max((ltBlock - (nCols - 0.5) * netHoleWidth) * input.plateThicknessMm, 1);
+  let rnBlockKN: number;
+  let blockEqNote = '';
+  if (isTw) {
+    const fuAnt = plateMat.fuMpa * antBlock;
+    const shearRupt = 0.6 * plateMat.fuMpa * anvBlock;
+    const upperBound = shearRupt + fuAnt;
+    if (fuAnt >= shearRupt) {
+      // 式 (10.4-3)：Fu Ant >= 0.6 Fu Anv
+      rnBlockKN = Math.min(0.6 * plateMat.fyMpa * agvBlock + fuAnt, upperBound) / 1000;
+      blockEqNote = 'Fu·Ant ≥ 0.6Fu·Anv，採式 (10.4-3) 剪力降伏＋張力斷裂';
+    } else {
+      // 式 (10.4-4)：0.6 Fu Anv >= Fu Ant
+      rnBlockKN = Math.min(shearRupt + plateMat.fyMpa * agtBlock, upperBound) / 1000;
+      blockEqNote = '0.6Fu·Anv ≥ Fu·Ant，採式 (10.4-4) 剪力斷裂＋張力降伏';
+    }
+  } else {
+    const ubs = nCols === 1 ? 1.0 : 0.5;
+    rnBlockKN =
+      Math.min(
+        0.6 * plateMat.fuMpa * anvBlock + ubs * plateMat.fuMpa * antBlock,
+        0.6 * plateMat.fyMpa * agvBlock + ubs * plateMat.fuMpa * antBlock
+      ) / 1000;
+    blockEqNote = `AISC Eq. J4-5（Ubs = ${ubs.toFixed(1)}）`;
+  }
   const blockShearCapKN = applyFactor(rnBlockKN, method, 0.75, 2.0);
 
-  // Fillet Weld Checks (台灣規範 §9.2.4 / AISC J2.4)
-  const minWeldLegMm =
-    input.plateThicknessMm <= 6 ? 3 : input.plateThicknessMm <= 13 ? 5 : input.plateThicknessMm <= 19 ? 6 : 8;
-  const maxWeldLegMm = input.plateThicknessMm >= 6 ? input.plateThicknessMm - 2 : input.plateThicknessMm;
+  // Fillet Weld Checks (台灣 LRFD §10.2.2 表 10.2-4 & §10.2.4 表 10.2-5 / AISC J2.4)
+  const minWeldLegMm = isTw
+    ? input.plateThicknessMm <= 6
+      ? 3
+      : input.plateThicknessMm <= 12
+        ? 5
+        : input.plateThicknessMm <= 19
+          ? 6
+          : 8
+    : input.plateThicknessMm <= 6
+      ? 3
+      : input.plateThicknessMm <= 13
+        ? 5
+        : input.plateThicknessMm <= 19
+          ? 6
+          : 8;
+  const maxWeldLegMm = isTw
+    ? input.plateThicknessMm > 6
+      ? Number((input.plateThicknessMm - 1.5).toFixed(1))
+      : input.plateThicknessMm
+    : input.plateThicknessMm >= 6
+      ? input.plateThicknessMm - 2
+      : input.plateThicknessMm;
   const weldLegOk = input.weldLegMm >= minWeldLegMm && input.weldLegMm <= maxWeldLegMm;
 
   const weldEffectiveThroatMm = 0.7071 * input.weldLegMm;
   const thetaRad = (Math.min(Math.max(input.weldLoadAngleDeg, 0), 90) * Math.PI) / 180;
-  const directionalFactor = 1 + 0.5 * Math.pow(Math.sin(thetaRad), 1.5);
+  // 台灣 LRFD 表 10.2-5 填角銲一律採 Fw = 0.6 F_EXX (φ=0.75)，不計入方向強度提升係數
+  const directionalFactor = isTw ? 1.0 : 1 + 0.5 * Math.pow(Math.sin(thetaRad), 1.5);
   const fnwMpa = 0.6 * electrode.fexxMpa * directionalFactor;
-  const rnWeldKN =
+  const rnWeldMetalKN =
     (fnwMpa * weldEffectiveThroatMm * input.weldLengthMm * input.weldSides) / 1000;
-  const weldCapKN = applyFactor(rnWeldKN, method, 0.75, 2.0);
+  const weldMetalCapKN = applyFactor(rnWeldMetalKN, method, 0.75, 2.0);
+  // 表 10.2-5 註[f] & §10.5.2：同時檢核接合母材剪力面強度 φF_BM = 0.90 × 0.6Fy (LRFD)
+  const rnBaseMetalShearKN = (0.6 * plateMat.fyMpa * input.plateThicknessMm * input.weldLengthMm) / 1000;
+  const baseMetalShearCapKN = applyFactor(rnBaseMetalShearKN, method, isTw ? 0.9 : 1.0, 1.5);
+  const weldCapKN = Math.min(weldMetalCapKN, baseMetalShearCapKN);
+  const baseMetalGovernsWeld = baseMetalShearCapKN < weldMetalCapKN;
+
   const weldDemandDirectKN = Math.hypot(vu, nu);
   const weldMomentFactor =
     input.weldLengthMm > 0
@@ -981,28 +1072,31 @@ export function analyzeSteelConnection(
     {
       id: 'bolt-group',
       title: `高強度螺栓群受力檢核 (${totalBolts}-M${db} ${boltGrade.id})`,
-      codeRef: isTw ? '台灣鋼構規範 §9.3.2 / §9.3.5' : 'AISC 360 J3.6 / J3.7',
+      codeRef: isTw ? '台灣 LRFD §10.3.1 / §10.3.4 / §10.3.6～7' : 'AISC 360 J3.6 / J3.7 / J3.9',
       demand: `單栓最大 Rmax=${formatForce(maxBoltShearKN, unit)}${perBoltTensionKN > 0 ? ` · T=${formatForce(perBoltTensionKN, unit)}` : ''}`,
       capacity: `有效承載 ${formatForce(phiRnBoltEffKN, unit)}/栓`,
       ratio: boltInteractionRatio,
       pass: boltInteractionRatio <= 1.0,
       note: input.checkSlipCritical
-        ? `含摩阻型防滑 (Class ${input.fayingSurfaceClass}, μ=${mu})：剪力 ${formatForce(phiRnShearKN, unit)} / 承壓 ${formatForce(phiRnBearingKN, unit)} / 防滑 ${formatForce(phiRnSlipKN, unit)}`
-        : `承壓型：單栓剪力 ${formatForce(phiRnShearKN, unit)} / 孔壁承壓 ${formatForce(phiRnBearingKN, unit)}`,
+        ? `含摩阻型防滑 (Class ${input.fayingSurfaceClass}, μ=${mu}, Tb=${formatForce(tbKN, unit)}${slipTensionFactor < 0.999 ? `, 拉力折減 ${slipTensionFactor.toFixed(2)}` : ''})：剪力 ${formatForce(phiRnShearKN, unit)} / 承壓 ${formatForce(phiRnBearingKN, unit)} / 防滑 ${formatForce(phiRnSlipKN, unit)}`
+        : `承壓型：單栓剪力 ${formatForce(phiRnShearKN, unit)} / 孔壁承壓 ${formatForce(phiRnBearingKN, unit)}${perBoltTensionKN > 0.01 && isTw && method === 'LRFD' ? '（含表10.3-3拉剪互制）' : ''}`,
     },
     {
       id: 'bolt-geom',
       title: '螺栓孔距與邊距規範限值',
-      codeRef: isTw ? '台灣鋼構規範 §9.3.3 / §9.3.4' : 'AISC 360 J3.3 / J3.4',
+      codeRef: isTw ? '台灣 LRFD §10.3.11～§10.3.13 (表10.3-7)' : 'AISC 360 J3.3～J3.5',
       demand: `距 p=${input.pitchMm} / g=${input.gageMm} · 邊距 ${input.edgeDistVertMm}/${input.edgeDistHorizMm} mm`,
-      capacity: `最小孔距 ≥ ${minPitchMm} mm · 最小邊距 ≥ ${minEdgeMm} mm`,
+      capacity: `孔距 [${minPitchMm}~${maxPitchMm}] · 邊距 [${minEdgeMm}~${maxEdgeMm}] mm`,
       ratio: geometryOk ? 0.8 : 1.15,
       pass: geometryOk,
+      note: isTw
+        ? `標準孔 dh=${dh}mm；表10.3-7 軋壓/熱切邊≥${twEdges.rolledOrThermal}mm（剪斷邊≥${twEdges.sheared}mm）；最大邊距≤min(12t,150)`
+        : undefined,
     },
     {
       id: 'plate-gross',
       title: '接合板全斷面剪力降伏',
-      codeRef: isTw ? '台灣鋼構規範 §9.4.2' : 'AISC 360 J4-3',
+      codeRef: isTw ? '台灣 LRFD §10.5.2 (式10.5-3)' : 'AISC 360 J4-3',
       demand: formatForce(vu, unit),
       capacity: formatForce(plateGrossShearCapKN, unit),
       ratio: grossRatio,
@@ -1011,7 +1105,7 @@ export function analyzeSteelConnection(
     {
       id: 'plate-net',
       title: '接合板淨斷面剪力斷裂',
-      codeRef: isTw ? '台灣鋼構規範 §9.4.2' : 'AISC 360 J4-4',
+      codeRef: isTw ? '台灣 LRFD §10.5.2 (式10.5-4)' : 'AISC 360 J4-4',
       demand: formatForce(vu, unit),
       capacity: formatForce(plateNetShearCapKN, unit),
       ratio: netRatio,
@@ -1020,22 +1114,23 @@ export function analyzeSteelConnection(
     {
       id: 'block-shear',
       title: '接合板塊狀剪力撕裂 (Block Shear)',
-      codeRef: isTw ? '台灣鋼構規範 §9.4.3' : 'AISC 360 J4-5',
+      codeRef: isTw ? '台灣 LRFD §10.4 (式10.4-3/4)' : 'AISC 360 J4-5',
       demand: formatForce(vu, unit),
       capacity: formatForce(blockShearCapKN, unit),
       ratio: blockRatio,
       pass: blockRatio <= 1.0,
+      note: blockEqNote,
     },
     {
       id: 'weld-cap',
       title: `角焊道強度檢核 (${input.weldSides === 2 ? '雙面' : '單面'} w=${input.weldLegMm}mm × L=${input.weldLengthMm}mm)`,
-      codeRef: isTw ? '台灣鋼構規範 §9.2.4' : 'AISC 360 J2.4',
+      codeRef: isTw ? '台灣 LRFD §10.2.2 / §10.2.4 (表10.2-5)' : 'AISC 360 J2.4',
       demand: `含偏心等效 ${formatForce(weldDemandKN, unit)}`,
-      capacity: `${formatForce(weldCapKN, unit)} (${electrode.id})`,
+      capacity: `${formatForce(weldCapKN, unit)} (${baseMetalGovernsWeld ? '母材剪力控制' : electrode.id})`,
       ratio: weldRatio,
       pass: weldRatio <= 1.0 && weldLegOk,
       note: weldLegOk
-        ? `有效喉厚 te=${weldEffectiveThroatMm.toFixed(1)}mm，焊腳符合 [${minWeldLegMm}~${maxWeldLegMm}] mm`
+        ? `有效喉厚 te=${weldEffectiveThroatMm.toFixed(1)}mm，焊腳符合 [${minWeldLegMm}~${maxWeldLegMm}] mm${isTw ? '（表10.2-5 採 0.6FEXX，無方向提升）' : ''}`
         : `焊腳尺寸 w=${input.weldLegMm}mm 超出規範建議範圍 [${minWeldLegMm}~${maxWeldLegMm}] mm`,
     },
   ];
@@ -1206,11 +1301,12 @@ export function analyzeSteelBasePlate(
   const effTensCapKN = Math.min(anchorTensCapTotalKN, concreteBreakoutCapKN);
   const anchorTensRatio = tensionForceTuKN > 0 ? tensionForceTuKN / effTensCapKN : 0;
 
-  // Base Shear Transfer: Friction + Anchor Rod Shear
+  // Base Shear Transfer: Friction (台灣 LRFD §10.10.2 式 10.10-1) + Anchor Rod Shear (表 10.3-2 螺紋內 0.40Fu)
   const frictionShearCapKN =
     applyFactor((input.frictionCoeff * puN) / 1000, method, 0.75, 2.0);
+  const anchorShearCoeff = isTw ? 0.4 : 0.45;
   const perAnchorShearKN = applyFactor(
-    (0.45 * anchorGrade.fuMpa * anchorAreaMm2) / 1000,
+    (anchorShearCoeff * anchorGrade.fuMpa * anchorAreaMm2) / 1000,
     method,
     0.75,
     2.0
@@ -1242,7 +1338,11 @@ export function analyzeSteelBasePlate(
     {
       id: 'bp-bearing',
       title: `混凝土支承承壓檢核 (${caseLabel})`,
-      codeRef: isTw ? `台灣鋼構規範 §9.8 (${method === 'LRFD' ? 'φc=0.60' : 'Fp=0.35fc\''})` : 'AISC 360 J8 / DG1',
+      codeRef: isTw
+        ? method === 'LRFD'
+          ? '台灣 LRFD §10.9 (φc=0.60)'
+          : '台灣鋼構規範 ASD (Fp=0.35fc\')'
+        : 'AISC 360 J8 / DG1',
       demand: `fp = ${bearingStressMpa.toFixed(2)} MPa (受壓長 Y=${bearingLengthYMm.toFixed(0)} mm)`,
       capacity: `fp,max = ${fpMaxMpa.toFixed(2)} MPa (√A2/A1=${sqrtA2A1.toFixed(2)})`,
       ratio: bearingRatio,
@@ -1252,7 +1352,7 @@ export function analyzeSteelBasePlate(
     {
       id: 'bp-thickness',
       title: '柱底板抗彎需求厚度檢核',
-      codeRef: isTw ? '台灣鋼構規範 §9.8' : 'AISC DG1 §3.1 / §3.3',
+      codeRef: isTw ? '台灣 LRFD §10.9 / AISC DG1' : 'AISC DG1 §3.1 / §3.3',
       demand: `需求 tp,req = ${tpReqMm.toFixed(1)} mm (壓側 ${tpCompReqMm.toFixed(1)} / 拉側 ${tpTensReqMm.toFixed(1)})`,
       capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id})`,
       ratio: plateThicknessRatio,
@@ -1262,25 +1362,25 @@ export function analyzeSteelBasePlate(
     {
       id: 'anchor-tension',
       title: `受拉錨栓抗拉與混凝土錐體破壞 (${tensionAnchorCount}-M${input.anchorDiaMm} 受拉側)`,
-      codeRef: isTw ? '台灣鋼構規範 §9.3.2 / 混凝土規範 Ch.17' : 'AISC J3.6 / ACI 318 Ch.17',
+      codeRef: isTw ? '台灣 LRFD §10.3.1 / §10.10.1～2 / 混凝土 Ch.17' : 'AISC J3.6 / ACI 318 Ch.17',
       demand: `Tu = ${formatForce(tensionForceTuKN, unit)}`,
       capacity: `鋼材 ${formatForce(anchorTensCapTotalKN, unit)} · 錐體 ${formatForce(concreteBreakoutCapKN, unit)}`,
       ratio: anchorTensRatio,
       pass: anchorTensRatio <= 1.0,
-      note: `埋置深度 hef=${input.anchorEmbedmentMm} mm`,
+      note: `埋置深度 hef=${input.anchorEmbedmentMm} mm（表10.3-2 螺桿 0.75Fu, φ=0.75）`,
     },
     {
       id: 'anchor-shear',
       title: '柱底剪力傳遞（底板摩擦＋錨栓抗剪）',
-      codeRef: isTw ? '台灣鋼構規範 §9.3.2 / §9.8' : 'AISC DG1 §3.5',
+      codeRef: isTw ? '台灣 LRFD §10.10.2 (式10.10-1) / 表10.3-2' : 'AISC DG1 §3.5',
       demand: `Vu = ${formatForce(vuAbs, unit)}`,
       capacity: `摩擦 ${formatForce(frictionShearCapKN, unit)} · 錨栓群 ${formatForce(anchorShearCapTotalKN, unit)}`,
       ratio: shearRatio,
       pass: shearRatio <= 1.0,
       note:
         residualShearKN <= 0
-          ? '軸壓摩擦力即足以抵抗基底剪力'
-          : `扣除摩擦後由錨栓承受剩餘剪力 ${formatForce(residualShearKN, unit)}`,
+          ? `軸壓摩擦力（μ=${input.frictionCoeff}，§10.10.2 灌漿面 0.55 / 齊平 0.70 / 埋置 0.90）即足以抵抗基底剪力`
+          : `扣除摩擦後由錨栓承受剩餘剪力 ${formatForce(residualShearKN, unit)}（${isTw ? '表10.3-2 螺紋內 0.40Fu' : 'AISC 0.45Fu'}）`,
     },
   ];
 

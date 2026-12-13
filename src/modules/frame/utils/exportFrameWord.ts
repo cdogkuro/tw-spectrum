@@ -1041,11 +1041,17 @@ function appendSlopeDeflectionSection(
       )
     );
   }
+  if (sd.condensedNodes && sd.condensedNodes.length > 0) {
+    children.push(
+      makeBody('鉸接／零彎矩端不取轉角自由度（對應桿件改採傾角變位修正式）：', { bold: true }),
+      ...sd.condensedNodes.map((cn) => makeBody(`• ${cn.reason}`, { indent: 220 }))
+    );
+  }
 
   children.push(
     makeH2('步驟 02：各桿件固端彎矩（FEM）計算過程（順時鐘為正）'),
     makeBody(
-      '先鎖定各節點轉角與側移（θ_i = θ_j = ψ_ij = 0），逐桿列出雙端固接基準固端彎矩公式與數值代入過程（含多載重疊加與內鉸／滑接釋放修正）：'
+      '先鎖定各節點轉角與側移（θ_i = θ_j = ψ_ij = 0），逐桿列出雙端固接基準固端彎矩公式與數值代入過程（含外端鉸支／滾支、內鉸與滑接釋放修正 FEM* = FEM⁰_ij − ½ FEM⁰_ji）：'
     )
   );
   appendFemDerivationDetailsWord(children, sd.femDetails, mUnit, fUnit);
@@ -1066,6 +1072,21 @@ function appendSlopeDeflectionSection(
   );
 
   children.push(makeH2('步驟 03：各桿件傾角變位方程式'));
+  if (
+    sd.memberEquations.some(
+      (eq) =>
+        eq.isModifiedPinEquation ||
+        eq.hingeMode === 'start_hinged' ||
+        eq.hingeMode === 'end_hinged'
+    )
+  ) {
+    children.push(
+      makeFormula(
+        'M_{ij} = FEM_{ij}^* + \\frac{3EI}{L}(\\theta_i - \\psi_{ij}), \\qquad M_{ji} = 0',
+        '鉸接端修正式'
+      )
+    );
+  }
   for (const eq of sd.memberEquations) {
     children.push(
       makeBody(
@@ -1075,6 +1096,11 @@ function appendSlopeDeflectionSection(
             : eq.isRigid
               ? 'EI=∞ 剛性桿'
               : `I=${fmtNum(eq.iRel, 2)}I₀`
+        }${
+          eq.isModifiedPinEquation &&
+          (eq.hingeMode === 'start_hinged' || eq.hingeMode === 'end_hinged')
+            ? '，採鉸端修正式 3EI/L'
+            : ''
         }）：`,
         { bold: true }
       ),
@@ -1145,11 +1171,9 @@ function appendMomentDistributionSection(
   }
 
   children.push(
-    makeH2('步驟 01：各節點桿端勁度係數（K）、分配係數（DF）與傳遞係數（COF）'),
+    makeH2('步驟 01：計算各桿勁度比（K）、分配係數（μ / DF）與傳遞係數（COF）'),
     makeBody(
-      md.hasSway
-        ? '本結構具有側移模態，採用綜合彎矩分配法直接以節點總分配量 D 與側移參數 S 建立閉合聯立方程式，一次求得精確解（無迭代截斷誤差）。'
-        : '本結構無獨立側移模態，以綜合彎矩分配法建立各自由節點總分配量 D 之精確聯立式並一次列表疊加。'
+      '綜合彎矩分配法先在表內取「出發點」依分配係數 μ 假設近端分配彎矩（ΣD.M），乘以 COF 傳遞至遠端（ΣC.O.M），再利用出發點彎矩平衡逐步倒推至「到達點」填滿符號表，最後由到達點平衡求解未知數。'
     )
   );
 
@@ -1168,7 +1192,7 @@ function appendMomentDistributionSection(
   }
   if (stiffRows.length > 0) {
     children.push(
-      makeTable(['節點', '桿端 / 彈簧', '相對勁度公式', 'K_rel', 'DF', 'COF'], stiffRows, {
+      makeTable(['節點', '桿端 / 彈簧', '相對勁度公式', 'K_rel', 'DF (μ)', 'COF'], stiffRows, {
         compact: true,
       })
     );
@@ -1177,8 +1201,8 @@ function appendMomentDistributionSection(
   children.push(
     makeH2(
       md.swayParams.length > 0
-        ? '步驟 02：固端彎矩 FEM⁰、節點初始不平衡彎矩 U⁰ 與側移固端彎矩參數'
-        : '步驟 02：固端彎矩 FEM⁰ 計算過程與各自由節點初始不平衡彎矩 U⁰'
+        ? '步驟 02：計算固端彎矩 FEM⁰ 與側移固端彎矩代數式 FEM^Δ'
+        : '步驟 02：計算各桿件固端彎矩 FEM⁰'
     ),
     makeBody(
       '先鎖住所有自由節點與側移自由度，逐桿列出外載重產生之固端彎矩計算式（含遠端真實鉸端釋放修正 FEM⁰* = FEM⁰_ij − ½ FEM⁰_ji）：'
@@ -1186,19 +1210,29 @@ function appendMomentDistributionSection(
   );
   appendFemDerivationDetailsWord(children, md.femDetails, mUnit, fUnit);
 
-  if (md.jointUnknowns.length > 0) {
-    children.push(makeBody('各自由轉動節點初始不平衡彎矩 Uᵢ⁰ = Σ FEM⁰_ij − M_{i,外}：', { bold: true }));
-    for (const ju of md.jointUnknowns) {
-      children.push(makeFormula(ju.unbalancedLatex, `節點 ${ju.nodeId}`));
-    }
-  }
-
   if (md.swayParams.length > 0) {
     for (const sp of md.swayParams) {
-      children.push(
-        makeBody(`側移固端彎矩參數 — ${sp.description}：`, { bold: true }),
-        makeFormula(sp.relationLatex, '參數定義')
-      );
+      children.push(makeBody(`側移固端彎矩計算過程 — ${sp.description}：`, { bold: true }));
+      if (sp.memberSteps.length > 0) {
+        children.push(
+          makeBody('(1) 各側移桿件弦轉角與固端彎矩公式代入（兩端剛接採 -6EIψ/L，遠端凝縮鉸支採 -3EIψ/L）：')
+        );
+        for (const ms of sp.memberSteps) {
+          children.push(
+            makeBody(`• ${ms.memberLabel}（${ms.endConditionNote}），${latexToReadableText(ms.chordRotationLatex)}`, {
+              indent: 220,
+            }),
+            makeFormula(ms.rawFemLatex)
+          );
+        }
+        children.push(
+          makeBody(`(2) 設定側移基準未知數 ${latexToReadableText(sp.symbol)} 並換算各桿端比例係數：`),
+          makeFormula(sp.scaleReasonLatex ?? sp.relationLatex, '基準定義'),
+          ...sp.memberSteps.map((ms) => makeFormula(ms.ratioLatex))
+        );
+      } else {
+        children.push(makeFormula(sp.relationLatex, '參數定義'));
+      }
       if (sp.swayFemLatex.length > 0) {
         children.push(
           makeTable(
@@ -1211,28 +1245,74 @@ function appendMomentDistributionSection(
     }
   }
 
-  if (md.equations.length > 0) {
-    children.push(makeH2('步驟 03：綜合彎矩分配平衡聯立方程式'));
-    if (md.twoJointLoopNote) {
-      children.push(makeFormula(md.twoJointLoopNote.formulaLatex, '兩節點閉合迴圈公式'));
+  // Step 3: Symbolic 綜合彎矩分配表 + numbered arrow steps ① -> ⑧
+  children.push(
+    makeH2('步驟 03：綜合彎矩分配填表（出發點假設 ΣD.M → 近端分配、遠端傳遞 ΣC.O.M → 倒推至到達點）')
+  );
+  if (md.propagationSteps.length > 0) {
+    children.push(
+      makeBody(
+        `取節點 ${md.originJointIds.join('、')} 為「出發點」，依近端分配與遠端傳遞關係逐步倒推至「到達點」節點 ${md.arrivalJointIds.join('、')}，先填滿下表所有符號欄位再求解：`
+      )
+    );
+
+    if (md.columns.length > 0 && md.symbolicTableRows.length > 0) {
+      const symHeaders = [
+        '項目',
+        ...md.columns.map((c) => (c.isSpring ? `${c.nodeId}(kθ)` : `${c.key}${c.isPinModified ? '*' : ''}`)),
+      ];
+      const symRows = md.symbolicTableRows.map((row) => [
+        row.label,
+        ...md.columns.map((c) => {
+          const badge = row.cellBadges?.[c.key] ? `${row.cellBadges[c.key]} ` : '';
+          if (row.textValues && row.textValues[c.key] !== undefined) {
+            return `${badge}${latexToReadableText(row.textValues[c.key])}`;
+          }
+          const val = row.values?.[c.key];
+          if (val === undefined) return '—';
+          if (row.type === 'df') return fmtNum(val, 4);
+          if (row.type === 'cof') return fmtNum(val, 2);
+          return fmtNum(val, 3);
+        }),
+      ]);
+      children.push(makeTable(symHeaders, symRows, { compact: true, highlightLastRow: true }));
     }
+
+    for (const step of md.propagationSteps) {
+      children.push(
+        makeBody(`${step.arrowBadge} ${step.title}`, { bold: true }),
+        makeBody(step.description, { indent: 180 })
+      );
+      for (const tex of step.formulasLatex) {
+        children.push(makeFormula(tex, step.arrowBadge));
+      }
+    }
+  } else {
+    children.push(makeBody('本結構無自由轉動節點，不需進行節點彎矩分配與傳遞。'));
+  }
+
+  // Step 4: Arrival joint equilibrium (+ sway shear equilibrium) AFTER symbolic table
+  children.push(
+    makeH2(
+      md.hasSway
+        ? `步驟 04：由到達點（${md.arrivalJointIds.join('、') || '—'}）彎矩平衡與側移剪力平衡求解未知數`
+        : `步驟 04：由到達點（${md.arrivalJointIds.join('、') || '—'}）彎矩平衡求解未知數`
+    )
+  );
+  if (md.equations.length > 0) {
     for (const eq of md.equations) {
       children.push(
         makeBody(eq.title, { bold: true }),
-        makeFormula(eq.symbolicLatex, '符號式'),
-        makeFormula(eq.expandedLatex, '展開式')
+        makeFormula(eq.symbolicLatex, '平衡式'),
+        makeFormula(eq.expandedLatex, '化簡式')
       );
     }
-  }
-
-  if (md.jointUnknowns.length > 0 || md.swayParams.length > 0) {
-    children.push(makeH2('步驟 04：聯立解得節點總分配量 D 與側移參數 S'));
     const solRows: string[][] = [
-      ...md.jointUnknowns.map((ju) => [
-        latexToReadableText(ju.symbol),
-        `節點 ${ju.nodeId} 總分配彎矩`,
-        `${fmtNum(ju.solvedD, 4)} ${mUnit}`,
-        `θ_${ju.nodeId} = ${ju.solvedThetaCW.toExponential(4)} rad`,
+      ...md.seedVars.map((sv) => [
+        latexToReadableText(sv.symbol),
+        `出發點節點 ${sv.originJointId} 假設未知數`,
+        `${fmtNum(sv.solvedValue, 4)} ${mUnit}`,
+        latexToReadableText(sv.assignmentSummaryLatex),
       ]),
       ...md.swayParams.map((sp) => [
         latexToReadableText(sp.symbol),
@@ -1241,12 +1321,23 @@ function appendMomentDistributionSection(
         `${latexToReadableText(sp.swaySymbol)} = ${sp.solvedDelta.toExponential(4)} m`,
       ]),
     ];
-    children.push(makeTable(['未知參數', '說明', '求得數值', '對應實際變位'], solRows));
+    if (solRows.length > 0) {
+      children.push(makeTable(['未知數', '說明', '求解數值', '對應分配 / 變位'], solRows, { compact: true }));
+    }
+  } else {
+    children.push(makeBody('本結構無未知數需聯立求解，固端彎矩即為最終精確解。'));
   }
 
+  // Step 5: Final substituted numerical 綜合彎矩分配總表 + joint balance check
   if (md.columns.length > 0 && md.tableRows.length > 0) {
-    children.push(makeH2('步驟 05：綜合彎矩分配總表'));
-    const headers = ['項目', ...md.columns.map((c) => `${c.nodeId}-${c.farNodeId}`)];
+    children.push(
+      makeH2('步驟 05：代回綜合彎矩分配表求最終桿端彎矩與平衡檢核'),
+      makeBody('將步驟 04 求得之未知數代回符號表中各欄，即得各桿端最終彎矩：')
+    );
+    const headers = [
+      '項目',
+      ...md.columns.map((c) => (c.isSpring ? `${c.nodeId}(kθ)` : `${c.key}${c.isPinModified ? '*' : ''}`)),
+    ];
     const rows = md.tableRows.map((row) => [
       row.label,
       ...md.columns.map((c) => {
@@ -1255,17 +1346,17 @@ function appendMomentDistributionSection(
         }
         const val = row.values?.[c.key];
         if (val === undefined) return '—';
-        if (row.type === 'df') return fmtNum(val, 3);
+        if (row.type === 'df') return fmtNum(val, 4);
         if (row.type === 'cof') return fmtNum(val, 2);
-        return fmtNum(val, 2);
+        return fmtNum(val, 3);
       }),
     ]);
     children.push(makeTable(headers, rows, { compact: true, highlightLastRow: true }));
   }
 
   if (md.jointBalanceChecks.length > 0) {
-    children.push(makeH2('步驟 06：節點彎矩平衡檢核'));
     children.push(
+      makeBody('節點彎矩平衡檢核：', { bold: true }),
       makeTable(
         ['節點', `桿端彎矩總和 ΣM (${mUnit})`, `外加節點彎矩 Mz (${mUnit})`, '不平衡殘差'],
         md.jointBalanceChecks.map((jc) => [
@@ -1274,6 +1365,54 @@ function appendMomentDistributionSection(
           fmtNum(jc.externalMomentCW, 4),
           fmtNum(jc.residual, 5),
         ])
+      )
+    );
+  }
+
+  // Step 6: Back-solve joint rotations & sway displacements from D_i and S_s
+  children.push(
+    makeH2('步驟 06：由各節點總分配彎矩 Dᵢ 與側移參數反求轉角與位移'),
+    makeBody(
+      '由各自由節點之總分配彎矩 Dᵢ = Σ(ΣD.M)ᵢⱼ 與勁度關係反求節點轉角與側移量（採修正勁度 K* = 3EI/L 凝縮之鉸端節點，則由桿端零彎矩條件 Mₚq = 0 回代求轉角）：'
+    ),
+    makeFormula(
+      md.hasSway
+        ? '\\theta_i^{\\text{CW}} = \\frac{D_i}{\\sum K_i}, \\qquad \\Delta_s = \\frac{S_s}{c_s\\,EI_0}, \\qquad \\theta_i^{\\text{CCW}} = -\\theta_i^{\\text{CW}}'
+        : '\\theta_i^{\\text{CW}} = \\frac{D_i}{\\sum K_i}, \\qquad \\theta_i^{\\text{CCW}} = -\\theta_i^{\\text{CW}}',
+      '反求公式'
+    )
+  );
+
+  for (const step of md.displacementSteps) {
+    children.push(makeBody(step.title, { bold: true }));
+    if (step.description) {
+      children.push(makeBody(step.description));
+    }
+    for (const tex of step.formulasLatex) {
+      children.push(makeFormula(tex));
+    }
+  }
+
+  if (result.nodes.length > 0) {
+    const baseEI = result.model.baseEI;
+    const dispRows = result.nodes.map((n) => {
+      const d = md.nodalDisplacements[n.nodeId] ?? { ux: 0, uy: 0, theta: 0 };
+      const thetaCW = Math.abs(-d.theta) < 1e-12 ? 0 : -d.theta;
+      return [
+        n.nodeId,
+        `${fmtNum(d.ux * 1000, 3)}${Math.abs(d.ux) > 1e-9 ? (d.ux > 0 ? ' →' : ' ←') : ''}`,
+        fmtNum(d.ux * baseEI, 3),
+        `${fmtNum(d.uy * 1000, 3)}${Math.abs(d.uy) > 1e-9 ? (d.uy > 0 ? ' ↑' : ' ↓') : ''}`,
+        fmtNum(d.uy * baseEI, 3),
+        `${fmtNum(thetaCW, 6)}${Math.abs(thetaCW) > 1e-9 ? (thetaCW > 0 ? ' ↻' : ' ↺') : ''}`,
+        fmtNum(thetaCW * baseEI, 3),
+      ];
+    });
+    children.push(
+      makeTable(
+        ['節點', 'uₓ (mm)', 'EI₀·uₓ', 'uᵧ (mm)', 'EI₀·uᵧ', 'θ (rad, ↻+)', 'EI₀·θ'],
+        dispRows,
+        { compact: true }
       )
     );
   }
@@ -2333,10 +2472,30 @@ function appendMethodToDoc(
   const methodMeta = FRAME_EXPORT_METHODS.find((m) => m.id === method);
   const methodTitle = `${headingPrefix}${methodMeta?.label ?? method}`;
 
+  if (method === 'moment_distribution') {
+    const md = result.momentDistribution;
+    const mdUnknownCount = md.applicable
+      ? md.seedVars.length + md.swayParams.length
+      : dispDofCount;
+    if (mdUnknownCount > 3) {
+      const parts: string[] = [];
+      if (md.applicable) {
+        if (md.seedVars.length > 0) parts.push(`出發點未知數 ${md.seedVars.length} 個`);
+        if (md.swayParams.length > 0) parts.push(`側移未知數 ${md.swayParams.length} 個`);
+      }
+      const detail = parts.length > 0 ? `（${parts.join('、')}）` : '';
+      appendOverLimitSummarySection(
+        children,
+        result,
+        methodTitle,
+        `本結構綜合彎矩分配法共需 ${mdUnknownCount} 個未知數${detail}（超過 3 個未知數上限），已省略詳細計算步驟，僅列出最終內力結果。`
+      );
+      return;
+    }
+  }
+
   if (
-    (method === 'slope_deflection' ||
-      method === 'moment_distribution' ||
-      method === 'direct_stiffness') &&
+    (method === 'slope_deflection' || method === 'direct_stiffness') &&
     dispDofCount > 3
   ) {
     appendOverLimitSummarySection(
