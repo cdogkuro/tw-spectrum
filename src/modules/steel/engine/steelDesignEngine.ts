@@ -1045,7 +1045,7 @@ export function analyzeSteelRbsConnection(
     {
       id: 'panel-zone',
       title: '柱腹板接頭區抗剪檢核 (Panel Zone)',
-      codeRef: isTw ? '台灣鋼構規範 §13.4.4 / LRFD §11.1.7 (φv=0.9)' : 'AISC 360 J10.6 / 341 E3.6e',
+      codeRef: isTw ? '台灣鋼構規範 §13.4.4 / LRFD §11.2.7 (φv=0.9)' : 'AISC 360 J10.6 / 341 E3.6e',
       demand: `Vu,pz = ${formatForce(pzDemandVuKN, unit)}`,
       capacity: `φRv = ${formatForce(pzCapacityVcKN, unit)}`,
       ratio: pzRatio,

@@ -18,6 +18,13 @@ import {
   TwConnDetailDiagram,
   TwLoadCombServiceDiagram,
 } from './TwLrfdExtendedDiagrams';
+import {
+  SteelCalcProcessPanel,
+  buildCompositeCalcSteps,
+  buildConcentratedCalcSteps,
+  buildConnDetailCalcSteps,
+  buildLoadCombServiceCalcSteps,
+} from './SteelCalcProcessPanel';
 
 const INPUT_CLS =
   'w-full rounded-[4px] border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-[#2d3b4e] dark:bg-[#0a0d13] dark:text-[#f1f5f9]';
@@ -401,6 +408,10 @@ export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }
         </div>
         <TwCompositeDiagram input={input} result={res} isDark={isDark} />
         <CheckListTable checks={res.checks} />
+        <SteelCalcProcessPanel
+          subtitle={`台灣 LRFD 第九章 · ${res.sectionName} (${res.materialName})`}
+          steps={buildCompositeCalcSteps(input, res, unit)}
+        />
       </section>
     </div>
   );
@@ -533,6 +544,10 @@ export const TwConcentratedForceTab: React.FC<{ unit: SteelUnitSystem; isDark: b
         </div>
         <TwConcentratedForceDiagram input={input} result={res} unit={unit} isDark={isDark} />
         <CheckListTable checks={res.checks} />
+        <SteelCalcProcessPanel
+          subtitle={`台灣 LRFD §11.2 · ${res.sectionName} (${res.materialName})`}
+          steps={buildConcentratedCalcSteps(input, res, unit)}
+        />
       </section>
     </div>
   );
@@ -755,6 +770,10 @@ export const TwLoadCombServiceTab: React.FC<{ unit: SteelUnitSystem; isDark: boo
         </div>
 
         <CheckListTable checks={res.checks} />
+        <SteelCalcProcessPanel
+          subtitle="台灣 LRFD 第二章 §2.2 載重組合與第十一章使用性"
+          steps={buildLoadCombServiceCalcSteps(input, res, unit)}
+        />
       </section>
     </div>
   );
@@ -970,6 +989,10 @@ export const TwConnDetailTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean 
         </div>
         <TwConnDetailDiagram input={input} result={res} unit={unit} isDark={isDark} />
         <CheckListTable checks={res.checks} />
+        <SteelCalcProcessPanel
+          subtitle={input.mode === 'prying' ? '台灣 LRFD 第十章 端板受拉撬力效應' : '台灣 LRFD 第五章 §5.4 樞接構材'}
+          steps={buildConnDetailCalcSteps(input, res, unit)}
+        />
       </section>
     </div>
   );
