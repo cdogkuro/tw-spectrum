@@ -53,22 +53,22 @@ const CODE_DIFF_ROWS: Array<{
   chapter: string;
 }> = [
   {
-    item: '受壓構件強度係數與 ASD 軸壓公式',
-    twRule: 'LRFD φc = 0.85；ASD 採 Cc = √(2π²E/Fy) 與變動安全係數 F.S. 計算容許應力 Fa',
-    aiscRule: 'LRFD φc = 0.90；ASD 統一採 Ωc = 1.67（由 Fcr/Ωc 計算）',
-    chapter: '台灣 §4.2 / AISC Ch. E',
+    item: '受壓構材強度公式（含銲接箱型柱）與長細比',
+    twRule: 'LRFD §6.2 φc = 0.85，一般柱 Fcr = exp(−0.419λc²)Fy / 0.877Fy/λc²；§6.6 銲接箱型柱採專屬迴歸式 (0.211λc³ − 0.57λc² − 0.06λc + 1)Fy / 0.764Fy/λc²；§4.4 受壓 KL/r ≤ 200、受拉 L/r ≤ 300；ASD 採 Cc 與變動 F.S. 計算 Fa',
+    aiscRule: 'LRFD φc = 0.90，所有斷面統一採 0.658^(Fy/Fe)·Fy / 0.877Fe；ASD 統一採 Ωc = 1.67',
+    chapter: '台灣 LRFD §4.4, §6.2, §6.6 / AISC Ch. E',
   },
   {
-    item: '殘餘應力 Fr 與翼板非結實上限 λr',
-    twRule: '熱軋鋼 Fr = 70 MPa、焊接組合鋼 Fr = 115 MPa，FL = max(Fy − Fr, 0.5Fy)，熱軋翼板 λr = 0.83√(E/FL)',
-    aiscRule: '統一取 FL = 0.7Fy，熱軋翼板 λr = 1.0√(E/Fy)',
-    chapter: '台灣表 2.1, §5.1 / AISC B4.1b',
+    item: '殘餘應力 Fr、寬厚比表 4.5-1 與 LTB 界限',
+    twRule: 'LRFD 表 4.5-1（Fy 採 tf/cm²）：熱軋 Fr = 0.7、銲接 Fr = 1.16 tf/cm²；翼板 λp = 17/√Fy、λr = 37/√FL（熱軋）或 28/√FL（銲接），箱型柱 50/√Fy、63/√Fy；§7.2.2～§7.2.3 採 X1/X2 與 Lp = 80ry/√Fy（箱型 260ry√JA/Mp）；弱軸 §7.2.6 上限 1.5My',
+    aiscRule: '統一取 FL = 0.7Fy，熱軋翼板 λr = 1.0√(E/Fy)，弱軸上限 1.6My',
+    chapter: '台灣 LRFD 表 4.5-1, §7.2 / AISC B4.1b, F2',
   },
   {
     item: '構件腹板剪力強度',
-    twRule: 'LRFD 統一 φv = 0.90；ASD 容許剪應力 Fv = 0.40Fy（等效 Ωv = 1.50）',
-    aiscRule: '熱軋結實腹板 h/tw ≤ 2.24√(E/Fy) 取 φv = 1.00、Ωv = 1.50，其餘 φv = 0.90、Ωv = 1.67',
-    chapter: '台灣 §5.2 / AISC Ch. G2',
+    twRule: 'LRFD §7.3.2 統一 φv = 0.90、未加勁 kv = 5.0，依 h/tw 分三段：50√(kv/Fy) 與 62√(kv/Fy)（彈性挫屈式 7.3-3：1860kvAw/(h/tw)²）；ASD 容許剪應力 Fv = 0.40Fy',
+    aiscRule: '熱軋結實腹板 h/tw ≤ 2.24√(E/Fy) 取 φv = 1.00、Ωv = 1.50（kv = 5.34），其餘 φv = 0.90、Ωv = 1.67',
+    chapter: '台灣 LRFD §7.3.2 / AISC Ch. G2',
   },
   {
     item: '耐震高韌性 (SMF) 寬厚比限值',
@@ -177,12 +177,12 @@ export const SteelTheoryGuideView: React.FC = () => {
         <FormulaCard
           index="01"
           title="雙軸壓彎互制比 (PMM) 與軸力／剪力設計"
-          twStandard="台灣鋼構規範 §3.1, §4.2, §5.2, §7.1"
+          twStandard="台灣 LRFD §4.4, §5.2, §6.2, §6.6, §7.3.2, §8.2"
           aiscStandard="AISC 360-22 H1-1a / H1-1b"
           formula="Pr/Pc ≥ 0.2 ⇒ Pr/Pc + (8/9)·(Mrx/Mcx + Mry/Mcy) ≤ 1.0  |  Pr/Pc < 0.2 ⇒ Pr/(2Pc) + (Mrx/Mcx + Mry/Mcy) ≤ 1.0"
           points={[
-            '台灣規範 §7.1（式 7.1-1a / 7.1-1b）與 AISC H1-1 互制式形式相同；但台灣規範 LRFD §4.2 受壓折減係數採 φc = 0.85（AISC 360 為 0.90），受彎 φb = 0.90、受剪 §5.2 統一 φv = 0.90。',
-            '台灣規範 ASD §4.2 軸壓容許應力 Fa 依細長比 KL/r 與臨界細長比 Cc = √(2π²E/Fy) 計算變動安全係數 F.S. = 5/3 + 3(KL/r)/(8Cc) − (KL/r)³/(8Cc³)；剪力容許應力 Fv = 0.40Fy。',
+            '台灣 LRFD §8.2（式 8.2-1a / 8.2-1b）與 AISC H1-1 互制式形式相同；受拉 §5.2 φt = 0.90，受壓 §6.2 / §6.6 φc = 0.85（銲接箱型柱採 §6.6 式 6.6-2/3 專屬公式），受彎 §7.2.1 φb = 0.90，受剪 §7.3.2 統一 φv = 0.90（kv = 5.0 三段式）。',
+            '台灣 LRFD §4.4 規定受壓構材長細比 KL/r 不宜超過 200、受拉構材 L/r 不宜超過 300；ASD 則維持原有 Cc 與變動 F.S. 計算容許軸壓應力 Fa。',
             '軸壓挫屈同步檢核強軸撓曲 (Fex)、弱軸撓曲 (Fey) 與扭轉挫屈 (Fez)，並對細長肢材自動折減有效面積 Ae。',
           ]}
         />
@@ -190,12 +190,12 @@ export const SteelTheoryGuideView: React.FC = () => {
         <FormulaCard
           index="02"
           title="側向扭轉挫屈 (LTB)、殘餘應力與耐震寬厚比"
-          twStandard="台灣鋼構規範 表2.1, §5.1, 表13.1"
+          twStandard="台灣 LRFD 表4.5-1, §7.2.2～§7.2.6, 表13.1"
           aiscStandard="AISC 360 F2/F7 & 341 D1.1"
-          formula="Lp = 1.76·ry·√(E/Fy)  |  FL = Fy − Fr (台灣)  |  Mn = Cb·[Mp − (Mp − FL·Sx)·(Lb − Lp)/(Lr − Lp)] ≤ Mp"
+          formula="Lp = 80ry/√Fy (I型) · 260ry√(JA)/Mp (箱型)  |  FL = Fy − Fr  |  Mn = Cb·[Mp − (Mp − Mr)·(Lb − Lp)/(Lr − Lp)] ≤ Mp"
           points={[
-            '台灣規範 §5.1 與表 2.1 明確區分殘餘應力 Fr：熱軋型鋼 (RH) 取 Fr = 70 MPa、焊接組合型鋼 (BH) 取 Fr = 115 MPa，使 FL = Fy − Fr 與翼板非結實上限 λr = 0.83√(E/FL) 更貼近國內製程。',
-            '無側撐長度 Lb ≤ Lp 發揮全塑性彎矩 Mp；Lp < Lb ≤ Lr 屬非彈性 LTB；Lb > Lr 進入彈性 LTB；BOX 焊接箱型柱因閉合抗扭常數 J 極大，不易發生 LTB，主控為寬厚比與局部挫屈。',
+            '台灣 LRFD 表 4.5-1 與 §7.2.2 明確區分殘餘應力 Fr：熱軋型鋼 (RH) 取 0.7 tf/cm²、銲接組合型鋼 (BH) 取 1.16 tf/cm²；寬厚比依表 4.5-1（Fy 以 tf/cm² 計）判別結實／半結實／細長斷面，並計入腹板軸壓比折減。',
+            'I 型梁 LTB 依 §7.2.2 式 (7.2-4)～(7.2-7) 計算 X1、X2 與 Lr，彈性 LTB 依 §7.2.3 式 (7.2-11)；箱型斷面依式 (7.2-3)/(7.2-8)/(7.2-12)；弱軸受彎依 §7.2.6 上限為 1.5My。',
             '台灣規範第 13 章表 13.1 規定特殊抗彎構架 (SMF) 高韌性寬厚比：H 型鋼翼板 bf/(2tf) ≤ 0.30√(E/Fy)、箱型柱 b/t ≤ 0.64√(E/Fy)，腹板則依軸力比 Ca ≤ 0.125 分段檢核。',
           ]}
         />
