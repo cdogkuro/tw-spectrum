@@ -53,6 +53,7 @@ import {
   WELD_ELECTRODES,
 } from './data/steelCatalog';
 import {
+  KN_PER_TF,
   STEEL_MEMBER_PRESETS,
   analyzeSteelBasePlate,
   analyzeSteelConnection,
@@ -475,6 +476,16 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
   const numChange = (val: string, fallback = 0) => {
     const n = Number(val);
     return Number.isFinite(n) ? n : fallback;
+  };
+
+  const forceUnit = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const momentUnit = model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
+  const toDispForce = (kn: number) =>
+    model.unitSystem === 'tf-m' ? Number((kn / KN_PER_TF).toFixed(2)) : kn;
+  const fromDispForce = (val: string, fallbackKN = 0) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallbackKN;
+    return model.unitSystem === 'tf-m' ? Number((n * KN_PER_TF).toFixed(4)) : n;
   };
 
   const isTwLrfdMode =
@@ -959,60 +970,64 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
               {/* Design Forces & Unbraced Lengths */}
               <div className={CARD_CLS}>
                 <div className="mb-3 text-xs font-bold text-slate-900 dark:text-[#f1f5f9]">
-                  設計內力（{model.designMethod} · 輸入單位 kN / kN·m）
+                  設計內力（{model.designMethod} · 輸入單位 {forceUnit} / {momentUnit}）
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className={LABEL_CLS}>軸力 Pu (kN, 壓正拉負)</label>
+                    <label className={LABEL_CLS}>軸力 Pu ({forceUnit}, 壓正拉負)</label>
                     <input
                       type="number"
-                      value={model.member.puKN}
+                      step={model.unitSystem === 'tf-m' ? '1' : '10'}
+                      value={toDispForce(model.member.puKN)}
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
-                          member: { ...p.member, puKN: numChange(e.target.value) },
+                          member: { ...p.member, puKN: fromDispForce(e.target.value) },
                         }))
                       }
                       className={INPUT_CLS}
                     />
                   </div>
                   <div>
-                    <label className={LABEL_CLS}>強軸彎矩 Mux (kN·m)</label>
+                    <label className={LABEL_CLS}>強軸彎矩 Mux ({momentUnit})</label>
                     <input
                       type="number"
-                      value={model.member.muxKNm}
+                      step={model.unitSystem === 'tf-m' ? '1' : '10'}
+                      value={toDispForce(model.member.muxKNm)}
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
-                          member: { ...p.member, muxKNm: numChange(e.target.value) },
+                          member: { ...p.member, muxKNm: fromDispForce(e.target.value) },
                         }))
                       }
                       className={INPUT_CLS}
                     />
                   </div>
                   <div>
-                    <label className={LABEL_CLS}>弱軸彎矩 Muy (kN·m)</label>
+                    <label className={LABEL_CLS}>弱軸彎矩 Muy ({momentUnit})</label>
                     <input
                       type="number"
-                      value={model.member.muyKNm}
+                      step={model.unitSystem === 'tf-m' ? '1' : '10'}
+                      value={toDispForce(model.member.muyKNm)}
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
-                          member: { ...p.member, muyKNm: numChange(e.target.value) },
+                          member: { ...p.member, muyKNm: fromDispForce(e.target.value) },
                         }))
                       }
                       className={INPUT_CLS}
                     />
                   </div>
                   <div>
-                    <label className={LABEL_CLS}>強軸剪力 Vux (kN)</label>
+                    <label className={LABEL_CLS}>強軸剪力 Vux ({forceUnit})</label>
                     <input
                       type="number"
-                      value={model.member.vuxKN}
+                      step={model.unitSystem === 'tf-m' ? '1' : '10'}
+                      value={toDispForce(model.member.vuxKN)}
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
-                          member: { ...p.member, vuxKN: numChange(e.target.value) },
+                          member: { ...p.member, vuxKN: fromDispForce(e.target.value) },
                         }))
                       }
                       className={INPUT_CLS}
@@ -1134,17 +1149,17 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       <div className="grid grid-cols-2 gap-2.5">
                         <div>
                           <label className={LABEL_CLS}>
-                            設計扭矩 Tu ({model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m'})
+                            設計扭矩 Tu ({momentUnit})
                           </label>
                           <input
                             type="number"
-                            step="5"
+                            step={model.unitSystem === 'tf-m' ? '0.5' : '5'}
                             min="0"
-                            value={model.member.tuKNm ?? 0}
+                            value={toDispForce(model.member.tuKNm ?? 0)}
                             onChange={(e) =>
                               setModel((p) => ({
                                 ...p,
-                                member: { ...p.member, tuKNm: Math.max(0, numChange(e.target.value, 0)) },
+                                member: { ...p.member, tuKNm: Math.max(0, fromDispForce(e.target.value, 0)) },
                               }))
                             }
                             className={INPUT_CLS}
@@ -1678,28 +1693,30 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className={LABEL_CLS}>重力剪力 Vg (kN)</label>
+                    <label className={LABEL_CLS}>重力剪力 Vg ({forceUnit})</label>
                     <input
                       type="number"
-                      value={model.rbs.vGravityKN}
+                      step={model.unitSystem === 'tf-m' ? '1' : '5'}
+                      value={toDispForce(model.rbs.vGravityKN)}
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
-                          rbs: { ...p.rbs, vGravityKN: numChange(e.target.value, 180) },
+                          rbs: { ...p.rbs, vGravityKN: fromDispForce(e.target.value, 180) },
                         }))
                       }
                       className={INPUT_CLS}
                     />
                   </div>
                   <div>
-                    <label className={LABEL_CLS}>柱軸壓 Pu_col (kN)</label>
+                    <label className={LABEL_CLS}>柱軸壓 Pu_col ({forceUnit})</label>
                     <input
                       type="number"
-                      value={model.rbs.colAxialPuKN}
+                      step={model.unitSystem === 'tf-m' ? '5' : '50'}
+                      value={toDispForce(model.rbs.colAxialPuKN)}
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
-                          rbs: { ...p.rbs, colAxialPuKN: numChange(e.target.value, 4000) },
+                          rbs: { ...p.rbs, colAxialPuKN: fromDispForce(e.target.value, 4000) },
                         }))
                       }
                       className={INPUT_CLS}
@@ -1853,29 +1870,31 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className={LABEL_CLS}>設計剪力 Vu (kN)</label>
+                    <label className={LABEL_CLS}>設計剪力 Vu ({forceUnit})</label>
                     <input
                       type="number"
-                      value={model.connection.vuKN}
+                      step={model.unitSystem === 'tf-m' ? '1' : '10'}
+                      value={toDispForce(model.connection.vuKN)}
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
-                          connection: { ...p.connection, vuKN: numChange(e.target.value, 400) },
+                          connection: { ...p.connection, vuKN: fromDispForce(e.target.value, 400) },
                         }))
                       }
                       className={INPUT_CLS}
                     />
                   </div>
                   <div>
-                    <label className={LABEL_CLS}>軸拉力 Nu (kN)</label>
+                    <label className={LABEL_CLS}>軸拉力 Nu ({forceUnit})</label>
                     <input
                       type="number"
                       min="0"
-                      value={model.connection.nuKN}
+                      step={model.unitSystem === 'tf-m' ? '1' : '5'}
+                      value={toDispForce(model.connection.nuKN)}
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
-                          connection: { ...p.connection, nuKN: numChange(e.target.value, 0) },
+                          connection: { ...p.connection, nuKN: fromDispForce(e.target.value, 0) },
                         }))
                       }
                       className={INPUT_CLS}
@@ -2266,42 +2285,45 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
 
                   <div className="grid grid-cols-3 gap-2">
                     <div>
-                      <label className={LABEL_CLS}>軸壓 Pu (kN)</label>
+                      <label className={LABEL_CLS}>軸壓 Pu ({forceUnit})</label>
                       <input
                         type="number"
-                        value={model.baseplate.puKN}
+                        step={model.unitSystem === 'tf-m' ? '5' : '50'}
+                        value={toDispForce(model.baseplate.puKN)}
                         onChange={(e) =>
                           setModel((p) => ({
                             ...p,
-                            baseplate: { ...p.baseplate, puKN: numChange(e.target.value, 3000) },
+                            baseplate: { ...p.baseplate, puKN: fromDispForce(e.target.value, 3000) },
                           }))
                         }
                         className={INPUT_CLS}
                       />
                     </div>
                     <div>
-                      <label className={LABEL_CLS}>彎矩 Mu (kN·m)</label>
+                      <label className={LABEL_CLS}>彎矩 Mu ({momentUnit})</label>
                       <input
                         type="number"
-                        value={model.baseplate.muKNm}
+                        step={model.unitSystem === 'tf-m' ? '2' : '20'}
+                        value={toDispForce(model.baseplate.muKNm)}
                         onChange={(e) =>
                           setModel((p) => ({
                             ...p,
-                            baseplate: { ...p.baseplate, muKNm: numChange(e.target.value, 600) },
+                            baseplate: { ...p.baseplate, muKNm: fromDispForce(e.target.value, 600) },
                           }))
                         }
                         className={INPUT_CLS}
                       />
                     </div>
                     <div>
-                      <label className={LABEL_CLS}>剪力 Vu (kN)</label>
+                      <label className={LABEL_CLS}>剪力 Vu ({forceUnit})</label>
                       <input
                         type="number"
-                        value={model.baseplate.vuKN}
+                        step={model.unitSystem === 'tf-m' ? '1' : '10'}
+                        value={toDispForce(model.baseplate.vuKN)}
                         onChange={(e) =>
                           setModel((p) => ({
                             ...p,
-                            baseplate: { ...p.baseplate, vuKN: numChange(e.target.value, 350) },
+                            baseplate: { ...p.baseplate, vuKN: fromDispForce(e.target.value, 350) },
                           }))
                         }
                         className={INPUT_CLS}
@@ -2627,7 +2649,9 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
         {activeTab === 'concentrated' && (
           <TwConcentratedForceTab unit={model.unitSystem} isDark={isDark} />
         )}
-        {activeTab === 'loadcomb' && <TwLoadCombServiceTab isDark={isDark} />}
+        {activeTab === 'loadcomb' && (
+          <TwLoadCombServiceTab unit={model.unitSystem} isDark={isDark} />
+        )}
         {activeTab === 'conndetail' && <TwConnDetailTab unit={model.unitSystem} isDark={isDark} />}
         {activeTab === 'theory' && <SteelTheoryGuideView />}
 
