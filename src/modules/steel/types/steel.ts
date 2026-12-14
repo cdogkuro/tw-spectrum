@@ -202,6 +202,16 @@ export interface SteelRbsInput {
 }
 
 /** 3. Shear Tab, High-Strength Bolt Group & Fillet Weld Input */
+export type BoltLayoutMode = 'grid' | 'staggered' | 'custom';
+
+export interface CustomBoltCoord {
+  id: string;
+  /** Horizontal distance from column weld face / plate left edge (mm, right+) */
+  xMm: number;
+  /** Vertical coordinate relative to plate vertical center (mm, up+) */
+  yMm: number;
+}
+
 export interface SteelConnectionInput {
   /** Factored vertical shear Vu (kN) */
   vuKN: number;
@@ -217,13 +227,24 @@ export interface SteelConnectionInput {
   /** Slip-critical check */
   checkSlipCritical: boolean;
   fayingSurfaceClass: 'A' | 'B';
-  /** Bolt pattern */
+  /** Bolt layout mode (default 'grid' for backward compatibility) */
+  layoutMode?: BoltLayoutMode;
+  /** Bolt pattern (used in 'grid' and 'staggered' modes, and as generator template) */
   boltRows: number;
   boltCols: number;
   pitchMm: number;
   gageMm: number;
   edgeDistVertMm: number;
   edgeDistHorizMm: number;
+  /** Staggered pattern vertical shift for alternating columns (mm, default pitchMm / 2) */
+  staggerOffsetMm?: number;
+  /** In staggered mode, trim 1 bolt on odd columns for symmetric quincunx (default true when rows>=2) */
+  staggerTrimOddCols?: boolean;
+  /** Custom bolt coordinates in plate-local frame (used when layoutMode === 'custom') */
+  customBolts?: CustomBoltCoord[];
+  /** Optional explicit plate dimensions in custom mode (mm) */
+  customPlateWidthMm?: number;
+  customPlateHeightMm?: number;
   /** Shear tab plate */
   plateMaterialId: string;
   plateThicknessMm: number;
@@ -405,10 +426,17 @@ export interface SteelRbsResult {
 }
 
 export interface BoltForcePoint {
+  id: string;
   row: number;
   col: number;
+  /** Centroid-relative horizontal coordinate dx (mm, right+) */
   xMm: number;
+  /** Centroid-relative vertical coordinate dy (mm, up+) */
   yMm: number;
+  /** Plate-local horizontal coordinate from left weld edge (mm, right+) */
+  plateXMm: number;
+  /** Plate-local vertical coordinate from plate horizontal centerline (mm, up+) */
+  plateYMm: number;
   vxKN: number;
   vyKN: number;
   resultantKN: number;
@@ -419,9 +447,15 @@ export interface SteelConnectionResult {
   boltGrade: BoltGradeSpec;
   plateMaterial: SteelMaterialGrade;
   weldElectrode: WeldElectrodeSpec;
+  layoutMode: BoltLayoutMode;
   totalBolts: number;
   plateHeightMm: number;
   plateWidthMm: number;
+  /** Bolt group centroid in plate-local frame (mm) */
+  centroidXMm: number;
+  centroidYMm: number;
+  /** Polar moment of inertia sum(dx^2 + dy^2) (mm^2) */
+  sumR2Mm2: number;
   // Per-bolt capacities
   abMm2: number;
   phiRnShearKN: number;
@@ -436,7 +470,13 @@ export interface SteelConnectionResult {
   boltForces: BoltForcePoint[];
   // Spacing & edge checks
   minPitchMm: number;
+  maxPitchMm: number;
   minEdgeMm: number;
+  maxEdgeMm: number;
+  minActualSpacingMm: number;
+  maxActualSpacingMm: number;
+  minActualEdgeMm: number;
+  maxActualEdgeMm: number;
   geometryOk: boolean;
   // Shear tab plate checks
   plateGrossShearCapKN: number;

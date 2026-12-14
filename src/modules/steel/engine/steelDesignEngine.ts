@@ -11,7 +11,9 @@ import {
 } from '../data/steelCatalog';
 import type {
   BoltForcePoint,
+  BoltLayoutMode,
   ComputedSectionProps,
+  CustomBoltCoord,
   SteelBasePlateInput,
   SteelBasePlateResult,
   SteelCheckItem,
@@ -1121,6 +1123,229 @@ export function analyzeSteelRbsConnection(
  * - TW_STEEL：台灣鋼構造建築物鋼結構設計技術規範（LRFD 第 10 章：§10.2 銲接、§10.3 螺栓、§10.4 斷裂與塊狀撕裂、§10.5 連接元件）
  * - AISC_360：AISC 360-22 Ch. J
  */
+export interface GeneratedBoltGeometry {
+  layoutMode: BoltLayoutMode;
+  bolts: Array<{
+    id: string;
+    row: number;
+    col: number;
+    plateXMm: number;
+    plateYMm: number;
+  }>;
+  plateWidthMm: number;
+  plateHeightMm: number;
+}
+
+/**
+ * 依據排布模式（矩形陣列 / 交錯梅花 / 自訂座標）生成接合板局部座標系之螺栓位置與板尺寸
+ * 座標定義：
+ * - plateXMm：距左側柱面角焊道邊緣之水平距離 (mm，向右為正)
+ * - plateYMm：距接合板水平中心線之垂直座標 (mm，向上為正)
+ */
+export function generateConnectionBoltLayout(
+  input: SteelConnectionInput
+): GeneratedBoltGeometry {
+  const layoutMode: BoltLayoutMode = input.layoutMode ?? 'grid';
+  const nRows = Math.max(Math.round(input.boltRows), 1);
+  const nCols = Math.max(Math.round(input.boltCols), 1);
+  const pitch = Math.max(input.pitchMm, 1);
+  const gage = Math.max(input.gageMm, 1);
+  const edgeV = Math.max(input.edgeDistVertMm, 10);
+  const edgeH = Math.max(input.edgeDistHorizMm, 10);
+
+  if (layoutMode === 'custom' && input.customBolts && input.customBolts.length > 0) {
+    const bolts = input.customBolts.map((b, idx) => ({
+      id: b.id || `b-${idx + 1}`,
+      row: idx + 1,
+      col: 1,
+      plateXMm: Number.isFinite(b.xMm) ? b.xMm : edgeH,
+      plateYMm: Number.isFinite(b.yMm) ? b.yMm : 0,
+    }));
+    const maxX = Math.max(...bolts.map((b) => b.plateXMm));
+    const maxAbsY = Math.max(...bolts.map((b) => Math.abs(b.plateYMm)));
+    const autoW = Math.max(maxX + edgeH, 90);
+    const autoH = Math.max(2 * maxAbsY + 2 * edgeV, 90);
+    const plateWidthMm =
+      input.customPlateWidthMm && input.customPlateWidthMm > 0
+        ? Math.max(input.customPlateWidthMm, maxX + 10, 60)
+        : autoW;
+    const plateHeightMm =
+      input.customPlateHeightMm && input.customPlateHeightMm > 0
+        ? Math.max(input.customPlateHeightMm, 2 * maxAbsY + 20, 60)
+        : autoH;
+    return { layoutMode: 'custom', bolts, plateWidthMm, plateHeightMm };
+  }
+
+  if (layoutMode === 'staggered') {
+    const staggerOffset = input.staggerOffsetMm ?? Math.round(pitch / 2);
+    const trimOdd = (input.staggerTrimOddCols ?? true) && nRows >= 2 && nCols >= 2;
+    const raw: Array<{ id: string; row: number; col: number; plateXMm: number; plateYMm: number }> = [];
+    let counter = 1;
+    for (let c = 0; c < nCols; c++) {
+      const x = edgeH + c * gage;
+      if (c % 2 === 1 && trimOdd) {
+        const count = nRows - 1;
+        for (let r = 0; r < count; r++) {
+          const y = ((count - 1) / 2 - r) * pitch + (staggerOffset - pitch / 2);
+          raw.push({ id: `b-${counter++}`, row: r + 1, col: c + 1, plateXMm: x, plateYMm: y });
+        }
+      } else {
+        const shift = c % 2 === 1 ? staggerOffset : 0;
+        for (let r = 0; r < nRows; r++) {
+          const y = ((nRows - 1) / 2 - r) * pitch + shift;
+          raw.push({ id: `b-${counter++}`, row: r + 1, col: c + 1, plateXMm: x, plateYMm: y });
+        }
+      }
+    }
+    const minY = Math.min(...raw.map((b) => b.plateYMm));
+    const maxY = Math.max(...raw.map((b) => b.plateYMm));
+    const midY = (minY + maxY) / 2;
+    const bolts = raw.map((b) => ({
+      ...b,
+      plateYMm: Math.round((b.plateYMm - midY) * 10) / 10,
+    }));
+    const plateWidthMm = (nCols - 1) * gage + 2 * edgeH;
+    const plateHeightMm = Math.round((maxY - minY + 2 * edgeV) * 10) / 10;
+    return { layoutMode: 'staggered', bolts, plateWidthMm, plateHeightMm };
+  }
+
+  // Default rectangular grid
+  const plateHeightMm = (nRows - 1) * pitch + 2 * edgeV;
+  const plateWidthMm = (nCols - 1) * gage + 2 * edgeH;
+  const bolts: Array<{ id: string; row: number; col: number; plateXMm: number; plateYMm: number }> = [];
+  let counter = 1;
+  for (let r = 0; r < nRows; r++) {
+    for (let c = 0; c < nCols; c++) {
+      bolts.push({
+        id: `b-${counter++}`,
+        row: r + 1,
+        col: c + 1,
+        plateXMm: edgeH + c * gage,
+        plateYMm: ((nRows - 1) / 2 - r) * pitch,
+      });
+    }
+  }
+  return { layoutMode: 'grid', bolts, plateWidthMm, plateHeightMm };
+}
+
+/** 產生常見自訂螺栓群範本（回傳自訂座標與建議板尺寸） */
+export function buildCustomBoltPreset(
+  preset: 'from-current' | 'staggered' | 'c-shape' | 'l-shape',
+  input: SteelConnectionInput
+): { bolts: CustomBoltCoord[]; plateWidthMm: number; plateHeightMm: number } {
+  const pitch = Math.max(input.pitchMm, 60);
+  const gage = Math.max(input.gageMm, 60);
+  const edgeV = Math.max(input.edgeDistVertMm, 35);
+  const edgeH = Math.max(input.edgeDistHorizMm, 35);
+
+  if (preset === 'from-current') {
+    const geom = generateConnectionBoltLayout(input);
+    return {
+      bolts: geom.bolts.map((b, idx) => ({
+        id: `b-${idx + 1}`,
+        xMm: Math.round(b.plateXMm),
+        yMm: Math.round(b.plateYMm),
+      })),
+      plateWidthMm: Math.round(geom.plateWidthMm),
+      plateHeightMm: Math.round(geom.plateHeightMm),
+    };
+  }
+
+  if (preset === 'staggered') {
+    const geom = generateConnectionBoltLayout({
+      ...input,
+      layoutMode: 'staggered',
+      boltRows: Math.max(input.boltRows, 4),
+      boltCols: Math.max(input.boltCols, 2),
+      staggerOffsetMm: Math.round(pitch / 2),
+      staggerTrimOddCols: true,
+    });
+    return {
+      bolts: geom.bolts.map((b, idx) => ({
+        id: `b-${idx + 1}`,
+        xMm: Math.round(b.plateXMm),
+        yMm: Math.round(b.plateYMm),
+      })),
+      plateWidthMm: Math.round(geom.plateWidthMm),
+      plateHeightMm: Math.round(geom.plateHeightMm),
+    };
+  }
+
+  if (preset === 'c-shape') {
+    const rows = Math.max(input.boltRows, 5);
+    const cols = Math.max(input.boltCols, 2);
+    const bolts: CustomBoltCoord[] = [];
+    let idx = 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        // Leave inner side middle bolts open (e.g. avoid beam web stiffener or piping)
+        const isMiddleRow = r > 0 && r < rows - 1;
+        if (c === cols - 1 && isMiddleRow) continue;
+        bolts.push({
+          id: `b-${idx++}`,
+          xMm: Math.round(edgeH + c * gage),
+          yMm: Math.round(((rows - 1) / 2 - r) * pitch),
+        });
+      }
+    }
+    return {
+      bolts,
+      plateWidthMm: Math.round((cols - 1) * gage + 2 * edgeH),
+      plateHeightMm: Math.round((rows - 1) * pitch + 2 * edgeV),
+    };
+  }
+
+  // 'l-shape'
+  const rows = Math.max(input.boltRows, 4);
+  const cols = Math.max(input.boltCols, 3);
+  const bolts: CustomBoltCoord[] = [];
+  let idx = 1;
+  for (let r = 0; r < rows; r++) {
+    bolts.push({
+      id: `b-${idx++}`,
+      xMm: Math.round(edgeH),
+      yMm: Math.round(((rows - 1) / 2 - r) * pitch),
+    });
+  }
+  for (let c = 1; c < cols; c++) {
+    bolts.push({
+      id: `b-${idx++}`,
+      xMm: Math.round(edgeH + c * gage),
+      yMm: Math.round(-((rows - 1) / 2) * pitch),
+    });
+  }
+  return {
+    bolts,
+    plateWidthMm: Math.round((cols - 1) * gage + 2 * edgeH),
+    plateHeightMm: Math.round((rows - 1) * pitch + 2 * edgeV),
+  };
+}
+
+/** 依據目前螺栓位置自動貼合接合板尺寸（保持最小邊距並垂直置中） */
+export function autoFitPlateToBolts(
+  bolts: CustomBoltCoord[],
+  edgeH: number,
+  edgeV: number
+): { bolts: CustomBoltCoord[]; plateWidthMm: number; plateHeightMm: number } {
+  if (bolts.length === 0) {
+    return { bolts: [], plateWidthMm: 2 * edgeH, plateHeightMm: 2 * edgeV };
+  }
+  const minX = Math.min(...bolts.map((b) => b.xMm));
+  const maxX = Math.max(...bolts.map((b) => b.xMm));
+  const minY = Math.min(...bolts.map((b) => b.yMm));
+  const maxY = Math.max(...bolts.map((b) => b.yMm));
+  const shiftX = edgeH - minX;
+  const midY = (minY + maxY) / 2;
+  const fitted = bolts.map((b) => ({
+    ...b,
+    xMm: Math.round((b.xMm + shiftX) * 10) / 10,
+    yMm: Math.round((b.yMm - midY) * 10) / 10,
+  }));
+  const plateWidthMm = Math.max(Math.round(maxX - minX + 2 * edgeH), 80);
+  const plateHeightMm = Math.max(Math.round(maxY - minY + 2 * edgeV), 80);
+  return { bolts: fitted, plateWidthMm, plateHeightMm };
+}
+
 export function analyzeSteelConnection(
   input: SteelConnectionInput,
   method: SteelDesignMethod,
@@ -1133,17 +1358,73 @@ export function analyzeSteelConnection(
   const plateMat = getSteelMaterial(input.plateMaterialId);
   const electrode = getWeldElectrode(input.weldElectrodeId);
 
-  const nRows = Math.max(Math.round(input.boltRows), 1);
-  const nCols = Math.max(Math.round(input.boltCols), 1);
-  const totalBolts = nRows * nCols;
+  const geom = generateConnectionBoltLayout(input);
+  const { layoutMode, bolts: rawBolts, plateHeightMm, plateWidthMm } = geom;
+  const totalBolts = Math.max(rawBolts.length, 1);
   const db = input.boltDiaMm;
   // 台灣 LRFD 表 10.3-5 標準孔徑為 d + 1.5 mm（淨面積另加 1.5 mm）；AISC 公制標準孔 d + 2 mm
   const dh = isTw ? db + 1.5 : db + 2;
   const netHoleWidth = isTw ? dh + 1.5 : dh + 2;
   const abMm2 = (Math.PI * db * db) / 4;
 
-  const plateHeightMm = (nRows - 1) * input.pitchMm + 2 * input.edgeDistVertMm;
-  const plateWidthMm = (nCols - 1) * input.gageMm + 2 * input.edgeDistHorizMm;
+  // True bolt group centroid in plate-local coordinates
+  const centroidXMm =
+    rawBolts.reduce((acc, b) => acc + b.plateXMm, 0) / totalBolts;
+  const centroidYMm =
+    rawBolts.reduce((acc, b) => acc + b.plateYMm, 0) / totalBolts;
+
+  // Actual spacing & edge distances across all bolts
+  let minActualSpacingMm = Infinity;
+  let maxActualSpacingMm = 0;
+  if (rawBolts.length > 1) {
+    for (let i = 0; i < rawBolts.length; i++) {
+      let nearest = Infinity;
+      for (let j = 0; j < rawBolts.length; j++) {
+        if (i === j) continue;
+        const dist = Math.hypot(
+          rawBolts[i].plateXMm - rawBolts[j].plateXMm,
+          rawBolts[i].plateYMm - rawBolts[j].plateYMm
+        );
+        if (dist < minActualSpacingMm) minActualSpacingMm = dist;
+        if (dist < nearest) nearest = dist;
+      }
+      if (nearest > maxActualSpacingMm) maxActualSpacingMm = nearest;
+    }
+    if (layoutMode === 'grid') {
+      const nRows = Math.max(Math.round(input.boltRows), 1);
+      const nCols = Math.max(Math.round(input.boltCols), 1);
+      maxActualSpacingMm = Math.max(
+        nRows > 1 ? input.pitchMm : 0,
+        nCols > 1 ? input.gageMm : 0
+      );
+    }
+  } else {
+    minActualSpacingMm = 0;
+    maxActualSpacingMm = 0;
+  }
+
+  const minBoltX = Math.min(...rawBolts.map((b) => b.plateXMm));
+  const maxBoltX = Math.max(...rawBolts.map((b) => b.plateXMm));
+  const minBoltY = Math.min(...rawBolts.map((b) => b.plateYMm));
+  const maxBoltY = Math.max(...rawBolts.map((b) => b.plateYMm));
+
+  let minActualEdgeMm = Infinity;
+  for (const b of rawBolts) {
+    const eLeft = b.plateXMm;
+    const eRight = plateWidthMm - b.plateXMm;
+    const eTop = plateHeightMm / 2 - b.plateYMm;
+    const eBot = plateHeightMm / 2 + b.plateYMm;
+    minActualEdgeMm = Math.min(minActualEdgeMm, eLeft, eRight, eTop, eBot);
+  }
+  const maxActualEdgeMm =
+    layoutMode === 'grid'
+      ? Math.max(input.edgeDistVertMm, input.edgeDistHorizMm)
+      : Math.max(
+          minBoltX,
+          plateWidthMm - maxBoltX,
+          plateHeightMm / 2 - maxBoltY,
+          plateHeightMm / 2 + minBoltY
+        );
 
   const vu = Math.abs(input.vuKN);
   const nu = Math.max(input.nuKN, 0);
@@ -1157,14 +1438,15 @@ export function analyzeSteelConnection(
   const phiRnShearKN = applyFactor(rnShearKN, method, 0.75, 2.0);
 
   // Bolt hole bearing & tearout on shear tab plate (台灣 LRFD §10.3.9 式 10.3-2 / AISC J3.10)
-  const lcEdge = Math.max(input.edgeDistVertMm - dh / 2, 1);
-  const lcInner = Math.max(input.pitchMm - dh, 1);
+  const lcEdge = Math.max(minActualEdgeMm - dh / 2, 1);
+  const lcInner =
+    rawBolts.length > 1 ? Math.max(minActualSpacingMm - dh, 1) : 1e6;
   const lcMin = Math.min(lcEdge, lcInner);
   const rnBearingKN =
-    (Math.min(
+    Math.min(
       1.2 * lcMin * input.plateThicknessMm * plateMat.fuMpa,
       2.4 * db * input.plateThicknessMm * plateMat.fuMpa
-    )) / 1000;
+    ) / 1000;
   const phiRnBearingKN = applyFactor(rnBearingKN, method, 0.75, 2.0);
 
   // Slip-critical capacity (台灣 LRFD §10.3.6 式 10.3-1 & §10.3.7 拉剪折減 / AISC J3.8 & J3.9)
@@ -1189,33 +1471,33 @@ export function analyzeSteelConnection(
   const rnTensionKN = (boltStrength.fntMpa * abMm2) / 1000;
   const phiRnTensionKN = applyFactor(rnTensionKN, method, 0.75, 2.0);
 
-  // Eccentric bolt group forces (Elastic vector superposition)
-  const coords: Array<{ row: number; col: number; x: number; y: number }> = [];
-  for (let r = 0; r < nRows; r++) {
-    for (let c = 0; c < nCols; c++) {
-      const x = (c - (nCols - 1) / 2) * input.gageMm;
-      const y = ((nRows - 1) / 2 - r) * input.pitchMm;
-      coords.push({ row: r + 1, col: c + 1, x, y });
-    }
-  }
-  const sumR2 = coords.reduce((acc, pt) => acc + pt.x * pt.x + pt.y * pt.y, 0);
+  // Eccentric bolt group forces (Exact elastic vector superposition about true centroid)
+  const relCoords = rawBolts.map((b) => ({
+    ...b,
+    dx: b.plateXMm - centroidXMm,
+    dy: b.plateYMm - centroidYMm,
+  }));
+  const sumR2 = relCoords.reduce((acc, pt) => acc + pt.dx * pt.dx + pt.dy * pt.dy, 0);
   const mEccKNmm = vu * Math.abs(input.eccentricityMm);
 
   let maxBoltShearKN = 0;
-  const boltForces: BoltForcePoint[] = coords.map((pt) => {
+  const boltForces: BoltForcePoint[] = relCoords.map((pt) => {
     const directVy = vu / totalBolts;
     const directVx = 0;
-    const rotVx = sumR2 > 1e-6 ? (mEccKNmm * pt.y) / sumR2 : 0;
-    const rotVy = sumR2 > 1e-6 ? (mEccKNmm * pt.x) / sumR2 : 0;
+    const rotVx = sumR2 > 1e-6 ? (mEccKNmm * pt.dy) / sumR2 : 0;
+    const rotVy = sumR2 > 1e-6 ? (mEccKNmm * pt.dx) / sumR2 : 0;
     const vx = directVx + rotVx;
     const vy = directVy + rotVy;
     const resultant = Math.hypot(vx, vy);
     if (resultant > maxBoltShearKN) maxBoltShearKN = resultant;
     return {
+      id: pt.id,
       row: pt.row,
       col: pt.col,
-      xMm: pt.x,
-      yMm: pt.y,
+      xMm: pt.dx,
+      yMm: pt.dy,
+      plateXMm: pt.plateXMm,
+      plateYMm: pt.plateYMm,
       vxKN: vx,
       vyKN: vy,
       resultantKN: resultant,
@@ -1260,18 +1542,33 @@ export function analyzeSteelConnection(
   const maxEdgeMm = Math.min(12 * input.plateThicknessMm, 150);
   const maxPitchMm = Math.min(24 * input.plateThicknessMm, 300);
   const spacingOk =
-    (nRows === 1 || (input.pitchMm >= minPitchMm && input.pitchMm <= maxPitchMm)) &&
-    (nCols === 1 || (input.gageMm >= minPitchMm && input.gageMm <= maxPitchMm));
+    rawBolts.length <= 1 ||
+    (minActualSpacingMm >= minPitchMm - 1e-6 && maxActualSpacingMm <= maxPitchMm + 1e-6);
   const edgeOk =
-    input.edgeDistVertMm >= minEdgeMm &&
-    input.edgeDistHorizMm >= minEdgeMm &&
-    input.edgeDistVertMm <= maxEdgeMm &&
-    input.edgeDistHorizMm <= maxEdgeMm;
+    minActualEdgeMm >= minEdgeMm - 1e-6 && maxActualEdgeMm <= maxEdgeMm + 1e-6;
   const geometryOk = spacingOk && edgeOk;
+
+  // Cluster bolts by X-line (tolerance = dh) for accurate net shear & block shear on arbitrary layouts
+  const xClusters: Array<{ xAvg: number; count: number }> = [];
+  for (const b of [...rawBolts].sort((a, c) => a.plateXMm - c.plateXMm)) {
+    const last = xClusters[xClusters.length - 1];
+    if (last && Math.abs(b.plateXMm - last.xAvg) <= dh) {
+      last.xAvg = (last.xAvg * last.count + b.plateXMm) / (last.count + 1);
+      last.count += 1;
+    } else {
+      xClusters.push({ xAvg: b.plateXMm, count: 1 });
+    }
+  }
+  const maxBoltsInLine = Math.max(...xClusters.map((cl) => cl.count), 1);
+  const leftmostLineCount = xClusters[0]?.count ?? 1;
+  const distinctColCount = Math.max(xClusters.length, 1);
 
   // Shear Tab Plate Checks (台灣 LRFD §10.5.2 式 10.5-3 剪力降伏 φ=0.90, 式 10.5-4 剪力斷裂 φ=0.75; AISC J4.2 φ=1.0)
   const agvMm2 = plateHeightMm * input.plateThicknessMm;
-  const anvMm2 = Math.max((plateHeightMm - nRows * netHoleWidth) * input.plateThicknessMm, 1);
+  const anvMm2 = Math.max(
+    (plateHeightMm - maxBoltsInLine * netHoleWidth) * input.plateThicknessMm,
+    1
+  );
   const plateGrossShearCapKN = applyFactor(
     (0.6 * plateMat.fyMpa * agvMm2) / 1000,
     method,
@@ -1286,12 +1583,18 @@ export function analyzeSteelConnection(
   );
 
   // Block Shear Rupture (台灣 LRFD §10.4 (3) 式 10.4-3 / 10.4-4；AISC 360 Eq. J4-5)
-  const lvBlock = (nRows - 1) * input.pitchMm + input.edgeDistVertMm;
-  const ltBlock = (nCols - 1) * input.gageMm + input.edgeDistHorizMm;
+  const lvBlock = Math.max(plateHeightMm / 2 + maxBoltY, 1);
+  const ltBlock = Math.max(plateWidthMm - minBoltX, 1);
   const agvBlock = lvBlock * input.plateThicknessMm;
   const agtBlock = ltBlock * input.plateThicknessMm;
-  const anvBlock = Math.max((lvBlock - (nRows - 0.5) * netHoleWidth) * input.plateThicknessMm, 1);
-  const antBlock = Math.max((ltBlock - (nCols - 0.5) * netHoleWidth) * input.plateThicknessMm, 1);
+  const anvBlock = Math.max(
+    (lvBlock - (leftmostLineCount - 0.5) * netHoleWidth) * input.plateThicknessMm,
+    1
+  );
+  const antBlock = Math.max(
+    (ltBlock - (distinctColCount - 0.5) * netHoleWidth) * input.plateThicknessMm,
+    1
+  );
   let rnBlockKN: number;
   let blockEqNote = '';
   if (isTw) {
@@ -1308,7 +1611,7 @@ export function analyzeSteelConnection(
       blockEqNote = '0.6Fu·Anv ≥ Fu·Ant，採式 (10.4-4) 剪力斷裂＋張力降伏';
     }
   } else {
-    const ubs = nCols === 1 ? 1.0 : 0.5;
+    const ubs = distinctColCount === 1 ? 1.0 : 0.5;
     rnBlockKN =
       Math.min(
         0.6 * plateMat.fuMpa * anvBlock + ubs * plateMat.fuMpa * antBlock,
@@ -1378,6 +1681,11 @@ export function analyzeSteelConnection(
   );
   const overallPass = governingRatio <= 1.0 && geometryOk && weldLegOk;
 
+  const geomDemandStr =
+    layoutMode === 'grid'
+      ? `距 p=${input.pitchMm} / g=${input.gageMm} · 邊距 ${input.edgeDistVertMm}/${input.edgeDistHorizMm} mm`
+      : `實測孔距 ${rawBolts.length > 1 ? `${minActualSpacingMm.toFixed(0)}~${maxActualSpacingMm.toFixed(0)}` : '單栓'} · 邊距 ${minActualEdgeMm.toFixed(0)}~${maxActualEdgeMm.toFixed(0)} mm`;
+
   const checks: SteelCheckItem[] = [
     {
       id: 'bolt-group',
@@ -1395,7 +1703,7 @@ export function analyzeSteelConnection(
       id: 'bolt-geom',
       title: '螺栓孔距與邊距規範限值',
       codeRef: isTw ? '台灣 LRFD §10.3.11～§10.3.13 (表10.3-7)' : 'AISC 360 J3.3～J3.5',
-      demand: `距 p=${input.pitchMm} / g=${input.gageMm} · 邊距 ${input.edgeDistVertMm}/${input.edgeDistHorizMm} mm`,
+      demand: geomDemandStr,
       capacity: `孔距 [${minPitchMm}~${maxPitchMm}] · 邊距 [${minEdgeMm}~${maxEdgeMm}] mm`,
       ratio: geometryOk ? 0.8 : 1.15,
       pass: geometryOk,
@@ -1449,9 +1757,13 @@ export function analyzeSteelConnection(
     boltGrade,
     plateMaterial: plateMat,
     weldElectrode: electrode,
+    layoutMode,
     totalBolts,
     plateHeightMm,
     plateWidthMm,
+    centroidXMm,
+    centroidYMm,
+    sumR2Mm2: sumR2,
     abMm2,
     phiRnShearKN,
     phiRnBearingKN,
@@ -1463,7 +1775,13 @@ export function analyzeSteelConnection(
     boltInteractionRatio,
     boltForces,
     minPitchMm,
+    maxPitchMm,
     minEdgeMm,
+    maxEdgeMm,
+    minActualSpacingMm: Number.isFinite(minActualSpacingMm) ? minActualSpacingMm : 0,
+    maxActualSpacingMm,
+    minActualEdgeMm: Number.isFinite(minActualEdgeMm) ? minActualEdgeMm : 0,
+    maxActualEdgeMm,
     geometryOk,
     plateGrossShearCapKN,
     plateNetShearCapKN,

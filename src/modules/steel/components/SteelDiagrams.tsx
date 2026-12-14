@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { formatForce, formatMoment, KN_PER_TF } from '../engine/steelDesignEngine';
 import type {
+  CustomBoltCoord,
   SteelBasePlateInput,
   SteelBasePlateResult,
   SteelConnectionInput,
@@ -578,108 +579,466 @@ export const RbsConnectionSvg: React.FC<{
   );
 };
 
-/** 3. Shear Tab, High-Strength Bolt Group & Fillet Weld Vector Diagram */
+/** 3. Shear Tab, High-Strength Bolt Group & Fillet Weld Vector Diagram (Interactive) */
 export const BoltConnectionSvg: React.FC<{
   input: SteelConnectionInput;
   result: SteelConnectionResult;
   unit: SteelUnitSystem;
   isDark: boolean;
-}> = ({ input, result, unit, isDark }) => {
+  interactive?: boolean;
+  snapMm?: number;
+  selectedBoltId?: string | null;
+  onSelectBolt?: (id: string | null) => void;
+  onChangeCustomBolts?: (
+    bolts: CustomBoltCoord[],
+    plateWidthMm: number,
+    plateHeightMm: number
+  ) => void;
+}> = ({
+  input,
+  result,
+  unit,
+  isDark,
+  interactive = false,
+  snapMm = 5,
+  selectedBoltId = null,
+  onSelectBolt,
+  onChangeCustomBolts,
+}) => {
   const c = getPalette(isDark);
-  const W = 540;
-  const H = 310;
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const dragSnapshotRef = useRef<{
+    boltId: string;
+    bolts: CustomBoltCoord[];
+    plateW: number;
+    plateH: number;
+  } | null>(null);
 
-  const colW = 72;
-  const colX = 48;
+  const W = 560;
+  const H = 330;
+
+  const colW = 64;
+  const colX = 34;
   const plateLeftX = colX + colW;
 
-  const availW = 220;
-  const availH = 215;
-  const scale = Math.min(availW / Math.max(result.plateWidthMm + 50, 120), availH / Math.max(result.plateHeightMm, 120));
+  const availW = 245;
+  const availH = 212;
+  const scale = Math.min(
+    availW / Math.max(result.plateWidthMm, 100),
+    availH / Math.max(result.plateHeightMm, 120)
+  );
   const pH = result.plateHeightMm * scale;
-  const pW = Math.max(result.plateWidthMm * scale + 28, 86);
-  const pY = (H - pH) / 2 + 8;
+  const pW = result.plateWidthMm * scale;
+  const pY = (H - pH) / 2 + 10;
+  const plateMidY = pY + pH / 2;
 
-  const groupCenterX = plateLeftX + pW - (result.plateWidthMm * scale) / 2;
-  const groupCenterY = pY + pH / 2;
+  const toSvgX = (plateXMm: number) => plateLeftX + plateXMm * scale;
+  const toSvgY = (plateYMm: number) => plateMidY - plateYMm * scale;
+
+  const cgSvgX = toSvgX(result.centroidXMm);
+  const cgSvgY = toSvgY(result.centroidYMm);
   const maxForce = Math.max(result.maxBoltShearKN, 1);
 
+  const clientToPlateMm = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const svgPt = pt.matrixTransform(ctm.inverse());
+    const rawX = (svgPt.x - plateLeftX) / scale;
+    const rawY = (plateMidY - svgPt.y) / scale;
+    return { xMm: rawX, yMm: rawY };
+  };
+
+  const snapAndClamp = (xMm: number, yMm: number, plateW: number, plateH: number, step: number) => {
+    const s = Math.max(step, 1);
+    const sx = Math.round(xMm / s) * s;
+    const sy = Math.round(yMm / s) * s;
+    const cx = Math.min(Math.max(sx, 10), Math.max(plateW - 10, 10));
+    const halfH = Math.max(plateH / 2 - 10, 0);
+    const cy = Math.min(Math.max(sy, -halfH), halfH);
+    return { xMm: cx, yMm: cy };
+  };
+
+  const handleBoltPointerDown = (
+    e: React.PointerEvent<SVGGElement>,
+    boltId: string
+  ) => {
+    if (!interactive || !onChangeCustomBolts) return;
+    e.stopPropagation();
+    (e.currentTarget as SVGGElement).setPointerCapture(e.pointerId);
+    onSelectBolt?.(boltId);
+    setDraggingId(boltId);
+    dragSnapshotRef.current = {
+      boltId,
+      bolts: result.boltForces.map((bf) => ({
+        id: bf.id,
+        xMm: Math.round(bf.plateXMm * 10) / 10,
+        yMm: Math.round(bf.plateYMm * 10) / 10,
+      })),
+      plateW: Math.round(result.plateWidthMm),
+      plateH: Math.round(result.plateHeightMm),
+    };
+  };
+
+  const handleBoltPointerMove = (e: React.PointerEvent<SVGGElement>) => {
+    const snap = dragSnapshotRef.current;
+    if (!snap || !onChangeCustomBolts) return;
+    const pos = clientToPlateMm(e.clientX, e.clientY);
+    if (!pos) return;
+    const step = e.shiftKey ? 1 : snapMm;
+    const nextCoord = snapAndClamp(pos.xMm, pos.yMm, snap.plateW, snap.plateH, step);
+    const updated = snap.bolts.map((b) =>
+      b.id === snap.boltId ? { ...b, xMm: nextCoord.xMm, yMm: nextCoord.yMm } : b
+    );
+    snap.bolts = updated;
+    onChangeCustomBolts(updated, snap.plateW, snap.plateH);
+  };
+
+  const handleBoltPointerUp = (e: React.PointerEvent<SVGGElement>) => {
+    if (dragSnapshotRef.current) {
+      try {
+        (e.currentTarget as SVGGElement).releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture already released
+      }
+    }
+    dragSnapshotRef.current = null;
+    setDraggingId(null);
+  };
+
+  const handlePlateDoubleClick = (e: React.MouseEvent<SVGRectElement>) => {
+    if (!interactive || !onChangeCustomBolts) return;
+    e.stopPropagation();
+    const pos = clientToPlateMm(e.clientX, e.clientY);
+    if (!pos) return;
+    const plateW = Math.round(result.plateWidthMm);
+    const plateH = Math.round(result.plateHeightMm);
+    const coord = snapAndClamp(pos.xMm, pos.yMm, plateW, plateH, snapMm);
+    const newId = `b-${Date.now().toString(36)}`;
+    const nextBolts: CustomBoltCoord[] = [
+      ...result.boltForces.map((bf) => ({
+        id: bf.id,
+        xMm: Math.round(bf.plateXMm * 10) / 10,
+        yMm: Math.round(bf.plateYMm * 10) / 10,
+      })),
+      { id: newId, xMm: coord.xMm, yMm: coord.yMm },
+    ];
+    onChangeCustomBolts(nextBolts, plateW, plateH);
+    onSelectBolt?.(newId);
+  };
+
+  // Subtle CAD snap grid inside the shear tab plate
+  const gridStepMm = result.plateHeightMm > 450 || result.plateWidthMm > 350 ? 50 : 25;
+  const gridLinesX: number[] = [];
+  for (let gx = gridStepMm; gx < result.plateWidthMm; gx += gridStepMm) {
+    gridLinesX.push(toSvgX(gx));
+  }
+  const gridLinesY: number[] = [];
+  const halfPlateH = result.plateHeightMm / 2;
+  for (let gy = gridStepMm; gy < halfPlateH; gy += gridStepMm) {
+    gridLinesY.push(toSvgY(gy), toSvgY(-gy));
+  }
+
+  const vuX = Math.min(cgSvgX + input.eccentricityMm * scale, W - 92);
+  const selectedBolt = result.boltForces.find((b) => b.id === selectedBoltId) ?? null;
+
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-full w-full select-none">
+    <svg
+      ref={svgRef}
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-full w-full select-none touch-none"
+      onClick={() => onSelectBolt?.(null)}
+    >
       <rect width={W} height={H} fill={c.bg} rx={4} />
-      <text x={16} y={22} fill={c.ink} fontSize={11.5} fontWeight={700}>
+      <text x={14} y={20} fill={c.ink} fontSize={11.5} fontWeight={700}>
         剪力接合板、偏心螺栓群合力向量與角焊道圖
       </text>
-      <text x={W - 16} y={22} fill={result.overallPass ? c.ok : c.ng} fontSize={10.5} fontFamily="JetBrains Mono, monospace" fontWeight={700} textAnchor="end">
-        最大單栓 {formatForce(result.maxBoltShearKN, unit)} ({(result.boltInteractionRatio * 100).toFixed(0)}%)
+      <text
+        x={W - 14}
+        y={20}
+        fill={result.overallPass ? c.ok : c.ng}
+        fontSize={10.5}
+        fontFamily="JetBrains Mono, monospace"
+        fontWeight={700}
+        textAnchor="end"
+      >
+        最大單栓 {formatForce(result.maxBoltShearKN, unit)} (
+        {(result.boltInteractionRatio * 100).toFixed(0)}%)
       </text>
 
       {/* Support Column */}
-      <rect x={colX} y={38} width={colW} height={H - 58} fill={c.concreteFill} stroke={c.concreteStroke} strokeWidth={1.4} />
-      <text x={colX + colW / 2} y={H / 2} fill={c.muted} fontSize={10} textAnchor="middle">支承柱</text>
+      <rect
+        x={colX}
+        y={34}
+        width={colW}
+        height={H - 54}
+        fill={c.concreteFill}
+        stroke={c.concreteStroke}
+        strokeWidth={1.4}
+      />
+      <text x={colX + colW / 2} y={H / 2 + 4} fill={c.muted} fontSize={10} textAnchor="middle">
+        支承柱
+      </text>
 
       {/* Fillet Weld Strip */}
       <rect x={plateLeftX - 5} y={pY} width={6} height={pH} fill={c.warn} />
 
       {/* Shear Tab Plate */}
-      <rect x={plateLeftX} y={pY} width={pW} height={pH} fill={c.steelFill} stroke={c.steelStroke} strokeWidth={1.6} />
+      <rect
+        x={plateLeftX}
+        y={pY}
+        width={pW}
+        height={pH}
+        fill={c.steelFill}
+        stroke={result.geometryOk ? c.steelStroke : c.ng}
+        strokeWidth={1.6}
+        className={interactive ? 'cursor-crosshair' : undefined}
+        onDoubleClick={handlePlateDoubleClick}
+      />
 
-      {/* Eccentric Load Vu arrow */}
-      <line
-        x1={groupCenterX + Math.min(input.eccentricityMm * scale, 110)}
-        y1={pY - 22}
-        x2={groupCenterX + Math.min(input.eccentricityMm * scale, 110)}
-        y2={pY + 28}
-        stroke={c.ng}
-        strokeWidth={2}
-      />
-      <polygon
-        points={`${groupCenterX + Math.min(input.eccentricityMm * scale, 110) - 5},${pY + 22} ${groupCenterX + Math.min(input.eccentricityMm * scale, 110) + 5},${pY + 22} ${groupCenterX + Math.min(input.eccentricityMm * scale, 110)},${pY + 32}`}
-        fill={c.ng}
-      />
-      <text
-        x={groupCenterX + Math.min(input.eccentricityMm * scale, 110) + 8}
-        y={pY + 12}
-        fill={c.ng}
-        fontSize={10}
-        fontFamily="JetBrains Mono, monospace"
-        fontWeight={700}
-      >
-        Vu={formatForce(input.vuKN, unit, 0)} (e={input.eccentricityMm}mm)
-      </text>
+      {/* Plate Internal CAD Grid & Centerline */}
+      <g pointerEvents="none" opacity={0.45}>
+        {gridLinesX.map((gx, i) => (
+          <line key={`gx-${i}`} x1={gx} y1={pY} x2={gx} y2={pY + pH} stroke={c.grid} strokeWidth={0.7} />
+        ))}
+        {gridLinesY.map((gy, i) => (
+          <line key={`gy-${i}`} x1={plateLeftX} y1={gy} x2={plateLeftX + pW} y2={gy} stroke={c.grid} strokeWidth={0.7} />
+        ))}
+        <line
+          x1={plateLeftX}
+          y1={plateMidY}
+          x2={plateLeftX + pW}
+          y2={plateMidY}
+          stroke={c.muted}
+          strokeWidth={0.75}
+          strokeDasharray="4 3"
+        />
+      </g>
+
+      {/* Plate Dimensions (W bottom, H right/left) */}
+      <g pointerEvents="none" fontFamily="JetBrains Mono, monospace" fontSize={8.5} fill={c.muted}>
+        {/* Width dimension below plate */}
+        <line x1={plateLeftX} y1={pY + pH + 12} x2={plateLeftX + pW} y2={pY + pH + 12} stroke={c.muted} strokeWidth={0.8} />
+        <line x1={plateLeftX} y1={pY + pH + 8} x2={plateLeftX} y2={pY + pH + 16} stroke={c.muted} strokeWidth={0.8} />
+        <line x1={plateLeftX + pW} y1={pY + pH + 8} x2={plateLeftX + pW} y2={pY + pH + 16} stroke={c.muted} strokeWidth={0.8} />
+        <text x={plateLeftX + pW / 2} y={pY + pH + 23} textAnchor="middle">
+          W={result.plateWidthMm.toFixed(0)}mm
+        </text>
+        {/* Height dimension on left of column edge */}
+        <text
+          x={colX - 8}
+          y={plateMidY}
+          textAnchor="middle"
+          transform={`rotate(-90 ${colX - 8} ${plateMidY})`}
+        >
+          H={result.plateHeightMm.toFixed(0)}mm
+        </text>
+      </g>
+
+      {/* Bolt Group Centroid Crosshair (CG) */}
+      <g pointerEvents="none">
+        <line x1={cgSvgX - 7} y1={cgSvgY} x2={cgSvgX + 7} y2={cgSvgY} stroke={c.ok} strokeWidth={1.2} />
+        <line x1={cgSvgX} y1={cgSvgY - 7} x2={cgSvgX} y2={cgSvgY + 7} stroke={c.ok} strokeWidth={1.2} />
+        <circle cx={cgSvgX} cy={cgSvgY} r={2.2} fill="none" stroke={c.ok} strokeWidth={1.1} />
+        <text
+          x={cgSvgX + 5}
+          y={cgSvgY - 5}
+          fill={c.ok}
+          fontSize={8.5}
+          fontFamily="JetBrains Mono, monospace"
+          fontWeight={700}
+        >
+          CG
+        </text>
+      </g>
+
+      {/* Eccentricity Leader Line & Vu Arrow */}
+      <g pointerEvents="none">
+        {input.eccentricityMm > 0 && (
+          <line
+            x1={cgSvgX}
+            y1={pY - 11}
+            x2={vuX}
+            y2={pY - 11}
+            stroke={c.ng}
+            strokeWidth={0.9}
+            strokeDasharray="3 2"
+          />
+        )}
+        <line x1={vuX} y1={pY - 22} x2={vuX} y2={pY + 28} stroke={c.ng} strokeWidth={2} />
+        <polygon
+          points={`${vuX - 4.5},${pY + 22} ${vuX + 4.5},${pY + 22} ${vuX},${pY + 32}`}
+          fill={c.ng}
+        />
+        <text
+          x={vuX + 7}
+          y={pY - 2}
+          fill={c.ng}
+          fontSize={9.5}
+          fontFamily="JetBrains Mono, monospace"
+          fontWeight={700}
+        >
+          Vu={formatForce(input.vuKN, unit, 0)}
+        </text>
+        <text
+          x={vuX + 7}
+          y={pY + 11}
+          fill={c.ng}
+          fontSize={8.5}
+          fontFamily="JetBrains Mono, monospace"
+        >
+          ex={input.eccentricityMm}mm
+        </text>
+      </g>
 
       {/* Bolts & Resultant Force Vectors */}
       {result.boltForces.map((bf, idx) => {
-        const bx = groupCenterX + bf.xMm * scale;
-        const by = groupCenterY - bf.yMm * scale;
+        const bx = toSvgX(bf.plateXMm);
+        const by = toSvgY(bf.plateYMm);
         const isMax = Math.abs(bf.resultantKN - result.maxBoltShearKN) < 0.05;
-        const arrowLen = (bf.resultantKN / maxForce) * 34;
+        const isSelected = bf.id === selectedBoltId;
+        const isDragging = bf.id === draggingId;
+        const arrowLen = (bf.resultantKN / maxForce) * 32;
         const ux = bf.resultantKN > 0 ? bf.vxKN / bf.resultantKN : 0;
         const uy = bf.resultantKN > 0 ? bf.vyKN / bf.resultantKN : 1;
         const ax = bx + ux * arrowLen;
         const ay = by + uy * arrowLen;
+        // Small directional arrowhead
+        const headSize = 4.2;
+        const px = -uy;
+        const py = ux;
+        const ah1x = ax - ux * headSize + px * (headSize * 0.55);
+        const ah1y = ay - uy * headSize + py * (headSize * 0.55);
+        const ah2x = ax - ux * headSize - px * (headSize * 0.55);
+        const ah2y = ay - uy * headSize - py * (headSize * 0.55);
+
         const col = bf.utilization > 1.0 ? c.ng : isMax ? c.warn : c.accent;
 
         return (
-          <g key={idx}>
-            <circle cx={bx} cy={by} r={6} fill={c.bg} stroke={col} strokeWidth={isMax ? 2.2 : 1.5} />
+          <g
+            key={bf.id}
+            onPointerDown={(e) => handleBoltPointerDown(e, bf.id)}
+            onPointerMove={handleBoltPointerMove}
+            onPointerUp={handleBoltPointerUp}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectBolt?.(bf.id);
+            }}
+            className={
+              interactive
+                ? isDragging
+                  ? 'cursor-grabbing'
+                  : 'cursor-grab'
+                : undefined
+            }
+          >
+            {/* Force Vector */}
+            {arrowLen > 3 && (
+              <g pointerEvents="none">
+                <line x1={bx} y1={by} x2={ax} y2={ay} stroke={col} strokeWidth={1.6} />
+                <polygon points={`${ax},${ay} ${ah1x},${ah1y} ${ah2x},${ah2y}`} fill={col} />
+              </g>
+            )}
+            {/* Hit Area for easier dragging */}
+            {interactive && <circle cx={bx} cy={by} r={11} fill="transparent" />}
+            {/* Selection Ring */}
+            {isSelected && (
+              <circle
+                cx={bx}
+                cy={by}
+                r={10}
+                fill="none"
+                stroke={c.ink}
+                strokeWidth={1.4}
+                strokeDasharray="2.5 2"
+              />
+            )}
+            {/* Bolt Body */}
+            <circle
+              cx={bx}
+              cy={by}
+              r={isDragging ? 7.2 : 6.2}
+              fill={c.bg}
+              stroke={col}
+              strokeWidth={isSelected || isMax ? 2.2 : 1.5}
+            />
             <circle cx={bx} cy={by} r={2} fill={col} />
-            <line x1={bx} y1={by} x2={ax} y2={ay} stroke={col} strokeWidth={1.6} />
+            {/* Compact Bolt Index */}
+            <text
+              x={bx - 8}
+              y={by - 7}
+              fill={isSelected ? c.ink : c.muted}
+              fontSize={7.8}
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight={isSelected ? 700 : 500}
+              textAnchor="end"
+              pointerEvents="none"
+            >
+              {idx + 1}
+            </text>
           </g>
         );
       })}
 
-      {/* Weld & Plate Legend Box */}
-      <g transform={`translate(${W - 168}, ${H - 96})`}>
-        <rect width={154} height={82} rx={4} fill={c.concreteFill} stroke={c.grid} strokeWidth={1} />
-        <text x={10} y={18} fill={c.ink} fontSize={9.5} fontWeight={700}>接合板與角焊道</text>
-        <text x={10} y={35} fill={c.muted} fontSize={9} fontFamily="JetBrains Mono, monospace">
-          板厚 tp = {input.plateThicknessMm} mm
+      {/* Selected Bolt Live Readout Badge (top-right under header) */}
+      {selectedBolt && (
+        <g transform={`translate(${W - 180}, 42)`} pointerEvents="none">
+          <rect width={166} height={64} rx={4} fill={c.concreteFill} stroke={c.accent} strokeWidth={1} />
+          <text x={9} y={16} fill={c.ink} fontSize={9.2} fontWeight={700}>
+            選取螺栓 #{result.boltForces.findIndex((b) => b.id === selectedBolt.id) + 1}
+          </text>
+          <text x={9} y={31} fill={c.muted} fontSize={8.5} fontFamily="JetBrains Mono, monospace">
+            X={selectedBolt.plateXMm.toFixed(0)} · Y={selectedBolt.plateYMm.toFixed(0)} mm
+          </text>
+          <text x={9} y={45} fill={c.accent} fontSize={8.5} fontFamily="JetBrains Mono, monospace">
+            R={formatForce(selectedBolt.resultantKN, unit)} ({(selectedBolt.utilization * 100).toFixed(0)}%)
+          </text>
+          <text x={9} y={58} fill={c.muted} fontSize={8} fontFamily="JetBrains Mono, monospace">
+            dx={selectedBolt.xMm.toFixed(0)} · dy={selectedBolt.yMm.toFixed(0)} mm
+          </text>
+        </g>
+      )}
+
+      {/* Weld, Plate & Actual Spacing Legend Box */}
+      <g transform={`translate(${W - 180}, ${H - 110})`} pointerEvents="none">
+        <rect width={166} height={96} rx={4} fill={c.concreteFill} stroke={c.grid} strokeWidth={1} />
+        <text x={10} y={17} fill={c.ink} fontSize={9.5} fontWeight={700}>
+          接合板、孔距與角焊道
         </text>
-        <text x={10} y={50} fill={c.muted} fontSize={9} fontFamily="JetBrains Mono, monospace">
-          板高 H = {result.plateHeightMm.toFixed(0)} mm
+        <text x={10} y={33} fill={c.muted} fontSize={8.6} fontFamily="JetBrains Mono, monospace">
+          板 {result.plateWidthMm.toFixed(0)}×{result.plateHeightMm.toFixed(0)}×{input.plateThicknessMm} mm
         </text>
-        <text x={10} y={65} fill={c.warn} fontSize={9} fontFamily="JetBrains Mono, monospace">
+        <text
+          x={10}
+          y={48}
+          fill={
+            result.totalBolts <= 1 || result.minActualSpacingMm >= result.minPitchMm
+              ? c.muted
+              : c.ng
+          }
+          fontSize={8.6}
+          fontFamily="JetBrains Mono, monospace"
+        >
+          最小孔距 {result.totalBolts > 1 ? `${result.minActualSpacingMm.toFixed(0)}mm` : '—'} (≥{result.minPitchMm})
+        </text>
+        <text
+          x={10}
+          y={63}
+          fill={result.minActualEdgeMm >= result.minEdgeMm ? c.muted : c.ng}
+          fontSize={8.6}
+          fontFamily="JetBrains Mono, monospace"
+        >
+          最小邊距 {result.minActualEdgeMm.toFixed(0)}mm (≥{result.minEdgeMm})
+        </text>
+        <text x={10} y={78} fill={c.ok} fontSize={8.4} fontFamily="JetBrains Mono, monospace">
+          CG=({result.centroidXMm.toFixed(0)}, {result.centroidYMm.toFixed(0)}) · {result.totalBolts}栓
+        </text>
+        <text x={10} y={91} fill={c.warn} fontSize={8.4} fontFamily="JetBrains Mono, monospace">
           {input.weldSides === 2 ? '雙側' : '單側'} w={input.weldLegMm} · L={input.weldLengthMm}
         </text>
       </g>

@@ -13,6 +13,7 @@ import {
   Loader2,
   LogOut,
   Moon,
+  Plus,
   RotateCcw,
   Save,
   Shield,
@@ -66,9 +67,12 @@ import {
   analyzeSteelConnection,
   analyzeSteelMember,
   analyzeSteelRbsConnection,
+  autoFitPlateToBolts,
+  buildCustomBoltPreset,
   createDefaultSteelModel,
   formatForce,
   formatMoment,
+  generateConnectionBoltLayout,
   getSteelDesignCodeLabel,
   getSteelDesignCodeShortLabel,
 } from './engine/steelDesignEngine';
@@ -81,6 +85,8 @@ import {
   saveSteelRecord,
 } from './storage/steelStorage';
 import type {
+  BoltLayoutMode,
+  CustomBoltCoord,
   SavedSteelRecord,
   SteelCheckItem,
   SteelDesignModel,
@@ -241,8 +247,151 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
   const [draftNotes, setDraftNotes] = useState('');
   const [exportingWord, setExportingWord] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [selectedBoltId, setSelectedBoltId] = useState<string | null>(null);
+  const [boltSnapMm, setBoltSnapMm] = useState<number>(5);
 
   const { user, isAdmin, pendingRequestCount, signOut } = useAuth();
+
+  const handleChangeCustomBolts = (
+    bolts: CustomBoltCoord[],
+    plateWidthMm: number,
+    plateHeightMm: number
+  ) => {
+    setModel((p) => ({
+      ...p,
+      connection: {
+        ...p.connection,
+        layoutMode: 'custom',
+        customBolts: bolts,
+        customPlateWidthMm: plateWidthMm,
+        customPlateHeightMm: plateHeightMm,
+      },
+    }));
+  };
+
+  const handleSwitchBoltMode = (mode: BoltLayoutMode) => {
+    setSelectedBoltId(null);
+    setModel((p) => {
+      if (mode === 'custom') {
+        if (p.connection.customBolts && p.connection.customBolts.length > 0) {
+          return {
+            ...p,
+            connection: { ...p.connection, layoutMode: 'custom' },
+          };
+        }
+        const preset = buildCustomBoltPreset('from-current', p.connection);
+        return {
+          ...p,
+          connection: {
+            ...p.connection,
+            layoutMode: 'custom',
+            customBolts: preset.bolts,
+            customPlateWidthMm: preset.plateWidthMm,
+            customPlateHeightMm: preset.plateHeightMm,
+          },
+        };
+      }
+      if (mode === 'staggered') {
+        return {
+          ...p,
+          connection: {
+            ...p.connection,
+            layoutMode: 'staggered',
+            staggerOffsetMm:
+              p.connection.staggerOffsetMm ?? Math.round(p.connection.pitchMm / 2),
+            staggerTrimOddCols: p.connection.staggerTrimOddCols ?? true,
+          },
+        };
+      }
+      return {
+        ...p,
+        connection: { ...p.connection, layoutMode: 'grid' },
+      };
+    });
+  };
+
+  const handleApplyBoltPreset = (
+    preset: 'from-current' | 'staggered' | 'c-shape' | 'l-shape'
+  ) => {
+    setSelectedBoltId(null);
+    setModel((p) => {
+      const baseInput =
+        preset === 'from-current'
+          ? { ...p.connection, layoutMode: 'grid' as const }
+          : p.connection;
+      const generated = buildCustomBoltPreset(preset, baseInput);
+      return {
+        ...p,
+        connection: {
+          ...p.connection,
+          layoutMode: 'custom',
+          customBolts: generated.bolts,
+          customPlateWidthMm: generated.plateWidthMm,
+          customPlateHeightMm: generated.plateHeightMm,
+        },
+      };
+    });
+  };
+
+  const handleAddBolt = () => {
+    const geom = generateConnectionBoltLayout(model.connection);
+    const currentBolts: CustomBoltCoord[] = geom.bolts.map((b) => ({
+      id: b.id,
+      xMm: Math.round(b.plateXMm * 10) / 10,
+      yMm: Math.round(b.plateYMm * 10) / 10,
+    }));
+    const plateW = Math.round(geom.plateWidthMm);
+    const plateH = Math.round(geom.plateHeightMm);
+    const refBolt =
+      currentBolts.find((b) => b.id === selectedBoltId) ??
+      currentBolts[currentBolts.length - 1];
+    let candX = refBolt ? refBolt.xMm + 40 : Math.round(plateW / 2);
+    let candY = refBolt ? refBolt.yMm : 0;
+    if (candX > plateW - 25) {
+      candX = Math.round(plateW / 2);
+      candY = refBolt ? Math.max(-plateH / 2 + 30, Math.min(plateH / 2 - 30, refBolt.yMm - 40)) : 0;
+    }
+    const newId = `b-${Date.now().toString(36)}`;
+    handleChangeCustomBolts(
+      [...currentBolts, { id: newId, xMm: Math.round(candX), yMm: Math.round(candY) }],
+      plateW,
+      plateH
+    );
+    setSelectedBoltId(newId);
+  };
+
+  const handleDeleteBolt = (id: string) => {
+    const geom = generateConnectionBoltLayout(model.connection);
+    if (geom.bolts.length <= 1) return;
+    const remaining: CustomBoltCoord[] = geom.bolts
+      .filter((b) => b.id !== id)
+      .map((b) => ({
+        id: b.id,
+        xMm: Math.round(b.plateXMm * 10) / 10,
+        yMm: Math.round(b.plateYMm * 10) / 10,
+      }));
+    handleChangeCustomBolts(
+      remaining,
+      Math.round(geom.plateWidthMm),
+      Math.round(geom.plateHeightMm)
+    );
+    if (selectedBoltId === id) setSelectedBoltId(null);
+  };
+
+  const handleAutoFitPlate = () => {
+    const geom = generateConnectionBoltLayout(model.connection);
+    const currentBolts: CustomBoltCoord[] = geom.bolts.map((b) => ({
+      id: b.id,
+      xMm: b.plateXMm,
+      yMm: b.plateYMm,
+    }));
+    const fitted = autoFitPlateToBolts(
+      currentBolts,
+      model.connection.edgeDistHorizMm,
+      model.connection.edgeDistVertMm
+    );
+    handleChangeCustomBolts(fitted.bolts, fitted.plateWidthMm, fitted.plateHeightMm);
+  };
 
   // Auto-save draft
   useEffect(() => {
@@ -1975,7 +2124,37 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2">
+                  {/* Layout Mode Switcher */}
+                  <div>
+                    <label className={LABEL_CLS}>螺栓排布模式</label>
+                    <div className="grid grid-cols-3 gap-1 rounded-[4px] border border-slate-200 bg-slate-100 p-0.5 dark:border-[#212c3d] dark:bg-[#0a0d13]">
+                      {(
+                        [
+                          { id: 'grid', label: '矩形陣列' },
+                          { id: 'staggered', label: '交錯梅花' },
+                          { id: 'custom', label: '自由自訂' },
+                        ] as Array<{ id: BoltLayoutMode; label: string }>
+                      ).map((m) => {
+                        const active = (model.connection.layoutMode ?? 'grid') === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => handleSwitchBoltMode(m.id)}
+                            className={`h-7 rounded-[3px] text-[11px] font-semibold transition-colors ${
+                              active
+                                ? 'bg-blue-600 text-white shadow-xs dark:bg-[#2563eb]'
+                                : 'text-slate-600 hover:bg-white/70 dark:text-[#94a3b8] dark:hover:bg-[#151c27]'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className={LABEL_CLS}>螺栓直徑</label>
                       <select
@@ -1996,69 +2175,386 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       </select>
                     </div>
                     <div>
-                      <label className={LABEL_CLS}>垂直列數</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="12"
-                        value={model.connection.boltRows}
+                      <label className={LABEL_CLS}>螺紋位置</label>
+                      <select
+                        value={model.connection.boltThreadsInShearPlane ? 'in' : 'out'}
                         onChange={(e) =>
                           setModel((p) => ({
                             ...p,
-                            connection: { ...p.connection, boltRows: numChange(e.target.value, 4) },
+                            connection: {
+                              ...p.connection,
+                              boltThreadsInShearPlane: e.target.value === 'in',
+                            },
                           }))
                         }
-                        className={INPUT_CLS}
-                      />
-                    </div>
-                    <div>
-                      <label className={LABEL_CLS}>水平行數</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="4"
-                        value={model.connection.boltCols}
-                        onChange={(e) =>
-                          setModel((p) => ({
-                            ...p,
-                            connection: { ...p.connection, boltCols: numChange(e.target.value, 2) },
-                          }))
-                        }
-                        className={INPUT_CLS}
-                      />
+                        className={SELECT_CLS}
+                      >
+                        <option value="out">螺紋排除 (X)</option>
+                        <option value="in">螺紋含剪面 (N)</option>
+                      </select>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className={LABEL_CLS}>垂直孔距 p (mm)</label>
-                      <input
-                        type="number"
-                        value={model.connection.pitchMm}
-                        onChange={(e) =>
-                          setModel((p) => ({
-                            ...p,
-                            connection: { ...p.connection, pitchMm: numChange(e.target.value, 75) },
-                          }))
-                        }
-                        className={INPUT_CLS}
-                      />
+                  {(model.connection.layoutMode ?? 'grid') !== 'custom' ? (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className={LABEL_CLS}>垂直列數</label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="12"
+                            value={model.connection.boltRows}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                connection: {
+                                  ...p.connection,
+                                  boltRows: numChange(e.target.value, 4),
+                                },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL_CLS}>水平行數</label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="6"
+                            value={model.connection.boltCols}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                connection: {
+                                  ...p.connection,
+                                  boltCols: numChange(e.target.value, 2),
+                                },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className={LABEL_CLS}>垂直孔距 p (mm)</label>
+                          <input
+                            type="number"
+                            value={model.connection.pitchMm}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                connection: {
+                                  ...p.connection,
+                                  pitchMm: numChange(e.target.value, 75),
+                                },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL_CLS}>水平行距 g (mm)</label>
+                          <input
+                            type="number"
+                            value={model.connection.gageMm}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                connection: {
+                                  ...p.connection,
+                                  gageMm: numChange(e.target.value, 75),
+                                },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className={LABEL_CLS}>垂直邊距 ev (mm)</label>
+                          <input
+                            type="number"
+                            min="15"
+                            value={model.connection.edgeDistVertMm}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                connection: {
+                                  ...p.connection,
+                                  edgeDistVertMm: numChange(e.target.value, 45),
+                                },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL_CLS}>水平邊距 eh (mm)</label>
+                          <input
+                            type="number"
+                            min="15"
+                            value={model.connection.edgeDistHorizMm}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                connection: {
+                                  ...p.connection,
+                                  edgeDistHorizMm: numChange(e.target.value, 45),
+                                },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                      </div>
+
+                      {model.connection.layoutMode === 'staggered' && (
+                        <div className="space-y-2 rounded-[4px] border border-slate-200 bg-slate-50/70 p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
+                          <div className="grid grid-cols-2 items-end gap-2">
+                            <div>
+                              <label className={LABEL_CLS}>交錯偏移 (mm)</label>
+                              <input
+                                type="number"
+                                value={
+                                  model.connection.staggerOffsetMm ??
+                                  Math.round(model.connection.pitchMm / 2)
+                                }
+                                onChange={(e) =>
+                                  setModel((p) => ({
+                                    ...p,
+                                    connection: {
+                                      ...p.connection,
+                                      staggerOffsetMm: numChange(
+                                        e.target.value,
+                                        Math.round(p.connection.pitchMm / 2)
+                                      ),
+                                    },
+                                  }))
+                                }
+                                className={INPUT_CLS}
+                              />
+                            </div>
+                            <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 text-[11px] text-slate-700 dark:text-[#cbd5e1]">
+                              <input
+                                type="checkbox"
+                                checked={model.connection.staggerTrimOddCols ?? true}
+                                onChange={(e) =>
+                                  setModel((p) => ({
+                                    ...p,
+                                    connection: {
+                                      ...p.connection,
+                                      staggerTrimOddCols: e.target.checked,
+                                    },
+                                  }))
+                                }
+                                className="accent-[#2563eb]"
+                              />
+                              奇數行減 1 顆
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleApplyBoltPreset('from-current')}
+                        className="w-full rounded-[4px] border border-dashed border-blue-400/70 bg-blue-50/50 py-1.5 text-[11px] font-medium text-blue-700 transition-colors hover:bg-blue-100/70 dark:border-[#38bdf8]/40 dark:bg-[#38bdf8]/10 dark:text-[#38bdf8] dark:hover:bg-[#38bdf8]/20"
+                      >
+                        轉為自由座標編輯（可拖曳／增刪單顆螺栓）
+                      </button>
+                    </>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {/* Quick Templates */}
+                      <div>
+                        <label className={LABEL_CLS}>快速範本</label>
+                        <div className="grid grid-cols-4 gap-1">
+                          {(
+                            [
+                              { id: 'from-current', label: '矩形' },
+                              { id: 'staggered', label: '梅花' },
+                              { id: 'c-shape', label: 'C型' },
+                              { id: 'l-shape', label: 'L型' },
+                            ] as const
+                          ).map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => handleApplyBoltPreset(preset.id)}
+                              className="h-7 rounded-[4px] border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700 transition-colors hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#0f141c] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Explicit Plate Dimensions in Custom Mode */}
+                      <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-1.5">
+                        <div>
+                          <label className={LABEL_CLS}>板寬 W (mm)</label>
+                          <input
+                            type="number"
+                            min="60"
+                            step="5"
+                            value={Math.round(
+                              model.connection.customPlateWidthMm ?? connRes.plateWidthMm
+                            )}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                connection: {
+                                  ...p.connection,
+                                  customPlateWidthMm: numChange(e.target.value, 180),
+                                },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL_CLS}>板高 H (mm)</label>
+                          <input
+                            type="number"
+                            min="60"
+                            step="5"
+                            value={Math.round(
+                              model.connection.customPlateHeightMm ?? connRes.plateHeightMm
+                            )}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                connection: {
+                                  ...p.connection,
+                                  customPlateHeightMm: numChange(e.target.value, 390),
+                                },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAutoFitPlate}
+                          title="依據最小邊距自動調整接合板寬高並置中"
+                          className="h-8 rounded-[4px] border border-slate-300 bg-slate-50 px-2 text-[11px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#0f141c] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                        >
+                          貼合
+                        </button>
+                      </div>
+
+                      {/* Per-Bolt Coordinate Editor */}
+                      <div className="rounded-[4px] border border-slate-200 dark:border-[#212c3d]">
+                        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-2 py-1.5 dark:border-[#212c3d] dark:bg-[#0f141c]">
+                          <span className="text-[10.5px] font-semibold text-slate-600 dark:text-[#94a3b8]">
+                            各顆螺栓座標 ({connRes.totalBolts} 栓 · 原點為焊道中線)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleAddBolt}
+                            className="inline-flex items-center gap-0.5 rounded-[3px] bg-blue-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white hover:bg-blue-700 dark:bg-[#2563eb]"
+                          >
+                            <Plus className="h-3 w-3" />
+                            新增
+                          </button>
+                        </div>
+                        <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto dark:divide-[#1a2434]">
+                          {connRes.boltForces.map((bf, idx) => {
+                            const isSel = bf.id === selectedBoltId;
+                            return (
+                              <div
+                                key={bf.id}
+                                onClick={() => setSelectedBoltId(bf.id)}
+                                className={`grid cursor-pointer grid-cols-[26px_1fr_1fr_44px_22px] items-center gap-1 px-1.5 py-1 text-[11px] transition-colors ${
+                                  isSel
+                                    ? 'bg-blue-50/90 dark:bg-[#1a283f]'
+                                    : 'hover:bg-slate-50 dark:hover:bg-[#111824]'
+                                }`}
+                              >
+                                <span className="font-mono text-[10.5px] font-bold text-slate-500 dark:text-[#8494a7]">
+                                  #{idx + 1}
+                                </span>
+                                <input
+                                  type="number"
+                                  step="5"
+                                  aria-label={`螺栓 #${idx + 1} X 座標`}
+                                  value={Math.round(bf.plateXMm)}
+                                  onChange={(e) => {
+                                    const nextX = numChange(e.target.value, bf.plateXMm);
+                                    const updated = connRes.boltForces.map((b) => ({
+                                      id: b.id,
+                                      xMm: b.id === bf.id ? nextX : b.plateXMm,
+                                      yMm: b.plateYMm,
+                                    }));
+                                    handleChangeCustomBolts(
+                                      updated,
+                                      Math.round(connRes.plateWidthMm),
+                                      Math.round(connRes.plateHeightMm)
+                                    );
+                                  }}
+                                  className="h-6 w-full rounded-[3px] border border-slate-200 bg-white px-1.5 font-mono text-[11px] text-slate-900 focus:border-blue-500 focus:outline-none dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
+                                />
+                                <input
+                                  type="number"
+                                  step="5"
+                                  aria-label={`螺栓 #${idx + 1} Y 座標`}
+                                  value={Math.round(bf.plateYMm)}
+                                  onChange={(e) => {
+                                    const nextY = numChange(e.target.value, bf.plateYMm);
+                                    const updated = connRes.boltForces.map((b) => ({
+                                      id: b.id,
+                                      xMm: b.plateXMm,
+                                      yMm: b.id === bf.id ? nextY : b.plateYMm,
+                                    }));
+                                    handleChangeCustomBolts(
+                                      updated,
+                                      Math.round(connRes.plateWidthMm),
+                                      Math.round(connRes.plateHeightMm)
+                                    );
+                                  }}
+                                  className="h-6 w-full rounded-[3px] border border-slate-200 bg-white px-1.5 font-mono text-[11px] text-slate-900 focus:border-blue-500 focus:outline-none dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
+                                />
+                                <span
+                                  className={`text-right font-mono text-[10px] font-semibold tabular-nums ${
+                                    bf.utilization > 1
+                                      ? 'text-red-600 dark:text-red-400'
+                                      : 'text-slate-500 dark:text-[#8494a7]'
+                                  }`}
+                                >
+                                  {(bf.utilization * 100).toFixed(0)}%
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={connRes.totalBolts <= 1}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteBolt(bf.id);
+                                  }}
+                                  title="刪除此顆螺栓"
+                                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="grid grid-cols-[26px_1fr_1fr_44px_22px] gap-1 border-t border-slate-100 bg-slate-50/70 px-1.5 py-0.5 text-[9.5px] text-slate-400 dark:border-[#1a2434] dark:bg-[#0c1118] dark:text-[#64748b]">
+                          <span>編號</span>
+                          <span>X 距焊線(mm)</span>
+                          <span>Y 距中線(mm)</span>
+                          <span className="text-right">受力比</span>
+                          <span />
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <label className={LABEL_CLS}>水平行距 g (mm)</label>
-                      <input
-                        type="number"
-                        value={model.connection.gageMm}
-                        onChange={(e) =>
-                          setModel((p) => ({
-                            ...p,
-                            connection: { ...p.connection, gageMm: numChange(e.target.value, 75) },
-                          }))
-                        }
-                        className={INPUT_CLS}
-                      />
-                    </div>
-                  </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
                     <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700 dark:text-[#cbd5e1]">
@@ -2089,7 +2585,9 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         }
                         className="h-7 rounded-[4px] border border-slate-300 bg-white px-2 text-[11px] dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
                       >
-                        <option value="A">Class A (μ=0.30)</option>
+                        <option value="A">
+                          Class A (μ={designCode === 'TW_STEEL' ? '0.33' : '0.30'})
+                        </option>
                         <option value="B">Class B 噴砂 (μ=0.50)</option>
                       </select>
                     )}
@@ -2256,11 +2754,62 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
               </div>
 
               <div className="rounded-[6px] border border-slate-200 bg-white p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-1 pb-1.5 text-[11px] dark:border-[#1c2636]">
+                  <span className="text-slate-500 dark:text-[#8494a7]">
+                    互動調整：直接拖曳圖上螺栓移動位置（按住 Shift 1mm 微調），雙擊接合板新增螺栓
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <label className="inline-flex items-center gap-1 text-[10.5px] text-slate-500 dark:text-[#8494a7]">
+                      格線吸附
+                      <select
+                        value={boltSnapMm}
+                        onChange={(e) => setBoltSnapMm(Number(e.target.value))}
+                        className="h-6 rounded-[3px] border border-slate-300 bg-white px-1 font-mono text-[10.5px] text-slate-800 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
+                      >
+                        <option value={1}>1 mm</option>
+                        <option value={5}>5 mm</option>
+                        <option value={10}>10 mm</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleAddBolt}
+                      className="inline-flex h-6 items-center gap-0.5 rounded-[3px] border border-slate-300 bg-slate-50 px-2 text-[10.5px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                    >
+                      <Plus className="h-3 w-3" />
+                      新增螺栓
+                    </button>
+                    {selectedBoltId && connRes.totalBolts > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBolt(selectedBoltId)}
+                        className="inline-flex h-6 items-center gap-0.5 rounded-[3px] border border-red-300 bg-red-50 px-2 text-[10.5px] font-medium text-red-700 hover:bg-red-100 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        刪除選取
+                      </button>
+                    )}
+                    {connRes.layoutMode === 'custom' && (
+                      <button
+                        type="button"
+                        onClick={handleAutoFitPlate}
+                        className="h-6 rounded-[3px] border border-slate-300 bg-slate-50 px-2 text-[10.5px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                      >
+                        貼合板尺寸
+                      </button>
+                    )}
+                  </div>
+                </div>
                 <BoltConnectionSvg
                   input={model.connection}
                   result={connRes}
                   unit={model.unitSystem}
                   isDark={isDark}
+                  interactive
+                  snapMm={boltSnapMm}
+                  selectedBoltId={selectedBoltId}
+                  onSelectBolt={setSelectedBoltId}
+                  onChangeCustomBolts={handleChangeCustomBolts}
                 />
               </div>
 
