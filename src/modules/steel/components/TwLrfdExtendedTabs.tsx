@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { STEEL_MATERIALS, STEEL_SECTIONS } from '../data/steelCatalog';
+import { KN_PER_TF } from '../engine/steelDesignEngine';
 import {
   analyzeTwComposite,
   analyzeTwConcentratedForce,
@@ -25,6 +26,17 @@ const LABEL_CLS = 'mb-1 block text-[11px] font-medium text-slate-600 dark:text-[
 const numVal = (v: string, fallback = 0): number => {
   const n = Number(v);
   return Number.isFinite(n) ? n : fallback;
+};
+
+const forceUnitOf = (unit: SteelUnitSystem) => (unit === 'tf-m' ? 'tf' : 'kN');
+const momentUnitOf = (unit: SteelUnitSystem) => (unit === 'tf-m' ? 'tf·m' : 'kN·m');
+const distLoadUnitOf = (unit: SteelUnitSystem) => (unit === 'tf-m' ? 'tf/m' : 'kN/m');
+const toDispForce = (valKN: number, unit: SteelUnitSystem) =>
+  unit === 'tf-m' ? Number((valKN / KN_PER_TF).toFixed(2)) : valKN;
+const fromDispForce = (v: string, unit: SteelUnitSystem, fallbackKN = 0) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallbackKN;
+  return unit === 'tf-m' ? Number((n * KN_PER_TF).toFixed(4)) : n;
 };
 
 const CheckListTable: React.FC<{ checks: SteelCheckItem[] }> = ({ checks }) => (
@@ -253,11 +265,14 @@ export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }
                 />
               </div>
               <div className="col-span-2">
-                <label className={LABEL_CLS}>設計正彎矩 Mu (kN·m)</label>
+                <label className={LABEL_CLS}>設計正彎矩 Mu ({momentUnitOf(unit)})</label>
                 <input
                   type="number"
-                  value={input.muKNm}
-                  onChange={(e) => setInput((p) => ({ ...p, muKNm: numVal(e.target.value, 950) }))}
+                  step={unit === 'tf-m' ? '1' : '10'}
+                  value={toDispForce(input.muKNm, unit)}
+                  onChange={(e) =>
+                    setInput((p) => ({ ...p, muKNm: fromDispForce(e.target.value, unit, 950) }))
+                  }
                   className={INPUT_CLS}
                 />
               </div>
@@ -333,11 +348,14 @@ export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }
                 </>
               )}
               <div className="col-span-2">
-                <label className={LABEL_CLS}>設計軸壓力 Pu (kN)</label>
+                <label className={LABEL_CLS}>設計軸壓力 Pu ({forceUnitOf(unit)})</label>
                 <input
                   type="number"
-                  value={input.puKN}
-                  onChange={(e) => setInput((p) => ({ ...p, puKN: numVal(e.target.value, 6500) }))}
+                  step={unit === 'tf-m' ? '5' : '50'}
+                  value={toDispForce(input.puKN, unit)}
+                  onChange={(e) =>
+                    setInput((p) => ({ ...p, puKN: fromDispForce(e.target.value, unit, 6500) }))
+                  }
                   className={INPUT_CLS}
                 />
               </div>
@@ -454,11 +472,14 @@ export const TwConcentratedForceTab: React.FC<{ unit: SteelUnitSystem; isDark: b
               </select>
             </div>
             <div>
-              <label className={LABEL_CLS}>設計集中力 Ru (kN)</label>
+              <label className={LABEL_CLS}>設計集中力 Ru ({forceUnitOf(unit)})</label>
               <input
                 type="number"
-                value={input.ruKN}
-                onChange={(e) => setInput((p) => ({ ...p, ruKN: numVal(e.target.value, 650) }))}
+                step={unit === 'tf-m' ? '1' : '10'}
+                value={toDispForce(input.ruKN, unit)}
+                onChange={(e) =>
+                  setInput((p) => ({ ...p, ruKN: fromDispForce(e.target.value, unit, 650) }))
+                }
                 className={INPUT_CLS}
               />
             </div>
@@ -510,14 +531,17 @@ export const TwConcentratedForceTab: React.FC<{ unit: SteelUnitSystem; isDark: b
             {res.governingRatio.toFixed(3)} · {res.overallPass ? 'PASS' : '須設加勁板'}
           </div>
         </div>
-        <TwConcentratedForceDiagram input={input} result={res} isDark={isDark} />
+        <TwConcentratedForceDiagram input={input} result={res} unit={unit} isDark={isDark} />
         <CheckListTable checks={res.checks} />
       </section>
     </div>
   );
 };
 
-export const TwLoadCombServiceTab: React.FC<{ isDark: boolean }> = ({ isDark }) => {
+export const TwLoadCombServiceTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }> = ({
+  unit,
+  isDark,
+}) => {
   const [input, setInput] = useState<TwLoadCombServiceInput>({
     deadLoad: 120,
     liveLoad: 80,
@@ -622,20 +646,32 @@ export const TwLoadCombServiceTab: React.FC<{ isDark: boolean }> = ({ isDark }) 
               />
             </div>
             <div>
-              <label className={LABEL_CLS}>均佈靜載 wD (kN/m)</label>
+              <label className={LABEL_CLS}>均佈靜載 wD ({distLoadUnitOf(unit)})</label>
               <input
                 type="number"
-                value={input.wDeadKNPerM}
-                onChange={(e) => setInput((p) => ({ ...p, wDeadKNPerM: numVal(e.target.value, 18) }))}
+                step={unit === 'tf-m' ? '0.2' : '1'}
+                value={toDispForce(input.wDeadKNPerM, unit)}
+                onChange={(e) =>
+                  setInput((p) => ({
+                    ...p,
+                    wDeadKNPerM: fromDispForce(e.target.value, unit, 18),
+                  }))
+                }
                 className={INPUT_CLS}
               />
             </div>
             <div>
-              <label className={LABEL_CLS}>均佈活載 wL (kN/m)</label>
+              <label className={LABEL_CLS}>均佈活載 wL ({distLoadUnitOf(unit)})</label>
               <input
                 type="number"
-                value={input.wLiveKNPerM}
-                onChange={(e) => setInput((p) => ({ ...p, wLiveKNPerM: numVal(e.target.value, 12) }))}
+                step={unit === 'tf-m' ? '0.2' : '1'}
+                value={toDispForce(input.wLiveKNPerM, unit)}
+                onChange={(e) =>
+                  setInput((p) => ({
+                    ...p,
+                    wLiveKNPerM: fromDispForce(e.target.value, unit, 12),
+                  }))
+                }
                 className={INPUT_CLS}
               />
             </div>
@@ -676,7 +712,7 @@ export const TwLoadCombServiceTab: React.FC<{ isDark: boolean }> = ({ isDark }) 
           </div>
         </div>
 
-        <TwLoadCombServiceDiagram input={input} result={res} isDark={isDark} />
+        <TwLoadCombServiceDiagram input={input} result={res} unit={unit} isDark={isDark} />
 
         <div className="overflow-x-auto rounded-[6px] border border-slate-200 bg-white dark:border-[#212c3d] dark:bg-[#0f141c]">
           <table className="w-full border-collapse text-left text-xs">
@@ -794,11 +830,17 @@ export const TwConnDetailTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean 
         {input.mode === 'prying' ? (
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className={LABEL_CLS}>單栓外拉力 T (kN)</label>
+              <label className={LABEL_CLS}>單栓外拉力 T ({forceUnitOf(unit)})</label>
               <input
                 type="number"
-                value={input.boltTensionKN}
-                onChange={(e) => setInput((p) => ({ ...p, boltTensionKN: numVal(e.target.value, 140) }))}
+                step={unit === 'tf-m' ? '1' : '5'}
+                value={toDispForce(input.boltTensionKN, unit)}
+                onChange={(e) =>
+                  setInput((p) => ({
+                    ...p,
+                    boltTensionKN: fromDispForce(e.target.value, unit, 140),
+                  }))
+                }
                 className={INPUT_CLS}
               />
             </div>
@@ -855,11 +897,17 @@ export const TwConnDetailTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean 
         ) : (
           <div className="grid grid-cols-2 gap-2">
             <div className="col-span-2">
-              <label className={LABEL_CLS}>樞接設計軸拉力 Tu (kN)</label>
+              <label className={LABEL_CLS}>樞接設計軸拉力 Tu ({forceUnitOf(unit)})</label>
               <input
                 type="number"
-                value={input.pinTensionKN}
-                onChange={(e) => setInput((p) => ({ ...p, pinTensionKN: numVal(e.target.value, 450) }))}
+                step={unit === 'tf-m' ? '1' : '10'}
+                value={toDispForce(input.pinTensionKN, unit)}
+                onChange={(e) =>
+                  setInput((p) => ({
+                    ...p,
+                    pinTensionKN: fromDispForce(e.target.value, unit, 450),
+                  }))
+                }
                 className={INPUT_CLS}
               />
             </div>
@@ -920,7 +968,7 @@ export const TwConnDetailTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean 
             {res.governingRatio.toFixed(3)} · {res.overallPass ? 'PASS' : 'NG'}
           </div>
         </div>
-        <TwConnDetailDiagram input={input} result={res} isDark={isDark} />
+        <TwConnDetailDiagram input={input} result={res} unit={unit} isDark={isDark} />
         <CheckListTable checks={res.checks} />
       </section>
     </div>

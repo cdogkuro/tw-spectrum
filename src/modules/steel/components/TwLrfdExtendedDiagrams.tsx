@@ -1,4 +1,6 @@
 import React from 'react';
+import { formatForce, KN_PER_TF } from '../engine/steelDesignEngine';
+import type { SteelUnitSystem } from '../types/steel';
 import type {
   TwCompositeInput,
   TwCompositeResult,
@@ -263,8 +265,9 @@ export const TwCompositeDiagram: React.FC<{
 export const TwConcentratedForceDiagram: React.FC<{
   input: TwConcentratedForceInput;
   result: TwConcentratedForceResult;
+  unit: SteelUnitSystem;
   isDark: boolean;
-}> = ({ input, result, isDark }) => {
+}> = ({ input, result, unit, isDark }) => {
   const c = getPalette(isDark);
   const W = 560;
   const H = 230;
@@ -300,7 +303,7 @@ export const TwConcentratedForceDiagram: React.FC<{
       <line x1={loadCenterX} y1={32} x2={loadCenterX} y2={beamY - 14} stroke={c.ng} strokeWidth={2.5} />
       <polygon points={`${loadCenterX},${beamY - 12} ${loadCenterX - 6},${beamY - 22} ${loadCenterX + 6},${beamY - 22}`} fill={c.ng} />
       <text x={loadCenterX + 10} y={44} fill={c.ng} fontSize={10.5} fontWeight={700} fontFamily="JetBrains Mono, monospace">
-        Ru = {input.ruKN} kN (N = {input.bearingLengthMm} mm)
+        Ru = {formatForce(input.ruKN, unit)} (N = {input.bearingLengthMm} mm)
       </text>
 
       {/* 2.5:1 stress dispersion trapezoid */}
@@ -348,8 +351,9 @@ export const TwConcentratedForceDiagram: React.FC<{
 export const TwLoadCombServiceDiagram: React.FC<{
   input: TwLoadCombServiceInput;
   result: TwLoadCombServiceResult;
+  unit: SteelUnitSystem;
   isDark: boolean;
-}> = ({ input, result, isDark }) => {
+}> = ({ input, result, unit, isDark }) => {
   const c = getPalette(isDark);
   const W = 560;
   const H = 220;
@@ -365,7 +369,15 @@ export const TwLoadCombServiceDiagram: React.FC<{
       {/* Left: Simply supported beam deflection schematic */}
       <g transform="translate(24, 52)">
         <text x={0} y={-6} fill={c.muted} fontSize={9.5} fontFamily="JetBrains Mono, monospace">
-          wD={input.wDeadKNPerM} + wL={input.wLiveKNPerM} kN/m · L={input.spanM} m
+          wD=
+          {unit === 'tf-m'
+            ? (input.wDeadKNPerM / KN_PER_TF).toFixed(2)
+            : input.wDeadKNPerM}
+          {' + wL='}
+          {unit === 'tf-m'
+            ? (input.wLiveKNPerM / KN_PER_TF).toFixed(2)
+            : input.wLiveKNPerM}{' '}
+          {unit === 'tf-m' ? 'tf/m' : 'kN/m'} · L={input.spanM} m
         </text>
         {/* Uniform load arrows */}
         {[20, 55, 90, 125, 160, 195].map((x) => (
@@ -431,8 +443,9 @@ export const TwLoadCombServiceDiagram: React.FC<{
 export const TwConnDetailDiagram: React.FC<{
   input: TwConnDetailInput;
   result: TwConnDetailResult;
+  unit: SteelUnitSystem;
   isDark: boolean;
-}> = ({ input, result, isDark }) => {
+}> = ({ input, result, unit, isDark }) => {
   const c = getPalette(isDark);
   const W = 560;
   const H = 225;
@@ -473,7 +486,7 @@ export const TwConnDetailDiagram: React.FC<{
         <line x1={cx} y1={72} x2={cx} y2={36} stroke={c.ng} strokeWidth={2.5} />
         <polygon points={`${cx},32 ${cx - 6},42 ${cx + 6},42`} fill={c.ng} />
         <text x={cx + 14} y={48} fill={c.ng} fontSize={10} fontWeight={700} fontFamily="JetBrains Mono, monospace">
-          2T（單栓外拉 T={input.boltTensionKN} kN）
+          2T（單栓外拉 T={formatForce(input.boltTensionKN, unit)}）
         </text>
 
         {/* Prying forces Q at flange tips */}
@@ -551,7 +564,7 @@ export const TwConnDetailDiagram: React.FC<{
       <line x1={px - 58} y1={holeCy} x2={px - 6} y2={holeCy} stroke={c.ng} strokeWidth={2.5} />
       <polygon points={`${px - 66},${holeCy} ${px - 54},${holeCy - 6} ${px - 54},${holeCy + 6}`} fill={c.ng} />
       <text x={px - 66} y={holeCy - 12} fill={c.ng} fontSize={10} fontWeight={700} fontFamily="JetBrains Mono, monospace">
-        Tu={input.pinTensionKN}kN
+        Tu={formatForce(input.pinTensionKN, unit)}
       </text>
 
       {/* Width w dimension */}
