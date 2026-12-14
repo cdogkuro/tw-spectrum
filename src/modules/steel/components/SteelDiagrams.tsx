@@ -114,6 +114,77 @@ export const SteelSectionSvg: React.FC<{
             strokeWidth={1.3}
           />
         </g>
+      ) : section.category === 'PIPE' ? (
+        <g>
+          <circle
+            cx={cx}
+            cy={cy}
+            r={drawH / 2}
+            fill={c.steelFill}
+            stroke={c.steelStroke}
+            strokeWidth={1.8}
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={Math.max(drawH / 2 - drawTw, 4)}
+            fill={c.bg}
+            stroke={c.steelStroke}
+            strokeWidth={1.3}
+          />
+        </g>
+      ) : section.category === 'C' ? (
+        <path
+          d={[
+            `M ${x0} ${y0}`,
+            `H ${x0 + drawB}`,
+            `V ${y0 + drawTf}`,
+            `H ${x0 + drawTw}`,
+            `V ${y0 + drawH - drawTf}`,
+            `H ${x0 + drawB}`,
+            `V ${y0 + drawH}`,
+            `H ${x0}`,
+            'Z',
+          ].join(' ')}
+          fill={c.steelFill}
+          stroke={c.steelStroke}
+          strokeWidth={1.8}
+          strokeLinejoin="miter"
+        />
+      ) : section.category === 'L' ? (
+        <path
+          d={[
+            `M ${x0} ${y0}`,
+            `H ${x0 + drawTw}`,
+            `V ${y0 + drawH - drawTf}`,
+            `H ${x0 + drawB}`,
+            `V ${y0 + drawH}`,
+            `H ${x0}`,
+            'Z',
+          ].join(' ')}
+          fill={c.steelFill}
+          stroke={c.steelStroke}
+          strokeWidth={1.8}
+          strokeLinejoin="miter"
+        />
+      ) : section.category === 'WT' ? (
+        <path
+          d={[
+            `M ${x0} ${y0}`,
+            `H ${x0 + drawB}`,
+            `V ${y0 + drawTf}`,
+            `H ${cx + drawTw / 2}`,
+            `V ${y0 + drawH}`,
+            `H ${cx - drawTw / 2}`,
+            `V ${y0 + drawTf}`,
+            `H ${x0}`,
+            'Z',
+          ].join(' ')}
+          fill={c.steelFill}
+          stroke={c.steelStroke}
+          strokeWidth={1.8}
+          strokeLinejoin="miter"
+        />
       ) : (
         <path
           d={[
@@ -164,7 +235,7 @@ export const SteelSectionSvg: React.FC<{
 
       {/* Thickness callout */}
       <text x={cx} y={H - 10} fill={c.muted} fontSize={9.5} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-        {section.category === 'BOX'
+        {section.category === 'BOX' || section.category === 'PIPE' || section.category === 'L'
           ? `t=${section.twMm}mm · ${section.weightKgPerM.toFixed(1)} kg/m`
           : `tw=${section.twMm} · tf=${section.tfMm}mm · ${section.weightKgPerM.toFixed(1)} kg/m`}
       </text>

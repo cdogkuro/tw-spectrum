@@ -479,21 +479,33 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
 
   const isTwLrfdMode =
     (model.designCode ?? 'TW_STEEL') === 'TW_STEEL' && model.designMethod === 'LRFD';
+  const isLrfdSpecialTab =
+    activeTab === 'composite' ||
+    activeTab === 'concentrated' ||
+    activeTab === 'loadcomb' ||
+    activeTab === 'conndetail';
+
   const navTabs: Array<{ id: SteelSubTab; label: string; shortLabel: string }> = [
-    { id: 'member', label: '構件 PMM / LTB', shortLabel: '構件' },
-    { id: 'rbs', label: '梁柱剛接 RBS', shortLabel: 'RBS 剛接' },
-    { id: 'connection', label: '螺栓與焊道', shortLabel: '螺栓焊道' },
-    { id: 'baseplate', label: '柱底板錨栓', shortLabel: '柱底板' },
+    { id: 'member', label: '構件設計', shortLabel: '構件' },
+    { id: 'rbs', label: '梁柱剛接', shortLabel: 'RBS' },
+    { id: 'connection', label: '螺栓焊道', shortLabel: '螺栓' },
+    { id: 'baseplate', label: '柱底板', shortLabel: '底板' },
     ...(isTwLrfdMode
-      ? ([
-          { id: 'composite', label: '合成構材 (Ch.9)', shortLabel: '合成構材' },
-          { id: 'concentrated', label: '集中力檢核 (§11.2)', shortLabel: '集中力' },
-          { id: 'loadcomb', label: '載重組合／使用性', shortLabel: '載重/撓度' },
-          { id: 'conndetail', label: '接合細部 (撬力/樞接)', shortLabel: '接合細部' },
-        ] as Array<{ id: SteelSubTab; label: string; shortLabel: string }>)
+      ? ([{ id: 'composite', label: 'LRFD 專項', shortLabel: 'LRFD 專項' }] as Array<{
+          id: SteelSubTab;
+          label: string;
+          shortLabel: string;
+        }>)
       : []),
     { id: 'theory', label: '規範理論', shortLabel: '理論' },
-    { id: 'saved', label: `已存專案 (${savedRecords.length})`, shortLabel: '專案' },
+    { id: 'saved', label: `專案 (${savedRecords.length})`, shortLabel: '專案' },
+  ];
+
+  const lrfdSpecialSubTabs: Array<{ id: SteelSubTab; label: string; badge: string }> = [
+    { id: 'composite', label: '合成構材（合成梁 / CFT / SRC）', badge: 'Ch.9' },
+    { id: 'concentrated', label: '集中力腹板與翼板檢核', badge: '§11.2' },
+    { id: 'loadcomb', label: 'LRFD 載重組合與使用性', badge: 'Ch.2/11' },
+    { id: 'conndetail', label: '接合細部（撬力／樞接）', badge: '§5.4/Ch.10' },
   ];
 
   return (
@@ -530,13 +542,13 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
         {/* Center Navigation Tabs (Desktop) */}
         <nav className="hidden h-full items-center lg:flex">
           {navTabs.map((t) => {
-            const active = activeTab === t.id;
+            const active = t.id === 'composite' ? isLrfdSpecialTab : activeTab === t.id;
             return (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => handleSelectTab(t.id)}
-                className={`flex h-full items-center border-b-2 px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex h-full items-center border-b-2 px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'border-[#38bdf8] bg-gradient-to-b from-transparent to-[#38bdf8]/10 text-blue-700 dark:text-[#f1f5f9]'
                     : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
@@ -2578,10 +2590,45 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
         )}
 
         {/* ================= TAB 5: THEORY GUIDE ================= */}
-        {activeTab === 'composite' && <TwCompositeTab unit={model.unitSystem} />}
-        {activeTab === 'concentrated' && <TwConcentratedForceTab unit={model.unitSystem} />}
-        {activeTab === 'loadcomb' && <TwLoadCombServiceTab />}
-        {activeTab === 'conndetail' && <TwConnDetailTab unit={model.unitSystem} />}
+        {isTwLrfdMode && isLrfdSpecialTab && (
+          <div className="mb-4 flex flex-wrap items-center gap-1.5 rounded-[6px] border border-emerald-200/80 bg-white p-1.5 shadow-xs dark:border-emerald-500/25 dark:bg-[#0f141c]">
+            <span className="px-2 font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+              台灣 LRFD 專項：
+            </span>
+            {lrfdSpecialSubTabs.map((sub) => {
+              const subActive = activeTab === sub.id;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => handleSelectTab(sub.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    subActive
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-[#94a3b8] dark:hover:bg-[#151c27] dark:hover:text-[#f1f5f9]'
+                  }`}
+                >
+                  <span>{sub.label}</span>
+                  <span
+                    className={`rounded px-1 py-0.5 font-mono text-[10px] ${
+                      subActive
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-100 text-slate-500 dark:bg-[#1e293b] dark:text-[#94a3b8]'
+                    }`}
+                  >
+                    {sub.badge}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {activeTab === 'composite' && <TwCompositeTab unit={model.unitSystem} isDark={isDark} />}
+        {activeTab === 'concentrated' && (
+          <TwConcentratedForceTab unit={model.unitSystem} isDark={isDark} />
+        )}
+        {activeTab === 'loadcomb' && <TwLoadCombServiceTab isDark={isDark} />}
+        {activeTab === 'conndetail' && <TwConnDetailTab unit={model.unitSystem} isDark={isDark} />}
         {activeTab === 'theory' && <SteelTheoryGuideView />}
 
         {/* ================= TAB 6: SAVED PROJECTS ================= */}

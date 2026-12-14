@@ -11,6 +11,12 @@ import {
   type TwLoadCombServiceInput,
 } from '../engine/twLrfdExtendedEngine';
 import type { SteelCheckItem, SteelUnitSystem } from '../types/steel';
+import {
+  TwCompositeDiagram,
+  TwConcentratedForceDiagram,
+  TwConnDetailDiagram,
+  TwLoadCombServiceDiagram,
+} from './TwLrfdExtendedDiagrams';
 
 const INPUT_CLS =
   'w-full rounded-[4px] border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-[#2d3b4e] dark:bg-[#0a0d13] dark:text-[#f1f5f9]';
@@ -75,7 +81,10 @@ const CheckListTable: React.FC<{ checks: SteelCheckItem[] }> = ({ checks }) => (
   </div>
 );
 
-export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem }> = ({ unit }) => {
+export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }> = ({
+  unit,
+  isDark,
+}) => {
   const [input, setInput] = useState<TwCompositeInput>({
     mode: 'beam',
     sectionId: 'RH-588x300x12x20',
@@ -372,13 +381,17 @@ export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem }> = ({ unit }) =>
             </div>
           </div>
         </div>
+        <TwCompositeDiagram input={input} result={res} isDark={isDark} />
         <CheckListTable checks={res.checks} />
       </section>
     </div>
   );
 };
 
-export const TwConcentratedForceTab: React.FC<{ unit: SteelUnitSystem }> = ({ unit }) => {
+export const TwConcentratedForceTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }> = ({
+  unit,
+  isDark,
+}) => {
   const [input, setInput] = useState<TwConcentratedForceInput>({
     sectionId: 'RH-588x300x12x20',
     materialId: 'SN490B',
@@ -497,13 +510,14 @@ export const TwConcentratedForceTab: React.FC<{ unit: SteelUnitSystem }> = ({ un
             {res.governingRatio.toFixed(3)} · {res.overallPass ? 'PASS' : '須設加勁板'}
           </div>
         </div>
+        <TwConcentratedForceDiagram input={input} result={res} isDark={isDark} />
         <CheckListTable checks={res.checks} />
       </section>
     </div>
   );
 };
 
-export const TwLoadCombServiceTab: React.FC = () => {
+export const TwLoadCombServiceTab: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   const [input, setInput] = useState<TwLoadCombServiceInput>({
     deadLoad: 120,
     liveLoad: 80,
@@ -662,6 +676,8 @@ export const TwLoadCombServiceTab: React.FC = () => {
           </div>
         </div>
 
+        <TwLoadCombServiceDiagram input={input} result={res} isDark={isDark} />
+
         <div className="overflow-x-auto rounded-[6px] border border-slate-200 bg-white dark:border-[#212c3d] dark:bg-[#0f141c]">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
@@ -709,7 +725,10 @@ export const TwLoadCombServiceTab: React.FC = () => {
 };
 
 
-export const TwConnDetailTab: React.FC<{ unit: SteelUnitSystem }> = ({ unit }) => {
+export const TwConnDetailTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }> = ({
+  unit,
+  isDark,
+}) => {
   const [input, setInput] = useState<TwConnDetailInput>({
     mode: 'prying',
     materialId: 'SN490B',
@@ -901,6 +920,7 @@ export const TwConnDetailTab: React.FC<{ unit: SteelUnitSystem }> = ({ unit }) =
             {res.governingRatio.toFixed(3)} · {res.overallPass ? 'PASS' : 'NG'}
           </div>
         </div>
+        <TwConnDetailDiagram input={input} result={res} isDark={isDark} />
         <CheckListTable checks={res.checks} />
       </section>
     </div>
