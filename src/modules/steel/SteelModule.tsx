@@ -38,6 +38,13 @@ import {
 } from './components/SteelDiagrams';
 import { SteelTheoryGuideView } from './components/SteelTheoryGuideView';
 import {
+  SteelCalcProcessPanel,
+  buildBasePlateCalcSteps,
+  buildConnectionCalcSteps,
+  buildMemberCalcSteps,
+  buildRbsCalcSteps,
+} from './components/SteelCalcProcessPanel';
+import {
   TwCompositeTab,
   TwConcentratedForceTab,
   TwConnDetailTab,
@@ -1458,6 +1465,10 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
 
               {/* Detailed Checks Table */}
               <CheckTable checks={memberRes.checks} />
+              <SteelCalcProcessPanel
+                subtitle={`${memberRes.section.name} · ${memberRes.material.id} · ${getSteelDesignCodeShortLabel(designCode)} ${model.designMethod}`}
+                steps={buildMemberCalcSteps(model.member, memberRes, model.unitSystem)}
+              />
             </section>
           </div>
         )}
@@ -1856,6 +1867,10 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
               </div>
 
               <CheckTable checks={rbsRes.checks} />
+              <SteelCalcProcessPanel
+                subtitle={`${rbsRes.beamSection.name} → ${rbsRes.colSection.name} · ${getSteelDesignCodeShortLabel(designCode)}`}
+                steps={buildRbsCalcSteps(model.rbs, rbsRes, model.unitSystem, designCode)}
+              />
             </section>
           </div>
         )}
@@ -2250,6 +2265,10 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
               </div>
 
               <CheckTable checks={connRes.checks} />
+              <SteelCalcProcessPanel
+                subtitle={`${connRes.totalBolts}-M${model.connection.boltDiaMm} ${connRes.boltGrade.id} · ${getSteelDesignCodeShortLabel(designCode)} ${model.designMethod}`}
+                steps={buildConnectionCalcSteps(model.connection, connRes, model.unitSystem, designCode)}
+              />
             </section>
           </div>
         )}
@@ -2607,6 +2626,10 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
               </div>
 
               <CheckTable checks={bpRes.checks} />
+              <SteelCalcProcessPanel
+                subtitle={`${bpRes.colSection.name} · 底板 ${model.baseplate.plateNMm}×${model.baseplate.plateBMm}×${model.baseplate.plateThicknessMm} mm · ${getSteelDesignCodeShortLabel(designCode)}`}
+                steps={buildBasePlateCalcSteps(model.baseplate, bpRes, model.unitSystem, designCode)}
+              />
             </section>
           </div>
         )}

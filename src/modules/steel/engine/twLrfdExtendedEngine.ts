@@ -100,20 +100,32 @@ export function analyzeTwComposite(
     const compForceKN = Math.min(fullCompForceKN, sumQnKN);
     const compositeDegree = fullCompForceKN > 0 ? Math.min(sumQnKN / fullCompForceKN, 1.0) : 0;
 
-    // 塑性中性軸與標稱正彎矩 Mn (台灣 LRFD §9.4.2, φb = 0.85)
+    // 塑性中性軸與標稱正彎矩 Mn (台灣 LRFD §9.4.2 圖 C9.4-1 精確塑性應力分佈, φb = 0.85)
     const aMm = Math.min((compForceKN * 1000) / Math.max(0.85 * fc * beffMm, 1), tcEffMm);
-    const y2Mm = input.slabThicknessMm - aMm / 2;
-    const steelMpKNm = (Fy * sec.zxMm3) / 1e6;
-    const mnKNm =
-      compForceKN >= tsKN - 1e-3
-        ? // PNA 在混凝土版內
-          (tsKN * (sec.dMm / 2 + y2Mm)) / 1000
-        : // PNA 在鋼梁內：近似內插並加上混凝土壓力貢獻
-          Math.max(
-            steelMpKNm,
-            (compForceKN * (sec.dMm / 2 + y2Mm)) / 1000 +
-              ((tsKN - compForceKN) * (sec.dMm / 4)) / 1000
-          );
+    const d1Mm = input.slabThicknessMm - aMm / 2; // 混凝土壓力中心至鋼梁上緣距離
+    const d3Mm = sec.dMm / 2; // 鋼梁形心至鋼梁上緣距離
+    let mnKNm: number;
+    if (compForceKN >= tsKN - 1e-3) {
+      // PNA 在混凝土樓版內
+      mnKNm = (tsKN * (d3Mm + d1Mm)) / 1000;
+    } else {
+      // PNA 在鋼梁斷面內（依圖 C9.4-1：鋼梁受壓力 Cs = (Py - C)/2）
+      const csN = ((tsKN - compForceKN) * 1000) / 2;
+      const flangeCapN = Fy * sec.bfMm * sec.tfMm;
+      let d2Mm: number; // 鋼梁受壓區合力中心至鋼梁上緣距離
+      if (csN <= flangeCapN) {
+        const ypMm = csN / Math.max(Fy * sec.bfMm, 1);
+        d2Mm = ypMm / 2;
+      } else {
+        const webCompN = csN - flangeCapN;
+        const yWebMm = webCompN / Math.max(Fy * sec.twMm, 1);
+        d2Mm =
+          (flangeCapN * (sec.tfMm / 2) + webCompN * (sec.tfMm + yWebMm / 2)) /
+          Math.max(csN, 1);
+      }
+      // 對鋼梁拉力區形心取矩等效公式：Mn = C*(d1 + d3) + 2*Cs*(d3 - d2)
+      mnKNm = (compForceKN * (d1Mm + d3Mm) + ((2 * csN) / 1000) * Math.max(d3Mm - d2Mm, 0)) / 1000;
+    }
     const phiMnKNm = 0.85 * mnKNm;
     const mu = Math.abs(input.muKNm);
     const beamFlexRatio = phiMnKNm > 0 ? mu / phiMnKNm : 99;
@@ -356,16 +368,16 @@ export function analyzeTwConcentratedForce(
     });
   }
 
-  // 4. 腹板受壓挫屈 (§11.2.6, 雙側相對壓力, φ = 0.90)
+  // 4. 腹板受壓挫屈 (§11.2.6 式 11.2-9, 雙側相對壓力, φ = 0.90)
   if (input.doubleSidedCompression) {
-    const rnTf = ((24 * Math.pow(twCm, 3) * Math.sqrt(eTf * fyTf)) / hCm) * (isEnd ? 0.5 : 1.0);
+    const rnTf = ((1100 * Math.pow(twCm, 3) * Math.sqrt(fyTf)) / hCm) * (isEnd ? 0.5 : 1.0);
     const phiRnKN = 0.9 * rnTf * KN_PER_TF;
     const ratio = phiRnKN > 0 ? ru / phiRnKN : 99;
     governingRatio = Math.max(governingRatio, ratio);
     checks.push({
       id: 'cf-wcb',
       title: '腹板受壓挫屈檢核 (Web Compression Buckling)',
-      codeRef: '台灣 LRFD §11.2.6 (φ=0.90)',
+      codeRef: '台灣 LRFD §11.2.6 (式11.2-9, φ=0.90)',
       demand: formatForce(ru, unit),
       capacity: `φRn = ${formatForce(phiRnKN, unit)}`,
       ratio,

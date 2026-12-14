@@ -80,7 +80,7 @@ const CODE_DIFF_ROWS: Array<{
     item: '梁柱接頭區剪力與接合元件剪力降伏',
     twRule: '接頭區 Panel Zone φv = 0.90、梁腹板 CJP 焊道 φv = 0.90（表 10.2-5）、接合板剪力降伏 φ = 0.90（式 10.5-3）',
     aiscRule: '接頭區 φv = 1.00、梁腹板 CJP φv = 1.00、接合板剪力降伏 φ = 1.00',
-    chapter: '台灣 LRFD §10.2.4, §10.5.2, §11.1.7, §13.4.4',
+    chapter: '台灣 LRFD §10.2.4, §10.5.2, §11.2.7, §13.4.4',
   },
   {
     item: '高強度螺栓強度、拉剪互制與摩阻接合',
@@ -203,13 +203,13 @@ export const SteelTheoryGuideView: React.FC = () => {
         <FormulaCard
           index="03"
           title="RBS 削骨式抗彎接頭、強柱弱梁與接頭區"
-          twStandard="台灣鋼構規範 §13.4.3～§13.4.5, LRFD §11.1.7"
+          twStandard="台灣鋼構規範 §13.4.3～§13.4.5, LRFD §11.2.7"
           aiscStandard="AISC 358-22 Ch.5 & 341 E3.4a"
           formula="Mpr = Cpr·Ry·Fy·ZRBS  |  Mf = Mpr + VRBS·(a + b/2) ≤ φd·Mpe  |  ΣM*pc / ΣM*pb ≥ 1.0"
           points={[
             '依台灣規範 §13.4.5（對應 AISC 358），RBS 削骨尺寸須滿足 0.5bf ≤ a ≤ 0.75bf、0.65d ≤ b ≤ 0.85d、0.10bf ≤ c ≤ 0.25bf，將塑鉸外移至梁身遠離柱面全滲透焊道 (CJP)。',
             '台灣規範 §13.4.3 強柱弱梁檢核須計入柱軸力折減 ΣZ_c(F_yc − P_uc/A_g) 與梁預期降伏強度超強因子 Ry（SN490B 與 SM570M 取 1.1、SN400B 取 1.3）。',
-            '台灣高層鋼構以 BOX 箱型柱搭配內橫隔板 (Internal Diaphragm) 為主，接頭區 (Panel Zone) 依台灣規範 §13.4.4 / LRFD §11.1.7 由雙側腹板承剪並採 φv = 0.90；梁腹板 CJP 剪力依表 10.2-5 採 φ = 0.90。',
+            '台灣高層鋼構以 BOX 箱型柱搭配內橫隔板 (Internal Diaphragm) 為主，接頭區 (Panel Zone) 依台灣規範 §13.4.4 / LRFD §11.2.7 由雙側腹板承剪並採 φv = 0.90；梁腹板 CJP 剪力依表 10.2-5 採 φ = 0.90。',
           ]}
         />
 
