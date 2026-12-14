@@ -89,24 +89,57 @@ export function analyzeSteelMember(
   code: SteelDesignCode = 'TW_STEEL'
 ): SteelMemberResult {
   const isTw = code === 'TW_STEEL';
+  const isTwLrfd = isTw && method === 'LRFD';
   const sec = resolveMemberSection(input);
   const mat = getSteelMaterial(input.materialId);
   const E = mat.eMpa;
   const G = mat.gMpa;
   const Fy = mat.fyMpa;
   const sqrtEFy = Math.sqrt(E / Fy);
+  const MPA_PER_TF_CM2 = KN_PER_TF * 10; // 98.0665 MPa = 1 tf/cm²
+  const fyTf = Fy / MPA_PER_TF_CM2;
+  const eTf = E / MPA_PER_TF_CM2;
+  const gTf = G / MPA_PER_TF_CM2;
 
-  // 殘餘應力 Fr（台灣規範表 2.1 / §5.1：熱軋 70 MPa、焊接 115 MPa；AISC 360 統一 FL = 0.7 Fy）
-  const frMpa = sec.category === 'BH' ? 115 : 70;
-  const fLMpa = isTw ? Math.max(Fy - frMpa, 0.5 * Fy) : 0.7 * Fy;
+  // 殘餘應力 Fr（台灣 LRFD 表 4.5-1 註[b] & §7.2.2：熱軋 0.7 tf/cm²、銲接 1.16 tf/cm²；AISC 360 統一 FL = 0.7 Fy）
+  const frTf = sec.category === 'BH' ? 1.16 : 0.7;
+  const frMpa = isTwLrfd ? frTf * MPA_PER_TF_CM2 : sec.category === 'BH' ? 115 : 70;
+  const flTf = Math.max(fyTf - frTf, 0.5 * fyTf);
+  const fLMpa = isTwLrfd ? flTf * MPA_PER_TF_CM2 : isTw ? Math.max(Fy - frMpa, 0.5 * Fy) : 0.7 * Fy;
 
-  // --- Width-Thickness Ratios (台灣規範表 2.1 / AISC 360 Table B4.1b) ---
+  // --- Width-Thickness Ratios (台灣 LRFD 表 4.5-1 / 台灣 ASD 表 2.1 / AISC 360 Table B4.1b) ---
   let flangeLambdaP = 0.38 * sqrtEFy;
   let flangeLambdaR = isTw ? 0.83 * Math.sqrt(E / fLMpa) : 1.0 * sqrtEFy;
   let webLambdaP = 3.76 * sqrtEFy;
   let webLambdaR = 5.7 * sqrtEFy;
 
-  if (sec.category === 'BOX') {
+  if (isTwLrfd) {
+    const sqrtFyTf = Math.sqrt(fyTf);
+    if (sec.category === 'BOX') {
+      // 表 4.5-1：全滲透銲組合箱型柱等厚度之翼板受撓曲或壓力
+      flangeLambdaP = 50 / sqrtFyTf;
+      flangeLambdaR = 63 / sqrtFyTf;
+    } else if (sec.category === 'BH') {
+      // 表 4.5-1：受撓曲之 I 型銲接梁翼板
+      flangeLambdaP = 17 / sqrtFyTf;
+      flangeLambdaR = 28 / Math.sqrt(flTf);
+    } else {
+      // 表 4.5-1：受撓曲之熱軋 I 型梁翼板
+      flangeLambdaP = 17 / sqrtFyTf;
+      flangeLambdaR = 37 / Math.sqrt(flTf);
+    }
+    // 表 4.5-1：受撓曲及壓力之腹板
+    webLambdaR = 260 / sqrtFyTf;
+    if (input.puKN > 0) {
+      const caWeb = Math.min((input.puKN * 1000) / (0.9 * Fy * sec.areaMm2), 1.0);
+      webLambdaP =
+        caWeb <= 0.125
+          ? (170 / sqrtFyTf) * (1 - 2.75 * caWeb)
+          : Math.max((51 / sqrtFyTf) * (2.33 - caWeb), 68 / sqrtFyTf);
+    } else {
+      webLambdaP = 170 / sqrtFyTf;
+    }
+  } else if (sec.category === 'BOX') {
     flangeLambdaP = 1.12 * sqrtEFy;
     flangeLambdaR = 1.4 * sqrtEFy;
     webLambdaP = 2.42 * sqrtEFy;
@@ -201,9 +234,25 @@ export function analyzeSteelMember(
     governingBucklingMode = '扭轉挫屈 (Torsional)';
   }
 
-  // Critical compression stress Fcr (台灣規範 LRFD §4.2 / AISC Eq. E3-2, E3-3)
+  // Critical compression stress Fcr (台灣 LRFD §6.2 / §6.6 銲接箱型柱; AISC Eq. E3-2, E3-3)
+  const lambdaC = Math.sqrt(Fy / Math.max(feMin, 1e-6));
   let fcrMpa: number;
-  if (Fy / feMin <= 2.25) {
+  if (isTwLrfd && sec.category === 'BOX') {
+    // 台灣 LRFD §6.6 銲接箱型受壓構材：式 (6.6-2) 與 式 (6.6-3)
+    if (lambdaC <= 1.5) {
+      fcrMpa =
+        (0.211 * Math.pow(lambdaC, 3) - 0.57 * lambdaC * lambdaC - 0.06 * lambdaC + 1.0) * Fy;
+    } else {
+      fcrMpa = (0.764 / (lambdaC * lambdaC)) * Fy;
+    }
+  } else if (isTwLrfd) {
+    // 台灣 LRFD §6.2 一般受壓構材：式 (6.2-2) 與 式 (6.2-3)
+    if (lambdaC <= 1.5) {
+      fcrMpa = Math.exp(-0.419 * lambdaC * lambdaC) * Fy;
+    } else {
+      fcrMpa = (0.877 / (lambdaC * lambdaC)) * Fy;
+    }
+  } else if (Fy / feMin <= 2.25) {
     fcrMpa = Math.pow(0.658, Fy / feMin) * Fy;
   } else {
     fcrMpa = 0.877 * feMin;
@@ -248,7 +297,7 @@ export function analyzeSteelMember(
     pcKN = applyFactor(pnKN, method, isTw ? 0.85 : 0.9, 1.67);
   }
 
-  // --- Major-Axis Flexure & LTB (台灣規範 §5.1 / AISC 360 Ch. F2, F3, F7) ---
+  // --- Major-Axis Flexure & LTB (台灣 LRFD §7.2.1～§7.2.3 / 台灣 ASD §5.1 / AISC 360 Ch. F2, F3, F7) ---
   const mpXKNm = (Fy * sec.zxMm3) / 1e6;
   const cb = Math.max(input.cb, 1.0);
   const lbMm = Math.max(input.lbM * 1000, 0);
@@ -256,7 +305,32 @@ export function analyzeSteelMember(
   let lpMm = 0;
   let lrMm = 0;
 
-  if (sec.category === 'BOX') {
+  const aCm2 = sec.areaMm2 / 100;
+  const jCm4 = sec.jMm4 / 1e4;
+  const iyCm4 = sec.iyMm4 / 1e4;
+  const cwCm6 = sec.cwMm6 / 1e6;
+  const sxCm3 = sec.sxMm3 / 1e3;
+  const ryCm = sec.ryMm / 10;
+  const mpXTfCm = (fyTf * sec.zxMm3) / 1e3;
+  const mrXTfCm = flTf * sxCm3;
+
+  if (isTwLrfd) {
+    if (sec.category === 'BOX') {
+      // 台灣 LRFD §7.2.2 式 (7.2-3) & 式 (7.2-8)
+      const jaSqrtCm = Math.sqrt(jCm4 * aCm2);
+      lpMm = ((260 * ryCm * jaSqrtCm) / Math.max(mpXTfCm, 1e-6)) * 10;
+      lrMm = ((4000 * ryCm * jaSqrtCm) / Math.max(mrXTfCm, 1e-6)) * 10;
+    } else {
+      // 台灣 LRFD §7.2.2 式 (7.2-2), (7.2-4), (7.2-6), (7.2-7)
+      lpMm = ((80 * ryCm) / Math.sqrt(fyTf)) * 10;
+      const x1 = (Math.PI / sxCm3) * Math.sqrt((eTf * gTf * jCm4 * aCm2) / 2);
+      const x2 = 4 * (cwCm6 / iyCm4) * Math.pow(sxCm3 / Math.max(gTf * jCm4, 1e-6), 2);
+      lrMm = ((ryCm * x1) / flTf) * Math.sqrt(1 + Math.sqrt(1 + x2 * flTf * flTf)) * 10;
+      if (!Number.isFinite(lrMm) || lrMm <= lpMm) {
+        lrMm = lpMm * 2.5;
+      }
+    }
+  } else if (sec.category === 'BOX') {
     // Closed rectangular HSS / BOX
     const jaSqrt = Math.sqrt(sec.jMm4 * sec.areaMm2);
     lpMm = (0.13 * E * sec.ryMm * jaSqrt) / (Fy * sec.zxMm3);
@@ -288,6 +362,12 @@ export function analyzeSteelMember(
       if (lbTestMm <= lrMm) {
         return { mn: Math.min(mInel, mpXKNm), zone: 'Inelastic LTB' };
       }
+      if (isTwLrfd) {
+        // 台灣 LRFD §7.2.3 式 (7.2-12)
+        const mElasTfCm = (4000 * cb * Math.sqrt(jCm4 * aCm2)) / ((lbTestMm / 10) / ryCm);
+        const mElasKNm = (mElasTfCm * KN_PER_TF) / 100;
+        return { mn: Math.min(mElasKNm, mpXKNm), zone: 'Elastic LTB' };
+      }
       const mElas =
         (2 * E * cb * Math.sqrt(sec.jMm4 * sec.areaMm2)) / (lbTestMm / sec.ryMm) / 1e6;
       return { mn: Math.min(mElas, mpXKNm), zone: 'Elastic LTB' };
@@ -301,6 +381,16 @@ export function analyzeSteelMember(
       return { mn: Math.min(mn, mpXKNm), zone: 'Inelastic LTB' };
     }
     // Elastic LTB
+    if (isTwLrfd) {
+      // 台灣 LRFD §7.2.3 式 (7.2-11)
+      const lbCm = lbTestMm / 10;
+      const mCrTfCm =
+        cb *
+        (Math.PI / lbCm) *
+        Math.sqrt(eTf * iyCm4 * gTf * jCm4 + Math.pow((Math.PI * eTf) / lbCm, 2) * iyCm4 * cwCm6);
+      const mCrKNm = (mCrTfCm * KN_PER_TF) / 100;
+      return { mn: Math.min(mCrKNm, mpXKNm), zone: 'Elastic LTB' };
+    }
     const lbRts = lbTestMm / sec.rtsMm;
     const jcSxh = sec.jMm4 / (sec.sxMm3 * sec.hoMm);
     const fcrLtb =
@@ -333,8 +423,9 @@ export function analyzeSteelMember(
   const mnxKNm = Math.min(mpXKNm, mnLtbKNm, mnFlbKNm);
   const mcxKNm = applyFactor(mnxKNm, method, 0.9, 1.67);
 
-  // --- Minor-Axis Flexure ---
-  const mpYKNm = Math.min((Fy * sec.zyMm3) / 1e6, (1.6 * Fy * sec.syMm3) / 1e6);
+  // --- Minor-Axis Flexure (台灣 LRFD §7.2.6 上限 1.5My; AISC 360 F6 上限 1.6My) ---
+  const minorAxisCapFactor = isTwLrfd ? 1.5 : 1.6;
+  const mpYKNm = Math.min((Fy * sec.zyMm3) / 1e6, (minorAxisCapFactor * Fy * sec.syMm3) / 1e6);
   let mnyKNm = mpYKNm;
   if (flangeClass === 'Noncompact') {
     mnyKNm =
@@ -347,20 +438,41 @@ export function analyzeSteelMember(
   }
   const mcyKNm = applyFactor(mnyKNm, method, 0.9, 1.67);
 
-  // --- Shear Strength (台灣規範 §5.2：LRFD φv=0.90, ASD Fv=0.40Fy；AISC 360 Ch. G2) ---
-  const kv = 5.34;
+  // --- Shear Strength (台灣 LRFD §7.3.2 式 7.3-1～3, kv=5.0, φv=0.90；台灣 ASD §5.2；AISC 360 Ch. G2) ---
   const hTw = sec.webSlenderness;
-  const lim1 = 1.1 * Math.sqrt((kv * E) / Fy);
-  const cv1 = hTw <= lim1 ? 1.0 : Math.min(1.0, lim1 / hTw);
-
   const awXMm2 = sec.category === 'BOX' ? 2 * (sec.dMm - 2 * sec.tfMm) * sec.twMm : sec.dMm * sec.twMm;
   const awYMm2 = sec.category === 'BOX' ? 2 * (sec.bfMm - 2 * sec.twMm) * sec.tfMm : 2 * sec.bfMm * sec.tfMm * (5 / 6);
+
+  let cv1: number;
+  let vnxKN: number;
+  if (isTwLrfd) {
+    const kvTw = 5.0;
+    const twLim1 = 50 * Math.sqrt(kvTw / fyTf);
+    const twLim2 = 62 * Math.sqrt(kvTw / fyTf);
+    const vpXKN = (0.6 * Fy * awXMm2) / 1000;
+    if (hTw <= twLim1) {
+      cv1 = 1.0;
+      vnxKN = vpXKN;
+    } else if (hTw <= twLim2) {
+      cv1 = twLim1 / hTw;
+      vnxKN = vpXKN * cv1;
+    } else {
+      // 式 (7.3-3)：Vn = (1860 * kv / (h/tw)^2) * Aw (tf, Aw in cm²)
+      const vnTf = ((1860 * kvTw) / (hTw * hTw)) * (awXMm2 / 100);
+      vnxKN = vnTf * KN_PER_TF;
+      cv1 = vpXKN > 0 ? Math.min(1.0, vnxKN / vpXKN) : 1.0;
+    }
+  } else {
+    const kv = 5.34;
+    const lim1 = 1.1 * Math.sqrt((kv * E) / Fy);
+    cv1 = hTw <= lim1 ? 1.0 : Math.min(1.0, lim1 / hTw);
+    vnxKN = (0.6 * Fy * awXMm2 * cv1) / 1000;
+  }
 
   const isRolledFullPhiV = !isTw && sec.category === 'RH' && hTw <= 2.24 * sqrtEFy;
   const phiVx = isRolledFullPhiV ? 1.0 : 0.9;
   const omegaVx = isTw ? 1.5 : isRolledFullPhiV ? 1.5 : 1.67;
 
-  const vnxKN = (0.6 * Fy * awXMm2 * cv1) / 1000;
   const vcxKN = applyFactor(vnxKN, method, phiVx, omegaVx);
   const vnyKN = (0.6 * Fy * awYMm2 * 1.0) / 1000;
   const vcyKN = applyFactor(vnyKN, method, 0.9, isTw ? 1.5 : 1.67);
@@ -418,15 +530,28 @@ export function analyzeSteelMember(
   }
 
   const methodPrefix = method === 'LRFD' ? 'φ' : '1/Ω·';
-  const pmmCodeRef = isTw
+  const pmmCodeRef = isTwLrfd
     ? pmmFormula === 'H1-1a'
-      ? '台灣鋼構規範 §7.1 (式7.1-1a)'
-      : '台灣鋼構規範 §7.1 (式7.1-1b)'
-    : `AISC 360 ${pmmFormula}`;
+      ? '台灣 LRFD §8.2 (式8.2-1a)'
+      : '台灣 LRFD §8.2 (式8.2-1b)'
+    : isTw
+      ? pmmFormula === 'H1-1a'
+        ? '台灣鋼構規範 §7.1 (式7.1-1a)'
+        : '台灣鋼構規範 §7.1 (式7.1-1b)'
+      : `AISC 360 ${pmmFormula}`;
+  const pmmFormulaLabel = isTwLrfd
+    ? pmmFormula === 'H1-1a'
+      ? '式8.2-1a'
+      : '式8.2-1b'
+    : isTw
+      ? pmmFormula === 'H1-1a'
+        ? '式7.1-1a'
+        : '式7.1-1b'
+      : pmmFormula;
   const checks: SteelCheckItem[] = [
     {
       id: 'pmm',
-      title: `雙軸壓彎互制比 (PMM · ${isTw ? (pmmFormula === 'H1-1a' ? '式7.1-1a' : '式7.1-1b') : pmmFormula})`,
+      title: `雙軸壓彎互制比 (PMM · ${pmmFormulaLabel})`,
       codeRef: pmmCodeRef,
       demand: `Pr/Pc=${axialRatio.toFixed(2)}, Mrx/Mcx=${flexXRatio.toFixed(2)}, Mry/Mcy=${flexYRatio.toFixed(2)}`,
       capacity: '≤ 1.00',
@@ -434,39 +559,59 @@ export function analyzeSteelMember(
       pass: pmmRatio <= 1.0,
       note:
         pmmFormula === 'H1-1a'
-          ? `Pr/Pc ≥ 0.2，採${isTw ? '式 7.1-1a' : '式 H1-1a'}`
-          : `Pr/Pc < 0.2，採${isTw ? '式 7.1-1b' : '式 H1-1b'}`,
+          ? `Pr/Pc ≥ 0.2，採${pmmFormulaLabel}`
+          : `Pr/Pc < 0.2，採${pmmFormulaLabel}`,
     },
     {
       id: 'axial',
       title: isTension ? '軸向抗拉強度檢核' : `軸向抗壓挫屈檢核 (${governingBucklingMode})`,
-      codeRef: isTw
+      codeRef: isTwLrfd
         ? isTension
-          ? '台灣鋼構規範 §3.1'
-          : `台灣鋼構規範 §4.2 (${method === 'LRFD' ? 'φc=0.85' : 'Fa'})`
-        : isTension
-          ? 'AISC 360 D2'
-          : 'AISC 360 E3/E4',
+          ? '台灣 LRFD §5.2 (式5.2-1, φt=0.90)'
+          : sec.category === 'BOX'
+            ? '台灣 LRFD §6.6 銲接箱型柱 (式6.6-1～3, φc=0.85)'
+            : '台灣 LRFD §6.2 (式6.2-1～4, φc=0.85)'
+        : isTw
+          ? isTension
+            ? '台灣鋼構規範 §3.1'
+            : `台灣鋼構規範 §4.2 (${method === 'LRFD' ? 'φc=0.85' : 'Fa'})`
+          : isTension
+            ? 'AISC 360 D2'
+            : 'AISC 360 E3/E4',
       demand: formatForce(prKN, unit),
       capacity: `${isTw && method === 'ASD' && !isTension ? 'Fa·Ae' : `${methodPrefix}Pn`} = ${formatForce(pcKN, unit)}`,
       ratio: axialRatio,
       pass: axialRatio <= 1.0,
-      note: isTension ? `Ag=${(sec.areaMm2 / 100).toFixed(1)} cm²` : `KL/rx=${klRx.toFixed(1)}, KL/ry=${klRy.toFixed(1)}, Fcr=${fcrMpa.toFixed(1)} MPa`,
+      note: isTension
+        ? `Ag=${(sec.areaMm2 / 100).toFixed(1)} cm²`
+        : `KL/rx=${klRx.toFixed(1)}, KL/ry=${klRy.toFixed(1)}, λc=${lambdaC.toFixed(2)}, Fcr=${fcrMpa.toFixed(1)} MPa`,
     },
     {
       id: 'flex-x',
       title: `強軸抗彎與側向扭轉挫屈 (LTB · ${ltbZone})`,
-      codeRef: isTw ? '台灣鋼構規範 §5.1' : sec.category === 'BOX' ? 'AISC 360 F7' : 'AISC 360 F2/F3',
+      codeRef: isTwLrfd
+        ? '台灣 LRFD §7.2.2～§7.2.3 (φb=0.90)'
+        : isTw
+          ? '台灣鋼構規範 §5.1'
+          : sec.category === 'BOX'
+            ? 'AISC 360 F7'
+            : 'AISC 360 F2/F3',
       demand: formatMoment(mrxKNm, unit),
       capacity: `${methodPrefix}Mnx = ${formatMoment(mcxKNm, unit)}`,
       ratio: flexXRatio,
       pass: flexXRatio <= 1.0,
-      note: `Lp=${(lpMm / 1000).toFixed(2)}m, Lr=${(lrMm / 1000).toFixed(2)}m, Lb=${input.lbM.toFixed(2)}m, Cb=${cb.toFixed(2)}${isTw ? `, Fr=${frMpa}MPa` : ''}`,
+      note: `Lp=${(lpMm / 1000).toFixed(2)}m, Lr=${(lrMm / 1000).toFixed(2)}m, Lb=${input.lbM.toFixed(2)}m, Cb=${cb.toFixed(2)}${isTw ? `, Fr=${frMpa.toFixed(0)}MPa` : ''}`,
     },
     {
       id: 'flex-y',
       title: '弱軸抗彎強度檢核',
-      codeRef: isTw ? '台灣鋼構規範 §5.1' : sec.category === 'BOX' ? 'AISC 360 F7' : 'AISC 360 F6',
+      codeRef: isTwLrfd
+        ? '台灣 LRFD §7.2.6 (Mn≤1.5My)'
+        : isTw
+          ? '台灣鋼構規範 §5.1'
+          : sec.category === 'BOX'
+            ? 'AISC 360 F7'
+            : 'AISC 360 F6',
       demand: formatMoment(mryKNm, unit),
       capacity: `${methodPrefix}Mny = ${formatMoment(mcyKNm, unit)}`,
       ratio: flexYRatio,
@@ -475,7 +620,11 @@ export function analyzeSteelMember(
     {
       id: 'shear-x',
       title: '腹板強軸抗剪檢核',
-      codeRef: isTw ? '台灣鋼構規範 §5.2' : 'AISC 360 G2',
+      codeRef: isTwLrfd
+        ? '台灣 LRFD §7.3.2 (式7.3-1～3, φv=0.90)'
+        : isTw
+          ? '台灣鋼構規範 §5.2'
+          : 'AISC 360 G2',
       demand: formatForce(vrxKN, unit),
       capacity: `${methodPrefix}Vnx = ${formatForce(vcxKN, unit)}`,
       ratio: shearXRatio,
@@ -485,13 +634,34 @@ export function analyzeSteelMember(
     {
       id: 'shear-y',
       title: '弱軸抗剪檢核',
-      codeRef: isTw ? '台灣鋼構規範 §5.2' : 'AISC 360 G2/G4',
+      codeRef: isTwLrfd
+        ? '台灣 LRFD §7.3.2 (φv=0.90)'
+        : isTw
+          ? '台灣鋼構規範 §5.2'
+          : 'AISC 360 G2/G4',
       demand: formatForce(vryKN, unit),
       capacity: `${methodPrefix}Vny = ${formatForce(vcyKN, unit)}`,
       ratio: shearYRatio,
       pass: shearYRatio <= 1.0,
     },
   ];
+
+  if (isTwLrfd) {
+    const slendernessMax = isTension
+      ? Math.max((input.lxM * 1000) / sec.rxMm, (input.lyM * 1000) / sec.ryMm)
+      : Math.max(klRx, klRy);
+    const slendernessLimit = isTension ? 300 : 200;
+    const slendernessRatio = slendernessMax / slendernessLimit;
+    checks.push({
+      id: 'slenderness',
+      title: isTension ? '受拉構材長細比檢核 (L/r ≤ 300)' : '受壓構材長細比檢核 (KL/r ≤ 200)',
+      codeRef: '台灣 LRFD §4.4',
+      demand: `${isTension ? 'L/r' : 'KL/r'} = ${slendernessMax.toFixed(1)}`,
+      capacity: `不宜超過 ${slendernessLimit}`,
+      ratio: slendernessRatio,
+      pass: slendernessMax <= slendernessLimit,
+    });
+  }
 
   if (input.seismicDuctility !== 'none' && seismicLimitFlange && seismicLimitWeb) {
     const flgR = sec.flangeSlenderness / seismicLimitFlange;
