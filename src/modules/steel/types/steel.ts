@@ -1,8 +1,18 @@
 export type SteelDesignCode = 'TW_STEEL' | 'AISC_360';
 export type SteelDesignMethod = 'LRFD' | 'ASD';
 export type SteelUnitSystem = 'kN-m' | 'tf-m';
-export type SteelSectionCategory = 'RH' | 'BH' | 'BOX';
-export type SteelSubTab = 'member' | 'rbs' | 'connection' | 'baseplate' | 'theory' | 'saved';
+export type SteelSectionCategory = 'RH' | 'BH' | 'BOX' | 'PIPE' | 'C' | 'L' | 'WT';
+export type SteelSubTab =
+  | 'member'
+  | 'rbs'
+  | 'connection'
+  | 'baseplate'
+  | 'composite'
+  | 'concentrated'
+  | 'loadcomb'
+  | 'conndetail'
+  | 'theory'
+  | 'saved';
 
 export interface SteelMaterialGrade {
   id: string;
@@ -135,6 +145,25 @@ export interface SteelMemberInput {
   cb: number;
   /** Seismic ductility requirement for width-thickness check */
   seismicDuctility: 'none' | 'md' | 'hd';
+  // --- Taiwan LRFD Ch. 4–8 Extended Member Inputs (optional, backward-compatible) ---
+  /** Factored torsion Tu (kN-m, >= 0, Ch. 8 §8.3) */
+  tuKNm?: number;
+  /** End moment ratio M1/M2 (-1.0 single curvature ~ +1.0 double curvature, §7.2.2 / §7.2.4 / §8.2) */
+  momentRatioM1M2?: number;
+  /** Auto-compute Cb from M1/M2 per TW LRFD §7.2.2 */
+  autoCbFromM1M2?: boolean;
+  /** Enable 2nd-order moment magnification B1* / B2 per TW LRFD §8.2 */
+  enableSecondOrder?: boolean;
+  /** Side-sway magnification factor B2 (>= 1.0, §8.2 式 8.2-4/5) */
+  b2Factor?: number;
+  /** Transverse load condition for B1 (§8.2) */
+  transverseLoadCase?: 'none' | 'restrained' | 'unrestrained';
+  /** Tension net-to-gross area ratio An/Ag (0.5 ~ 1.0, §4.2 & §5.2) */
+  netAreaRatio?: number;
+  /** Tension shear lag factor U (0.75 ~ 1.0, §4.3) */
+  shearLagU?: number;
+  /** Transverse web stiffener clear spacing a (m; 0 = unstiffened, §7.3.2 & §7.4) */
+  stiffenerSpacingM?: number;
 }
 
 /** 2. Beam-Column Moment Connection (RBS / WUF-W) Input */
@@ -243,7 +272,7 @@ export interface SteelDesignModel {
   designCode?: SteelDesignCode;
   designMethod: SteelDesignMethod;
   unitSystem: SteelUnitSystem;
-  subTab: Exclude<SteelSubTab, 'theory' | 'saved'>;
+  subTab: 'member' | 'rbs' | 'connection' | 'baseplate';
   member: SteelMemberInput;
   rbs: SteelRbsInput;
   connection: SteelConnectionInput;
@@ -318,6 +347,17 @@ export interface SteelMemberResult {
   // Curves for SVG charts
   ltbCurve: Array<{ lbM: number; mcKNm: number }>;
   pmCurve: Array<{ mxKNm: number; pKN: number }>;
+  // Taiwan LRFD Ch. 4–8 Extended Results
+  effectiveCb?: number;
+  lpdM?: number;
+  b1x?: number;
+  b1y?: number;
+  muxAmplifiedKNm?: number;
+  muyAmplifiedKNm?: number;
+  torsionCapKNm?: number;
+  torsionRatio?: number;
+  webKv?: number;
+  stiffenerReqIcm4?: number;
 }
 
 export interface SteelRbsResult {
@@ -462,7 +502,7 @@ export interface SavedSteelRecord {
   updatedAt: number;
   model: SteelDesignModel;
   summary: {
-    subTab: Exclude<SteelSubTab, 'theory' | 'saved'>;
+    subTab: 'member' | 'rbs' | 'connection' | 'baseplate';
     designCode?: SteelDesignCode;
     designMethod: SteelDesignMethod;
     sectionLabel: string;
