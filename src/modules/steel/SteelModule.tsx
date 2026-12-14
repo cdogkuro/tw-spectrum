@@ -38,6 +38,12 @@ import {
 } from './components/SteelDiagrams';
 import { SteelTheoryGuideView } from './components/SteelTheoryGuideView';
 import {
+  TwCompositeTab,
+  TwConcentratedForceTab,
+  TwConnDetailTab,
+  TwLoadCombServiceTab,
+} from './components/TwLrfdExtendedTabs';
+import {
   ANCHOR_DIAMETERS_MM,
   ANCHOR_ROD_GRADES,
   BOLT_DIAMETERS_MM,
@@ -471,11 +477,21 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
     return Number.isFinite(n) ? n : fallback;
   };
 
+  const isTwLrfdMode =
+    (model.designCode ?? 'TW_STEEL') === 'TW_STEEL' && model.designMethod === 'LRFD';
   const navTabs: Array<{ id: SteelSubTab; label: string; shortLabel: string }> = [
     { id: 'member', label: '構件 PMM / LTB', shortLabel: '構件' },
     { id: 'rbs', label: '梁柱剛接 RBS', shortLabel: 'RBS 剛接' },
     { id: 'connection', label: '螺栓與焊道', shortLabel: '螺栓焊道' },
     { id: 'baseplate', label: '柱底板錨栓', shortLabel: '柱底板' },
+    ...(isTwLrfdMode
+      ? ([
+          { id: 'composite', label: '合成構材 (Ch.9)', shortLabel: '合成構材' },
+          { id: 'concentrated', label: '集中力檢核 (§11.2)', shortLabel: '集中力' },
+          { id: 'loadcomb', label: '載重組合／使用性', shortLabel: '載重/撓度' },
+          { id: 'conndetail', label: '接合細部 (撬力/樞接)', shortLabel: '接合細部' },
+        ] as Array<{ id: SteelSubTab; label: string; shortLabel: string }>)
+      : []),
     { id: 'theory', label: '規範理論', shortLabel: '理論' },
     { id: 'saved', label: `已存專案 (${savedRecords.length})`, shortLabel: '專案' },
   ];
@@ -1079,6 +1095,11 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       min="1"
                       max="3"
                       value={model.member.cb}
+                      disabled={
+                        (model.designCode ?? 'TW_STEEL') === 'TW_STEEL' &&
+                        model.designMethod === 'LRFD' &&
+                        Boolean(model.member.autoCbFromM1M2)
+                      }
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
@@ -1089,6 +1110,200 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* 台灣 LRFD 第 4～8 章進階參數 */}
+                {(model.designCode ?? 'TW_STEEL') === 'TW_STEEL' &&
+                  model.designMethod === 'LRFD' && (
+                    <div className="mt-4 space-y-3 border-t border-slate-100 pt-3 dark:border-[#212c3d]">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                        台灣 LRFD 進階參數（第 4～8 章）
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className={LABEL_CLS}>
+                            設計扭矩 Tu ({model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m'})
+                          </label>
+                          <input
+                            type="number"
+                            step="5"
+                            min="0"
+                            value={model.member.tuKNm ?? 0}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                member: { ...p.member, tuKNm: Math.max(0, numChange(e.target.value, 0)) },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL_CLS}>加勁板淨距 a (m, 0=無)</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0"
+                            value={model.member.stiffenerSpacingM ?? 0}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                member: {
+                                  ...p.member,
+                                  stiffenerSpacingM: Math.max(0, numChange(e.target.value, 0)),
+                                },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL_CLS}>端彎矩比 M1/M2 (-1~1)</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="-1"
+                            max="1"
+                            value={model.member.momentRatioM1M2 ?? 0}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                member: {
+                                  ...p.member,
+                                  momentRatioM1M2: Math.min(1, Math.max(-1, numChange(e.target.value, 0))),
+                                },
+                              }))
+                            }
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <div className="flex items-end pb-1.5">
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-700 dark:text-[#cbd5e1]">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(model.member.autoCbFromM1M2)}
+                              onChange={(e) =>
+                                setModel((p) => ({
+                                  ...p,
+                                  member: { ...p.member, autoCbFromM1M2: e.target.checked },
+                                }))
+                              }
+                              className="rounded border-slate-300"
+                            />
+                            依 M1/M2 自動算 Cb (§7.2.2)
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 rounded-[4px] border border-slate-100 bg-slate-50/70 p-2.5 dark:border-[#212c3d] dark:bg-[#0a0d13]">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-[#cbd5e1]">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(model.member.enableSecondOrder)}
+                            onChange={(e) =>
+                              setModel((p) => ({
+                                ...p,
+                                member: { ...p.member, enableSecondOrder: e.target.checked },
+                              }))
+                            }
+                            className="rounded border-slate-300"
+                          />
+                          啟用二階效應彎矩放大 B1* / B2 (§8.2)
+                        </label>
+                        {model.member.enableSecondOrder && (
+                          <div className="grid grid-cols-2 gap-2 pt-1">
+                            <div>
+                              <label className={LABEL_CLS}>側移放大係數 B2</label>
+                              <input
+                                type="number"
+                                step="0.05"
+                                min="1"
+                                value={model.member.b2Factor ?? 1.0}
+                                onChange={(e) =>
+                                  setModel((p) => ({
+                                    ...p,
+                                    member: {
+                                      ...p.member,
+                                      b2Factor: Math.max(1, numChange(e.target.value, 1)),
+                                    },
+                                  }))
+                                }
+                                className={INPUT_CLS}
+                              />
+                            </div>
+                            <div>
+                              <label className={LABEL_CLS}>跨間橫向載重 (§8.2)</label>
+                              <select
+                                value={model.member.transverseLoadCase ?? 'none'}
+                                onChange={(e) =>
+                                  setModel((p) => ({
+                                    ...p,
+                                    member: {
+                                      ...p.member,
+                                      transverseLoadCase: e.target.value as
+                                        | 'none'
+                                        | 'restrained'
+                                        | 'unrestrained',
+                                    },
+                                  }))
+                                }
+                                className={INPUT_CLS}
+                              >
+                                <option value="none">無（式 8.2-3 B1*）</option>
+                                <option value="restrained">有（兩端束制 0.85）</option>
+                                <option value="unrestrained">有（兩端無束制 1.0）</option>
+                              </select>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {model.member.puKN < 0 && (
+                        <div className="grid grid-cols-2 gap-2.5 rounded-[4px] border border-amber-200/70 bg-amber-50/50 p-2.5 dark:border-amber-500/25 dark:bg-amber-950/15">
+                          <div>
+                            <label className={LABEL_CLS}>淨面積比 An/Ag (§4.2)</label>
+                            <input
+                              type="number"
+                              step="0.05"
+                              min="0.5"
+                              max="1"
+                              value={model.member.netAreaRatio ?? 1.0}
+                              onChange={(e) =>
+                                setModel((p) => ({
+                                  ...p,
+                                  member: {
+                                    ...p.member,
+                                    netAreaRatio: Math.min(1, Math.max(0.5, numChange(e.target.value, 1))),
+                                  },
+                                }))
+                              }
+                              className={INPUT_CLS}
+                            />
+                          </div>
+                          <div>
+                            <label className={LABEL_CLS}>剪力遲滯係數 U (§4.3)</label>
+                            <input
+                              type="number"
+                              step="0.05"
+                              min="0.5"
+                              max="1"
+                              value={model.member.shearLagU ?? 1.0}
+                              onChange={(e) =>
+                                setModel((p) => ({
+                                  ...p,
+                                  member: {
+                                    ...p.member,
+                                    shearLagU: Math.min(1, Math.max(0.5, numChange(e.target.value, 1))),
+                                  },
+                                }))
+                              }
+                              className={INPUT_CLS}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
               </div>
             </aside>
 
@@ -2363,6 +2578,10 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
         )}
 
         {/* ================= TAB 5: THEORY GUIDE ================= */}
+        {activeTab === 'composite' && <TwCompositeTab unit={model.unitSystem} />}
+        {activeTab === 'concentrated' && <TwConcentratedForceTab unit={model.unitSystem} />}
+        {activeTab === 'loadcomb' && <TwLoadCombServiceTab />}
+        {activeTab === 'conndetail' && <TwConnDetailTab unit={model.unitSystem} />}
         {activeTab === 'theory' && <SteelTheoryGuideView />}
 
         {/* ================= TAB 6: SAVED PROJECTS ================= */}

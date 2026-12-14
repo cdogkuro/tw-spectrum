@@ -113,6 +113,27 @@ export const STEEL_SECTIONS: SteelSectionCatalogItem[] = [
   { id: 'BOX-600x600x32', name: 'BOX 600×600×32', category: 'BOX', dMm: 600, bfMm: 600, twMm: 32, tfMm: 32, rMm: 0 },
   { id: 'BOX-700x700x35', name: 'BOX 700×700×35', category: 'BOX', dMm: 700, bfMm: 700, twMm: 35, tfMm: 35, rMm: 0 },
   { id: 'BOX-800x800x40', name: 'BOX 800×800×40', category: 'BOX', dMm: 800, bfMm: 800, twMm: 40, tfMm: 40, rMm: 0 },
+
+  // PIPE / CHS 圓形結構鋼管 (CNS 4435)
+  { id: 'PIPE-216.3x8.2', name: 'PIPE Ø216.3×8.2', category: 'PIPE', dMm: 216.3, bfMm: 216.3, twMm: 8.2, tfMm: 8.2, rMm: 0 },
+  { id: 'PIPE-318.5x10.3', name: 'PIPE Ø318.5×10.3', category: 'PIPE', dMm: 318.5, bfMm: 318.5, twMm: 10.3, tfMm: 10.3, rMm: 0 },
+  { id: 'PIPE-406.4x12.7', name: 'PIPE Ø406.4×12.7', category: 'PIPE', dMm: 406.4, bfMm: 406.4, twMm: 12.7, tfMm: 12.7, rMm: 0 },
+  { id: 'PIPE-508.0x16.0', name: 'PIPE Ø508×16', category: 'PIPE', dMm: 508, bfMm: 508, twMm: 16, tfMm: 16, rMm: 0 },
+
+  // C 槽鋼 (CNS 1490)
+  { id: 'C-150x75x6.5x10', name: 'C 150×75×6.5×10', category: 'C', dMm: 150, bfMm: 75, twMm: 6.5, tfMm: 10, rMm: 10 },
+  { id: 'C-200x80x7.5x11', name: 'C 200×80×7.5×11', category: 'C', dMm: 200, bfMm: 80, twMm: 7.5, tfMm: 11, rMm: 12 },
+  { id: 'C-250x90x9x13', name: 'C 250×90×9×13', category: 'C', dMm: 250, bfMm: 90, twMm: 9, tfMm: 13, rMm: 14 },
+
+  // L 等邊角鋼 (CNS 1490)
+  { id: 'L-75x75x6', name: 'L 75×75×6', category: 'L', dMm: 75, bfMm: 75, twMm: 6, tfMm: 6, rMm: 8 },
+  { id: 'L-100x100x10', name: 'L 100×100×10', category: 'L', dMm: 100, bfMm: 100, twMm: 10, tfMm: 10, rMm: 10 },
+  { id: 'L-150x150x12', name: 'L 150×150×12', category: 'L', dMm: 150, bfMm: 150, twMm: 12, tfMm: 12, rMm: 14 },
+
+  // WT T 型鋼（由熱軋 H 型鋼剖切）
+  { id: 'WT-200x200x8x13', name: 'WT 200×200×8×13', category: 'WT', dMm: 200, bfMm: 200, twMm: 8, tfMm: 13, rMm: 13 },
+  { id: 'WT-250x200x10x16', name: 'WT 250×200×10×16', category: 'WT', dMm: 250, bfMm: 200, twMm: 10, tfMm: 16, rMm: 16 },
+  { id: 'WT-300x300x12x20', name: 'WT 300×300×12×20', category: 'WT', dMm: 300, bfMm: 300, twMm: 12, tfMm: 20, rMm: 24 },
 ];
 
 const TF_CM2_TO_MPA = 98.0665;
@@ -371,6 +392,183 @@ export function computeSectionProperties(params: {
       hoMm,
       flangeSlenderness,
       webSlenderness,
+    };
+  }
+
+  if (params.category === 'PIPE') {
+    const D = d;
+    const t = Math.min(tw, D / 2 - 1);
+    const Di = Math.max(D - 2 * t, 2);
+    const areaMm2 = (Math.PI / 4) * (D * D - Di * Di);
+    const ixMm4 = (Math.PI / 64) * (Math.pow(D, 4) - Math.pow(Di, 4));
+    const iyMm4 = ixMm4;
+    const sxMm3 = ixMm4 / (D / 2);
+    const syMm3 = sxMm3;
+    const zxMm3 = (Math.pow(D, 3) - Math.pow(Di, 3)) / 6;
+    const zyMm3 = zxMm3;
+    const rxMm = Math.sqrt(ixMm4 / areaMm2);
+    const ryMm = rxMm;
+    const jMm4 = 2 * ixMm4;
+    const dOverT = D / t;
+    return {
+      name: params.name,
+      category: 'PIPE',
+      dMm: D,
+      bfMm: D,
+      twMm: t,
+      tfMm: t,
+      rMm: 0,
+      areaMm2,
+      weightKgPerM: (areaMm2 / 1e6) * 7850,
+      ixMm4,
+      iyMm4,
+      sxMm3,
+      syMm3,
+      zxMm3,
+      zyMm3,
+      rxMm,
+      ryMm,
+      jMm4,
+      cwMm6: 0,
+      rtsMm: rxMm,
+      hoMm: D - t,
+      flangeSlenderness: dOverT,
+      webSlenderness: dOverT,
+    };
+  }
+
+  if (params.category === 'C') {
+    const hw = Math.max(d - 2 * tf, 10);
+    const areaMm2 = 2 * bf * tf + hw * tw;
+    const xBar = (2 * bf * tf * (bf / 2) + hw * tw * (tw / 2)) / areaMm2;
+    const ixMm4 = 2 * ((bf * Math.pow(tf, 3)) / 12 + bf * tf * Math.pow((d - tf) / 2, 2)) + (tw * Math.pow(hw, 3)) / 12;
+    const iyMm4 =
+      2 * ((tf * Math.pow(bf, 3)) / 12 + bf * tf * Math.pow(bf / 2 - xBar, 2)) +
+      (hw * Math.pow(tw, 3)) / 12 +
+      hw * tw * Math.pow(xBar - tw / 2, 2);
+    const sxMm3 = ixMm4 / (d / 2);
+    const syMm3 = iyMm4 / Math.max(bf - xBar, xBar);
+    const zxMm3 = bf * tf * (d - tf) + (tw * hw * hw) / 4;
+    const zyMm3 = syMm3 * 1.45;
+    const rxMm = Math.sqrt(ixMm4 / areaMm2);
+    const ryMm = Math.sqrt(iyMm4 / areaMm2);
+    const hoMm = d - tf;
+    const jMm4 = (2 * bf * Math.pow(tf, 3) + hw * Math.pow(tw, 3)) / 3;
+    const cwMm6 = (iyMm4 * hoMm * hoMm) / 4;
+    const rtsMm = Math.sqrt(Math.sqrt(iyMm4 * cwMm6) / sxMm3);
+    return {
+      name: params.name,
+      category: 'C',
+      dMm: d,
+      bfMm: bf,
+      twMm: tw,
+      tfMm: tf,
+      rMm: r,
+      areaMm2,
+      weightKgPerM: (areaMm2 / 1e6) * 7850,
+      ixMm4,
+      iyMm4,
+      sxMm3,
+      syMm3,
+      zxMm3,
+      zyMm3,
+      rxMm,
+      ryMm,
+      jMm4,
+      cwMm6,
+      rtsMm,
+      hoMm,
+      flangeSlenderness: bf / tf, // 表 4.5-1：槽鋼翼板 b 取全寬
+      webSlenderness: Math.max(d - 2 * (tf + r), 10) / tw,
+    };
+  }
+
+  if (params.category === 'L') {
+    const t = tw;
+    const areaMm2 = (d + bf - t) * t;
+    const yBar = (bf * t * (t / 2) + (d - t) * t * (t + (d - t) / 2)) / areaMm2;
+    const xBar = (d * t * (t / 2) + (bf - t) * t * (t + (bf - t) / 2)) / areaMm2;
+    const ixMm4 =
+      (bf * Math.pow(t, 3)) / 12 +
+      bf * t * Math.pow(yBar - t / 2, 2) +
+      (t * Math.pow(d - t, 3)) / 12 +
+      (d - t) * t * Math.pow(t + (d - t) / 2 - yBar, 2);
+    const iyMm4 =
+      (d * Math.pow(t, 3)) / 12 +
+      d * t * Math.pow(xBar - t / 2, 2) +
+      (t * Math.pow(bf - t, 3)) / 12 +
+      (bf - t) * t * Math.pow(t + (bf - t) / 2 - xBar, 2);
+    const sxMm3 = ixMm4 / Math.max(d - yBar, yBar);
+    const syMm3 = iyMm4 / Math.max(bf - xBar, xBar);
+    const rxMm = Math.sqrt(ixMm4 / areaMm2);
+    const ryMm = Math.sqrt(iyMm4 / areaMm2) * 0.62; // 近似最小主軸迴轉半徑 rz
+    const jMm4 = ((d + bf - t) * Math.pow(t, 3)) / 3;
+    return {
+      name: params.name,
+      category: 'L',
+      dMm: d,
+      bfMm: bf,
+      twMm: t,
+      tfMm: t,
+      rMm: r,
+      areaMm2,
+      weightKgPerM: (areaMm2 / 1e6) * 7850,
+      ixMm4,
+      iyMm4,
+      sxMm3,
+      syMm3,
+      zxMm3: sxMm3 * 1.5,
+      zyMm3: syMm3 * 1.5,
+      rxMm,
+      ryMm,
+      jMm4,
+      cwMm6: 0,
+      rtsMm: ryMm,
+      hoMm: d - t,
+      flangeSlenderness: Math.max(d, bf) / t,
+      webSlenderness: Math.max(d, bf) / t,
+    };
+  }
+
+  if (params.category === 'WT') {
+    const hw = Math.max(d - tf, 10);
+    const areaMm2 = bf * tf + hw * tw;
+    const yTop = (bf * tf * (tf / 2) + hw * tw * (tf + hw / 2)) / areaMm2;
+    const ixMm4 =
+      (bf * Math.pow(tf, 3)) / 12 +
+      bf * tf * Math.pow(yTop - tf / 2, 2) +
+      (tw * Math.pow(hw, 3)) / 12 +
+      hw * tw * Math.pow(tf + hw / 2 - yTop, 2);
+    const iyMm4 = (tf * Math.pow(bf, 3)) / 12 + (hw * Math.pow(tw, 3)) / 12;
+    const sxMm3 = ixMm4 / Math.max(d - yTop, yTop);
+    const syMm3 = iyMm4 / (bf / 2);
+    const rxMm = Math.sqrt(ixMm4 / areaMm2);
+    const ryMm = Math.sqrt(iyMm4 / areaMm2);
+    const jMm4 = (bf * Math.pow(tf, 3) + hw * Math.pow(tw, 3)) / 3;
+    return {
+      name: params.name,
+      category: 'WT',
+      dMm: d,
+      bfMm: bf,
+      twMm: tw,
+      tfMm: tf,
+      rMm: r,
+      areaMm2,
+      weightKgPerM: (areaMm2 / 1e6) * 7850,
+      ixMm4,
+      iyMm4,
+      sxMm3,
+      syMm3,
+      zxMm3: sxMm3 * 1.5,
+      zyMm3: (tf * bf * bf) / 4 + (hw * tw * tw) / 4,
+      rxMm,
+      ryMm,
+      jMm4,
+      cwMm6: 0,
+      rtsMm: ryMm,
+      hoMm: d - tf,
+      flangeSlenderness: bf / (2 * tf),
+      webSlenderness: d / tw, // 表 4.5-1：T 型鋼腹板 d/t
     };
   }
 
