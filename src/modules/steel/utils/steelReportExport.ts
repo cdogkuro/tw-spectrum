@@ -344,7 +344,7 @@ export async function exportSteelPdfReport(
   const composer = new EngineeringPdfComposer({
     docTitle: title,
     headerRightText: '鋼構造構件與抗彎接頭設計計算書',
-    footerLeftText: '模組 07 鋼構造構件與抗彎接頭檢核系統（台灣鋼構規範 / AISC 360 & 341）',
+    footerLeftText: '模組 07 鋼構造構件與抗彎接頭檢核系統（台灣鋼構造建築物鋼結構設計技術規範）',
     appVersion: APP_VERSION,
   });
 
@@ -377,7 +377,7 @@ export async function exportSteelPdfReport(
         accent: bpRes.overallPass ? 'emerald' : 'amber',
       },
     ],
-    'STEEL MEMBER & MOMENT CONNECTION DESIGN REPORT (AISC 360 / 341 / 358)'
+    'TAIWAN STEEL STRUCTURE DESIGN REPORT (LRFD / ASD · CH. 2–13 & CONCRETE CH. 17)'
   );
 
   const alignments: PdfCellAlign[] = ['left', 'left', 'left', 'right', 'center'];

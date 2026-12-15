@@ -46,7 +46,7 @@ export const STEEL_MATERIALS: SteelMaterialGrade[] = [
   {
     id: 'A572Gr50',
     name: 'ASTM A572 Gr.50 / A992',
-    standard: 'AISC 360 / 341',
+    standard: 'ASTM A572（台灣鋼構規範適用）',
     fyMpa: 345,
     fuMpa: 450,
     eMpa: 200000,
@@ -57,7 +57,7 @@ export const STEEL_MATERIALS: SteelMaterialGrade[] = [
   {
     id: 'A36',
     name: 'ASTM A36',
-    standard: 'AISC 360',
+    standard: 'ASTM A36（台灣鋼構規範適用）',
     fyMpa: 250,
     fuMpa: 400,
     eMpa: 200000,
@@ -152,20 +152,20 @@ export const BOLT_GRADES: BoltGradeSpec[] = [
   },
   {
     id: 'A325',
-    name: 'ASTM F3125 Gr. A325 (Group A)',
-    standard: 'AISC 360 Table J3.2 / 台灣 LRFD 表 C10.3-2',
-    fntMpa: 620,
-    fnvMpa: 469,
-    fnvThreadsInMpa: 372,
+    name: 'ASTM F3125 Gr. A325',
+    standard: '台灣 LRFD 表 C10.3-2',
+    fntMpa: Number((6.3 * TF_CM2_TO_MPA).toFixed(2)),
+    fnvMpa: Number((4.2 * TF_CM2_TO_MPA).toFixed(2)),
+    fnvThreadsInMpa: Number((3.36 * TF_CM2_TO_MPA).toFixed(2)),
     proofStressMpa: 580,
   },
   {
     id: 'A490',
-    name: 'ASTM F3125 Gr. A490 (Group B)',
-    standard: 'AISC 360 Table J3.2 / 台灣 LRFD 表 C10.3-2',
-    fntMpa: 780,
-    fnvMpa: 579,
-    fnvThreadsInMpa: 469,
+    name: 'ASTM F3125 Gr. A490',
+    standard: '台灣 LRFD 表 C10.3-2',
+    fntMpa: Number((7.95 * TF_CM2_TO_MPA).toFixed(2)),
+    fnvMpa: Number((5.25 * TF_CM2_TO_MPA).toFixed(2)),
+    fnvThreadsInMpa: Number((4.2 * TF_CM2_TO_MPA).toFixed(2)),
     proofStressMpa: 725,
   },
 ];
@@ -206,35 +206,32 @@ const TW_A490_MIN_PRETENSION_TF: Record<number, number> = {
   38: 67.2,
 };
 
-/** 依設計規範回傳螺栓標稱拉力與剪力應力強度 (MPa) */
+/** 依台灣鋼構規範表 10.3-2 / 表 C10.3-2 回傳螺栓標稱拉力與剪力應力強度 (MPa) */
 export function getBoltStrengthForCode(
-  id: string,
-  code: 'TW_STEEL' | 'AISC_360'
+  id: string
 ): { fntMpa: number; fnvMpa: number; fnvThreadsInMpa: number } {
   const base = getBoltGrade(id);
-  if (code === 'TW_STEEL') {
-    // 台灣 LRFD 表 10.3-2 & 表 C10.3-2 (tf/cm² → MPa)
-    if (base.id === 'F10T') {
-      return {
-        fntMpa: 7.5 * TF_CM2_TO_MPA,
-        fnvMpa: 5.0 * TF_CM2_TO_MPA,
-        fnvThreadsInMpa: 4.0 * TF_CM2_TO_MPA,
-      };
-    }
-    if (base.id === 'A325') {
-      return {
-        fntMpa: 6.3 * TF_CM2_TO_MPA,
-        fnvMpa: 4.2 * TF_CM2_TO_MPA,
-        fnvThreadsInMpa: 3.36 * TF_CM2_TO_MPA,
-      };
-    }
-    if (base.id === 'A490') {
-      return {
-        fntMpa: 7.95 * TF_CM2_TO_MPA,
-        fnvMpa: 5.25 * TF_CM2_TO_MPA,
-        fnvThreadsInMpa: 4.2 * TF_CM2_TO_MPA,
-      };
-    }
+  // 台灣 LRFD 表 10.3-2 & 表 C10.3-2 (tf/cm² → MPa)
+  if (base.id === 'F10T') {
+    return {
+      fntMpa: 7.5 * TF_CM2_TO_MPA,
+      fnvMpa: 5.0 * TF_CM2_TO_MPA,
+      fnvThreadsInMpa: 4.0 * TF_CM2_TO_MPA,
+    };
+  }
+  if (base.id === 'A325') {
+    return {
+      fntMpa: 6.3 * TF_CM2_TO_MPA,
+      fnvMpa: 4.2 * TF_CM2_TO_MPA,
+      fnvThreadsInMpa: 3.36 * TF_CM2_TO_MPA,
+    };
+  }
+  if (base.id === 'A490') {
+    return {
+      fntMpa: 7.95 * TF_CM2_TO_MPA,
+      fnvMpa: 5.25 * TF_CM2_TO_MPA,
+      fnvThreadsInMpa: 4.2 * TF_CM2_TO_MPA,
+    };
   }
   return {
     fntMpa: base.fntMpa,
@@ -243,23 +240,20 @@ export function getBoltStrengthForCode(
   };
 }
 
-/** 計算高強度螺栓最小預拉力 Tb (kN)：台灣規範優先查表 10.3-1 / C10.3-1 */
+/** 計算高強度螺栓最小預拉力 Tb (kN)：依台灣 LRFD 表 10.3-1 / C10.3-1 */
 export function getBoltMinPretensionKN(
   id: string,
-  diaMm: number,
-  code: 'TW_STEEL' | 'AISC_360'
+  diaMm: number
 ): number {
   const grade = getBoltGrade(id);
-  if (code === 'TW_STEEL') {
-    if (grade.id === 'F10T' && TW_F10T_MIN_PRETENSION_TF[diaMm] !== undefined) {
-      return TW_F10T_MIN_PRETENSION_TF[diaMm] * KN_PER_TF_CATALOG;
-    }
-    if (grade.id === 'A325' && TW_A325_MIN_PRETENSION_TF[diaMm] !== undefined) {
-      return TW_A325_MIN_PRETENSION_TF[diaMm] * KN_PER_TF_CATALOG;
-    }
-    if (grade.id === 'A490' && TW_A490_MIN_PRETENSION_TF[diaMm] !== undefined) {
-      return TW_A490_MIN_PRETENSION_TF[diaMm] * KN_PER_TF_CATALOG;
-    }
+  if (grade.id === 'F10T' && TW_F10T_MIN_PRETENSION_TF[diaMm] !== undefined) {
+    return TW_F10T_MIN_PRETENSION_TF[diaMm] * KN_PER_TF_CATALOG;
+  }
+  if (grade.id === 'A325' && TW_A325_MIN_PRETENSION_TF[diaMm] !== undefined) {
+    return TW_A325_MIN_PRETENSION_TF[diaMm] * KN_PER_TF_CATALOG;
+  }
+  if (grade.id === 'A490' && TW_A490_MIN_PRETENSION_TF[diaMm] !== undefined) {
+    return TW_A490_MIN_PRETENSION_TF[diaMm] * KN_PER_TF_CATALOG;
   }
   const abMm2 = (Math.PI * diaMm * diaMm) / 4;
   return (grade.proofStressMpa * 0.75 * abMm2) / 1000;
@@ -297,9 +291,12 @@ export const ANCHOR_ROD_GRADES: AnchorRodGradeSpec[] = [
   { id: 'F1554-36', name: 'ASTM F1554 Gr.36 / SS400', standard: 'Fy=248 / Fu=400 MPa', fyMpa: 248, fuMpa: 400 },
   { id: 'F1554-55', name: 'ASTM F1554 Gr.55 / SN490B', standard: 'Fy=380 / Fu=517 MPa', fyMpa: 380, fuMpa: 517 },
   { id: 'F1554-105', name: 'ASTM F1554 Gr.105 / SCM435', standard: 'Fy=724 / Fu=862 MPa', fyMpa: 724, fuMpa: 862 },
+  { id: 'A307', name: 'ASTM A307 基礎螺桿（無預力）', standard: '§10.10.1 · Fy=248 / Fu=414 MPa', fyMpa: 248, fuMpa: 414 },
+  { id: 'A449', name: 'ASTM A449 高強度錨栓（隨徑折減）', standard: '§10.10.1 · Fu=824/721/618 MPa', fyMpa: 560, fuMpa: 721 },
+  { id: 'CNS-3.6', name: 'CNS 4426 B2246 (3.6 級)', standard: '§10.10.1 · Fy=180 / Fu=300 MPa', fyMpa: 180, fuMpa: 300 },
 ];
 
-export const ANCHOR_DIAMETERS_MM = [24, 27, 30, 36, 42, 48, 56, 64] as const;
+export const ANCHOR_DIAMETERS_MM = [20, 24, 27, 30, 36, 42, 48, 56, 64] as const;
 
 export function getSteelMaterial(id: string): SteelMaterialGrade {
   return STEEL_MATERIALS.find((m) => m.id === id) ?? STEEL_MATERIALS[0];
@@ -319,6 +316,26 @@ export function getWeldElectrode(id: string): WeldElectrodeSpec {
 
 export function getAnchorRodGrade(id: string): AnchorRodGradeSpec {
   return ANCHOR_ROD_GRADES.find((a) => a.id === id) ?? ANCHOR_ROD_GRADES[1];
+}
+
+/** 依台灣 LRFD §10.10.1 解說及表 C10.3-2 取得考慮直徑效應之錨栓材料強度 (MPa) */
+export function getAnchorRodEffectiveStrength(
+  id: string,
+  diaMm: number
+): AnchorRodGradeSpec {
+  const base = getAnchorRodGrade(id);
+  if (base.id === 'A449') {
+    // 台灣 LRFD §10.10.1 解說：A449 標稱抗拉強度隨直徑減小：
+    // M6–M25: 8.4 tf/cm² (824 MPa, Fy≈635), M27–M38: 7.35 tf/cm² (721 MPa, Fy≈560), M40–M75: 6.3 tf/cm² (618 MPa, Fy≈400)
+    if (diaMm <= 25) {
+      return { ...base, fyMpa: 635, fuMpa: 8.4 * TF_CM2_TO_MPA };
+    }
+    if (diaMm <= 38) {
+      return { ...base, fyMpa: 560, fuMpa: 7.35 * TF_CM2_TO_MPA };
+    }
+    return { ...base, fyMpa: 400, fuMpa: 6.3 * TF_CM2_TO_MPA };
+  }
+  return base;
 }
 
 /**
@@ -364,7 +381,7 @@ export function computeSectionProperties(params: {
     const hoMm = hm;
     const rtsMm = Math.sqrt(Math.sqrt(iyMm4 * (ixMm4 / 4)) / sxMm3);
 
-    // Clear flat width-to-thickness ratios for welded built-up BOX (AISC Table B4.1)
+    // 銲接組合箱型柱平板淨寬厚比（台灣 LRFD 表 4.5-1）
     const flangeSlenderness = bi / tfEff;
     const webSlenderness = hi / t;
 
@@ -595,11 +612,11 @@ export function computeSectionProperties(params: {
   const ryMm = Math.sqrt(iyMm4 / areaMm2);
 
   const hoMm = d - tf;
-  // Torsional constant J for I/H-shapes (AISC)
+  // I/H 型鋼聖維南扭轉常數 J
   const jMm4 = (2 * bf * Math.pow(tf, 3) + (d - 2 * tf) * Math.pow(tw, 3)) / 3;
-  // Warping constant Cw = Iy * ho^2 / 4
+  // 翹曲常數 Cw = Iy * ho^2 / 4
   const cwMm6 = (iyMm4 * hoMm * hoMm) / 4;
-  // r_ts (AISC Eq. F2-7)
+  // 有效側向扭轉迴轉半徑 r_ts
   const rtsMm = Math.sqrt(Math.sqrt(iyMm4 * cwMm6) / sxMm3);
 
   const hClear = Math.max(d - 2 * (tf + r), 10);

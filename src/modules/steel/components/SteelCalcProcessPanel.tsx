@@ -6,7 +6,6 @@ import type {
   SteelBasePlateResult,
   SteelConnectionInput,
   SteelConnectionResult,
-  SteelDesignCode,
   SteelMemberInput,
   SteelMemberResult,
   SteelRbsInput,
@@ -125,9 +124,10 @@ export function buildMemberCalcSteps(
   res: SteelMemberResult,
   unit: SteelUnitSystem
 ): CalcStepItem[] {
-  const { section: sec, material: mat, designCode, designMethod } = res;
-  const isTwLrfd = designCode === 'TW_STEEL' && designMethod === 'LRFD';
+  const { section: sec, material: mat, designMethod } = res;
+  const isTwLrfd = designMethod === 'LRFD';
   const isTension = input.puKN < 0;
+  const isHighAxial = res.axialRatio >= 0.2;
   const fyTf = mat.fyMpa / (KN_PER_TF * 10);
   const lambdaC = Math.sqrt(mat.fyMpa / Math.max(Math.min(res.feX, res.feY, res.feZ), 1e-6));
   const mrx = res.muxAmplifiedKNm ?? Math.abs(input.muxKNm);
@@ -137,7 +137,7 @@ export function buildMemberCalcSteps(
     {
       step: 'Step 1',
       title: '斷面幾何性質與材料基本參數',
-      codeRef: isTwLrfd ? '台灣 LRFD 第三章 / §4.1' : `${designCode} ${designMethod}`,
+      codeRef: isTwLrfd ? '台灣 LRFD 第三章 / §4.1' : '台灣鋼構規範 ASD 第 2 章',
       formula: 'Ag, Ix, Iy, Sx, Zx, rx = √(Ix/Ag), ry = √(Iy/Ag), J, Cw',
       substitution: `${sec.name} (${mat.id}): Fy = ${mat.fyMpa} MPa (${fyTf.toFixed(2)} tf/cm²), Fu = ${mat.fuMpa} MPa, E = ${mat.eMpa} MPa | Ag = ${(sec.areaMm2 / 100).toFixed(2)} cm², Ix = ${(sec.ixMm4 / 1e4).toFixed(0)} cm⁴, Iy = ${(sec.iyMm4 / 1e4).toFixed(0)} cm⁴, Zx = ${(sec.zxMm3 / 1e3).toFixed(0)} cm³, rx = ${(sec.rxMm / 10).toFixed(2)} cm, ry = ${(sec.ryMm / 10).toFixed(2)} cm`,
       result: `單位重 = ${sec.weightKgPerM.toFixed(1)} kg/m, J = ${(sec.jMm4 / 1e4).toFixed(1)} cm⁴`,
@@ -145,7 +145,7 @@ export function buildMemberCalcSteps(
     {
       step: 'Step 2',
       title: '斷面肢材寬厚比分類',
-      codeRef: isTwLrfd ? '台灣 LRFD 表 4.5-1' : 'AISC Table B4.1b',
+      codeRef: isTwLrfd ? '台灣 LRFD 表 4.5-1' : '台灣鋼構規範 ASD 表 2.1',
       formula: '翼板 λf ≤ λpf (結實) ≤ λrf (半結實)；腹板 λw ≤ λpw ≤ λrw',
       substitution: `翼板 λf = ${sec.flangeSlenderness.toFixed(2)} (λp = ${res.flangeLambdaP.toFixed(2)}, λr = ${res.flangeLambdaR.toFixed(2)})；腹板 λw = ${sec.webSlenderness.toFixed(2)} (λp = ${res.webLambdaP.toFixed(2)}, λr = ${res.webLambdaR.toFixed(2)})`,
       result: `翼板分類：${res.flangeClass}；腹板分類：${res.webClass}${res.seismicLimitFlange ? `；耐震寬厚比檢核：${res.seismicDuctilityOk ? '符合' : '不符合'}` : ''}`,
@@ -161,13 +161,15 @@ export function buildMemberCalcSteps(
             ? '台灣 LRFD §6.6 式 (6.6-1～3)'
             : '台灣 LRFD §6.2 式 (6.2-1～4)'
         : isTension
-          ? 'AISC D2'
-          : 'AISC E3/E4',
+          ? '台灣鋼構規範 ASD §3.1'
+          : '台灣鋼構規範 ASD §4.2',
       formula: isTension
         ? 'φtPn = min(0.90·Fy·Ag , 0.75·Fu·Ae), Ae = U·An'
         : isTwLrfd && sec.category === 'BOX'
           ? 'λc = (KL/πr)√(Fy/E)；λc≤1.5 ⇒ Fcr = (0.211λc³ − 0.57λc² − 0.06λc + 1)Fy；λc>1.5 ⇒ Fcr = (0.764/λc²)Fy；φc = 0.85'
-          : 'λc = √(Fy/Fe)；λc≤1.5 ⇒ Fcr = exp(−0.419λc²)Fy；λc>1.5 ⇒ Fcr = (0.877/λc²)Fy；φcPn = φc·Fcr·Ae',
+          : isTwLrfd
+            ? 'λc = √(Fy/Fe)；λc≤1.5 ⇒ Fcr = exp(−0.419λc²)Fy；λc>1.5 ⇒ Fcr = (0.877/λc²)Fy；φcPn = 0.85·Fcr·Ae'
+            : 'Cc = √(2π²E/Fy)；KL/r ≤ Cc 採變動 F.S. 計算容許軸壓應力 Fa；KL/r > Cc ⇒ Fa = 12π²E/[23(KL/r)²]',
       substitution: isTension
         ? `Pu = ${formatForce(Math.abs(input.puKN), unit)}, Ag = ${(sec.areaMm2 / 100).toFixed(2)} cm², An/Ag = ${(input.netAreaRatio ?? 1).toFixed(2)}, U = ${(input.shearLagU ?? 1).toFixed(2)}`
         : `KL/rx = ${res.klRx.toFixed(1)} (Fex = ${res.feX.toFixed(1)} MPa), KL/ry = ${res.klRy.toFixed(1)} (Fey = ${res.feY.toFixed(1)} MPa) ⇒ λc = ${lambdaC.toFixed(3)}, Fcr = ${res.fcrMpa.toFixed(1)} MPa, Pn = ${formatForce(res.pnKN, unit)}`,
@@ -177,7 +179,7 @@ export function buildMemberCalcSteps(
     {
       step: 'Step 4',
       title: `強軸抗彎與側向扭轉挫屈 LTB（${res.ltbZone}）及弱軸抗彎`,
-      codeRef: isTwLrfd ? '台灣 LRFD §7.2.2～§7.2.6' : 'AISC Ch. F',
+      codeRef: isTwLrfd ? '台灣 LRFD §7.2.2～§7.2.6' : '台灣鋼構規範 ASD §5.1',
       formula: 'Mp = Fy·Zx；Lb ≤ Lp ⇒ Mn = Mp；Lp < Lb ≤ Lr ⇒ Mn = Cb[Mp − (Mp − Mr)(Lb−Lp)/(Lr−Lp)] ≤ Mp；φb = 0.90',
       substitution: `Mp = ${formatMoment(res.mpXKNm, unit)}, Lp = ${res.lpM.toFixed(2)} m, Lr = ${res.lrM.toFixed(2)} m${res.lpdM !== undefined ? `, Lpd = ${res.lpdM.toFixed(2)} m` : ''}, Lb = ${input.lbM.toFixed(2)} m, Cb = ${(res.effectiveCb ?? input.cb).toFixed(2)} ⇒ Mn,LTB = ${formatMoment(res.mnLtbKNm, unit)}, Mn,FLB = ${formatMoment(res.mnFlbKNm, unit)}`,
       result: `強軸 Mcx = ${formatMoment(res.mcxKNm, unit)} (Mrx/Mcx = ${res.flexXRatio.toFixed(3)})；弱軸 Mcy = ${formatMoment(res.mcyKNm, unit)} (Mry/Mcy = ${res.flexYRatio.toFixed(3)})`,
@@ -186,7 +188,7 @@ export function buildMemberCalcSteps(
     {
       step: 'Step 5',
       title: '腹板強軸與弱軸抗剪強度',
-      codeRef: isTwLrfd ? '台灣 LRFD §7.3.2 / §7.4' : 'AISC Ch. G2',
+      codeRef: isTwLrfd ? '台灣 LRFD §7.3.2 / §7.4' : '台灣鋼構規範 ASD §5.2',
       formula: 'Vn = 0.6·Fyw·Aw·Cv1（或彈性挫屈 1860·kv·Aw/(h/tw)²）；φv = 0.90',
       substitution: `h/tw = ${sec.webSlenderness.toFixed(1)}, kv = ${(res.webKv ?? 5.0).toFixed(2)}, Cv1 = ${res.cv1.toFixed(3)}, Vnx = ${formatForce(res.vnxKN, unit)}${res.stiffenerReqIcm4 !== undefined ? `, 加勁板需求 Ist ≥ ${res.stiffenerReqIcm4.toFixed(1)} cm⁴` : ''}`,
       result: `Vcx = ${formatForce(res.vcxKN, unit)} (Vux/Vcx = ${res.shearXRatio.toFixed(3)})；Vcy = ${formatForce(res.vcyKN, unit)} (Vuy/Vcy = ${res.shearYRatio.toFixed(3)})`,
@@ -196,19 +198,16 @@ export function buildMemberCalcSteps(
       step: 'Step 6',
       title: '雙軸壓彎互制比 (PMM) 綜合檢核',
       codeRef: isTwLrfd
-        ? res.pmmFormula === 'H1-1a'
-          ? '台灣 LRFD §8.2 式 (8.2-1a)'
-          : '台灣 LRFD §8.2 式 (8.2-1b)'
-        : `AISC 360 ${res.pmmFormula}`,
-      formula:
-        res.pmmFormula === 'H1-1a'
-          ? 'Pr/Pc + (8/9)·(Mrx/Mcx + Mry/Mcy) ≤ 1.0'
-          : 'Pr/(2Pc) + (Mrx/Mcx + Mry/Mcy) ≤ 1.0',
+        ? `台灣 LRFD §8.2 (${res.pmmFormula})`
+        : `台灣鋼構規範 ASD §7.1 (${res.pmmFormula})`,
+      formula: isHighAxial
+        ? 'Pr/Pc + (8/9)·(Mrx/Mcx + Mry/Mcy) ≤ 1.0'
+        : 'Pr/(2Pc) + (Mrx/Mcx + Mry/Mcy) ≤ 1.0',
       substitution:
         (res.b1x !== undefined
           ? `二階放大：B1x = ${res.b1x.toFixed(2)}, B1y = ${res.b1y?.toFixed(2)}, B2 = ${(input.b2Factor ?? 1).toFixed(2)} ⇒ Mrx = ${formatMoment(mrx, unit)}, Mry = ${formatMoment(mry, unit)} | `
           : '') +
-        (res.pmmFormula === 'H1-1a'
+        (isHighAxial
           ? `${res.axialRatio.toFixed(3)} + (8/9)×(${res.flexXRatio.toFixed(3)} + ${res.flexYRatio.toFixed(3)}) = ${res.pmmRatio.toFixed(3)}`
           : `${res.axialRatio.toFixed(3)}/2 + (${res.flexXRatio.toFixed(3)} + ${res.flexYRatio.toFixed(3)}) = ${res.pmmRatio.toFixed(3)}`),
       result: `PMM 互制比 = ${res.pmmRatio.toFixed(3)} ${res.pmmRatio <= 1.0 ? '≤ 1.00 (PASS)' : '> 1.00 (NG)'}${res.torsionRatio !== undefined ? `；抗扭比 Tu/φTn = ${res.torsionRatio.toFixed(3)}` : ''}`,
@@ -225,15 +224,13 @@ export function buildMemberCalcSteps(
 export function buildRbsCalcSteps(
   input: SteelRbsInput,
   res: SteelRbsResult,
-  unit: SteelUnitSystem,
-  code: SteelDesignCode
+  unit: SteelUnitSystem
 ): CalcStepItem[] {
-  const isTw = code === 'TW_STEEL';
   return [
     {
       step: 'Step 1',
       title: 'RBS 削骨幾何尺寸與塑鉸斷面模數 ZRBS',
-      codeRef: isTw ? '台灣鋼構規範 §13.4.5' : 'AISC 358 §5.3.1',
+      codeRef: '台灣鋼構規範 §13.4.5',
       formula: 'sh = a + b/2；ZRBS = Zx − 2·c·tf·(d − tf)；R = (4c² + b²)/(8c)',
       substitution: `梁 ${res.beamSection.name}: a=${input.rbsAMm}mm, b=${input.rbsBMm}mm, c=${input.rbsCMm}mm ⇒ sh = ${res.shMm.toFixed(1)} mm, Lh = ${res.lhM.toFixed(2)} m, R = ${res.cutRadiusMm.toFixed(1)} mm`,
       result: `ZRBS = ${(res.zRbsMm3 / 1e3).toFixed(0)} cm³（原 Zx = ${(res.beamSection.zxMm3 / 1e3).toFixed(0)} cm³）`,
@@ -242,7 +239,7 @@ export function buildRbsCalcSteps(
     {
       step: 'Step 2',
       title: '塑鉸預期彎矩 Mpr、剪力 VRBS 與柱面彎矩 Mf',
-      codeRef: isTw ? '台灣鋼構規範 §13.4.5' : 'AISC 358 §5.8',
+      codeRef: '台灣鋼構規範 §13.4.5',
       formula: 'Cpr = min((Fy+Fu)/(2Fy), 1.2)；Mpr = Cpr·Ry·Fy·ZRBS；VRBS = 2Mpr/Lh + Vg；Mf = Mpr + VRBS·sh',
       substitution: `Cpr = ${res.cpr.toFixed(3)}, Ry = ${res.beamMaterial.ry}, Fy = ${res.beamMaterial.fyMpa} MPa ⇒ Mpr = ${formatMoment(res.mprKNm, unit)}, VRBS = ${formatForce(res.vRbsKN, unit)}`,
       result: `柱面彎矩 Mf = ${formatMoment(res.mfKNm, unit)} vs φdMpe = ${formatMoment(res.mpeBeamKNm, unit)}（比值 ${res.columnFaceRatio.toFixed(3)}）`,
@@ -251,7 +248,7 @@ export function buildRbsCalcSteps(
     {
       step: 'Step 3',
       title: '強柱弱梁檢核 (SCWB)',
-      codeRef: isTw ? '台灣鋼構規範 §13.4.3' : 'AISC 341 E3.4a',
+      codeRef: '台灣鋼構規範 §13.4.3',
       formula: 'ΣM*pc / ΣM*pb = ΣZc(Fyc − Puc/Ag) / Σ(Mpr + VRBS·(sh + dc/2)) ≥ 1.0',
       substitution: `柱 ${res.colSection.name} (${input.jointSide === 'interior' ? '雙側內柱' : '單側外柱'}): ΣM*pc = ${formatMoment(res.sumMpcKNm, unit)}, ΣM*pb = ${formatMoment(res.sumMpbKNm, unit)}`,
       result: `ΣM*pc / ΣM*pb = ${res.scwbRatio.toFixed(3)} ${res.scwbOk ? '≥ 1.00 (PASS)' : '< 1.00 (NG)'}`,
@@ -260,7 +257,7 @@ export function buildRbsCalcSteps(
     {
       step: 'Step 4',
       title: '柱腹板接頭區剪力 (Panel Zone) 與梁腹板抗剪接合',
-      codeRef: isTw ? '台灣 LRFD §11.1.7 / §10.2.4 (φv=0.90)' : 'AISC 360 J10.6 / 341 E3.6e',
+      codeRef: '台灣鋼構規範 §13.4.4 / LRFD §11.2.7 / §10.2.4 (φv=0.90)',
       formula: 'Vu,pz = ΣMf/(db−tfb) − Vcol ≤ φv·0.6·Fyc·dc·tpz·[1 + 3bfc·tfc²/(db·dc·tpz)]',
       substitution: `Vu,pz = ${formatForce(res.pzDemandVuKN, unit)}, φvRv = ${formatForce(res.pzCapacityVcKN, unit)}；腹板接合 VRBS = ${formatForce(res.vRbsKN, unit)} vs φRn = ${formatForce(res.webConnCapacityKN, unit)}`,
       result: `接頭區 D/C = ${res.pzRatio.toFixed(3)}；梁腹板接合 D/C = ${res.webConnRatio.toFixed(3)}`,
@@ -275,15 +272,13 @@ export function buildRbsCalcSteps(
 export function buildConnectionCalcSteps(
   input: SteelConnectionInput,
   res: SteelConnectionResult,
-  unit: SteelUnitSystem,
-  code: SteelDesignCode
+  unit: SteelUnitSystem
 ): CalcStepItem[] {
-  const isTw = code === 'TW_STEEL';
   return [
     {
       step: 'Step 1',
       title: '單支高強度螺栓強度（剪力／孔壁承壓／摩阻防滑／抗拉）',
-      codeRef: isTw ? '台灣 LRFD §10.3.1 / §10.3.6 / §10.3.9' : 'AISC J3.6 / J3.8 / J3.10',
+      codeRef: '台灣 LRFD §10.3.1 / §10.3.6 / §10.3.9',
       formula: 'φRnv = φ·Fnv·Ab·Ns；φRnb = φ·min(1.2lc·t·Fu, 2.4db·t·Fu)；φRns = μ·Du·hf·Tb·Ns',
       substitution: `${res.totalBolts}-M${input.boltDiaMm} ${res.boltGrade.id} (Ab = ${res.abMm2.toFixed(0)} mm²): φRnv = ${formatForce(res.phiRnShearKN, unit)}, φRnb = ${formatForce(res.phiRnBearingKN, unit)}${input.checkSlipCritical ? `, φRns = ${formatForce(res.phiRnSlipKN, unit)}` : ''}, φRnt = ${formatForce(res.phiRnTensionKN, unit)}`,
       result: `單栓有效承載 φRn,eff = ${formatForce(res.phiRnBoltEffKN, unit)}`,
@@ -291,7 +286,7 @@ export function buildConnectionCalcSteps(
     {
       step: 'Step 2',
       title: '偏心螺栓群彈性向量疊加與拉剪互制',
-      codeRef: isTw ? '台灣 LRFD §10.3.4 (表10.3-3)' : 'AISC J3.7',
+      codeRef: '台灣 LRFD §10.3.4 (表10.3-3)',
       formula: 'CG = (x̄, ȳ), Σr² = Σ(dx² + dy²)；Rmax = √[(Vu/n + M·dx/Σr²)² + (M·dy/Σr²)²]',
       substitution: `CG = (${res.centroidXMm.toFixed(1)}, ${res.centroidYMm.toFixed(1)}) mm, Σr² = ${(res.sumR2Mm2 / 100).toFixed(1)} cm², Vu = ${formatForce(input.vuKN, unit)}, Nu = ${formatForce(input.nuKN, unit)}, ex = ${input.eccentricityMm} mm ⇒ 最不利單栓 Rmax = ${formatForce(res.maxBoltShearKN, unit)}, T = ${formatForce(res.perBoltTensionKN, unit)}`,
       result: `螺栓群互制比 = ${res.boltInteractionRatio.toFixed(3)} ${res.boltInteractionRatio <= 1.0 ? '≤ 1.00' : '> 1.00'}`,
@@ -299,17 +294,26 @@ export function buildConnectionCalcSteps(
     },
     {
       step: 'Step 3',
+      title: '螺栓孔距與邊距規範限值檢核',
+      codeRef: '台灣 LRFD §10.3.11～§10.3.13 (表10.3-7)',
+      formula: `s_min = 3d, s_max = ${input.corrosionCondition === 'weathering' ? 'min(14t, 180) [未塗裝耐候鋼]' : 'min(24t, 300) [塗裝/一般構材]'}；e_min (${input.plateEdgeType === 'sheared' ? '剪斷邊' : '軋壓/熱切邊'}) = ${res.minEdgeMm} mm, e_max = min(12t, 150)；D/C = max(s_min/s_act, s_act/s_max, e_min/e_act, e_act/e_max)`,
+      substitution: `實測孔距 ${res.totalBolts > 1 ? `${res.minActualSpacingMm.toFixed(1)}~${res.maxActualSpacingMm.toFixed(1)}` : '單栓'} mm (限 [${res.minPitchMm}~${res.maxPitchMm}])；四向邊距 左${res.edgeLeftMm.toFixed(0)} / 右${res.edgeRightMm.toFixed(0)} / 上${res.edgeTopMm.toFixed(0)} / 下${res.edgeBottomMm.toFixed(0)} mm (限 [${res.minEdgeMm}~${res.maxEdgeMm}])`,
+      result: `幾何檢核 D/C = ${res.geomRatio.toFixed(3)} ${res.geometryOk ? '≤ 1.00 (OK)' : `> 1.00 (NG：${res.geomViolations.join('；')})`}`,
+      pass: res.geometryOk,
+    },
+    {
+      step: 'Step 4',
       title: '接合板剪力降伏、淨斷面斷裂與塊狀剪力撕裂',
-      codeRef: isTw ? '台灣 LRFD §10.5.2 / §10.4 (式10.4-3/4)' : 'AISC J4.2 / J4.3',
+      codeRef: '台灣 LRFD §10.5.2 / §10.4 (式10.4-3/4)',
       formula: 'φRn,gross = φ·0.6FyAgv；φRn,net = 0.75·0.6FuAnv；Block Shear 依式 (10.4-3)/(10.4-4)',
       substitution: `板厚 t = ${input.plateThicknessMm} mm (${res.plateMaterial.id}), 板高 = ${res.plateHeightMm} mm ⇒ 全斷面 = ${formatForce(res.plateGrossShearCapKN, unit)}, 淨斷面 = ${formatForce(res.plateNetShearCapKN, unit)}, 塊狀撕裂 = ${formatForce(res.blockShearCapKN, unit)}`,
       result: `控制承載力 = ${formatForce(Math.min(res.plateGrossShearCapKN, res.plateNetShearCapKN, res.blockShearCapKN), unit)} vs Vu = ${formatForce(input.vuKN, unit)}`,
       pass: input.vuKN <= Math.min(res.plateGrossShearCapKN, res.plateNetShearCapKN, res.blockShearCapKN),
     },
     {
-      step: 'Step 4',
+      step: 'Step 5',
       title: '填角焊道與母材剪力面強度',
-      codeRef: isTw ? '台灣 LRFD §10.2.4 (表10.2-5)' : 'AISC J2.4',
+      codeRef: '台灣 LRFD §10.2.4 (表10.2-5)',
       formula: 'te = 0.7071·w；φRw = min(0.75·0.6FEXX·te·Lw·nsides , φBM·0.6Fy·tp·Lw)',
       substitution: `${res.weldElectrode.id} (FEXX=${res.weldElectrode.fexxMpa} MPa), w=${input.weldLegMm}mm (te=${res.weldEffectiveThroatMm.toFixed(2)}mm), L=${input.weldLengthMm}mm × ${input.weldSides}面 ⇒ 含偏心等效需求 = ${formatForce(res.weldDemandKN, unit)}`,
       result: `焊道設計強度 = ${formatForce(res.weldCapKN, unit)}，D/C = ${res.weldRatio.toFixed(3)}`,
@@ -324,39 +328,72 @@ export function buildConnectionCalcSteps(
 export function buildBasePlateCalcSteps(
   input: SteelBasePlateInput,
   res: SteelBasePlateResult,
-  unit: SteelUnitSystem,
-  code: SteelDesignCode
+  unit: SteelUnitSystem
 ): CalcStepItem[] {
-  const isTw = code === 'TW_STEEL';
-  return [
+  const ch17 = res.concreteCh17;
+  const steps: CalcStepItem[] = [
     {
       step: 'Step 1',
-      title: `混凝土支承承壓強度與偏心判別（${res.caseLabel}）`,
-      codeRef: isTw ? '台灣 LRFD §10.9 (φc=0.60)' : 'AISC J8 / DG1',
-      formula: 'fp,max = φc·0.85·fc\'·√(A2/A1) (√(A2/A1)≤2.0)；e = Mu/Pu vs e_crit = N/2 − Pu/(2·fp,max·B)',
-      substitution: `A1 = ${input.plateNMm}×${input.plateBMm} mm², √(A2/A1) = ${res.sqrtA2A1.toFixed(2)}, fc' = ${input.concreteFcMpa} MPa ⇒ fp,max = ${res.fpMaxMpa.toFixed(2)} MPa；e = ${res.eccentricityMm.toFixed(1)} mm vs e_crit = ${res.eCritMm.toFixed(1)} mm`,
-      result: `受壓長 Y = ${res.bearingLengthYMm.toFixed(0)} mm, fp = ${res.bearingStressMpa.toFixed(2)} MPa (D/C = ${res.bearingRatio.toFixed(3)}), 錨栓總拉力 Tu = ${formatForce(res.tensionForceTuKN, unit)}`,
+      title: `雙向載重下混凝土支承承壓檢核（${res.caseLabel}${res.isBiaxialMoment ? '·雙向壓彎' : ''}）`,
+      codeRef: '台灣 LRFD §10.9 (φc=0.60)',
+      formula: res.isBiaxialMoment
+        ? 'fp,max = φc·0.85·fc\'·√(A2/A1)；剛性底板雙向平衡 ΣC−ΣT=Pu, ΣCx−ΣTx=Mux, ΣCy−ΣTy=Muy'
+        : 'fp,max = φc·0.85·fc\'·√(A2/A1) (√(A2/A1)≤2.0)；e = Mux/Pu vs e_crit = N/2 − Pu/(2·fp,max·B)',
+      substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 A1=${input.plateNMm}×${input.plateBMm}, 基座 A2=${input.pedestalNMm}×${input.pedestalBMm}×ha=${ch17.pedestalHeightMm} mm, √(A2/A1)=${res.sqrtA2A1.toFixed(2)} ⇒ fp,max=${res.fpMaxMpa.toFixed(2)} MPa`,
+      result: `fp = ${res.bearingStressMpa.toFixed(2)} MPa (D/C = ${res.bearingRatio.toFixed(3)}), 受壓面積比 ${(res.compressionAreaRatio * 100).toFixed(0)}%, 錨栓總拉力 Tu = ${formatForce(res.tensionForceTuKN, unit)}（單支最大 ${formatForce(res.maxSingleAnchorTensionKN, unit)}）`,
       pass: res.bearingRatio <= 1.0,
     },
     {
       step: 'Step 2',
-      title: '柱底板懸臂長度與需求板厚',
-      codeRef: isTw ? '台灣 LRFD §10.9 / AISC DG1' : 'AISC DG1 §3.1/§3.3',
-      formula: 'm = (N − 0.95d)/2, n = (B − 0.8bf)/2；tp,req = max(√(4Mpl,comp/(φbFy)), √(4Mpl,tens/(φbFy)))',
-      substitution: `m = ${res.mMm.toFixed(1)} mm, n = ${res.nMm.toFixed(1)} mm, λn' = ${res.lambdaNPrimeMm.toFixed(1)} mm ⇒ 壓側需求 ${res.tpCompReqMm.toFixed(1)} mm, 拉側需求 ${res.tpTensReqMm.toFixed(1)} mm`,
+      title: `柱底板懸臂長度與需求板厚（鋼柱 ${res.columnOrientation} 向）`,
+      codeRef: '台灣 LRFD §10.9',
+      formula: 'm = (N − d_eff)/2, n = (B − b_eff)/2；tp,req = max(√(4Mpl,comp/(φbFy)), √(4Mpl,tens/(φbFy)))',
+      substitution: `m = ${res.mMm.toFixed(1)} mm (X向), n = ${res.nMm.toFixed(1)} mm (Y向), λn' = ${res.lambdaNPrimeMm.toFixed(1)} mm, 等效 f = ${res.effectiveFMm.toFixed(0)} mm ⇒ 壓側 ${res.tpCompReqMm.toFixed(1)} mm, 拉側 ${res.tpTensReqMm.toFixed(1)} mm`,
       result: `需求板厚 tp,req = ${res.tpReqMm.toFixed(1)} mm vs 配置 tp = ${input.plateThicknessMm} mm (D/C = ${res.plateThicknessRatio.toFixed(3)})`,
       pass: res.plateThicknessRatio <= 1.0,
     },
     {
       step: 'Step 3',
-      title: '受拉錨栓抗拉、錐體拉拔與基底摩擦抗剪',
-      codeRef: isTw ? '台灣 LRFD §10.10.2 / 表10.3-2 / 混凝土 Ch.17' : 'AISC J3.6 / ACI 318 Ch.17',
-      formula: 'φNs = 0.75·0.75Fu·Ab·nt；φVf = 0.75·μ·Pu；拉剪互制 (Tu/φNt)^(5/3) + (Vu,res/φVn)^(5/3) ≤ 1.0',
-      substitution: `受拉錨栓 ${res.tensionAnchorCount}-M${input.anchorDiaMm} (${res.anchorGrade.id}): 鋼材 ${formatForce(res.anchorTensCapTotalKN, unit)} / 錐體 ${formatForce(res.concreteBreakoutCapKN, unit)}；底板摩擦 ${formatForce(res.frictionShearCapKN, unit)} / 錨栓群剪力 ${formatForce(res.anchorShearCapTotalKN, unit)}`,
-      result: `抗拉 D/C = ${res.anchorTensRatio.toFixed(3)} · 剪力 D/C = ${res.shearRatio.toFixed(3)} · 拉剪互制 = ${res.anchorInteractionRatio.toFixed(3)}`,
-      pass: res.anchorTensRatio <= 1.0 && res.shearRatio <= 1.0 && res.anchorInteractionRatio <= 1.0,
+      title: '混凝土規範 第十七章 §17.6 錨栓拉力強度（鋼材／拉破／拔出／脹破／握裹）',
+      codeRef: '混凝土結構設計規範 §17.6.1～§17.6.5 / 表17.5.2 & 表17.5.3',
+      formula: `Nsa=Ase,N·futa；Ncbg=(ANc/ANco)·ψec,N·ψed,N·ψc,N·ψcp,N·Nb；Np=8Abrg·fc' (或 0.9fc'·eh·da)；Nsb=13ca1√Abrg·λa√fc'${ch17.seismicDesign ? '（耐震混凝土拉力項 ×0.75 §17.10.5.4）' : ''}`,
+      substitution: `單栓鋼材 φNsa=${formatForce(ch17.phiNsaSingleKN, unit)} (φ=${ch17.phiSteelTens.toFixed(2)}, futa=${ch17.futaMpa.toFixed(0)}MPa)；混凝土拉破 ANc/ANco=${(ch17.aNcMm2 / Math.max(ch17.aNcoMm2, 1)).toFixed(2)}, ψec=${ch17.psiEcN.toFixed(2)}, ψed=${ch17.psiEdN.toFixed(2)}, ψc=${ch17.psiCN.toFixed(2)}, Nb=${formatForce(ch17.nbKN, unit)} ⇒ φNcbg=${formatForce(ch17.phiNcbgKN, unit)}；拔出 φNpn=${Number.isFinite(ch17.phiNpnSingleKN) ? formatForce(ch17.phiNpnSingleKN, unit) : '改依握裹'}${ch17.sideFaceBlowoutApplicable ? `；邊緣脹破 φNsbg=${formatForce(ch17.phiNsbgKN, unit)}` : ''}${ch17.adhesiveApplicable ? `；黏結握裹 φNag=${formatForce(ch17.phiNagKN, unit)}` : ''}`,
+      result: `拉力控制模式：${ch17.governingTensionMode} · RN = ${ch17.governingTensionRatio.toFixed(3)} ${ch17.governingTensionRatio <= 1.0 ? '≤ 1.00 (PASS)' : '> 1.00 (NG)'}`,
+      pass: ch17.governingTensionRatio <= 1.0 && ch17.sustainedBondPass,
+    },
+    {
+      step: 'Step 4',
+      title: '混凝土規範 第十七章 §17.7 錨栓剪力強度（鋼材／雙向剪破／剪力撬破）',
+      codeRef: '混凝土結構設計規範 §17.7.1～§17.7.3 / 表17.7.2.5.1',
+      formula: 'Vsa=(0.6或1.0)·Ase,V·futa×(0.80 注漿 §17.7.1.2.1)；Vcbg=(AVc/AVco)·ψec,V·ψed,V·ψc,V·ψh,V·Vb；Vcpg=kcp·Ncpg',
+      substitution: `總剪力 Vu=${formatForce(res.vuResultantKN, unit)}，扣除底板摩擦 ${formatForce(res.frictionShearCapKN, unit)} (μ=${res.effectiveMu.toFixed(2)}) 後剩餘 ${formatForce(res.residualShearKN, unit)}；鋼材單栓 φVsa=${formatForce(ch17.phiVsaSingleKN, unit)} (φ=${ch17.phiSteelShear.toFixed(2)}, 注漿係數=${ch17.groutShearFactor.toFixed(2)})；雙向剪破 φVcbg,X=${formatForce(ch17.phiVcbgXKN, unit, 0)}, φVcbg,Y=${formatForce(ch17.phiVcbgYKN, unit, 0)} (ψc,V=${ch17.psiCV.toFixed(1)}, ψh,V=${ch17.psiHV.toFixed(2)})；撬破 φVcpg=${formatForce(ch17.phiVcpgKN, unit, 0)} (kcp=${ch17.kcp.toFixed(1)})`,
+      result: ch17.shearLugApplicable
+        ? `配置剪力榫 (§17.11)：承壓 φVbrg,sl=${formatForce(ch17.phiVbrgSlKN, unit, 0)} · 剪破 φVcb,sl=${formatForce(ch17.phiVcbSlKN, unit, 0)} (D/C = ${ch17.shearLugRatio.toFixed(3)})`
+        : `剪力控制模式：${ch17.governingShearMode} · RV = ${ch17.governingShearRatio.toFixed(3)} ${ch17.governingShearRatio <= 1.0 ? '≤ 1.00 (PASS)' : '> 1.00 (NG)'}`,
+      pass: ch17.shearLugApplicable
+        ? ch17.shearLugRatio <= 1.0 && ch17.shearLugGeomOk
+        : ch17.governingShearRatio <= 1.0,
+    },
+    {
+      step: 'Step 5',
+      title: '混凝土規範 §17.8 拉剪互制、§17.9 避免劈裂幾何與 §17.3 適用限制',
+      codeRef: '混凝土結構設計規範 §17.3 / §17.8 / §17.9 (表17.9.2a/b)',
+      formula: 'RN≤0.2 或 RV≤0.2 互制免計 (§17.8.2)；否則 RN + RV ≤ 1.2 (§17.8.3)；s ≥ s_min, ca ≥ ca_min, ha ≥ ha_min',
+      substitution: `RN=${ch17.governingTensionRatio.toFixed(3)}, RV=${ch17.governingShearRatio.toFixed(3)} ⇒ RN+RV=${ch17.interactionSum.toFixed(3)}；最小間距 s=${res.totalAnchorCount > 1 ? ch17.minSpacingMm.toFixed(0) : '—'} (≥${ch17.minSpacingReqMm.toFixed(0)}) mm，最小基座邊距 ca=${ch17.caMinMm.toFixed(0)} (≥${ch17.minEdgeReqMm.toFixed(0)}) mm，基座厚 ha=${ch17.pedestalHeightMm} (≥${ch17.minThicknessReqMm.toFixed(0)}) mm`,
+      result: `互制 D/C = ${ch17.interactionRatio.toFixed(3)} (${ch17.interactionPass ? 'PASS' : 'NG'}) · 幾何與限制：${ch17.geometryPass && ch17.designLimitsPass ? 'PASS' : 'NG'}`,
+      pass: ch17.interactionPass && ch17.geometryPass && ch17.designLimitsPass,
+    },
+    {
+      step: 'Step 6',
+      title: '鋼構規範 §10.10 應力錐／韌性檢核、表 10.3-3 合應力與耐震要求',
+      codeRef: '台灣鋼構 LRFD §10.10.2 / 表10.3-3 / 混凝土 §17.10',
+      formula: '鋼構應力錐 φRn=0.75·(1.06√fc\')·Ap,eff ≥ Fu·At；表10.3-3 Ft\'=1.3Fnt−R·fv ≤ Fnt；§17.10.5.3(a) 鋼材先降伏',
+      substitution: `§10.10 應力錐 φRn=${formatForce(res.concreteBreakoutCapKN, unit)} vs 韌性門檻 Fu·At=${formatForce(res.anchorSteelFuAtTotalKN, unit)}；表10.3-3 鋼材合應力比=${res.steelInteractionRatio.toFixed(3)}，應力錐互制=${res.concreteInteractionRatio.toFixed(3)}${ch17.seismicDesign ? `；${ch17.seismicDuctilityNote}` : ''}`,
+      result: `§10.10 韌性 ${res.ductilityCheckOk ? 'PASS' : 'NG'} · 合應力 D/C = ${res.anchorInteractionRatio.toFixed(3)} · 總合判定 ${res.overallPass ? 'PASS' : 'NG'}`,
+      pass: res.anchorInteractionRatio <= 1.0 && ch17.seismicDuctilityOk,
     },
   ];
+  return steps;
 }
 
 // ============================================================================

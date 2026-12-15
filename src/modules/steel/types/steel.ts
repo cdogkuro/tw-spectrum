@@ -1,4 +1,4 @@
-export type SteelDesignCode = 'TW_STEEL' | 'AISC_360';
+export type SteelDesignCode = 'TW_STEEL';
 export type SteelDesignMethod = 'LRFD' | 'ASD';
 export type SteelUnitSystem = 'kN-m' | 'tf-m';
 export type SteelSectionCategory = 'RH' | 'BH' | 'BOX' | 'PIPE' | 'C' | 'L' | 'WT';
@@ -22,8 +22,8 @@ export interface SteelMaterialGrade {
   fuMpa: number;
   eMpa: number;
   gMpa: number;
-  ry: number; // Expected yield stress factor (AISC 341 Table A3.1)
-  rt: number; // Expected tensile strength factor
+  ry: number; // 預期降伏強度係數（台灣鋼構規範第 13 章）
+  rt: number; // 預期抗拉強度係數
 }
 
 export interface SteelSectionCatalogItem {
@@ -248,6 +248,10 @@ export interface SteelConnectionInput {
   /** Shear tab plate */
   plateMaterialId: string;
   plateThicknessMm: number;
+  /** Plate edge finish per TW LRFD §10.3.12 Table 10.3-7 (default 'rolled') */
+  plateEdgeType?: 'rolled' | 'sheared';
+  /** Corrosion exposure per TW LRFD §10.3.13 (1)/(2) for max spacing (default 'painted') */
+  corrosionCondition?: 'painted' | 'weathering';
   /** Fillet weld connecting shear tab to column/support */
   weldElectrodeId: string;
   weldLegMm: number;
@@ -256,35 +260,249 @@ export interface SteelConnectionInput {
   weldLoadAngleDeg: number; // 0 = longitudinal, 90 = transverse
 }
 
+export type BasePlateColumnOrientation = 'X' | 'Y';
+export type BasePlateAnchorLayoutMode = 'two-side' | 'perimeter' | 'custom';
+/** 台灣 LRFD §10.10.2 埋置物接觸面條件：grout_above(μ=0.55) / flush(μ=0.70) / embedded(μ=0.90) */
+export type BasePlateContactType = 'grout_above' | 'flush' | 'embedded';
+/** 台灣 LRFD §10.10.2 / 混凝土規範 §17.11 剪力傳遞方式：底板摩擦＋錨栓抗剪 vs 配置剪力榫 (Shear Lug) */
+export type BasePlateShearMode = 'anchor_friction' | 'shear_lug';
+/** 混凝土規範 §17.1.2 錨栓型式 */
+export type AnchorInstallType =
+  | 'cast_headed'
+  | 'cast_hook'
+  | 'cast_stud'
+  | 'post_expansion_torque'
+  | 'post_expansion_disp'
+  | 'post_undercut'
+  | 'post_screw'
+  | 'post_adhesive';
+/** 混凝土規範表 17.5.3b & 表 17.7.2.5.1 輔助鋼筋配置條件 */
+export type AnchorSupplementaryReinf = 'none' | 'd13' | 'd13_stirrup100';
+/** 黏結式錨栓使用環境（表 17.6.5.2.5） */
+export type AnchorAdhesiveEnv = 'indoor_dry' | 'outdoor_wet';
+
+export interface CustomAnchorCoord {
+  id: string;
+  /** Horizontal X coordinate from plate center (mm, -N/2 tension side to +N/2 compression side) */
+  xMm: number;
+  /** Vertical Y coordinate from plate center (mm, -B/2 bottom to +B/2 top) */
+  yMm: number;
+}
+
+export interface AnchorForceDetail {
+  id: string;
+  xMm: number;
+  yMm: number;
+  tensionKN: number;
+  shearXKN: number;
+  shearYKN: number;
+  shearResultantKN: number;
+  steelInteractionRatio: number;
+}
+
+/** 混凝土結構設計規範 第十七章（表 17.5.2 & §17.8~17.11）單項強度檢核摘要 */
+export interface ConcreteCh17ModeSummary {
+  id: string;
+  category: 'tension' | 'shear' | 'interaction' | 'geometry' | 'seismic' | 'shearlug';
+  name: string;
+  codeRef: string;
+  applicable: boolean;
+  phi: number;
+  nominalKN?: number;
+  designCapKN?: number;
+  demandKN?: number;
+  demandLabel: string;
+  capacityLabel: string;
+  ratio: number;
+  pass: boolean;
+  note: string;
+}
+
+/** 混凝土結構設計規範 第十七章完整錨栓分析結果 */
+export interface ConcreteCh17AnchorResult {
+  installType: AnchorInstallType;
+  isCastIn: boolean;
+  isDuctileSteel: boolean;
+  concreteCracked: boolean;
+  lambda: number;
+  lambdaAConcrete: number;
+  lambdaABond: number;
+  supplementaryReinf: AnchorSupplementaryReinf;
+  postInstallCategory: 1 | 2 | 3;
+  seismicDesign: boolean;
+  seismicTensionFactor: number; // 1.0 or 0.75 (§17.10.5.4)
+  // Strength reduction factors φ (Tables 17.5.3a/b/c)
+  phiSteelTens: number;
+  phiSteelShear: number;
+  phiConcBreakoutTens: number;
+  phiConcBreakoutShear: number;
+  phiPullout: number;
+  phiPryout: number;
+  // Geometric & pedestal parameters
+  pedestalNMm: number;
+  pedestalBMm: number;
+  pedestalHeightMm: number;
+  hefInputMm: number;
+  hefEffectiveMm: number; // reduced per §17.6.2.1.2 if 3+ edges < 1.5*hef
+  hefReducedByEdges: boolean;
+  minSpacingMm: number;
+  caMinMm: number;
+  ca1XMm: number;
+  ca1YMm: number;
+  ca2XMm: number;
+  ca2YMm: number;
+  abrgMm2: number;
+  futaMpa: number;
+  // §17.6 Tension strengths (design φSn in kN)
+  phiNsaSingleKN: number;
+  aNcMm2: number;
+  aNcoMm2: number;
+  nbKN: number;
+  psiEcN: number;
+  psiEdN: number;
+  psiCN: number;
+  psiCpN: number;
+  phiNcbgKN: number;
+  psiCP: number;
+  phiNpnSingleKN: number;
+  sideFaceBlowoutApplicable: boolean;
+  phiNsbgKN: number;
+  adhesiveApplicable: boolean;
+  cNaMm: number;
+  aNaMm2: number;
+  aNaoMm2: number;
+  phiNbaSingleKN: number;
+  phiNagKN: number;
+  sustainedBondPass: boolean;
+  // §17.7 Shear strengths (design φVn in kN)
+  groutShearFactor: number; // 0.80 when grouted (§17.7.1.2.1), else 1.0
+  phiVsaSingleKN: number;
+  aVcXMm2: number;
+  aVcoXMm2: number;
+  vbXKN: number;
+  phiVcbgXKN: number;
+  aVcYMm2: number;
+  aVcoYMm2: number;
+  vbYKN: number;
+  phiVcbgYKN: number;
+  psiEdV: number;
+  psiCV: number;
+  psiHV: number;
+  kcp: number;
+  phiVcpgKN: number;
+  // §17.8 Tension-Shear Interaction
+  governingTensionRatio: number;
+  governingTensionMode: string;
+  governingShearRatio: number;
+  governingShearMode: string;
+  interactionIgnored: boolean; // true if RN <= 0.2 or RV <= 0.2 (§17.8.2)
+  interactionSum: number; // RN + RV
+  interactionRatio: number; // (RN + RV) / 1.2 or max(RN, RV)
+  interactionPass: boolean;
+  // §17.9 Splitting Geometry & §17.3 Design Limits
+  minSpacingReqMm: number;
+  minEdgeReqMm: number;
+  minThicknessReqMm: number;
+  geometryViolations: string[];
+  geometryPass: boolean;
+  designLimitViolations: string[];
+  designLimitsPass: boolean;
+  // §17.10 Seismic Ductility Check
+  seismicDuctilityOk: boolean;
+  seismicDuctilityNote: string;
+  // §17.11 Shear Lug
+  shearLugApplicable: boolean;
+  shearLugAefMm2: number;
+  shearLugPsiBrg: number;
+  phiVbrgSlKN: number;
+  phiVcbSlKN: number;
+  shearLugGeomOk: boolean;
+  shearLugRatio: number;
+  // Structured Table 17.5.2 + §17.8~17.11 summary modes
+  modes: ConcreteCh17ModeSummary[];
+  governingRatio: number;
+  overallPass: boolean;
+}
+
 /** 4. Column Base Plate & Anchor Rod Input */
 export interface SteelBasePlateInput {
   columnSectionId: string;
+  /** Column orientation on base plate: 'X' (0°, d along N/X) or 'Y' (90° rotated, bf along N/X) */
+  columnOrientation?: BasePlateColumnOrientation;
   /** Factored axial load Pu (kN, positive = compression) */
   puKN: number;
-  /** Factored bending moment Mu (kN-m) */
+  /** Factored X-direction bending moment Mux (kN-m, causes compression at +X / tension at -X) */
   muKNm: number;
-  /** Factored base shear Vu (kN) */
+  /** Factored Y-direction bending moment Muy (kN-m, causes compression at +Y / tension at -Y) */
+  muyKNm?: number;
+  /** Factored X-direction base shear Vux (kN) */
   vuKN: number;
-  /** Base plate dimensions N (parallel to bending depth) x B (width) x tp (mm) */
+  /** Factored Y-direction base shear Vuy (kN) */
+  vuyKN?: number;
+  /** Base plate dimensions N (X-dir, parallel to Mux) x B (Y-dir, parallel to Muy) x tp (mm) */
   plateNMm: number;
   plateBMm: number;
   plateThicknessMm: number;
   plateMaterialId: string;
-  /** Concrete pedestal dimensions N2 x B2 (mm) and compressive strength fc' (MPa) */
+  /** Concrete pedestal dimensions N2 x B2 x ha (mm) and compressive strength fc' (MPa) */
   pedestalNMm: number;
   pedestalBMm: number;
+  /** Concrete pedestal / footing thickness ha (mm, per Concrete Code §17.7.2.6 & §17.9.4) */
+  pedestalHeightMm?: number;
   concreteFcMpa: number;
+  /** Lightweight concrete modification factor λ (1.0 normal, 0.85 sand-lightweight, 0.75 all-lightweight; §17.2.4) */
+  concreteLambda?: number;
+  /** Whether concrete is cracked at service load (§17.6.2.5 / §17.7.2.5; default true) */
+  concreteCracked?: boolean;
   /** Anchor rods */
   anchorGradeId: string;
   anchorDiaMm: number;
-  /** Total anchor rods (symmetric, half on tension side) */
+  /** Anchor installation type per Concrete Code §17.1.2 (default 'cast_headed') */
+  anchorInstallType?: AnchorInstallType;
+  /** Supplementary reinforcement per Table 17.5.3b & Table 17.7.2.5.1 (default 'd13') */
+  supplementaryReinf?: AnchorSupplementaryReinf;
+  /** Post-installed anchor installation reliability category 1/2/3 (Table 17.5.3b/c; default 1) */
+  postInstallCategory?: 1 | 2 | 3;
+  /** Enable Concrete Code §17.10 seismic anchor design (default false) */
+  seismicDesignCh17?: boolean;
+  /** Hook clear extension eh (mm) for J/L bolts (§17.6.3.2.2b; default 4*da) */
+  anchorHookEhMm?: number;
+  /** Adhesive anchor environment (Table 17.6.5.2.5; default 'indoor_dry') */
+  adhesiveEnv?: AnchorAdhesiveEnv;
+  /** Sustained tension ratio Nua,s / Nua for adhesive anchors (§17.5.2.2; default 0.3) */
+  sustainedTensionRatio?: number;
+  /** Anchor arrangement mode (default 'two-side' for backward compatibility) */
+  anchorLayoutMode?: BasePlateAnchorLayoutMode;
+  /** Total anchor rods (legacy & two-side fallback) */
   anchorTotalCount: number;
-  /** Distance from plate edge to tension anchor centerline e_edge (mm) */
+  /** X-direction count per side (used in 'perimeter' mode) */
+  anchorColsX?: number;
+  /** Y-direction count per side (used in 'two-side' & 'perimeter' modes) */
+  anchorRowsY?: number;
+  /** Distance from plate edge to tension anchor centerline e_edge (mm, legacy default) */
   anchorEdgeDistMm: number;
+  /** Independent X-direction anchor edge distance (mm, defaults to anchorEdgeDistMm) */
+  anchorEdgeXMm?: number;
+  /** Independent Y-direction anchor edge distance (mm, defaults to anchorEdgeDistMm) */
+  anchorEdgeYMm?: number;
+  /** Free custom anchor coordinates in plate-center frame (used when anchorLayoutMode === 'custom') */
+  customAnchors?: CustomAnchorCoord[];
   /** Embedment depth hef (mm) */
   anchorEmbedmentMm: number;
-  /** Friction coefficient for shear transfer (typically 0.40 - 0.55) */
+  /** Friction coefficient for shear transfer (0.55 / 0.70 / 0.90 per TW LRFD §10.10.2) */
   frictionCoeff: number;
+  /** Contact surface condition per TW LRFD §10.10.2 */
+  contactSurfaceType?: BasePlateContactType;
+  /** Whether threads are included in the shear plane (TW LRFD Table 10.3-2: 0.40Fu vs 0.50Fu) */
+  anchorThreadsInShearPlane?: boolean;
+  /** Shear transfer mechanism per TW LRFD §10.10.2 & Concrete Code §17.11 */
+  shearTransferMode?: BasePlateShearMode;
+  /** Shear lug embedment depth hsl below base plate (mm, used when shearTransferMode === 'shear_lug') */
+  shearLugDepthMm?: number;
+  /** Shear lug bearing width bsl (mm, used when shearTransferMode === 'shear_lug', default 300) */
+  shearLugWidthMm?: number;
+  /** Grout pad thickness tg (mm, default 50 when grout_above, else 0) */
+  groutThicknessMm?: number;
 }
 
 export interface SteelDesignModel {
@@ -360,7 +578,7 @@ export interface SteelMemberResult {
   flexYRatio: number;
   shearXRatio: number;
   shearYRatio: number;
-  pmmFormula: 'H1-1a' | 'H1-1b';
+  pmmFormula: '式8.2-1a' | '式8.2-1b' | '式7.1-1a' | '式7.1-1b';
   pmmRatio: number;
   governingRatio: number;
   overallPass: boolean;
@@ -398,19 +616,19 @@ export interface SteelRbsResult {
   shMm: number; // Distance from column face to plastic hinge = a + b/2
   lhM: number; // Distance between plastic hinges
   zRbsMm3: number;
-  // Moment & Shear Demands (AISC 358 §5.8)
+  // Moment & Shear Demands (台灣鋼構規範 §13.4.5)
   cpr: number;
   mprKNm: number; // Probable max moment at RBS
   vRbsKN: number; // Shear at RBS
   mfKNm: number; // Probable moment at column face
   mpeBeamKNm: number; // Expected plastic moment of full beam section (Ry * Fy * Zx)
   columnFaceRatio: number; // Mf / (phi_d * Mpe)
-  // Strong Column Weak Beam (AISC 341 E3.4a)
+  // Strong Column Weak Beam (台灣鋼構規範 §13.4.3)
   sumMpcKNm: number;
   sumMpbKNm: number;
   scwbRatio: number; // sumMpc / sumMpb (must be > 1.0)
   scwbOk: boolean;
-  // Panel Zone Shear (AISC 360 J10.6)
+  // Panel Zone Shear (台灣鋼構規範 §13.4.4 / LRFD §11.2.7)
   pzDemandVuKN: number;
   pzCapacityVcKN: number;
   pzRatio: number;
@@ -477,6 +695,14 @@ export interface SteelConnectionResult {
   maxActualSpacingMm: number;
   minActualEdgeMm: number;
   maxActualEdgeMm: number;
+  edgeLeftMm: number;
+  edgeRightMm: number;
+  edgeTopMm: number;
+  edgeBottomMm: number;
+  minSpacingPair: { aId: string; bId: string; distMm: number } | null;
+  maxSpacingPair: { aId: string; bId: string; distMm: number } | null;
+  geomRatio: number;
+  geomViolations: string[];
   geometryOk: boolean;
   // Shear tab plate checks
   plateGrossShearCapKN: number;
@@ -497,20 +723,38 @@ export interface SteelConnectionResult {
 
 export interface SteelBasePlateResult {
   colSection: ComputedSectionProps;
+  columnOrientation: BasePlateColumnOrientation;
+  anchorLayoutMode: BasePlateAnchorLayoutMode;
+  anchors: CustomAnchorCoord[];
+  anchorForces: AnchorForceDetail[];
+  totalAnchorCount: number;
+  effectiveTensionAnchorCount: number;
+  effectiveFMm: number;
   plateMaterial: SteelMaterialGrade;
   anchorGrade: AnchorRodGradeSpec;
+  // Biaxial loads & eccentricities
+  muXKNm: number;
+  muYKNm: number;
+  vuXKN: number;
+  vuYKN: number;
+  vuResultantKN: number;
+  isBiaxialMoment: boolean;
+  eccentricityMm: number;
+  eccentricityYMm: number;
+  eCritMm: number;
   // Geometry & bearing
   a1Mm2: number;
   a2Mm2: number;
   sqrtA2A1: number;
   fpMaxMpa: number;
-  eccentricityMm: number;
-  eCritMm: number;
   caseLabel: '純壓／同心受壓' | '小偏心受壓（全斷面受壓）' | '大偏心壓彎（錨栓受拉）';
   bearingLengthYMm: number;
+  bearingLengthBMm: number;
   bearingStressMpa: number;
   bearingRatio: number;
+  compressionAreaRatio: number;
   tensionForceTuKN: number;
+  maxSingleAnchorTensionKN: number;
   // Plate thickness
   mMm: number;
   nMm: number;
@@ -520,16 +764,40 @@ export interface SteelBasePlateResult {
   tpTensReqMm: number;
   tpReqMm: number;
   plateThicknessRatio: number;
-  // Anchor rods
+  // Anchor rods & Taiwan LRFD §10.10 analysis
   tensionAnchorCount: number;
   anchorAreaMm2: number;
+  anchorTensionAreaAtMm2: number;
+  perAnchorTensCapKN: number;
   anchorTensCapTotalKN: number;
+  concreteConeProjAreaMm2: number;
+  concreteConeStrengthMpa: number;
   concreteBreakoutCapKN: number;
+  anchorSteelFuAtTotalKN: number;
+  ductilityCheckOk: boolean;
+  ductilityRatio: number;
   anchorTensRatio: number;
+  // Shear & §10.10.2 embedment checks
+  contactSurfaceType: BasePlateContactType;
+  shearTransferMode: BasePlateShearMode;
+  effectiveMu: number;
   frictionShearCapKN: number;
+  residualShearKN: number;
+  perAnchorShearKN: number;
+  anchorShearFrictionCapKN: number;
+  anchorDirectShearCapKN: number;
   anchorShearCapTotalKN: number;
+  minPedestalEdgeDistMm: number;
+  concreteEdgeShearCapKN: number;
+  sideFaceBlowoutOk: boolean;
+  shearLugEccentricMomentKNm: number;
   shearRatio: number;
+  // Interaction checks (§10.3.4 Table 10.3-3 + §10.10.2(6) concrete cone)
+  steelInteractionRatio: number;
+  concreteInteractionRatio: number;
   anchorInteractionRatio: number;
+  /** 台灣 112 年混凝土結構設計規範 第十七章（§17.1～§17.11）完整錨栓分析結果 */
+  concreteCh17: ConcreteCh17AnchorResult;
   governingRatio: number;
   overallPass: boolean;
   checks: SteelCheckItem[];

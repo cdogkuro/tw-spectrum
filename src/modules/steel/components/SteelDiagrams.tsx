@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { formatForce, formatMoment, KN_PER_TF } from '../engine/steelDesignEngine';
 import type {
+  CustomAnchorCoord,
   CustomBoltCoord,
   SteelBasePlateInput,
   SteelBasePlateResult,
@@ -465,7 +466,7 @@ export const RbsConnectionSvg: React.FC<{
 
       {/* Title */}
       <text x={16} y={22} fill={c.ink} fontSize={11.5} fontWeight={700}>
-        {isRbs ? 'RBS 削骨式梁柱抗彎剛接工程詳圖（AISC 358 Ch. 5）' : '全滲透焊接梁柱剛接詳圖（WUF-W）'}
+        {isRbs ? 'RBS 削骨式梁柱抗彎剛接工程詳圖（台灣規範 §13.4.5）' : '全滲透焊接梁柱剛接詳圖（WUF-W）'}
       </text>
       <text x={W - 16} y={22} fill={result.overallPass ? c.ok : c.ng} fontSize={11} fontFamily="JetBrains Mono, monospace" fontWeight={700} textAnchor="end">
         SCWB = {result.scwbRatio.toFixed(2)} {result.scwbOk ? '≥ 1.0 OK' : '< 1.0 NG'} · PZ = {result.pzRatio.toFixed(2)}
@@ -615,22 +616,22 @@ export const BoltConnectionSvg: React.FC<{
     plateH: number;
   } | null>(null);
 
-  const W = 560;
-  const H = 330;
+  const W = 620;
+  const H = 370;
 
-  const colW = 64;
+  const colW = 54;
   const colX = 34;
   const plateLeftX = colX + colW;
 
-  const availW = 245;
-  const availH = 212;
+  const availW = 210;
+  const availH = 200;
   const scale = Math.min(
     availW / Math.max(result.plateWidthMm, 100),
     availH / Math.max(result.plateHeightMm, 120)
   );
   const pH = result.plateHeightMm * scale;
   const pW = result.plateWidthMm * scale;
-  const pY = (H - pH) / 2 + 10;
+  const pY = 66 + (availH - pH) / 2;
   const plateMidY = pY + pH / 2;
 
   const toSvgX = (plateXMm: number) => plateLeftX + plateXMm * scale;
@@ -744,8 +745,130 @@ export const BoltConnectionSvg: React.FC<{
     gridLinesY.push(toSvgY(gy), toSvgY(-gy));
   }
 
-  const vuX = Math.min(cgSvgX + input.eccentricityMm * scale, W - 92);
+  // Cluster unique sorted bolt X (left→right) and Y (top→bottom) levels for CAD dimension chains
+  const clusterValues = (vals: number[], desc = false, tol = 2): number[] => {
+    const sorted = [...vals].sort((a, b) => (desc ? b - a : a - b));
+    const clusters: Array<{ sum: number; count: number }> = [];
+    for (const v of sorted) {
+      const last = clusters[clusters.length - 1];
+      if (last && Math.abs(v - last.sum / last.count) <= tol) {
+        last.sum += v;
+        last.count += 1;
+      } else {
+        clusters.push({ sum: v, count: 1 });
+      }
+    }
+    return clusters.map((cl) => cl.sum / cl.count);
+  };
+
+  const xLevels = clusterValues(result.boltForces.map((b) => b.plateXMm), false);
+  const yLevels = clusterValues(result.boltForces.map((b) => b.plateYMm), true);
+
+  const isEdgeOk = (e: number) =>
+    e >= result.minEdgeMm - 1e-6 && e <= result.maxEdgeMm + 1e-6;
+  const isSpacingOk = (s: number) =>
+    s >= result.minPitchMm - 1e-6 && s <= result.maxPitchMm + 1e-6;
+
+  // Build vertical CAD chain segments (top edge -> bolt rows -> bottom edge)
+  const vChainStops: number[] = [halfPlateH, ...yLevels, -halfPlateH];
+  const vSegments = vChainStops.slice(0, -1).map((yTopMm, idx) => {
+    const yBotMm = vChainStops[idx + 1];
+    const distMm = Math.max(yTopMm - yBotMm, 0);
+    const isTopEdge = idx === 0;
+    const isBotEdge = idx === vChainStops.length - 2;
+    const isEdge = isTopEdge || isBotEdge;
+    const ok = isEdge
+      ? isEdgeOk(distMm)
+      : result.layoutMode === 'grid'
+        ? isSpacingOk(distMm)
+        : distMm <= result.maxPitchMm + 1e-6;
+    return {
+      y1: toSvgY(yTopMm),
+      y2: toSvgY(yBotMm),
+      distMm,
+      label: isTopEdge
+        ? `eT=${distMm.toFixed(0)}`
+        : isBotEdge
+          ? `eB=${distMm.toFixed(0)}`
+          : `p=${distMm.toFixed(0)}`,
+      isEdge,
+      ok,
+    };
+  });
+
+  // Build horizontal CAD chain segments (left edge -> bolt cols -> right edge)
+  const hChainStops: number[] = [0, ...xLevels, result.plateWidthMm];
+  const hSegments = hChainStops.slice(0, -1).map((xLeftMm, idx) => {
+    const xRightMm = hChainStops[idx + 1];
+    const distMm = Math.max(xRightMm - xLeftMm, 0);
+    const isLeftEdge = idx === 0;
+    const isRightEdge = idx === hChainStops.length - 2;
+    const isEdge = isLeftEdge || isRightEdge;
+    const ok = isEdge
+      ? isEdgeOk(distMm)
+      : result.layoutMode === 'grid'
+        ? isSpacingOk(distMm)
+        : distMm <= result.maxPitchMm + 1e-6;
+    return {
+      x1: toSvgX(xLeftMm),
+      x2: toSvgX(xRightMm),
+      distMm,
+      label: isLeftEdge
+        ? `eL=${distMm.toFixed(0)}`
+        : isRightEdge
+          ? `eR=${distMm.toFixed(0)}`
+          : `g=${distMm.toFixed(0)}`,
+      isEdge,
+      ok,
+    };
+  });
+
+  const xDimV = plateLeftX + pW + 16;
+  const yDimH = pY + pH + 15;
+  const yDimW = pY + pH + 39;
+
+  // Controlling bolt spacing pair lines (for staggered/custom or any spacing violation)
+  const boltById = new Map(result.boltForces.map((b) => [b.id, b]));
+  const minPairBolts =
+    result.minSpacingPair &&
+    (result.minActualSpacingMm < result.minPitchMm - 1e-6 || result.layoutMode !== 'grid')
+      ? {
+          a: boltById.get(result.minSpacingPair.aId),
+          b: boltById.get(result.minSpacingPair.bId),
+          distMm: result.minSpacingPair.distMm,
+          ok: result.minActualSpacingMm >= result.minPitchMm - 1e-6,
+        }
+      : null;
+
+  const maxPairSameAsMin =
+    result.minSpacingPair &&
+    result.maxSpacingPair &&
+    ((result.minSpacingPair.aId === result.maxSpacingPair.aId &&
+      result.minSpacingPair.bId === result.maxSpacingPair.bId) ||
+      (result.minSpacingPair.aId === result.maxSpacingPair.bId &&
+        result.minSpacingPair.bId === result.maxSpacingPair.aId));
+
+  const maxPairBolts =
+    result.maxSpacingPair &&
+    !maxPairSameAsMin &&
+    (result.maxActualSpacingMm > result.maxPitchMm + 1e-6 ||
+      (result.layoutMode !== 'grid' &&
+        result.maxActualSpacingMm > result.minActualSpacingMm + 1.5))
+      ? {
+          a: boltById.get(result.maxSpacingPair.aId),
+          b: boltById.get(result.maxSpacingPair.bId),
+          distMm: result.maxSpacingPair.distMm,
+          ok: result.maxActualSpacingMm <= result.maxPitchMm + 1e-6,
+        }
+      : null;
+
+  const vuX = Math.min(Math.max(cgSvgX + input.eccentricityMm * scale, plateLeftX + 12), 330);
   const selectedBolt = result.boltForces.find((b) => b.id === selectedBoltId) ?? null;
+
+  const selEdgeL = selectedBolt ? selectedBolt.plateXMm : 0;
+  const selEdgeR = selectedBolt ? result.plateWidthMm - selectedBolt.plateXMm : 0;
+  const selEdgeT = selectedBolt ? halfPlateH - selectedBolt.plateYMm : 0;
+  const selEdgeB = selectedBolt ? halfPlateH + selectedBolt.plateYMm : 0;
 
   return (
     <svg
@@ -756,7 +879,7 @@ export const BoltConnectionSvg: React.FC<{
     >
       <rect width={W} height={H} fill={c.bg} rx={4} />
       <text x={14} y={20} fill={c.ink} fontSize={11.5} fontWeight={700}>
-        剪力接合板、偏心螺栓群合力向量與角焊道圖
+        剪力接合板、偏心螺栓群合力向量與邊距／孔距標註圖
       </text>
       <text
         x={W - 14}
@@ -768,20 +891,20 @@ export const BoltConnectionSvg: React.FC<{
         textAnchor="end"
       >
         最大單栓 {formatForce(result.maxBoltShearKN, unit)} (
-        {(result.boltInteractionRatio * 100).toFixed(0)}%)
+        {(result.boltInteractionRatio * 100).toFixed(0)}%) · 幾何 {result.geometryOk ? 'OK' : 'NG'}
       </text>
 
       {/* Support Column */}
       <rect
         x={colX}
-        y={34}
+        y={36}
         width={colW}
         height={H - 54}
         fill={c.concreteFill}
         stroke={c.concreteStroke}
         strokeWidth={1.4}
       />
-      <text x={colX + colW / 2} y={H / 2 + 4} fill={c.muted} fontSize={10} textAnchor="middle">
+      <text x={colX + colW / 2} y={H / 2 + 4} fill={c.muted} fontSize={9.8} textAnchor="middle">
         支承柱
       </text>
 
@@ -820,23 +943,233 @@ export const BoltConnectionSvg: React.FC<{
         />
       </g>
 
-      {/* Plate Dimensions (W bottom, H right/left) */}
-      <g pointerEvents="none" fontFamily="JetBrains Mono, monospace" fontSize={8.5} fill={c.muted}>
-        {/* Width dimension below plate */}
-        <line x1={plateLeftX} y1={pY + pH + 12} x2={plateLeftX + pW} y2={pY + pH + 12} stroke={c.muted} strokeWidth={0.8} />
-        <line x1={plateLeftX} y1={pY + pH + 8} x2={plateLeftX} y2={pY + pH + 16} stroke={c.muted} strokeWidth={0.8} />
-        <line x1={plateLeftX + pW} y1={pY + pH + 8} x2={plateLeftX + pW} y2={pY + pH + 16} stroke={c.muted} strokeWidth={0.8} />
-        <text x={plateLeftX + pW / 2} y={pY + pH + 23} textAnchor="middle">
-          W={result.plateWidthMm.toFixed(0)}mm
+      {/* Controlling Bolt-to-Bolt Center Spacing Callouts (min / max / diagonal) */}
+      <g pointerEvents="none" fontFamily="JetBrains Mono, monospace">
+        {minPairBolts?.a && minPairBolts?.b && (() => {
+          const ax = toSvgX(minPairBolts.a.plateXMm);
+          const ay = toSvgY(minPairBolts.a.plateYMm);
+          const bx = toSvgX(minPairBolts.b.plateXMm);
+          const by = toSvgY(minPairBolts.b.plateYMm);
+          const mx = (ax + bx) / 2;
+          const my = (ay + by) / 2;
+          const lineCol = minPairBolts.ok ? c.ok : c.ng;
+          const txt = `s=${minPairBolts.distMm.toFixed(0)}`;
+          return (
+            <g>
+              <line
+                x1={ax}
+                y1={ay}
+                x2={bx}
+                y2={by}
+                stroke={lineCol}
+                strokeWidth={minPairBolts.ok ? 1.3 : 1.9}
+                strokeDasharray="3 2"
+              />
+              <rect
+                x={mx - 17}
+                y={my - 7}
+                width={34}
+                height={13}
+                rx={2.5}
+                fill={c.bg}
+                stroke={lineCol}
+                strokeWidth={0.9}
+              />
+              <text
+                x={mx}
+                y={my + 2.5}
+                fill={lineCol}
+                fontSize={7.8}
+                fontWeight={700}
+                textAnchor="middle"
+              >
+                {txt}
+              </text>
+            </g>
+          );
+        })()}
+
+        {maxPairBolts?.a && maxPairBolts?.b && (() => {
+          const ax = toSvgX(maxPairBolts.a.plateXMm);
+          const ay = toSvgY(maxPairBolts.a.plateYMm);
+          const bx = toSvgX(maxPairBolts.b.plateXMm);
+          const by = toSvgY(maxPairBolts.b.plateYMm);
+          const mx = (ax + bx) / 2;
+          const my = (ay + by) / 2;
+          const lineCol = maxPairBolts.ok ? c.warn : c.ng;
+          const txt = `smax=${maxPairBolts.distMm.toFixed(0)}`;
+          return (
+            <g>
+              <line
+                x1={ax}
+                y1={ay}
+                x2={bx}
+                y2={by}
+                stroke={lineCol}
+                strokeWidth={maxPairBolts.ok ? 1.2 : 1.9}
+                strokeDasharray="4 2"
+              />
+              <rect
+                x={mx - 23}
+                y={my - 7}
+                width={46}
+                height={13}
+                rx={2.5}
+                fill={c.bg}
+                stroke={lineCol}
+                strokeWidth={0.9}
+              />
+              <text
+                x={mx}
+                y={my + 2.5}
+                fill={lineCol}
+                fontSize={7.6}
+                fontWeight={700}
+                textAnchor="middle"
+              >
+                {txt}
+              </text>
+            </g>
+          );
+        })()}
+      </g>
+
+      {/* Detailed Vertical Edge & Pitch Dimension Chain (Right of Plate: eT, p..., eB) */}
+      <g pointerEvents="none" fontFamily="JetBrains Mono, monospace">
+        {vChainStops.map((yMm, idx) => {
+          const sy = toSvgY(yMm);
+          return (
+            <g key={`vext-${idx}`}>
+              <line
+                x1={plateLeftX + pW + 2}
+                y1={sy}
+                x2={xDimV + 5}
+                y2={sy}
+                stroke={c.grid}
+                strokeWidth={0.75}
+                strokeDasharray={idx === 0 || idx === vChainStops.length - 1 ? undefined : '2 2'}
+              />
+              <line
+                x1={xDimV - 3}
+                y1={sy + 3}
+                x2={xDimV + 3}
+                y2={sy - 3}
+                stroke={c.muted}
+                strokeWidth={0.9}
+              />
+            </g>
+          );
+        })}
+        {vSegments.map((seg, idx) => {
+          const segPx = Math.abs(seg.y2 - seg.y1);
+          const col = !seg.ok ? c.ng : seg.isEdge ? c.accent : c.muted;
+          const showLabel = seg.isEdge || segPx >= 13;
+          const midY = (seg.y1 + seg.y2) / 2;
+          return (
+            <g key={`vseg-${idx}`}>
+              <line
+                x1={xDimV}
+                y1={seg.y1}
+                x2={xDimV}
+                y2={seg.y2}
+                stroke={col}
+                strokeWidth={!seg.ok ? 1.5 : 0.9}
+              />
+              {showLabel && (
+                <text
+                  x={xDimV + 6}
+                  y={midY + 3}
+                  fill={col}
+                  fontSize={seg.isEdge || !seg.ok ? 8.2 : 7.8}
+                  fontWeight={seg.isEdge || !seg.ok ? 700 : 500}
+                >
+                  {seg.label}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </g>
+
+      {/* Detailed Horizontal Edge & Gage Dimension Chain (Below Plate: eL, g..., eR + Total W) */}
+      <g pointerEvents="none" fontFamily="JetBrains Mono, monospace">
+        {hChainStops.map((xMm, idx) => {
+          const sx = toSvgX(xMm);
+          return (
+            <g key={`hext-${idx}`}>
+              <line
+                x1={sx}
+                y1={pY + pH + 2}
+                x2={sx}
+                y2={yDimH + 5}
+                stroke={c.grid}
+                strokeWidth={0.75}
+                strokeDasharray={idx === 0 || idx === hChainStops.length - 1 ? undefined : '2 2'}
+              />
+              <line
+                x1={sx - 3}
+                y1={yDimH + 3}
+                x2={sx + 3}
+                y2={yDimH - 3}
+                stroke={c.muted}
+                strokeWidth={0.9}
+              />
+            </g>
+          );
+        })}
+        {hSegments.map((seg, idx) => {
+          const segPx = Math.abs(seg.x2 - seg.x1);
+          const col = !seg.ok ? c.ng : seg.isEdge ? c.accent : c.muted;
+          const midX = (seg.x1 + seg.x2) / 2;
+          const compactLabel = segPx < 30 ? `${seg.distMm.toFixed(0)}` : seg.label;
+          const showLabel = seg.isEdge || segPx >= 15;
+          return (
+            <g key={`hseg-${idx}`}>
+              <line
+                x1={seg.x1}
+                y1={yDimH}
+                x2={seg.x2}
+                y2={yDimH}
+                stroke={col}
+                strokeWidth={!seg.ok ? 1.5 : 0.9}
+              />
+              {showLabel && (
+                <text
+                  x={midX}
+                  y={yDimH + 11}
+                  fill={col}
+                  fontSize={seg.isEdge || !seg.ok ? 8.1 : 7.7}
+                  fontWeight={seg.isEdge || !seg.ok ? 700 : 500}
+                  textAnchor="middle"
+                >
+                  {compactLabel}
+                </text>
+              )}
+            </g>
+          );
+        })}
+
+        {/* Total Width dimension below horizontal chain */}
+        <line x1={plateLeftX} y1={yDimW} x2={plateLeftX + pW} y2={yDimW} stroke={c.muted} strokeWidth={0.85} />
+        <line x1={plateLeftX} y1={yDimW - 4} x2={plateLeftX} y2={yDimW + 4} stroke={c.muted} strokeWidth={0.85} />
+        <line x1={plateLeftX + pW} y1={yDimW - 4} x2={plateLeftX + pW} y2={yDimW + 4} stroke={c.muted} strokeWidth={0.85} />
+        <text x={plateLeftX + pW / 2} y={yDimW + 12} textAnchor="middle" fontSize={8.4} fill={c.muted}>
+          W = {result.plateWidthMm.toFixed(0)} mm
         </text>
-        {/* Height dimension on left of column edge */}
+
+        {/* Total Height dimension on far left of column */}
+        <line x1={22} y1={pY} x2={22} y2={pY + pH} stroke={c.muted} strokeWidth={0.85} />
+        <line x1={18} y1={pY} x2={26} y2={pY} stroke={c.muted} strokeWidth={0.85} />
+        <line x1={18} y1={pY + pH} x2={26} y2={pY + pH} stroke={c.muted} strokeWidth={0.85} />
         <text
-          x={colX - 8}
+          x={14}
           y={plateMidY}
           textAnchor="middle"
-          transform={`rotate(-90 ${colX - 8} ${plateMidY})`}
+          fontSize={8.4}
+          fill={c.muted}
+          transform={`rotate(-90 14 ${plateMidY})`}
         >
-          H={result.plateHeightMm.toFixed(0)}mm
+          H = {result.plateHeightMm.toFixed(0)} mm
         </text>
       </g>
 
@@ -849,7 +1182,7 @@ export const BoltConnectionSvg: React.FC<{
           x={cgSvgX + 5}
           y={cgSvgY - 5}
           fill={c.ok}
-          fontSize={8.5}
+          fontSize={8.4}
           fontFamily="JetBrains Mono, monospace"
           fontWeight={700}
         >
@@ -862,24 +1195,24 @@ export const BoltConnectionSvg: React.FC<{
         {input.eccentricityMm > 0 && (
           <line
             x1={cgSvgX}
-            y1={pY - 11}
+            y1={pY - 14}
             x2={vuX}
-            y2={pY - 11}
+            y2={pY - 14}
             stroke={c.ng}
             strokeWidth={0.9}
             strokeDasharray="3 2"
           />
         )}
-        <line x1={vuX} y1={pY - 22} x2={vuX} y2={pY + 28} stroke={c.ng} strokeWidth={2} />
+        <line x1={vuX} y1={34} x2={vuX} y2={pY - 2} stroke={c.ng} strokeWidth={2} />
         <polygon
-          points={`${vuX - 4.5},${pY + 22} ${vuX + 4.5},${pY + 22} ${vuX},${pY + 32}`}
+          points={`${vuX - 4.2},${pY - 8} ${vuX + 4.2},${pY - 8} ${vuX},${pY + 1}`}
           fill={c.ng}
         />
         <text
           x={vuX + 7}
-          y={pY - 2}
+          y={45}
           fill={c.ng}
-          fontSize={9.5}
+          fontSize={9.2}
           fontFamily="JetBrains Mono, monospace"
           fontWeight={700}
         >
@@ -887,9 +1220,9 @@ export const BoltConnectionSvg: React.FC<{
         </text>
         <text
           x={vuX + 7}
-          y={pY + 11}
+          y={57}
           fill={c.ng}
-          fontSize={8.5}
+          fontSize={8.3}
           fontFamily="JetBrains Mono, monospace"
         >
           ex={input.eccentricityMm}mm
@@ -903,13 +1236,12 @@ export const BoltConnectionSvg: React.FC<{
         const isMax = Math.abs(bf.resultantKN - result.maxBoltShearKN) < 0.05;
         const isSelected = bf.id === selectedBoltId;
         const isDragging = bf.id === draggingId;
-        const arrowLen = (bf.resultantKN / maxForce) * 32;
+        const arrowLen = (bf.resultantKN / maxForce) * 28;
         const ux = bf.resultantKN > 0 ? bf.vxKN / bf.resultantKN : 0;
         const uy = bf.resultantKN > 0 ? bf.vyKN / bf.resultantKN : 1;
         const ax = bx + ux * arrowLen;
         const ay = by + uy * arrowLen;
-        // Small directional arrowhead
-        const headSize = 4.2;
+        const headSize = 4;
         const px = -uy;
         const py = ux;
         const ah1x = ax - ux * headSize + px * (headSize * 0.55);
@@ -937,16 +1269,13 @@ export const BoltConnectionSvg: React.FC<{
                 : undefined
             }
           >
-            {/* Force Vector */}
             {arrowLen > 3 && (
               <g pointerEvents="none">
-                <line x1={bx} y1={by} x2={ax} y2={ay} stroke={col} strokeWidth={1.6} />
+                <line x1={bx} y1={by} x2={ax} y2={ay} stroke={col} strokeWidth={1.5} />
                 <polygon points={`${ax},${ay} ${ah1x},${ah1y} ${ah2x},${ah2y}`} fill={col} />
               </g>
             )}
-            {/* Hit Area for easier dragging */}
             {interactive && <circle cx={bx} cy={by} r={11} fill="transparent" />}
-            {/* Selection Ring */}
             {isSelected && (
               <circle
                 cx={bx}
@@ -958,22 +1287,20 @@ export const BoltConnectionSvg: React.FC<{
                 strokeDasharray="2.5 2"
               />
             )}
-            {/* Bolt Body */}
             <circle
               cx={bx}
               cy={by}
-              r={isDragging ? 7.2 : 6.2}
+              r={isDragging ? 7 : 6}
               fill={c.bg}
               stroke={col}
               strokeWidth={isSelected || isMax ? 2.2 : 1.5}
             />
             <circle cx={bx} cy={by} r={2} fill={col} />
-            {/* Compact Bolt Index */}
             <text
               x={bx - 8}
-              y={by - 7}
+              y={by - 6.5}
               fill={isSelected ? c.ink : c.muted}
-              fontSize={7.8}
+              fontSize={7.6}
               fontFamily="JetBrains Mono, monospace"
               fontWeight={isSelected ? 700 : 500}
               textAnchor="end"
@@ -985,184 +1312,1154 @@ export const BoltConnectionSvg: React.FC<{
         );
       })}
 
-      {/* Selected Bolt Live Readout Badge (top-right under header) */}
+      {/* Selected Bolt Live Readout Badge (top-right) */}
       {selectedBolt && (
-        <g transform={`translate(${W - 180}, 42)`} pointerEvents="none">
-          <rect width={166} height={64} rx={4} fill={c.concreteFill} stroke={c.accent} strokeWidth={1} />
+        <g transform={`translate(${W - 204}, 36)`} pointerEvents="none">
+          <rect width={190} height={82} rx={4} fill={c.concreteFill} stroke={c.accent} strokeWidth={1} />
           <text x={9} y={16} fill={c.ink} fontSize={9.2} fontWeight={700}>
             選取螺栓 #{result.boltForces.findIndex((b) => b.id === selectedBolt.id) + 1}
           </text>
-          <text x={9} y={31} fill={c.muted} fontSize={8.5} fontFamily="JetBrains Mono, monospace">
+          <text x={9} y={31} fill={c.muted} fontSize={8.4} fontFamily="JetBrains Mono, monospace">
             X={selectedBolt.plateXMm.toFixed(0)} · Y={selectedBolt.plateYMm.toFixed(0)} mm
           </text>
-          <text x={9} y={45} fill={c.accent} fontSize={8.5} fontFamily="JetBrains Mono, monospace">
+          <text x={9} y={45} fill={c.accent} fontSize={8.4} fontFamily="JetBrains Mono, monospace">
             R={formatForce(selectedBolt.resultantKN, unit)} ({(selectedBolt.utilization * 100).toFixed(0)}%)
           </text>
-          <text x={9} y={58} fill={c.muted} fontSize={8} fontFamily="JetBrains Mono, monospace">
-            dx={selectedBolt.xMm.toFixed(0)} · dy={selectedBolt.yMm.toFixed(0)} mm
+          <text x={9} y={60} fill={c.muted} fontSize={8} fontFamily="JetBrains Mono, monospace">
+            左{selEdgeL.toFixed(0)} / 右{selEdgeR.toFixed(0)} mm
+          </text>
+          <text x={9} y={73} fill={c.muted} fontSize={8} fontFamily="JetBrains Mono, monospace">
+            上{selEdgeT.toFixed(0)} / 下{selEdgeB.toFixed(0)} mm
           </text>
         </g>
       )}
 
-      {/* Weld, Plate & Actual Spacing Legend Box */}
-      <g transform={`translate(${W - 180}, ${H - 110})`} pointerEvents="none">
-        <rect width={166} height={96} rx={4} fill={c.concreteFill} stroke={c.grid} strokeWidth={1} />
-        <text x={10} y={17} fill={c.ink} fontSize={9.5} fontWeight={700}>
-          接合板、孔距與角焊道
+      {/* Detailed Spacing, Edge Distance & Weld Spec Box (bottom-right) */}
+      <g transform={`translate(${W - 204}, ${H - 144})`} pointerEvents="none">
+        <rect
+          width={190}
+          height={130}
+          rx={4}
+          fill={c.concreteFill}
+          stroke={result.geometryOk ? c.grid : c.ng}
+          strokeWidth={1}
+        />
+        <text x={9} y={16} fill={c.ink} fontSize={9.3} fontWeight={700}>
+          邊距與間距規範檢核 (§10.3.11~13)
         </text>
-        <text x={10} y={33} fill={c.muted} fontSize={8.6} fontFamily="JetBrains Mono, monospace">
-          板 {result.plateWidthMm.toFixed(0)}×{result.plateHeightMm.toFixed(0)}×{input.plateThicknessMm} mm
+        <text x={9} y={31} fill={c.muted} fontSize={8.2} fontFamily="JetBrains Mono, monospace">
+          板 {result.plateWidthMm.toFixed(0)}×{result.plateHeightMm.toFixed(0)}×{input.plateThicknessMm} mm ({result.totalBolts}栓)
         </text>
         <text
-          x={10}
-          y={48}
+          x={9}
+          y={47}
           fill={
-            result.totalBolts <= 1 || result.minActualSpacingMm >= result.minPitchMm
-              ? c.muted
+            result.totalBolts <= 1 ||
+            (result.minActualSpacingMm >= result.minPitchMm - 1e-6 &&
+              result.maxActualSpacingMm <= result.maxPitchMm + 1e-6)
+              ? c.ok
               : c.ng
           }
-          fontSize={8.6}
+          fontSize={8.2}
           fontFamily="JetBrains Mono, monospace"
+          fontWeight={600}
         >
-          最小孔距 {result.totalBolts > 1 ? `${result.minActualSpacingMm.toFixed(0)}mm` : '—'} (≥{result.minPitchMm})
+          孔距 {result.totalBolts > 1 ? `${result.minActualSpacingMm.toFixed(0)}~${result.maxActualSpacingMm.toFixed(0)}` : '—'} mm
+        </text>
+        <text x={9} y={59} fill={c.muted} fontSize={7.8} fontFamily="JetBrains Mono, monospace">
+          限值 [{result.minPitchMm}~{result.maxPitchMm}] ({input.corrosionCondition === 'weathering' ? '耐候鋼 14t' : '塗裝 24t'})
         </text>
         <text
-          x={10}
-          y={63}
-          fill={result.minActualEdgeMm >= result.minEdgeMm ? c.muted : c.ng}
-          fontSize={8.6}
+          x={9}
+          y={75}
+          fill={
+            result.minActualEdgeMm >= result.minEdgeMm - 1e-6 &&
+            result.maxActualEdgeMm <= result.maxEdgeMm + 1e-6
+              ? c.ok
+              : c.ng
+          }
+          fontSize={8.2}
           fontFamily="JetBrains Mono, monospace"
+          fontWeight={600}
         >
-          最小邊距 {result.minActualEdgeMm.toFixed(0)}mm (≥{result.minEdgeMm})
+          邊距 {result.minActualEdgeMm.toFixed(0)}~{result.maxActualEdgeMm.toFixed(0)} mm (限[{result.minEdgeMm}~{result.maxEdgeMm}])
         </text>
-        <text x={10} y={78} fill={c.ok} fontSize={8.4} fontFamily="JetBrains Mono, monospace">
-          CG=({result.centroidXMm.toFixed(0)}, {result.centroidYMm.toFixed(0)}) · {result.totalBolts}栓
+        <text x={9} y={89} fill={c.muted} fontSize={7.9} fontFamily="JetBrains Mono, monospace">
+          <tspan fill={isEdgeOk(result.edgeLeftMm) ? c.muted : c.ng}>左{result.edgeLeftMm.toFixed(0)}</tspan>
+          {' · '}
+          <tspan fill={isEdgeOk(result.edgeRightMm) ? c.muted : c.ng}>右{result.edgeRightMm.toFixed(0)}</tspan>
+          {' · '}
+          <tspan fill={isEdgeOk(result.edgeTopMm) ? c.muted : c.ng}>上{result.edgeTopMm.toFixed(0)}</tspan>
+          {' · '}
+          <tspan fill={isEdgeOk(result.edgeBottomMm) ? c.muted : c.ng}>下{result.edgeBottomMm.toFixed(0)}</tspan>
         </text>
-        <text x={10} y={91} fill={c.warn} fontSize={8.4} fontFamily="JetBrains Mono, monospace">
-          {input.weldSides === 2 ? '雙側' : '單側'} w={input.weldLegMm} · L={input.weldLengthMm}
+        <text x={9} y={105} fill={c.ok} fontSize={8} fontFamily="JetBrains Mono, monospace">
+          CG=({result.centroidXMm.toFixed(0)}, {result.centroidYMm.toFixed(0)}) · D/C={result.geomRatio.toFixed(2)}
+        </text>
+        <text x={9} y={120} fill={c.warn} fontSize={8} fontFamily="JetBrains Mono, monospace">
+          {input.weldSides === 2 ? '雙側' : '單側'}角焊 w={input.weldLegMm} · L={input.weldLengthMm} mm
         </text>
       </g>
     </svg>
   );
 };
 
-/** 4. Column Base Plate & Anchor Rod Plan + Stress Elevation SVG */
+/** Helper: cluster nearby 1D coordinates within tolerance (mm) for clean CAD dimension chains */
+function clusterAxisCoords(values: number[], tolMm = 2.0): number[] {
+  if (values.length === 0) return [];
+  const sorted = [...values].sort((a, b) => a - b);
+  const groups: number[][] = [[sorted[0]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = groups[groups.length - 1];
+    if (Math.abs(sorted[i] - cur[cur.length - 1]) <= tolMm) {
+      cur.push(sorted[i]);
+    } else {
+      groups.push([sorted[i]]);
+    }
+  }
+  return groups.map((g) => g.reduce((s, v) => s + v, 0) / g.length);
+}
+
+/** 4. Column Base Plate & Anchor Rod Plan + Stress Elevation SVG (Interactive X/Y Anchors + Column X/Y Rotation) */
 export const BasePlateSvg: React.FC<{
   input: SteelBasePlateInput;
   result: SteelBasePlateResult;
   unit: SteelUnitSystem;
   isDark: boolean;
-}> = ({ input, result, unit, isDark }) => {
+  interactive?: boolean;
+  snapMm?: number;
+  selectedAnchorId?: string | null;
+  onSelectAnchor?: (id: string | null) => void;
+  onChangeCustomAnchors?: (anchors: CustomAnchorCoord[]) => void;
+}> = ({
+  input,
+  result,
+  unit,
+  isDark,
+  interactive = false,
+  snapMm = 10,
+  selectedAnchorId = null,
+  onSelectAnchor,
+  onChangeCustomAnchors,
+}) => {
   const c = getPalette(isDark);
-  const W = 720;
-  const H = 300;
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const dragSnapshotRef = useRef<CustomAnchorCoord[]>([]);
 
-  // Left half: Plan view
-  const planCx = 165;
-  const planCy = 162;
-  const maxPlate = Math.max(input.plateNMm, input.plateBMm, 1);
-  const pScale = 170 / maxPlate;
-  const drawN = input.plateNMm * pScale;
-  const drawB = input.plateBMm * pScale;
-  const colD = result.colSection.dMm * pScale;
-  const colBf = result.colSection.bfMm * pScale;
-  const edgePx = Math.min(input.anchorEdgeDistMm * pScale, drawN * 0.25);
+  const W = 796;
+  const H = 416;
 
-  const halfAnchors = Math.max(Math.floor(input.anchorTotalCount / 2), 1);
+  // Left half: Plan view (shows Concrete Pedestal N2 x B2 + Steel Base Plate N x B + Anchors)
+  const planCx = 204;
+  const planCy = 206;
+  const plateN = Math.max(input.plateNMm, 1);
+  const plateB = Math.max(input.plateBMm, 1);
+  const pedN = Math.max(input.pedestalNMm, plateN);
+  const pedB = Math.max(input.pedestalBMm, plateB);
+  const pedHeightMm = result.concreteCh17.pedestalHeightMm;
 
-  // Right half: Side elevation & stress block
-  const elX0 = 370;
-  const elW = 290;
-  const plateTopY = 148;
-  const plateH = 16;
+  const maxPlate = Math.max(plateN, plateB);
+  const pScale = 152 / maxPlate;
+  const drawN = plateN * pScale;
+  const drawB = plateB * pScale;
+  const plateLeft = planCx - drawN / 2;
+  const plateRight = planCx + drawN / 2;
+  const plateTop = planCy - drawB / 2;
+  const plateBottom = planCy + drawB / 2;
+
+  // Concrete pedestal outer frame around base plate (proportional margin clamped so anchors stay crisp & draggable)
+  const pedMarginX =
+    pedN <= plateN + 1
+      ? 0
+      : Math.min(Math.max(((pedN - plateN) / 2) * pScale, 14), 34);
+  const pedMarginY =
+    pedB <= plateB + 1
+      ? 0
+      : Math.min(Math.max(((pedB - plateB) / 2) * pScale, 14), 32);
+  const pedLeft = plateLeft - pedMarginX;
+  const pedRight = plateRight + pedMarginX;
+  const pedTop = plateTop - pedMarginY;
+  const pedBottom = plateBottom + pedMarginY;
+  const drawPedN = pedRight - pedLeft;
+  const drawPedB = pedBottom - pedTop;
+
+  const toPlanX = (xMm: number) => planCx + xMm * pScale;
+  const toPlanY = (yMm: number) => planCy - yMm * pScale;
+
+  // True scaled column cross-section geometry with X / Y orientation (NO column dimensions)
+  const colSec = result.colSection;
+  const isRotatedY = result.columnOrientation === 'Y';
+  const colD = colSec.dMm * pScale;
+  const colBf = colSec.bfMm * pScale;
+  const colTf = Math.min(Math.max(colSec.tfMm * pScale, 2.2), colD * 0.42);
+  const colTw = Math.min(Math.max(colSec.twMm * pScale, 2.0), colBf * 0.42);
+
+  // Anchor coordinates in plate-center frame (xMm: +right, yMm: +up)
+  const anchors = result.anchors;
+  const minEdgeClamp = Math.min(Math.max(input.anchorDiaMm, 20), Math.min(plateN, plateB) * 0.35);
+
+  const clientToPlateCenterMm = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const local = pt.matrixTransform(ctm.inverse());
+    return {
+      xMm: (local.x - planCx) / pScale,
+      yMm: (planCy - local.y) / pScale,
+    };
+  };
+
+  const snapAndClamp = (rawX: number, rawY: number, step: number) => {
+    const s = Math.max(step, 1);
+    const maxX = Math.max(plateN / 2 - minEdgeClamp, 0);
+    const maxY = Math.max(plateB / 2 - minEdgeClamp, 0);
+    const clampedX = Math.max(-maxX, Math.min(maxX, Math.round(rawX / s) * s));
+    const clampedY = Math.max(-maxY, Math.min(maxY, Math.round(rawY / s) * s));
+    return {
+      xMm: Math.round(clampedX * 10) / 10,
+      yMm: Math.round(clampedY * 10) / 10,
+    };
+  };
+
+  const handleAnchorPointerDown = (
+    e: React.PointerEvent<SVGGElement>,
+    anchorId: string
+  ) => {
+    if (!interactive || !onChangeCustomAnchors) return;
+    e.stopPropagation();
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    onSelectAnchor?.(anchorId);
+    setDraggingId(anchorId);
+    dragSnapshotRef.current = anchors.map((a) => ({ ...a }));
+  };
+
+  const handleAnchorPointerMove = (e: React.PointerEvent<SVGGElement>) => {
+    if (!draggingId || !interactive || !onChangeCustomAnchors) return;
+    const pos = clientToPlateCenterMm(e.clientX, e.clientY);
+    if (!pos) return;
+    const step = e.shiftKey ? 1 : snapMm;
+    const { xMm, yMm } = snapAndClamp(pos.xMm, pos.yMm, step);
+    const next = dragSnapshotRef.current.map((a) =>
+      a.id === draggingId ? { ...a, xMm, yMm } : a
+    );
+    onChangeCustomAnchors(next);
+  };
+
+  const handleAnchorPointerUp = (e: React.PointerEvent<SVGGElement>) => {
+    if (!draggingId) return;
+    try {
+      (e.currentTarget as Element).releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore if pointer capture already released
+    }
+    setDraggingId(null);
+  };
+
+  const handlePlateDoubleClick = (e: React.MouseEvent<SVGRectElement>) => {
+    if (!interactive || !onChangeCustomAnchors) return;
+    const pos = clientToPlateCenterMm(e.clientX, e.clientY);
+    if (!pos) return;
+    const { xMm, yMm } = snapAndClamp(pos.xMm, pos.yMm, snapMm);
+    const newId = `a-${Date.now().toString(36)}`;
+    const next: CustomAnchorCoord[] = [
+      ...anchors.map((a) => ({ ...a })),
+      { id: newId, xMm, yMm },
+    ];
+    onChangeCustomAnchors(next);
+    onSelectAnchor?.(newId);
+  };
+
+  // Clustered unique X-coordinates (measured from left plate edge, 0 -> plateN)
+  const xFromLeftMm = clusterAxisCoords(
+    anchors.map((a) => a.xMm + plateN / 2),
+    2.0
+  );
+  const hStopsMm = [0, ...xFromLeftMm, plateN];
+  const hStopsPx = hStopsMm.map((v) => plateLeft + v * pScale);
+
+  // Clustered unique Y-coordinates (measured from top plate edge downward, 0 -> plateB)
+  const yFromTopMm = clusterAxisCoords(
+    anchors.map((a) => plateB / 2 - a.yMm),
+    2.0
+  );
+  const vStopsMm = [0, ...yFromTopMm, plateB];
+  const vStopsPx = vStopsMm.map((v) => plateTop + v * pScale);
+
+  // Check whether inner X/Y pitches are uniform & crowded for compact display
+  const innerVSegsMm = vStopsMm.slice(1, -2).map((v, i) => vStopsMm[i + 2] - v);
+  const innerVUniform =
+    innerVSegsMm.length > 2 &&
+    innerVSegsMm.every((d) => Math.abs(d - innerVSegsMm[0]) <= 2.5);
+  const minInnerVPx =
+    innerVSegsMm.length > 0 ? Math.min(...innerVSegsMm) * pScale : 999;
+  const compactVerticalPitches = innerVUniform && minInnerVPx < 13.5;
+
+  const innerHSegsMm = hStopsMm.slice(1, -2).map((v, i) => hStopsMm[i + 2] - v);
+  const innerHUniform =
+    innerHSegsMm.length > 2 &&
+    innerHSegsMm.every((d) => Math.abs(d - innerHSegsMm[0]) <= 2.5);
+  const minInnerHPx =
+    innerHSegsMm.length > 0 ? Math.min(...innerHSegsMm) * pScale : 999;
+  const compactHorizPitches = innerHUniform && minInnerHPx < 18;
+
+  // Dimension line positions (clearly separated between pedestal outer dimensions & plate/anchor chains)
+  const xDimRight = pedRight + 14;
+  const xDimLeftPlate = pedLeft - 14;
+  const xDimLeftPed = pedLeft - 36;
+  const yDimTopPed = pedTop - 16;
+  const yDimBot1 = pedBottom + 14;
+  const yDimBot2 = pedBottom + 36;
+
+  // Build H-section (RH/BH) SVG path for both X (0°) and Y (90°) column orientations
+  const buildHSectionPath = () => {
+    if (!isRotatedY) {
+      const xL = planCx - colD / 2;
+      const xR = planCx + colD / 2;
+      const yT = planCy - colBf / 2;
+      const yB = planCy + colBf / 2;
+      const xLi = xL + colTf;
+      const xRi = xR - colTf;
+      const yWt = planCy - colTw / 2;
+      const yWb = planCy + colTw / 2;
+      return [
+        `M ${xL} ${yT}`,
+        `H ${xLi}`,
+        `V ${yWt}`,
+        `H ${xRi}`,
+        `V ${yT}`,
+        `H ${xR}`,
+        `V ${yB}`,
+        `H ${xRi}`,
+        `V ${yWb}`,
+        `H ${xLi}`,
+        `V ${yB}`,
+        `H ${xL}`,
+        'Z',
+      ].join(' ');
+    }
+    const xL = planCx - colBf / 2;
+    const xR = planCx + colBf / 2;
+    const yT = planCy - colD / 2;
+    const yB = planCy + colD / 2;
+    const yTi = yT + colTf;
+    const yBi = yB - colTf;
+    const xWl = planCx - colTw / 2;
+    const xWr = planCx + colTw / 2;
+    return [
+      `M ${xL} ${yT}`,
+      `H ${xR}`,
+      `V ${yTi}`,
+      `H ${xWr}`,
+      `V ${yBi}`,
+      `H ${xR}`,
+      `V ${yB}`,
+      `H ${xL}`,
+      `V ${yBi}`,
+      `H ${xWl}`,
+      `V ${yTi}`,
+      `H ${xL}`,
+      'Z',
+    ].join(' ');
+  };
+
+  // Right half: Side elevation & stress block (looking along Y, horizontal = X / plate N & pedestal N2)
+  const elX0 = 472;
+  const elW = 240;
+  const plateTopY = 170;
+  const plateH = 15;
   const pedTopY = plateTopY + plateH;
-  const yFrac = Math.min(Math.max(result.bearingLengthYMm / input.plateNMm, 0.08), 1.0);
+  const pedH = 148;
+  const elPedMarginX =
+    pedN <= plateN + 1
+      ? 6
+      : Math.min(Math.max(((pedN - plateN) / 2 / plateN) * elW, 18), 40);
+  const elPedX = elX0 - elPedMarginX;
+  const elPedW = elW + 2 * elPedMarginX;
+  const yFrac = Math.min(Math.max(result.bearingLengthYMm / plateN, 0.08), 1.0);
   const yWidthPx = elW * yFrac;
 
+  // Elevation column shaft scaled to actual column dimension along N/X (d if X, bf if Y)
+  const colWidthAlongNMm = isRotatedY ? colSec.bfMm : colSec.dMm;
+  const colShaftW = Math.min(Math.max((colWidthAlongNMm / plateN) * elW, 34), elW * 0.88);
+  const colShaftX = elX0 + (elW - colShaftW) / 2;
+  const colShaftCenter = elX0 + elW / 2;
+  const colShaftWallPx = Math.min(
+    Math.max(
+      ((colSec.category === 'RH' || colSec.category === 'BH' ? colSec.tfMm : colSec.twMm) / plateN) * elW,
+      2.5
+    ),
+    colShaftW * 0.22
+  );
+  const colWebHalfPx = Math.min(
+    Math.max(((colSec.twMm / plateN) * elW) / 2, 1.8),
+    colShaftW * 0.16
+  );
+
+  // Elevation anchor rod horizontal positions for every unique clustered X-position
+  const elAnchorXs = xFromLeftMm.map((xLmm) => ({
+    xFromLeftMm: xLmm,
+    xCenterMm: xLmm - plateN / 2,
+    svgX: elX0 + Math.min(Math.max(xLmm / plateN, 0.03), 0.97) * elW,
+  }));
+  const elLeftmost = elAnchorXs[0];
+  const elRightmost = elAnchorXs[elAnchorXs.length - 1];
+  const hefRatio = Math.min(Math.max(input.anchorEmbedmentMm / Math.max(pedHeightMm, 150), 0.25), 0.88);
+  const elAnchorBotY = pedTopY + pedH * hefRatio;
+
+  // Selected anchor live readout details
+  const selectedIndex = selectedAnchorId
+    ? anchors.findIndex((a) => a.id === selectedAnchorId)
+    : -1;
+  const selectedAnchor = selectedIndex >= 0 ? anchors[selectedIndex] : null;
+  const pedStrokeCol = isDark ? '#94a3b8' : '#475569';
+
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-full w-full select-none">
+    <svg
+      ref={svgRef}
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-full w-full select-none"
+      onClick={() => {
+        if (interactive && !draggingId) onSelectAnchor?.(null);
+      }}
+    >
       <rect width={W} height={H} fill={c.bg} rx={4} />
       <text x={16} y={22} fill={c.ink} fontSize={11.5} fontWeight={700}>
-        柱底板平面配置與混凝土支承應力／錨栓拉力分佈圖
+        柱底板、混凝土基座尺寸與錨栓受力分佈圖
       </text>
-      <text x={W - 16} y={22} fill={result.overallPass ? c.ok : c.ng} fontSize={10.5} fontFamily="JetBrains Mono, monospace" fontWeight={700} textAnchor="end">
-        {result.caseLabel} · tp,req={result.tpReqMm.toFixed(1)}mm / {input.plateThicknessMm}mm
+      <text
+        x={W - 16}
+        y={22}
+        fill={result.overallPass ? c.ok : c.ng}
+        fontSize={10.3}
+        fontFamily="JetBrains Mono, monospace"
+        fontWeight={700}
+        textAnchor="end"
+      >
+        {result.caseLabel} · 基座 {pedN}×{pedB}×{pedHeightMm}mm · tp,req={result.tpReqMm.toFixed(1)}/{input.plateThicknessMm}mm
       </text>
 
-      {/* PLAN VIEW (Left) */}
-      <text x={planCx} y={46} fill={c.muted} fontSize={10} textAnchor="middle">平面圖 ({input.plateNMm} × {input.plateBMm} mm)</text>
+      {/* Subtle center divider between Plan and Elevation */}
+      <line
+        x1={404}
+        y1={36}
+        x2={404}
+        y2={H - 12}
+        stroke={c.grid}
+        strokeWidth={1}
+        strokeDasharray="4 3"
+      />
+
+      {/* ================= PLAN VIEW (Left) ================= */}
+      <text x={planCx} y={42} fill={c.muted} fontSize={9.4} textAnchor="middle">
+        平面圖 · 基座 {pedN}×{pedB} / 底板 {input.plateNMm}×{input.plateBMm} mm · 鋼柱 {result.columnOrientation} 向
+      </text>
+
+      {/* Compact X / Y Coordinate Compass in top-left of Plan View */}
+      <g fontFamily="JetBrains Mono, monospace" fontSize={8.0} fill={c.muted}>
+        <line x1={16} y1={72} x2={36} y2={72} stroke={c.accent} strokeWidth={1.2} />
+        <polygon points="38,72 33.5,69.5 33.5,74.5" fill={c.accent} />
+        <text x={41} y={75} fill={c.accent} fontWeight={700}>
+          X
+        </text>
+        <line x1={16} y1={72} x2={16} y2={52} stroke={c.accent} strokeWidth={1.2} />
+        <polygon points="16,50 13.5,54.5 18.5,54.5" fill={c.accent} />
+        <text x={13} y={46} fill={c.accent} fontWeight={700}>
+          Y
+        </text>
+      </g>
+
+      {/* Concrete Pedestal Outer Footprint (N2 x B2) */}
       <rect
-        x={planCx - drawN / 2}
-        y={planCy - drawB / 2}
+        x={pedLeft}
+        y={pedTop}
+        width={drawPedN}
+        height={drawPedB}
+        fill={c.concreteFill}
+        fillOpacity={0.75}
+        stroke={pedStrokeCol}
+        strokeWidth={1.5}
+        strokeDasharray="6 3"
+        pointerEvents="none"
+      />
+
+      {/* Concrete Pedestal Corner Hatch Accent */}
+      {pedMarginX >= 10 && pedMarginY >= 10 && (
+        <text
+          x={pedLeft + 5}
+          y={pedTop + 10}
+          fill={pedStrokeCol}
+          fontSize={7.2}
+          fontFamily="JetBrains Mono, monospace"
+          fontWeight={600}
+          pointerEvents="none"
+        >
+          RC基座
+        </text>
+      )}
+
+      {/* Plan View: Top Concrete Pedestal Length N2 Dimension */}
+      <g fontFamily="JetBrains Mono, monospace" fontSize={8.4} fill={pedStrokeCol} pointerEvents="none">
+        <line x1={pedLeft} y1={pedTop - 2} x2={pedLeft} y2={yDimTopPed - 4} stroke={c.grid} strokeWidth={0.8} />
+        <line x1={pedRight} y1={pedTop - 2} x2={pedRight} y2={yDimTopPed - 4} stroke={c.grid} strokeWidth={0.8} />
+        <line x1={pedLeft} y1={yDimTopPed} x2={pedRight} y2={yDimTopPed} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <line x1={pedLeft - 3} y1={yDimTopPed + 3} x2={pedLeft + 3} y2={yDimTopPed - 3} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <line x1={pedRight - 3} y1={yDimTopPed + 3} x2={pedRight + 3} y2={yDimTopPed - 3} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <text x={planCx} y={yDimTopPed - 5} textAnchor="middle" fontWeight={700}>
+          基座 N₂ = {pedN} mm (X向)
+        </text>
+      </g>
+
+      {/* Plan View: Far-Left Concrete Pedestal Width B2 Dimension */}
+      <g fontFamily="JetBrains Mono, monospace" fontSize={8.3} fill={pedStrokeCol} pointerEvents="none">
+        <line x1={pedLeft - 2} y1={pedTop} x2={xDimLeftPed - 4} y2={pedTop} stroke={c.grid} strokeWidth={0.8} />
+        <line x1={pedLeft - 2} y1={pedBottom} x2={xDimLeftPed - 4} y2={pedBottom} stroke={c.grid} strokeWidth={0.8} />
+        <line x1={xDimLeftPed} y1={pedTop} x2={xDimLeftPed} y2={pedBottom} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <line x1={xDimLeftPed - 3} y1={pedTop + 3} x2={xDimLeftPed + 3} y2={pedTop - 3} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <line x1={xDimLeftPed - 3} y1={pedBottom + 3} x2={xDimLeftPed + 3} y2={pedBottom - 3} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <text
+          x={xDimLeftPed - 7}
+          y={planCy}
+          textAnchor="middle"
+          fontWeight={700}
+          transform={`rotate(-90 ${xDimLeftPed - 7} ${planCy})`}
+        >
+          基座 B₂ = {pedB} mm (Y向)
+        </text>
+      </g>
+
+      {/* Base plate rectangle (double-click to add anchor in interactive mode) */}
+      <rect
+        x={plateLeft}
+        y={plateTop}
         width={drawN}
         height={drawB}
         fill={c.steelFill}
-        fillOpacity={0.45}
+        fillOpacity={0.55}
         stroke={c.steelStroke}
-        strokeWidth={1.6}
+        strokeWidth={1.7}
+        className={interactive ? 'cursor-crosshair' : undefined}
+        onDoubleClick={handlePlateDoubleClick}
       />
-      {/* Column footprint */}
-      <rect
-        x={planCx - colD / 2}
-        y={planCy - colBf / 2}
-        width={colD}
-        height={colBf}
-        fill={c.steelFill}
-        stroke={c.accent}
-        strokeWidth={2}
+
+      {/* Plate centerlines */}
+      <line
+        x1={pedLeft - 4}
+        y1={planCy}
+        x2={pedRight + 4}
+        y2={planCy}
+        stroke={c.grid}
+        strokeWidth={0.75}
+        strokeDasharray="6 3 1.5 3"
+        pointerEvents="none"
       />
-      {/* Anchor rods left & right */}
-      {Array.from({ length: halfAnchors }).map((_, idx) => {
-        const yPos =
-          halfAnchors === 1
-            ? planCy
-            : planCy - drawB / 2 + edgePx + ((drawB - 2 * edgePx) * idx) / (halfAnchors - 1);
-        const leftX = planCx - drawN / 2 + edgePx;
-        const rightX = planCx + drawN / 2 - edgePx;
+      <line
+        x1={planCx}
+        y1={pedTop - 4}
+        x2={planCx}
+        y2={pedBottom + 4}
+        stroke={c.grid}
+        strokeWidth={0.75}
+        strokeDasharray="6 3 1.5 3"
+        pointerEvents="none"
+      />
+
+      {/* True scaled steel column cross-section shape rotated by X / Y orientation (NO column dimensions) */}
+      <g pointerEvents="none">
+        {colSec.category === 'PIPE' ? (
+          <g>
+            <circle
+              cx={planCx}
+              cy={planCy}
+              r={Math.max(colD / 2, 4)}
+              fill={c.steelFill}
+              stroke={c.accent}
+              strokeWidth={1.8}
+            />
+            <circle
+              cx={planCx}
+              cy={planCy}
+              r={Math.max(colD / 2 - colTw, 1.5)}
+              fill={c.bg}
+              fillOpacity={0.85}
+              stroke={c.accent}
+              strokeWidth={1.2}
+            />
+          </g>
+        ) : colSec.category === 'BOX' ? (
+          (() => {
+            const boxW = isRotatedY ? colBf : colD;
+            const boxH = isRotatedY ? colD : colBf;
+            const wallX = isRotatedY ? colTf : colTw;
+            const wallY = isRotatedY ? colTw : colTf;
+            return (
+              <g>
+                <rect
+                  x={planCx - boxW / 2}
+                  y={planCy - boxH / 2}
+                  width={boxW}
+                  height={boxH}
+                  fill={c.steelFill}
+                  stroke={c.accent}
+                  strokeWidth={1.8}
+                />
+                <rect
+                  x={planCx - boxW / 2 + wallX}
+                  y={planCy - boxH / 2 + wallY}
+                  width={Math.max(boxW - 2 * wallX, 2)}
+                  height={Math.max(boxH - 2 * wallY, 2)}
+                  fill={c.bg}
+                  fillOpacity={0.85}
+                  stroke={c.accent}
+                  strokeWidth={1.1}
+                />
+              </g>
+            );
+          })()
+        ) : (
+          <path
+            d={buildHSectionPath()}
+            fill={c.steelFill}
+            stroke={c.accent}
+            strokeWidth={1.7}
+            strokeLinejoin="miter"
+          />
+        )}
+      </g>
+
+      {/* Arbitrary X/Y Anchor Rods colored by ACTUAL biaxial tension/compression state */}
+      {anchors.map((a, idx) => {
+        const ax = toPlanX(a.xMm);
+        const ay = toPlanY(a.yMm);
+        const isSelected = selectedAnchorId === a.id;
+        const af = result.anchorForces[idx];
+        const inTension = (af?.tensionKN ?? 0) > 1e-3;
+        const isOverstressed = (af?.steelInteractionRatio ?? 0) > 1.0;
+        const fillCol = isOverstressed
+          ? c.ng
+          : inTension
+            ? '#f97316'
+            : a.xMm < -1e-3 && !result.isBiaxialMoment
+              ? c.warn
+              : c.ok;
         return (
-          <g key={idx}>
-            <circle cx={leftX} cy={yPos} r={4.5} fill={result.tensionForceTuKN > 0 ? c.ng : c.warn} stroke={c.bg} strokeWidth={1.2} />
-            <circle cx={rightX} cy={yPos} r={4.5} fill={c.ok} stroke={c.bg} strokeWidth={1.2} />
+          <g
+            key={a.id}
+            className={interactive ? 'cursor-grab active:cursor-grabbing' : undefined}
+            onClick={(e) => {
+              if (!interactive) return;
+              e.stopPropagation();
+              onSelectAnchor?.(a.id);
+            }}
+            onPointerDown={(e) => handleAnchorPointerDown(e, a.id)}
+            onPointerMove={handleAnchorPointerMove}
+            onPointerUp={handleAnchorPointerUp}
+          >
+            {interactive && <circle cx={ax} cy={ay} r={9.5} fill="transparent" />}
+            {isSelected && (
+              <circle
+                cx={ax}
+                cy={ay}
+                r={8.2}
+                fill="none"
+                stroke={c.accent}
+                strokeWidth={1.5}
+                strokeDasharray="2.5 1.5"
+              />
+            )}
+            <line x1={ax - 6.5} y1={ay} x2={ax + 6.5} y2={ay} stroke={c.muted} strokeWidth={0.6} />
+            <line x1={ax} y1={ay - 6.5} x2={ax} y2={ay + 6.5} stroke={c.muted} strokeWidth={0.6} />
+            <circle
+              cx={ax}
+              cy={ay}
+              r={isSelected ? 5.2 : 4.5}
+              fill={fillCol}
+              stroke={isSelected ? c.ink : c.bg}
+              strokeWidth={isSelected ? 1.5 : 1.1}
+            />
+            {anchors.length <= 16 && (
+              <text
+                x={ax}
+                y={ay + 2.4}
+                fill="#ffffff"
+                fontSize={5.8}
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                textAnchor="middle"
+                pointerEvents="none"
+              >
+                {idx + 1}
+              </text>
+            )}
           </g>
         );
       })}
-      <text x={planCx} y={H - 14} fill={c.muted} fontSize={9.5} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-        m={result.mMm.toFixed(0)}mm · n={result.nMm.toFixed(0)}mm · {input.anchorTotalCount}-M{input.anchorDiaMm}
+
+      {/* Plan View: Inner-Left Steel Base Plate width B dimension (Y-direction) */}
+      <g fontFamily="JetBrains Mono, monospace" fontSize={8.0} fill={c.muted} pointerEvents="none">
+        <line x1={plateLeft - 2} y1={plateTop} x2={xDimLeftPlate - 4} y2={plateTop} stroke={c.grid} strokeWidth={0.75} strokeDasharray="2 2" />
+        <line x1={plateLeft - 2} y1={plateBottom} x2={xDimLeftPlate - 4} y2={plateBottom} stroke={c.grid} strokeWidth={0.75} strokeDasharray="2 2" />
+        <line x1={xDimLeftPlate} y1={plateTop} x2={xDimLeftPlate} y2={plateBottom} stroke={c.muted} strokeWidth={0.9} />
+        <line x1={xDimLeftPlate - 2.5} y1={plateTop + 2.5} x2={xDimLeftPlate + 2.5} y2={plateTop - 2.5} stroke={c.muted} strokeWidth={0.9} />
+        <line x1={xDimLeftPlate - 2.5} y1={plateBottom + 2.5} x2={xDimLeftPlate + 2.5} y2={plateBottom - 2.5} stroke={c.muted} strokeWidth={0.9} />
+        <text
+          x={xDimLeftPlate - 6}
+          y={planCy}
+          textAnchor="middle"
+          transform={`rotate(-90 ${xDimLeftPlate - 6} ${planCy})`}
+        >
+          底板 B = {input.plateBMm}
+        </text>
+      </g>
+
+      {/* Plan View: Right vertical Y-direction anchor dimension chain */}
+      <g fontFamily="JetBrains Mono, monospace" pointerEvents="none">
+        {vStopsPx.map((sy, idx) => {
+          const isBoundary = idx === 0 || idx === vStopsPx.length - 1;
+          const yClusterFromTopMm = vStopsMm[idx];
+          const matchingAnchors = !isBoundary
+            ? anchors.filter((a) => Math.abs(plateB / 2 - a.yMm - yClusterFromTopMm) <= 2.5)
+            : [];
+          const extStartX =
+            matchingAnchors.length > 0
+              ? Math.max(...matchingAnchors.map((a) => toPlanX(a.xMm))) + 6
+              : plateRight + 2;
+          return (
+            <g key={`bp-vstop-${idx}`}>
+              <line
+                x1={isBoundary ? plateRight + 2 : extStartX}
+                y1={sy}
+                x2={xDimRight + 5}
+                y2={sy}
+                stroke={c.grid}
+                strokeWidth={0.75}
+                strokeDasharray={isBoundary ? undefined : '2 2'}
+              />
+              <line
+                x1={xDimRight - 3}
+                y1={sy + 3}
+                x2={xDimRight + 3}
+                y2={sy - 3}
+                stroke={c.muted}
+                strokeWidth={0.9}
+              />
+            </g>
+          );
+        })}
+        <line x1={xDimRight} y1={plateTop} x2={xDimRight} y2={plateBottom} stroke={c.accent} strokeWidth={0.95} />
+        {vStopsMm.slice(0, -1).map((yStartMm, idx) => {
+          const yEndMm = vStopsMm[idx + 1];
+          const segMm = yEndMm - yStartMm;
+          const isEdge = idx === 0 || idx === vStopsMm.length - 2;
+          const midY = (vStopsPx[idx] + vStopsPx[idx + 1]) / 2;
+          if (!isEdge && compactVerticalPitches) {
+            if (idx !== Math.floor(vStopsMm.length / 2) - 1) return null;
+            return (
+              <text
+                key={`bp-vseg-${idx}`}
+                x={xDimRight + 6}
+                y={planCy + 3}
+                fill={c.ink}
+                fontSize={8.0}
+                fontWeight={600}
+              >
+                {innerVSegsMm.length}@{innerVSegsMm[0].toFixed(0)}
+              </text>
+            );
+          }
+          return (
+            <text
+              key={`bp-vseg-${idx}`}
+              x={xDimRight + 6}
+              y={midY + 3}
+              fill={isEdge ? c.accent : c.ink}
+              fontSize={isEdge ? 8.0 : 7.8}
+              fontWeight={isEdge ? 700 : 600}
+            >
+              {segMm.toFixed(0)}
+            </text>
+          );
+        })}
+      </g>
+
+      {/* Plan View: Bottom horizontal X-direction anchor dimension chain + Total Steel Plate N */}
+      <g fontFamily="JetBrains Mono, monospace" pointerEvents="none">
+        {hStopsPx.map((sx, idx) => {
+          const isBoundary = idx === 0 || idx === hStopsPx.length - 1;
+          const xClusterFromLeftMm = hStopsMm[idx];
+          const matchingAnchors = !isBoundary
+            ? anchors.filter((a) => Math.abs(a.xMm + plateN / 2 - xClusterFromLeftMm) <= 2.5)
+            : [];
+          const extStartY =
+            matchingAnchors.length > 0
+              ? Math.max(...matchingAnchors.map((a) => toPlanY(a.yMm))) + 6
+              : plateBottom + 2;
+          return (
+            <g key={`bp-hstop-${idx}`}>
+              <line
+                x1={sx}
+                y1={isBoundary ? plateBottom + 2 : extStartY}
+                x2={sx}
+                y2={yDimBot1 + 5}
+                stroke={c.grid}
+                strokeWidth={0.75}
+                strokeDasharray={isBoundary ? undefined : '2 2'}
+              />
+              <line
+                x1={sx - 3}
+                y1={yDimBot1 + 3}
+                x2={sx + 3}
+                y2={yDimBot1 - 3}
+                stroke={c.muted}
+                strokeWidth={0.9}
+              />
+            </g>
+          );
+        })}
+        <line x1={plateLeft} y1={yDimBot1} x2={plateRight} y2={yDimBot1} stroke={c.accent} strokeWidth={0.95} />
+        {hStopsMm.slice(0, -1).map((xStartMm, idx) => {
+          const xEndMm = hStopsMm[idx + 1];
+          const segMm = xEndMm - xStartMm;
+          const isLeftEdge = idx === 0;
+          const isRightEdge = idx === hStopsMm.length - 2;
+          const isEdge = isLeftEdge || isRightEdge;
+          const segPx = hStopsPx[idx + 1] - hStopsPx[idx];
+          let midX = (hStopsPx[idx] + hStopsPx[idx + 1]) / 2;
+          if (isLeftEdge && segPx < 16) midX -= 3;
+          if (isRightEdge && segPx < 16) midX += 3;
+
+          if (!isEdge && compactHorizPitches) {
+            if (idx !== Math.floor(hStopsMm.length / 2) - 1) return null;
+            return (
+              <text
+                key={`bp-hseg-${idx}`}
+                x={planCx}
+                y={yDimBot1 + 11}
+                fill={c.ink}
+                fontSize={8.0}
+                fontWeight={700}
+                textAnchor="middle"
+              >
+                {innerHSegsMm.length}@{innerHSegsMm[0].toFixed(0)}
+              </text>
+            );
+          }
+          const staggerY = !isEdge && segPx < 22 && idx % 2 === 0 ? 19.5 : 11;
+          return (
+            <text
+              key={`bp-hseg-${idx}`}
+              x={midX}
+              y={yDimBot1 + staggerY}
+              fill={isEdge ? c.accent : c.ink}
+              fontSize={isEdge ? 8.0 : 7.8}
+              fontWeight={700}
+              textAnchor="middle"
+            >
+              {segMm.toFixed(0)}
+            </text>
+          );
+        })}
+
+        {/* Tier 2: Total steel base plate length N (X-direction) */}
+        <line x1={plateLeft} y1={yDimBot2} x2={plateRight} y2={yDimBot2} stroke={c.muted} strokeWidth={0.9} />
+        <line x1={plateLeft} y1={yDimBot2 - 4} x2={plateLeft} y2={yDimBot2 + 4} stroke={c.muted} strokeWidth={0.9} />
+        <line x1={plateRight} y1={yDimBot2 - 4} x2={plateRight} y2={yDimBot2 + 4} stroke={c.muted} strokeWidth={0.9} />
+        <text x={planCx} y={yDimBot2 + 12} fill={c.muted} fontSize={8.2} textAnchor="middle">
+          底板 N = {input.plateNMm} mm (X向)
+        </text>
+      </g>
+
+      {/* Bottom Plan Summary OR Selected Anchor Live Readout (including individual Ti, Vi & pedestal ca) */}
+      {selectedAnchor ? (() => {
+        const selForce = result.anchorForces[selectedIndex];
+        const caL = pedN / 2 + selectedAnchor.xMm;
+        const caR = pedN / 2 - selectedAnchor.xMm;
+        const caT = pedB / 2 - selectedAnchor.yMm;
+        const caB = pedB / 2 + selectedAnchor.yMm;
+        return (
+          <text
+            x={planCx}
+            y={H - 10}
+            fill={c.accent}
+            fontSize={7.9}
+            fontFamily="JetBrains Mono, monospace"
+            fontWeight={700}
+            textAnchor="middle"
+          >
+            #{selectedIndex + 1} ({selectedAnchor.xMm.toFixed(0)},{selectedAnchor.yMm.toFixed(0)}) · T=
+            {formatForce(selForce?.tensionKN ?? 0, unit, 1)} V={formatForce(selForce?.shearResultantKN ?? 0, unit, 1)} · 基座邊距
+            {Math.min(caL, caR, caT, caB).toFixed(0)}mm
+          </text>
+        );
+      })() : (
+        <text
+          x={planCx}
+          y={H - 10}
+          fill={c.muted}
+          fontSize={8.3}
+          fontFamily="JetBrains Mono, monospace"
+          textAnchor="middle"
+        >
+          基座最小邊距 ca,min={result.concreteCh17.caMinMm.toFixed(0)}mm · 最小間距 s={result.totalAnchorCount > 1 ? result.concreteCh17.minSpacingMm.toFixed(0) : '—'}mm ·{' '}
+          {result.totalAnchorCount}-M{input.anchorDiaMm}
+        </text>
+      )}
+
+      {/* ================= ELEVATION VIEW (Right) ================= */}
+      <text x={elX0 + elW / 2} y={42} fill={c.muted} fontSize={9.4} textAnchor="middle">
+        側視立面圖 · 混凝土基座 ({pedN} × {pedHeightMm} mm) 與支承應力分佈
       </text>
 
-      {/* ELEVATION VIEW (Right) */}
-      <text x={elX0 + elW / 2} y={46} fill={c.muted} fontSize={10} textAnchor="middle">側視承壓與錨栓受力圖</text>
-      {/* Column shaft */}
-      <rect
-        x={elX0 + elW / 2 - 44}
-        y={62}
-        width={88}
-        height={plateTopY - 62}
-        fill={c.steelFill}
-        stroke={c.steelStroke}
-        strokeWidth={1.6}
-      />
-      {/* Load Pu + Mu labels */}
-      <text x={elX0 + elW / 2} y={88} fill={c.ink} fontSize={9.5} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-        Pu={formatForce(input.puKN, unit, 0)}
+      {/* Column shaft (scaled to true dimension along N/X, rotated profile lines, NO dimensions) */}
+      <g pointerEvents="none">
+        <rect
+          x={colShaftX}
+          y={66}
+          width={colShaftW}
+          height={plateTopY - 66}
+          fill={c.steelFill}
+          stroke={c.steelStroke}
+          strokeWidth={1.6}
+        />
+        {(colSec.category === 'RH' || colSec.category === 'BH') && isRotatedY ? (
+          <>
+            <line
+              x1={colShaftCenter - colWebHalfPx}
+              y1={66}
+              x2={colShaftCenter - colWebHalfPx}
+              y2={plateTopY}
+              stroke={c.accent}
+              strokeWidth={1}
+              strokeDasharray="3 2"
+            />
+            <line
+              x1={colShaftCenter + colWebHalfPx}
+              y1={66}
+              x2={colShaftCenter + colWebHalfPx}
+              y2={plateTopY}
+              stroke={c.accent}
+              strokeWidth={1}
+              strokeDasharray="3 2"
+            />
+          </>
+        ) : (
+          <>
+            <line
+              x1={colShaftX + colShaftWallPx}
+              y1={66}
+              x2={colShaftX + colShaftWallPx}
+              y2={plateTopY}
+              stroke={c.accent}
+              strokeWidth={1}
+              strokeDasharray={colSec.category === 'RH' || colSec.category === 'BH' ? undefined : '3 2'}
+            />
+            <line
+              x1={colShaftX + colShaftW - colShaftWallPx}
+              y1={66}
+              x2={colShaftX + colShaftW - colShaftWallPx}
+              y2={plateTopY}
+              stroke={c.accent}
+              strokeWidth={1}
+              strokeDasharray={colSec.category === 'RH' || colSec.category === 'BH' ? undefined : '3 2'}
+            />
+          </>
+        )}
+      </g>
+
+      {/* Load Pu + Biaxial Mu + Biaxial Vu labels */}
+      <text x={elX0 + elW / 2} y={86} fill={c.ink} fontSize={9.0} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
+        Pu={formatForce(input.puKN, unit, 0)} · Vu={formatForce(result.vuResultantKN, unit, 0)}
       </text>
-      <text x={elX0 + elW / 2} y={104} fill={c.warn} fontSize={9.5} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-        Mu={formatMoment(input.muKNm, unit, 0)}
+      <text x={elX0 + elW / 2} y={101} fill={c.warn} fontSize={8.8} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
+        Mux={formatMoment(input.muKNm, unit, 0)}
+        {Math.abs(input.muyKNm ?? 0) > 1e-3 ? ` · Muy=${formatMoment(input.muyKNm ?? 0, unit, 0)}` : ''}
       </text>
+      {(Math.abs(input.vuyKN ?? 0) > 1e-3 || result.shearTransferMode === 'shear_lug') && (
+        <text x={elX0 + elW / 2} y={115} fill={c.muted} fontSize={8.0} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
+          {Math.abs(input.vuyKN ?? 0) > 1e-3
+            ? `Vx=${formatForce(result.vuXKN, unit, 0)} / Vy=${formatForce(result.vuYKN, unit, 0)}`
+            : `剪力榫 ${input.shearLugWidthMm ?? 300}×${input.shearLugDepthMm ?? 150}mm (§17.11)`}
+        </text>
+      )}
 
       {/* Base Plate */}
-      <rect x={elX0} y={plateTopY} width={elW} height={plateH} fill={c.accent} fillOpacity={0.35} stroke={c.accent} strokeWidth={1.6} />
+      <rect
+        x={elX0}
+        y={plateTopY}
+        width={elW}
+        height={plateH}
+        fill={c.accent}
+        fillOpacity={0.35}
+        stroke={c.accent}
+        strokeWidth={1.6}
+      />
 
-      {/* Concrete Pedestal */}
-      <rect x={elX0 - 24} y={pedTopY} width={elW + 48} height={96} fill={c.concreteFill} stroke={c.concreteStroke} strokeWidth={1.3} />
+      {/* Concrete Pedestal (N2 x ha) */}
+      <rect
+        x={elPedX}
+        y={pedTopY}
+        width={elPedW}
+        height={pedH}
+        fill={c.concreteFill}
+        stroke={pedStrokeCol}
+        strokeWidth={1.5}
+      />
 
-      {/* Embedded Anchor Rods */}
-      <line x1={elX0 + 26} y1={plateTopY - 8} x2={elX0 + 26} y2={pedTopY + 72} stroke={result.tensionForceTuKN > 0 ? c.ng : c.muted} strokeWidth={3} />
-      <line x1={elX0 + elW - 26} y1={plateTopY - 8} x2={elX0 + elW - 26} y2={pedTopY + 72} stroke={c.muted} strokeWidth={3} />
+      {/* Elevation Left Dimension: Concrete Pedestal Height ha */}
+      <g fontFamily="JetBrains Mono, monospace" fontSize={8.2} fill={pedStrokeCol} pointerEvents="none">
+        <line x1={elPedX - 2} y1={pedTopY} x2={elPedX - 18} y2={pedTopY} stroke={c.grid} strokeWidth={0.75} />
+        <line x1={elPedX - 2} y1={pedTopY + pedH} x2={elPedX - 18} y2={pedTopY + pedH} stroke={c.grid} strokeWidth={0.75} />
+        <line x1={elPedX - 13} y1={pedTopY} x2={elPedX - 13} y2={pedTopY + pedH} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <line x1={elPedX - 16} y1={pedTopY + 3} x2={elPedX - 10} y2={pedTopY - 3} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <line x1={elPedX - 16} y1={pedTopY + pedH + 3} x2={elPedX - 10} y2={pedTopY + pedH - 3} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <text
+          x={elPedX - 21}
+          y={pedTopY + pedH / 2}
+          textAnchor="middle"
+          fontWeight={700}
+          transform={`rotate(-90 ${elPedX - 21} ${pedTopY + pedH / 2})`}
+        >
+          基座厚 ha = {pedHeightMm} mm
+        </text>
+      </g>
 
-      {/* Tension force Tu indicator on left anchor */}
-      {result.tensionForceTuKN > 0 && (
-        <text x={elX0 + 34} y={pedTopY + 62} fill={c.ng} fontSize={9.5} fontFamily="JetBrains Mono, monospace" fontWeight={700}>
+      {/* Elevation Bottom Dimension: Concrete Pedestal Length N2 */}
+      <g fontFamily="JetBrains Mono, monospace" fontSize={8.4} fill={pedStrokeCol} pointerEvents="none">
+        <line x1={elPedX} y1={pedTopY + pedH + 2} x2={elPedX} y2={pedTopY + pedH + 20} stroke={c.grid} strokeWidth={0.75} />
+        <line x1={elPedX + elPedW} y1={pedTopY + pedH + 2} x2={elPedX + elPedW} y2={pedTopY + pedH + 20} stroke={c.grid} strokeWidth={0.75} />
+        <line x1={elPedX} y1={pedTopY + pedH + 15} x2={elPedX + elPedW} y2={pedTopY + pedH + 15} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <line x1={elPedX - 3} y1={pedTopY + pedH + 18} x2={elPedX + 3} y2={pedTopY + pedH + 12} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <line x1={elPedX + elPedW - 3} y1={pedTopY + pedH + 18} x2={elPedX + elPedW + 3} y2={pedTopY + pedH + 12} stroke={pedStrokeCol} strokeWidth={1.0} />
+        <text x={elX0 + elW / 2} y={pedTopY + pedH + 28} textAnchor="middle" fontWeight={700}>
+          混凝土基座長 N₂ = {pedN} mm · 基座寬 B₂ = {pedB} mm
+        </text>
+      </g>
+
+      {/* Optional Shear Lug (§10.10.2 解說(7) & §17.11) */}
+      {result.shearTransferMode === 'shear_lug' && (
+        <g pointerEvents="none">
+          <rect
+            x={elX0 + elW / 2 - 7}
+            y={pedTopY}
+            width={14}
+            height={Math.min(Math.max(((input.shearLugDepthMm ?? 150) / Math.max(pedHeightMm, 400)) * pedH, 22), 58)}
+            fill={c.accent}
+            fillOpacity={0.55}
+            stroke={c.accent}
+            strokeWidth={1.4}
+          />
+          <text
+            x={elX0 + elW / 2}
+            y={pedTopY + Math.min(Math.max(((input.shearLugDepthMm ?? 150) / Math.max(pedHeightMm, 400)) * pedH, 22), 58) + 11}
+            fill={c.accent}
+            fontSize={7.6}
+            fontFamily="JetBrains Mono, monospace"
+            textAnchor="middle"
+            fontWeight={700}
+          >
+            剪力榫
+          </text>
+        </g>
+      )}
+
+      {/* Embedded Anchor Rods at every unique clustered X-position */}
+      {elAnchorXs.map((rod, idx) => {
+        const isTensRod = rod.xCenterMm < -1e-3 && result.tensionForceTuKN > 0;
+        const rodStroke = isTensRod ? c.ng : c.muted;
+        const isHook = result.concreteCh17.installType === 'cast_hook';
+        return (
+          <g key={`el-rod-${idx}`}>
+            <line
+              x1={rod.svgX}
+              y1={plateTopY - 8}
+              x2={rod.svgX}
+              y2={elAnchorBotY}
+              stroke={rodStroke}
+              strokeWidth={2.8}
+            />
+            {isHook ? (
+              <path
+                d={`M ${rod.svgX} ${elAnchorBotY} L ${rod.svgX + 9} ${elAnchorBotY}`}
+                stroke={rodStroke}
+                strokeWidth={2.6}
+                fill="none"
+              />
+            ) : (
+              <line
+                x1={rod.svgX - 5.5}
+                y1={elAnchorBotY}
+                x2={rod.svgX + 5.5}
+                y2={elAnchorBotY}
+                stroke={rodStroke}
+                strokeWidth={2.4}
+              />
+            )}
+          </g>
+        );
+      })}
+
+      {/* Elevation Anchor Edge Distance & Embedment Depth (hef) Dimensions */}
+      <g fontFamily="JetBrains Mono, monospace" fontSize={8} fill={c.accent} pointerEvents="none">
+        {elLeftmost && (
+          <>
+            <line x1={elX0} y1={plateTopY - 14} x2={elLeftmost.svgX} y2={plateTopY - 14} stroke={c.accent} strokeWidth={0.9} />
+            <line x1={elX0} y1={plateTopY - 18} x2={elX0} y2={plateTopY - 2} stroke={c.grid} strokeWidth={0.75} />
+            <text
+              x={(elX0 + elLeftmost.svgX) / 2}
+              y={plateTopY - 20}
+              textAnchor="middle"
+              fontWeight={700}
+            >
+              {elLeftmost.xFromLeftMm.toFixed(0)}
+            </text>
+          </>
+        )}
+        {elRightmost && elRightmost !== elLeftmost && (
+          <>
+            <line x1={elRightmost.svgX} y1={plateTopY - 14} x2={elX0 + elW} y2={plateTopY - 14} stroke={c.accent} strokeWidth={0.9} />
+            <line x1={elX0 + elW} y1={plateTopY - 18} x2={elX0 + elW} y2={plateTopY - 2} stroke={c.grid} strokeWidth={0.75} />
+            <text
+              x={(elRightmost.svgX + elX0 + elW) / 2}
+              y={plateTopY - 20}
+              textAnchor="middle"
+              fontWeight={700}
+            >
+              {(plateN - elRightmost.xFromLeftMm).toFixed(0)}
+            </text>
+          </>
+        )}
+        {/* Embedment depth hef on right side of pedestal */}
+        <line
+          x1={(elRightmost?.svgX ?? elX0 + elW - 20) + 8}
+          y1={elAnchorBotY}
+          x2={elPedX + elPedW + 20}
+          y2={elAnchorBotY}
+          stroke={c.grid}
+          strokeWidth={0.75}
+          strokeDasharray="2 2"
+        />
+        <line x1={elPedX + elPedW + 2} y1={pedTopY} x2={elPedX + elPedW + 20} y2={pedTopY} stroke={c.grid} strokeWidth={0.75} />
+        <line x1={elPedX + elPedW + 14} y1={pedTopY} x2={elPedX + elPedW + 14} y2={elAnchorBotY} stroke={c.accent} strokeWidth={0.95} />
+        <line x1={elPedX + elPedW + 11} y1={pedTopY + 3} x2={elPedX + elPedW + 17} y2={pedTopY - 3} stroke={c.accent} strokeWidth={0.9} />
+        <line x1={elPedX + elPedW + 11} y1={elAnchorBotY + 3} x2={elPedX + elPedW + 17} y2={elAnchorBotY - 3} stroke={c.accent} strokeWidth={0.9} />
+        <text
+          x={elPedX + elPedW + 24}
+          y={(pedTopY + elAnchorBotY) / 2}
+          textAnchor="middle"
+          fontWeight={700}
+          transform={`rotate(-90 ${elPedX + elPedW + 24} ${(pedTopY + elAnchorBotY) / 2})`}
+        >
+          hef={input.anchorEmbedmentMm}mm
+        </text>
+      </g>
+
+      {/* Tension force Tu indicator on left tension anchor */}
+      {result.tensionForceTuKN > 0 && elLeftmost && (
+        <text x={elLeftmost.svgX + 8} y={pedTopY + 70} fill={c.ng} fontSize={9.0} fontFamily="JetBrains Mono, monospace" fontWeight={700}>
           ↑ Tu={formatForce(result.tensionForceTuKN, unit, 0)}
         </text>
       )}
@@ -1170,9 +2467,9 @@ export const BasePlateSvg: React.FC<{
       {/* Concrete Bearing Stress Block (Right compressed side, length Y) */}
       <rect
         x={elX0 + elW - yWidthPx}
-        y={pedTopY + 4}
+        y={pedTopY + 5}
         width={yWidthPx}
-        height={32}
+        height={30}
         fill={result.bearingRatio <= 1.0 ? c.ok : c.ng}
         fillOpacity={0.28}
         stroke={result.bearingRatio <= 1.0 ? c.ok : c.ng}
@@ -1182,15 +2479,16 @@ export const BasePlateSvg: React.FC<{
         x={elX0 + elW - yWidthPx / 2}
         y={pedTopY + 24}
         fill={c.ink}
-        fontSize={9.5}
+        fontSize={8.6}
         fontFamily="JetBrains Mono, monospace"
         textAnchor="middle"
         fontWeight={700}
       >
         fp={result.bearingStressMpa.toFixed(1)} MPa · Y={result.bearingLengthYMm.toFixed(0)}mm
       </text>
-      <text x={elX0 + elW / 2} y={H - 14} fill={c.muted} fontSize={9.5} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-        fc'={input.concreteFcMpa} MPa · hef={input.anchorEmbedmentMm} mm · e={result.eccentricityMm.toFixed(0)} mm
+
+      <text x={elX0 + elW / 2} y={H - 10} fill={c.muted} fontSize={8.3} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
+        fc&apos;={input.concreteFcMpa} MPa · λa={result.concreteCh17.lambdaAConcrete.toFixed(2)} · tp={input.plateThicknessMm} mm · e={result.eccentricityMm.toFixed(0)} mm
       </text>
     </svg>
   );
