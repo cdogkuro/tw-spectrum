@@ -188,6 +188,7 @@ export interface ConcreteCh17AnalyzeParams {
   residualShearKN: number;
   residualShearXKN: number;
   residualShearYKN: number;
+  frictionShearCapKN?: number;
   vuResultantKN: number;
   unit: SteelUnitSystem;
 }
@@ -214,6 +215,7 @@ export function analyzeConcreteCh17Anchors(
     residualShearKN,
     residualShearXKN,
     residualShearYKN,
+    frictionShearCapKN = 0,
     vuResultantKN,
     unit,
   } = params;
@@ -577,8 +579,18 @@ export function analyzeConcreteCh17Anchors(
   const hasGroutPad = contactSurfaceType === 'grout_above' || groutThicknessMm > 0;
   const groutShearFactor = hasGroutPad ? 0.8 : 1.0; // §17.7.1.2.1
   const vsaCoeff = installType === 'cast_stud' ? 1.0 : 0.6; // 式 17.7.1.2a vs 17.7.1.2b
-  const vsaSingleKN = (vsaCoeff * anchorTensionAreaAtMm2 * futaMpa * groutShearFactor) / 1000;
+  const threadsInShearPlane = input.anchorThreadsInShearPlane ?? true;
+  // 有效受剪斷面積 Ase,V：預埋擴頭錨釘或螺紋不在剪力面時採全斷面 Ab，否則採螺紋淨面積 At
+  const aseVMm2 =
+    installType === 'cast_stud' || !threadsInShearPlane
+      ? anchorAreaMm2
+      : anchorTensionAreaAtMm2;
+  const vsaSingleKN = (vsaCoeff * aseVMm2 * futaMpa * groutShearFactor) / 1000;
   const phiVsaSingleKN = phiSteelShear * vsaSingleKN;
+  const frictionAbsorbedAllShear =
+    shearTransferMode === 'anchor_friction' &&
+    residualShearKN <= 1e-4 &&
+    vuResultantKN > 1e-4;
   const perAnchorShearKN =
     shearTransferMode === 'shear_lug' ? 0 : residualShearKN / totalAnchorCount;
   const steelShearRatio =
@@ -599,13 +611,14 @@ export function analyzeConcreteCh17Anchors(
         : 1.0;
   const leMm = Math.min(hefInputMm, 8 * daMm);
 
-  const evalShearBreakoutDir = (dir: 'X' | 'Y') => {
+  const evalShearBreakoutDir = (dir: 'X' | 'Y', shearKN: number) => {
     const pedDir = dir === 'X' ? pedNMm : pedBMm;
     const pedPerp = dir === 'X' ? pedBMm : pedNMm;
-    // 沿受剪方向各錨栓至前緣（+方向）的距離
+    const dirSign = shearKN < -1e-4 ? -1 : 1; // +1: 指向 +X/+Y 前緣；-1: 指向 -X/-Y 前緣
+    // 沿實際受剪方向各錨栓至前緣的距離
     const anchorEdgeDists = anchors.map((a) => ({
       a,
-      dFront: Math.max(pedDir / 2 - (dir === 'X' ? a.xMm : a.yMm), 15),
+      dFront: Math.max(pedDir / 2 - dirSign * (dir === 'X' ? a.xMm : a.yMm), 15),
       perpCoord: dir === 'X' ? a.yMm : a.xMm,
     }));
     const minFront = Math.min(...anchorEdgeDists.map((item) => item.dFront));
@@ -705,8 +718,8 @@ export function analyzeConcreteCh17Anchors(
     };
   };
 
-  const shearXRes = evalShearBreakoutDir('X');
-  const shearYRes = evalShearBreakoutDir('Y');
+  const shearXRes = evalShearBreakoutDir('X', residualShearXKN);
+  const shearYRes = evalShearBreakoutDir('Y', residualShearYKN);
 
   const concShearRatioX =
     shearTransferMode === 'shear_lug' || Math.abs(residualShearXKN) <= 1e-4
@@ -1016,11 +1029,13 @@ export function analyzeConcreteCh17Anchors(
       demandKN: perAnchorShearKN,
       demandLabel: shearLugApplicable
         ? '剪力由剪力榫承受 (§17.11)'
-        : `單栓 Vua,i = ${fmtForce(perAnchorShearKN, unit)}`,
-      capacityLabel: `φVsa = ${fmtForce(phiVsaSingleKN, unit)} (φ=${phiSteelShear.toFixed(2)})`,
+        : frictionAbsorbedAllShear
+          ? `單栓 Vua,i = 0.0 ${unit === 'tf-m' ? 'tf' : 'kN'}（底板摩擦 ${fmtForce(frictionShearCapKN, unit, 0)} ≥ Vu）`
+          : `單栓 Vua,i = ${fmtForce(perAnchorShearKN, unit)}（總剪 ${fmtForce(residualShearKN, unit, 0)} ÷ ${totalAnchorCount}支）`,
+      capacityLabel: `單栓 φVsa = ${fmtForce(phiVsaSingleKN, unit)} (φ=${phiSteelShear.toFixed(2)}) · 群組 ${fmtForce(phiVsaSingleKN * totalAnchorCount, unit, 0)}`,
       ratio: steelShearRatio,
       pass: shearLugApplicable || steelShearRatio <= 1.0,
-      note: `Vsa=${vsaCoeff.toFixed(1)}·Ase,V·futa${hasGroutPad ? ' × 0.80 (注漿墊層折減 §17.7.1.2.1)' : ' (無注漿折減)'}`,
+      note: `Vsa = ${vsaCoeff.toFixed(1)}·Ase,V(${aseVMm2.toFixed(0)}mm²)·futa(${futaMpa.toFixed(0)}MPa)${hasGroutPad ? ' × 0.80 (注漿§17.7.1.2.1)' : ''} = ${fmtForce(vsaSingleKN, unit)}${frictionAbsorbedAllShear ? `；若不計摩擦則單栓 ${fmtForce(vuResultantKN / totalAnchorCount, unit)}` : ''}`,
     },
     {
       id: 'ch17-conc-breakout-shear',
@@ -1034,7 +1049,9 @@ export function analyzeConcreteCh17Anchors(
       demandKN: residualShearKN,
       demandLabel: shearLugApplicable
         ? '剪力由剪力榫承受 (§17.11)'
-        : `剩餘剪力 Vx=${fmtForce(residualShearXKN, unit, 0)}, Vy=${fmtForce(residualShearYKN, unit, 0)}`,
+        : frictionAbsorbedAllShear
+          ? `剩餘剪力 0（底板摩擦已全額承擔 Vu=${fmtForce(vuResultantKN, unit, 0)}）`
+          : `剪力需求 Vx=${fmtForce(residualShearXKN, unit, 0)}, Vy=${fmtForce(residualShearYKN, unit, 0)}`,
       capacityLabel: `φVcbg,X=${fmtForce(shearXRes.phiVcbgKN, unit, 0)} · φVcbg,Y=${fmtForce(shearYRes.phiVcbgKN, unit, 0)}`,
       ratio: concBreakoutShearRatio,
       pass: shearLugApplicable || concBreakoutShearRatio <= 1.0,
@@ -1052,7 +1069,9 @@ export function analyzeConcreteCh17Anchors(
       demandKN: residualShearKN,
       demandLabel: shearLugApplicable
         ? '剪力由剪力榫承受 (§17.11)'
-        : `剩餘總剪力 Vua,g = ${fmtForce(residualShearKN, unit)}`,
+        : frictionAbsorbedAllShear
+          ? `剩餘總剪力 0（底板摩擦已全額承擔 Vu=${fmtForce(vuResultantKN, unit, 0)}）`
+          : `總剪力 Vua,g = ${fmtForce(residualShearKN, unit)}`,
       capacityLabel: `φVcpg = ${fmtForce(phiVcpgKN, unit)} (kcp=${kcp.toFixed(1)})`,
       ratio: pryoutRatio,
       pass: shearLugApplicable || pryoutRatio <= 1.0,

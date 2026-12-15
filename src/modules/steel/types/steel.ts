@@ -264,8 +264,8 @@ export type BasePlateColumnOrientation = 'X' | 'Y';
 export type BasePlateAnchorLayoutMode = 'two-side' | 'perimeter' | 'custom';
 /** 台灣 LRFD §10.10.2 埋置物接觸面條件：grout_above(μ=0.55) / flush(μ=0.70) / embedded(μ=0.90) */
 export type BasePlateContactType = 'grout_above' | 'flush' | 'embedded';
-/** 台灣 LRFD §10.10.2 / 混凝土規範 §17.11 剪力傳遞方式：底板摩擦＋錨栓抗剪 vs 配置剪力榫 (Shear Lug) */
-export type BasePlateShearMode = 'anchor_friction' | 'shear_lug';
+/** 台灣 LRFD §10.10.2 / 混凝土規範 §17.7 & §17.11 剪力傳遞方式：錨栓直接抗剪（不計摩擦）、摩擦＋錨栓抗剪、或配置剪力榫 */
+export type BasePlateShearMode = 'anchor_only' | 'anchor_friction' | 'shear_lug';
 /** 混凝土規範 §17.1.2 錨栓型式 */
 export type AnchorInstallType =
   | 'cast_headed'
@@ -753,6 +753,10 @@ export interface SteelBasePlateResult {
   bearingStressMpa: number;
   bearingRatio: number;
   compressionAreaRatio: number;
+  /** 支承接觸應力平面 s(x,y) = c0 + cx·x + cy·y ≥ 0（依右手定則決定受壓與受拉區） */
+  bearingPlaneC0: number;
+  bearingPlaneCx: number;
+  bearingPlaneCy: number;
   tensionForceTuKN: number;
   maxSingleAnchorTensionKN: number;
   // Plate thickness

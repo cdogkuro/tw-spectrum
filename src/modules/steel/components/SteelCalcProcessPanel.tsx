@@ -337,8 +337,8 @@ export function buildBasePlateCalcSteps(
       title: `雙向載重下混凝土支承承壓檢核（${res.caseLabel}${res.isBiaxialMoment ? '·雙向壓彎' : ''}）`,
       codeRef: '台灣 LRFD §10.9 (φc=0.60)',
       formula: res.isBiaxialMoment
-        ? 'fp,max = φc·0.85·fc\'·√(A2/A1)；剛性底板雙向平衡 ΣC−ΣT=Pu, ΣCx−ΣTx=Mux, ΣCy−ΣTy=Muy'
-        : 'fp,max = φc·0.85·fc\'·√(A2/A1) (√(A2/A1)≤2.0)；e = Mux/Pu vs e_crit = N/2 − Pu/(2·fp,max·B)',
+        ? 'fp,max = φc·0.85·fc\'·√(A2/A1)；右手定則雙向平衡 ΣRz=Pu, Σ(x·Rz)=+Muy, Σ(y·Rz)=−Mux'
+        : 'fp,max = φc·0.85·fc\'·√(A2/A1) (√(A2/A1)≤2.0)；右手定則偏心 ex=|Muy|/Pu (繞Y軸), ey=|Mux|/Pu (繞X軸)',
       substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 A1=${input.plateNMm}×${input.plateBMm}, 基座 A2=${input.pedestalNMm}×${input.pedestalBMm}×ha=${ch17.pedestalHeightMm} mm, √(A2/A1)=${res.sqrtA2A1.toFixed(2)} ⇒ fp,max=${res.fpMaxMpa.toFixed(2)} MPa`,
       result: `fp = ${res.bearingStressMpa.toFixed(2)} MPa (D/C = ${res.bearingRatio.toFixed(3)}), 受壓面積比 ${(res.compressionAreaRatio * 100).toFixed(0)}%, 錨栓總拉力 Tu = ${formatForce(res.tensionForceTuKN, unit)}（單支最大 ${formatForce(res.maxSingleAnchorTensionKN, unit)}）`,
       pass: res.bearingRatio <= 1.0,
@@ -366,7 +366,11 @@ export function buildBasePlateCalcSteps(
       title: '混凝土規範 第十七章 §17.7 錨栓剪力強度（鋼材／雙向剪破／剪力撬破）',
       codeRef: '混凝土結構設計規範 §17.7.1～§17.7.3 / 表17.7.2.5.1',
       formula: 'Vsa=(0.6或1.0)·Ase,V·futa×(0.80 注漿 §17.7.1.2.1)；Vcbg=(AVc/AVco)·ψec,V·ψed,V·ψc,V·ψh,V·Vb；Vcpg=kcp·Ncpg',
-      substitution: `總剪力 Vu=${formatForce(res.vuResultantKN, unit)}，扣除底板摩擦 ${formatForce(res.frictionShearCapKN, unit)} (μ=${res.effectiveMu.toFixed(2)}) 後剩餘 ${formatForce(res.residualShearKN, unit)}；鋼材單栓 φVsa=${formatForce(ch17.phiVsaSingleKN, unit)} (φ=${ch17.phiSteelShear.toFixed(2)}, 注漿係數=${ch17.groutShearFactor.toFixed(2)})；雙向剪破 φVcbg,X=${formatForce(ch17.phiVcbgXKN, unit, 0)}, φVcbg,Y=${formatForce(ch17.phiVcbgYKN, unit, 0)} (ψc,V=${ch17.psiCV.toFixed(1)}, ψh,V=${ch17.psiHV.toFixed(2)})；撬破 φVcpg=${formatForce(ch17.phiVcpgKN, unit, 0)} (kcp=${ch17.kcp.toFixed(1)})`,
+      substitution: `${
+        res.shearTransferMode === 'anchor_only'
+          ? `總剪力 Vu=${formatForce(res.vuResultantKN, unit)} 直接由 ${res.totalAnchorCount} 支錨栓承受（不計底板摩擦），單栓 Vua,i=${formatForce(res.perAnchorShearKN, unit)}`
+          : `總剪力 Vu=${formatForce(res.vuResultantKN, unit)}，扣除底板摩擦 ${formatForce(res.frictionShearCapKN, unit)} (μ=${res.effectiveMu.toFixed(2)}) 後剩餘 ${formatForce(res.residualShearKN, unit)}`
+      }；鋼材單栓 φVsa=${formatForce(ch17.phiVsaSingleKN, unit)} (φ=${ch17.phiSteelShear.toFixed(2)}, 注漿係數=${ch17.groutShearFactor.toFixed(2)})；雙向剪破 φVcbg,X=${formatForce(ch17.phiVcbgXKN, unit, 0)}, φVcbg,Y=${formatForce(ch17.phiVcbgYKN, unit, 0)} (ψc,V=${ch17.psiCV.toFixed(1)}, ψh,V=${ch17.psiHV.toFixed(2)})；撬破 φVcpg=${formatForce(ch17.phiVcpgKN, unit, 0)} (kcp=${ch17.kcp.toFixed(1)})`,
       result: ch17.shearLugApplicable
         ? `配置剪力榫 (§17.11)：承壓 φVbrg,sl=${formatForce(ch17.phiVbrgSlKN, unit, 0)} · 剪破 φVcb,sl=${formatForce(ch17.phiVcbSlKN, unit, 0)} (D/C = ${ch17.shearLugRatio.toFixed(3)})`
         : `剪力控制模式：${ch17.governingShearMode} · RV = ${ch17.governingShearRatio.toFixed(3)} ${ch17.governingShearRatio <= 1.0 ? '≤ 1.00 (PASS)' : '> 1.00 (NG)'}`,

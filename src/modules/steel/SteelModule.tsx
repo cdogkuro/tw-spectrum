@@ -3121,7 +3121,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
 
                   <div>
-                    <label className={LABEL_CLS}>軸壓 Pu ({forceUnit})</label>
+                    <label className={LABEL_CLS}>軸力 Pu ({forceUnit} · 壓正 / 拉負)</label>
                     <input
                       type="number"
                       step={model.unitSystem === 'tf-m' ? '5' : '50'}
@@ -3136,10 +3136,10 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     />
                   </div>
 
-                  {/* Biaxial Bending Moments Mux & Muy */}
+                  {/* Biaxial Bending Moments Mux & Muy (Right-Hand Rule) */}
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className={LABEL_CLS}>X向彎矩 Mux ({momentUnit})</label>
+                      <label className={LABEL_CLS}>繞 X 軸彎矩 Mux ({momentUnit})</label>
                       <input
                         type="number"
                         step={model.unitSystem === 'tf-m' ? '2' : '20'}
@@ -3147,14 +3147,14 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         onChange={(e) =>
                           setModel((p) => ({
                             ...p,
-                            baseplate: { ...p.baseplate, muKNm: fromDispForce(e.target.value, 600) },
+                            baseplate: { ...p.baseplate, muKNm: fromDispForce(e.target.value, 0) },
                           }))
                         }
                         className={INPUT_CLS}
                       />
                     </div>
                     <div>
-                      <label className={LABEL_CLS}>Y向彎矩 Muy ({momentUnit})</label>
+                      <label className={LABEL_CLS}>繞 Y 軸彎矩 Muy ({momentUnit})</label>
                       <input
                         type="number"
                         step={model.unitSystem === 'tf-m' ? '2' : '20'}
@@ -3173,7 +3173,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   {/* Biaxial Base Shears Vux & Vuy */}
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className={LABEL_CLS}>X向剪力 Vux ({forceUnit})</label>
+                      <label className={LABEL_CLS}>X 向剪力 Vux ({forceUnit} · +向右)</label>
                       <input
                         type="number"
                         step={model.unitSystem === 'tf-m' ? '1' : '10'}
@@ -3188,7 +3188,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       />
                     </div>
                     <div>
-                      <label className={LABEL_CLS}>Y向剪力 Vuy ({forceUnit})</label>
+                      <label className={LABEL_CLS}>Y 向剪力 Vuy ({forceUnit} · +向上)</label>
                       <input
                         type="number"
                         step={model.unitSystem === 'tf-m' ? '1' : '10'}
@@ -3202,6 +3202,10 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         className={INPUT_CLS}
                       />
                     </div>
+                  </div>
+
+                  <div className="rounded-[4px] border border-slate-200/80 bg-slate-50 px-2 py-1.5 font-mono text-[10px] leading-relaxed text-slate-600 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#8494a7]">
+                    右手定則（+X右、+Y上、+Z出紙面）：+Mux 繞 +X 軸（+Y拉 / −Y壓）；+Muy 繞 +Y 軸（−X拉 / +X壓）；可輸入正負號反轉方向。
                   </div>
                 </div>
               </div>
@@ -3988,7 +3992,8 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           }
                           className={SELECT_CLS}
                         >
-                          <option value="anchor_friction">摩擦＋錨栓抗剪</option>
+                          <option value="anchor_only">錨栓直接抗剪（不計底板摩擦）</option>
+                          <option value="anchor_friction">扣除底板摩擦＋錨栓抗剪</option>
                           <option value="shear_lug">配置剪力榫 (Shear Lug)</option>
                         </select>
                       </div>
@@ -4280,6 +4285,11 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       <div className="mt-1.5 space-y-0.5 font-mono text-[10.5px]">
                         <div className="text-slate-700 dark:text-[#cbd5e1]">需求：{m.demandLabel}</div>
                         <div className="text-blue-700 dark:text-[#38bdf8]">容量：{m.capacityLabel}</div>
+                        {m.note && (
+                          <div className="pt-0.5 text-[10px] leading-snug text-slate-500 dark:text-[#8494a7]">
+                            {m.note}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}

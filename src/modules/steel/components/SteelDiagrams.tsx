@@ -1420,6 +1420,83 @@ function clusterAxisCoords(values: number[], tolMm = 2.0): number[] {
   return groups.map((g) => g.reduce((s, v) => s + v, 0) / g.length);
 }
 
+const ANCHOR_STRESS_STOPS: Array<{ ratio: number; hex: string; rgb: [number, number, number] }> = [
+  { ratio: 0.0, hex: '#0284c7', rgb: [2, 132, 199] },     // 深天藍（無拉力／極低受力）
+  { ratio: 0.15, hex: '#06b6d4', rgb: [6, 182, 212] },    // 青藍
+  { ratio: 0.3, hex: '#10b981', rgb: [16, 185, 129] },    // 翠綠
+  { ratio: 0.45, hex: '#84cc16', rgb: [132, 204, 22] },   // 萊姆綠
+  { ratio: 0.6, hex: '#eab308', rgb: [234, 179, 8] },     // 金黃
+  { ratio: 0.75, hex: '#f97316', rgb: [249, 115, 22] },   // 鮮橘
+  { ratio: 0.9, hex: '#ef4444', rgb: [239, 68, 68] },     // 正紅
+  { ratio: 1.0, hex: '#be123c', rgb: [190, 18, 60] },     // 緋紅（極限 1.0）
+  { ratio: 1.25, hex: '#7e22ce', rgb: [126, 34, 206] },   // 深紫紅（超限 NG）
+];
+
+function getAnchorStressStyle(ratio: number): { fill: string; textFill: string } {
+  const r = Math.max(0, Number.isFinite(ratio) ? ratio : 0);
+  const last = ANCHOR_STRESS_STOPS[ANCHOR_STRESS_STOPS.length - 1];
+  let rgb: [number, number, number] = last.rgb;
+  if (r <= ANCHOR_STRESS_STOPS[0].ratio) {
+    rgb = ANCHOR_STRESS_STOPS[0].rgb;
+  } else if (r < last.ratio) {
+    for (let i = 0; i < ANCHOR_STRESS_STOPS.length - 1; i++) {
+      const a = ANCHOR_STRESS_STOPS[i];
+      const b = ANCHOR_STRESS_STOPS[i + 1];
+      if (r >= a.ratio && r <= b.ratio) {
+        const t = (r - a.ratio) / Math.max(b.ratio - a.ratio, 1e-6);
+        rgb = [
+          Math.round(a.rgb[0] + (b.rgb[0] - a.rgb[0]) * t),
+          Math.round(a.rgb[1] + (b.rgb[1] - a.rgb[1]) * t),
+          Math.round(a.rgb[2] + (b.rgb[2] - a.rgb[2]) * t),
+        ];
+        break;
+      }
+    }
+  }
+  const lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+  return {
+    fill: `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`,
+    textFill: lum > 162 ? '#0f172a' : '#ffffff',
+  };
+}
+
+/** Sutherland-Hodgman 裁剪：求底板矩形 [-N/2,N/2]×[-B/2,B/2] 內滿足 c0 + cx·x + cy·y ≥ 0 之混凝土受壓區多邊形 */
+function clipPlateCompressionPolygon(
+  N: number,
+  B: number,
+  c0: number,
+  cx: number,
+  cy: number
+): Array<{ x: number; y: number }> {
+  const poly: Array<{ x: number; y: number }> = [
+    { x: -N / 2, y: -B / 2 },
+    { x: N / 2, y: -B / 2 },
+    { x: N / 2, y: B / 2 },
+    { x: -N / 2, y: B / 2 },
+  ];
+  const evalFn = (p: { x: number; y: number }) => c0 + cx * p.x + cy * p.y;
+  const out: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const fa = evalFn(a);
+    const fb = evalFn(b);
+    const inA = fa >= -1e-9;
+    const inB = fb >= -1e-9;
+    if (inA && inB) {
+      out.push(b);
+    } else if (inA && !inB) {
+      const t = fa / Math.max(fa - fb, 1e-12);
+      out.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
+    } else if (!inA && inB) {
+      const t = fa / Math.max(fa - fb, 1e-12);
+      out.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
+      out.push(b);
+    }
+  }
+  return out;
+}
+
 /** 4. Column Base Plate & Anchor Rod Plan + Stress Elevation SVG (Interactive X/Y Anchors + Column X/Y Rotation) */
 export const BasePlateSvg: React.FC<{
   input: SteelBasePlateInput;
@@ -1448,7 +1525,7 @@ export const BasePlateSvg: React.FC<{
   const dragSnapshotRef = useRef<CustomAnchorCoord[]>([]);
 
   const W = 796;
-  const H = 416;
+  const H = 434;
 
   // Left half: Plan view (shows Concrete Pedestal N2 x B2 + Steel Base Plate N x B + Anchors)
   const planCx = 204;
@@ -1711,6 +1788,17 @@ export const BasePlateSvg: React.FC<{
   const hefRatio = Math.min(Math.max(input.anchorEmbedmentMm / Math.max(pedHeightMm, 150), 0.25), 0.88);
   const elAnchorBotY = pedTopY + pedH * hefRatio;
 
+  // Compute governing per-anchor D/C utilization (combining TW steel §10.3-3 & Concrete Ch.17 §17.6.1/§17.7.1/§17.8)
+  const anchorUtils = anchors.map((_, idx) => {
+    const af = result.anchorForces[idx];
+    const tKN = af?.tensionKN ?? 0;
+    const vKN = af?.shearResultantKN ?? 0;
+    const rN = tKN > 1e-4 ? tKN / Math.max(result.concreteCh17.phiNsaSingleKN, 0.1) : 0;
+    const rV = vKN > 1e-4 ? vKN / Math.max(result.concreteCh17.phiVsaSingleKN, 0.1) : 0;
+    const ch17Comb = rN <= 0.2 || rV <= 0.2 ? Math.max(rN, rV) : (rN + rV) / 1.2;
+    return Math.max(af?.steelInteractionRatio ?? 0, ch17Comb);
+  });
+
   // Selected anchor live readout details
   const selectedIndex = selectedAnchorId
     ? anchors.findIndex((a) => a.id === selectedAnchorId)
@@ -1727,6 +1815,17 @@ export const BasePlateSvg: React.FC<{
         if (interactive && !draggingId) onSelectAnchor?.(null);
       }}
     >
+      <defs>
+        <linearGradient id="anchor-stress-scale-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+          {ANCHOR_STRESS_STOPS.map((st) => (
+            <stop
+              key={st.ratio}
+              offset={`${Math.min(100, (st.ratio / 1.25) * 100).toFixed(1)}%`}
+              stopColor={st.hex}
+            />
+          ))}
+        </linearGradient>
+      </defs>
       <rect width={W} height={H} fill={c.bg} rx={4} />
       <text x={16} y={22} fill={c.ink} fontSize={11.5} fontWeight={700}>
         柱底板、混凝土基座尺寸與錨栓受力分佈圖
@@ -1759,17 +1858,23 @@ export const BasePlateSvg: React.FC<{
         平面圖 · 基座 {pedN}×{pedB} / 底板 {input.plateNMm}×{input.plateBMm} mm · 鋼柱 {result.columnOrientation} 向
       </text>
 
-      {/* Compact X / Y Coordinate Compass in top-left of Plan View */}
-      <g fontFamily="JetBrains Mono, monospace" fontSize={8.0} fill={c.muted}>
-        <line x1={16} y1={72} x2={36} y2={72} stroke={c.accent} strokeWidth={1.2} />
-        <polygon points="38,72 33.5,69.5 33.5,74.5" fill={c.accent} />
-        <text x={41} y={75} fill={c.accent} fontWeight={700}>
-          X
+      {/* Compact 3D Right-Hand Coordinate Compass (+X right, +Y up, +Z out of page) */}
+      <g fontFamily="JetBrains Mono, monospace" fontSize={7.8} fill={c.muted} pointerEvents="none">
+        <line x1={18} y1={72} x2={38} y2={72} stroke={c.accent} strokeWidth={1.2} />
+        <polygon points="40,72 35.5,69.5 35.5,74.5" fill={c.accent} />
+        <text x={43} y={74.8} fill={c.accent} fontWeight={700}>
+          +X
         </text>
-        <line x1={16} y1={72} x2={16} y2={52} stroke={c.accent} strokeWidth={1.2} />
-        <polygon points="16,50 13.5,54.5 18.5,54.5" fill={c.accent} />
-        <text x={13} y={46} fill={c.accent} fontWeight={700}>
-          Y
+        <line x1={18} y1={72} x2={18} y2={52} stroke={c.accent} strokeWidth={1.2} />
+        <polygon points="18,50 15.5,54.5 20.5,54.5" fill={c.accent} />
+        <text x={14} y={46.5} fill={c.accent} fontWeight={700}>
+          +Y
+        </text>
+        {/* +Z out of page symbol ⊙ */}
+        <circle cx={18} cy={72} r={3.6} fill={c.bg} stroke={c.accent} strokeWidth={1.1} />
+        <circle cx={18} cy={72} r={1.3} fill={c.accent} />
+        <text x={11} y={84.5} fill={c.accent} fontSize={7.0} fontWeight={600}>
+          +Z⊙ 右手定則
         </text>
       </g>
 
@@ -1845,6 +1950,49 @@ export const BasePlateSvg: React.FC<{
         className={interactive ? 'cursor-crosshair' : undefined}
         onDoubleClick={handlePlateDoubleClick}
       />
+
+      {/* Right-Hand-Rule Concrete Compression Bearing Zone Shading on Plan View */}
+      {(() => {
+        if (result.compressionAreaRatio <= 0.005 || result.compressionAreaRatio >= 0.995) return null;
+        const poly = clipPlateCompressionPolygon(
+          plateN,
+          plateB,
+          result.bearingPlaneC0,
+          result.bearingPlaneCx,
+          result.bearingPlaneCy
+        );
+        if (poly.length < 3) return null;
+        const ptsStr = poly
+          .map((p) => `${toPlanX(p.x).toFixed(1)},${toPlanY(p.y).toFixed(1)}`)
+          .join(' ');
+        const cxPoly = poly.reduce((s, p) => s + p.x, 0) / poly.length;
+        const cyPoly = poly.reduce((s, p) => s + p.y, 0) / poly.length;
+        return (
+          <g pointerEvents="none">
+            <polygon
+              points={ptsStr}
+              fill={result.bearingRatio <= 1.0 ? c.ok : c.ng}
+              fillOpacity={isDark ? 0.16 : 0.14}
+              stroke={result.bearingRatio <= 1.0 ? c.ok : c.ng}
+              strokeWidth={1.0}
+              strokeDasharray="3 2"
+              strokeOpacity={0.75}
+            />
+            <text
+              x={toPlanX(cxPoly)}
+              y={toPlanY(cyPoly) + 3}
+              fill={result.bearingRatio <= 1.0 ? c.ok : c.ng}
+              fontSize={7.2}
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight={700}
+              textAnchor="middle"
+              fillOpacity={0.85}
+            >
+              受壓區
+            </text>
+          </g>
+        );
+      })()}
 
       {/* Plate centerlines */}
       <line
@@ -1929,23 +2077,131 @@ export const BasePlateSvg: React.FC<{
             strokeLinejoin="miter"
           />
         )}
+
+        {/* Right-Hand-Rule Applied Force & Moment Vectors on Plan View */}
+        {/* 1. Double-headed Right-Hand-Rule Moment Vector Mux (along +X if Mux>0, -X if Mux<0) */}
+        {Math.abs(result.muXKNm) > 1e-3 && (() => {
+          const sgn = result.muXKNm >= 0 ? 1 : -1;
+          const len = 34;
+          const x1 = planCx;
+          const x2 = planCx + sgn * len;
+          const y0 = planCy;
+          return (
+            <g>
+              <line x1={x1} y1={y0} x2={x2} y2={y0} stroke={c.warn} strokeWidth={1.7} />
+              <polygon
+                points={`${x2 + sgn * 2},${y0} ${x2 - sgn * 4.5},${y0 - 3} ${x2 - sgn * 4.5},${y0 + 3}`}
+                fill={c.warn}
+              />
+              <polygon
+                points={`${x2 - sgn * 4},${y0} ${x2 - sgn * 10.5},${y0 - 3} ${x2 - sgn * 10.5},${y0 + 3}`}
+                fill={c.warn}
+              />
+              <text
+                x={x2 + sgn * 5}
+                y={y0 - 4.5}
+                fill={c.warn}
+                fontSize={7.5}
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                textAnchor={sgn > 0 ? 'start' : 'end'}
+              >
+                {sgn > 0 ? '+Mux' : '-Mux'}
+              </text>
+            </g>
+          );
+        })()}
+
+        {/* 2. Double-headed Right-Hand-Rule Moment Vector Muy (along +Y if Muy>0, -Y if Muy<0) */}
+        {Math.abs(result.muYKNm) > 1e-3 && (() => {
+          const sgn = result.muYKNm >= 0 ? 1 : -1; // +1 = +Y (SVG up => -y), -1 = -Y (SVG down => +y)
+          const len = 34;
+          const x0 = planCx;
+          const y1 = planCy;
+          const y2 = planCy - sgn * len;
+          return (
+            <g>
+              <line x1={x0} y1={y1} x2={x0} y2={y2} stroke={c.warn} strokeWidth={1.7} />
+              <polygon
+                points={`${x0},${y2 - sgn * 2} ${x0 - 3},${y2 + sgn * 4.5} ${x0 + 3},${y2 + sgn * 4.5}`}
+                fill={c.warn}
+              />
+              <polygon
+                points={`${x0},${y2 + sgn * 4} ${x0 - 3},${y2 + sgn * 10.5} ${x0 + 3},${y2 + sgn * 10.5}`}
+                fill={c.warn}
+              />
+              <text
+                x={x0 + 5}
+                y={y2 + (sgn > 0 ? 2 : 6)}
+                fill={c.warn}
+                fontSize={7.5}
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                textAnchor="start"
+              >
+                {sgn > 0 ? '+Muy' : '-Muy'}
+              </text>
+            </g>
+          );
+        })()}
+
+        {/* 3. Resultant Shear Vector V = (Vux, Vuy) pointing along actual shear direction */}
+        {result.vuResultantKN > 1e-3 && (() => {
+          const ux = result.vuXKN / result.vuResultantKN;
+          const uy = result.vuYKN / result.vuResultantKN;
+          const len = 26;
+          const dx = ux * len;
+          const dy = -uy * len; // SVG Y is downward
+          const vx2 = planCx + dx;
+          const vy2 = planCy + dy;
+          const px = -dy / len;
+          const py = dx / len;
+          const tipX = vx2 + (dx / len) * 2.5;
+          const tipY = vy2 + (dy / len) * 2.5;
+          const baseX = vx2 - (dx / len) * 4.5;
+          const baseY = vy2 - (dy / len) * 4.5;
+          const shearCol = isDark ? '#38bdf8' : '#0284c7';
+          return (
+            <g>
+              <line
+                x1={planCx}
+                y1={planCy}
+                x2={vx2}
+                y2={vy2}
+                stroke={shearCol}
+                strokeWidth={1.6}
+                strokeDasharray="3 1.5"
+              />
+              <polygon
+                points={`${tipX.toFixed(1)},${tipY.toFixed(1)} ${(baseX + px * 3).toFixed(1)},${(baseY + py * 3).toFixed(1)} ${(baseX - px * 3).toFixed(1)},${(baseY - py * 3).toFixed(1)}`}
+                fill={shearCol}
+              />
+              <text
+                x={vx2 + (dx / len) * 9}
+                y={vy2 + (dy / len) * 9 + 2.5}
+                fill={shearCol}
+                fontSize={7.4}
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                textAnchor="middle"
+              >
+                V
+              </text>
+            </g>
+          );
+        })()}
       </g>
 
-      {/* Arbitrary X/Y Anchor Rods colored by ACTUAL biaxial tension/compression state */}
+      {/* Arbitrary X/Y Anchor Rods colored by continuous 9-stop D/C stress spectrum */}
       {anchors.map((a, idx) => {
         const ax = toPlanX(a.xMm);
         const ay = toPlanY(a.yMm);
         const isSelected = selectedAnchorId === a.id;
         const af = result.anchorForces[idx];
-        const inTension = (af?.tensionKN ?? 0) > 1e-3;
-        const isOverstressed = (af?.steelInteractionRatio ?? 0) > 1.0;
-        const fillCol = isOverstressed
-          ? c.ng
-          : inTension
-            ? '#f97316'
-            : a.xMm < -1e-3 && !result.isBiaxialMoment
-              ? c.warn
-              : c.ok;
+        const util = anchorUtils[idx] ?? 0;
+        const { fill: fillCol, textFill } = getAnchorStressStyle(util);
+        const isOverstressed = util > 1.0;
+        const haloR = util > 0.05 ? 6.0 + Math.min(util, 1.25) * 2.4 : 0;
         return (
           <g
             key={a.id}
@@ -1959,12 +2215,28 @@ export const BasePlateSvg: React.FC<{
             onPointerMove={handleAnchorPointerMove}
             onPointerUp={handleAnchorPointerUp}
           >
+            <title>
+              {`#${idx + 1} (${a.xMm.toFixed(0)}, ${a.yMm.toFixed(0)} mm) · 拉力 T=${formatForce(af?.tensionKN ?? 0, unit, 1)} · 剪力 V=${formatForce(af?.shearResultantKN ?? 0, unit, 1)} · 單栓 D/C=${util.toFixed(2)}`}
+            </title>
             {interactive && <circle cx={ax} cy={ay} r={9.5} fill="transparent" />}
+            {haloR > 0 && (
+              <circle
+                cx={ax}
+                cy={ay}
+                r={haloR}
+                fill={fillCol}
+                fillOpacity={isOverstressed ? 0.28 : 0.2}
+                stroke={isOverstressed ? fillCol : 'none'}
+                strokeWidth={isOverstressed ? 1.0 : 0}
+                strokeOpacity={0.75}
+                pointerEvents="none"
+              />
+            )}
             {isSelected && (
               <circle
                 cx={ax}
                 cy={ay}
-                r={8.2}
+                r={8.6}
                 fill="none"
                 stroke={c.accent}
                 strokeWidth={1.5}
@@ -1976,7 +2248,7 @@ export const BasePlateSvg: React.FC<{
             <circle
               cx={ax}
               cy={ay}
-              r={isSelected ? 5.2 : 4.5}
+              r={isSelected ? 5.3 : 4.7}
               fill={fillCol}
               stroke={isSelected ? c.ink : c.bg}
               strokeWidth={isSelected ? 1.5 : 1.1}
@@ -1985,7 +2257,7 @@ export const BasePlateSvg: React.FC<{
               <text
                 x={ax}
                 y={ay + 2.4}
-                fill="#ffffff"
+                fill={textFill}
                 fontSize={5.8}
                 fontFamily="JetBrains Mono, monospace"
                 fontWeight={700}
@@ -2173,9 +2445,52 @@ export const BasePlateSvg: React.FC<{
         </text>
       </g>
 
-      {/* Bottom Plan Summary OR Selected Anchor Live Readout (including individual Ti, Vi & pedestal ca) */}
+      {/* Plan View: Continuous 9-Stop Anchor Stress Color-Scale Legend Bar */}
+      <g fontFamily="JetBrains Mono, monospace" pointerEvents="none">
+        <text x={32} y={H - 36} fill={c.muted} fontSize={7.6} fontWeight={600}>
+          錨栓受力色階 (D/C)
+        </text>
+        <rect
+          x={130}
+          y={H - 43}
+          width={230}
+          height={8}
+          rx={2}
+          fill="url(#anchor-stress-scale-grad)"
+          stroke={c.grid}
+          strokeWidth={0.7}
+        />
+        {[
+          { label: '0', frac: 0 },
+          { label: '0.25', frac: 0.2 },
+          { label: '0.50', frac: 0.4 },
+          { label: '0.75', frac: 0.6 },
+          { label: '1.0', frac: 0.8 },
+          { label: '1.25+', frac: 1.0 },
+        ].map((tick) => {
+          const tx = 130 + tick.frac * 230;
+          return (
+            <g key={tick.label}>
+              <line x1={tx} y1={H - 35} x2={tx} y2={H - 32.5} stroke={c.muted} strokeWidth={0.7} />
+              <text
+                x={tx}
+                y={H - 25}
+                fill={tick.label === '1.0' || tick.label === '1.25+' ? c.ng : c.muted}
+                fontSize={7.1}
+                fontWeight={tick.label === '1.0' ? 700 : 500}
+                textAnchor={tick.frac === 0 ? 'start' : tick.frac === 1 ? 'end' : 'middle'}
+              >
+                {tick.label}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+
+      {/* Bottom Plan Summary OR Selected Anchor Live Readout (including individual Ti, Vi, D/C & pedestal ca) */}
       {selectedAnchor ? (() => {
         const selForce = result.anchorForces[selectedIndex];
+        const selUtil = anchorUtils[selectedIndex] ?? 0;
         const caL = pedN / 2 + selectedAnchor.xMm;
         const caR = pedN / 2 - selectedAnchor.xMm;
         const caT = pedB / 2 - selectedAnchor.yMm;
@@ -2183,24 +2498,24 @@ export const BasePlateSvg: React.FC<{
         return (
           <text
             x={planCx}
-            y={H - 10}
+            y={H - 9}
             fill={c.accent}
-            fontSize={7.9}
+            fontSize={7.8}
             fontFamily="JetBrains Mono, monospace"
             fontWeight={700}
             textAnchor="middle"
           >
             #{selectedIndex + 1} ({selectedAnchor.xMm.toFixed(0)},{selectedAnchor.yMm.toFixed(0)}) · T=
-            {formatForce(selForce?.tensionKN ?? 0, unit, 1)} V={formatForce(selForce?.shearResultantKN ?? 0, unit, 1)} · 基座邊距
-            {Math.min(caL, caR, caT, caB).toFixed(0)}mm
+            {formatForce(selForce?.tensionKN ?? 0, unit, 1)} V={formatForce(selForce?.shearResultantKN ?? 0, unit, 1)} · D/C=
+            {selUtil.toFixed(2)} · ca={Math.min(caL, caR, caT, caB).toFixed(0)}mm
           </text>
         );
       })() : (
         <text
           x={planCx}
-          y={H - 10}
+          y={H - 9}
           fill={c.muted}
-          fontSize={8.3}
+          fontSize={8.2}
           fontFamily="JetBrains Mono, monospace"
           textAnchor="middle"
         >
@@ -2209,10 +2524,24 @@ export const BasePlateSvg: React.FC<{
         </text>
       )}
 
-      {/* ================= ELEVATION VIEW (Right) ================= */}
+      {/* ================= ELEVATION VIEW (Right: X-Z plane looking toward +Y) ================= */}
       <text x={elX0 + elW / 2} y={42} fill={c.muted} fontSize={9.4} textAnchor="middle">
-        側視立面圖 · 混凝土基座 ({pedN} × {pedHeightMm} mm) 與支承應力分佈
+        側視立面圖 (X-Z 平面) · 基座 ({pedN} × {pedHeightMm} mm) 與支承應力
       </text>
+
+      {/* Elevation Coordinate Triad (+X right, +Z up, +Y into screen ⊗) */}
+      <g fontFamily="JetBrains Mono, monospace" fontSize={7.4} fill={c.accent} pointerEvents="none">
+        <line x1={422} y1={72} x2={440} y2={72} stroke={c.accent} strokeWidth={1.1} />
+        <polygon points="442,72 438,69.8 438,74.2" fill={c.accent} />
+        <text x={444} y={74.5} fontWeight={700}>+X</text>
+        <line x1={422} y1={72} x2={422} y2={54} stroke={c.accent} strokeWidth={1.1} />
+        <polygon points="422,52 419.8,56 424.2,56" fill={c.accent} />
+        <text x={418} y={49.5} fontWeight={700}>+Z</text>
+        <circle cx={422} cy={72} r={3.2} fill={c.bg} stroke={c.accent} strokeWidth={1.0} />
+        <line x1={420} y1={70} x2={424} y2={74} stroke={c.accent} strokeWidth={0.9} />
+        <line x1={424} y1={70} x2={420} y2={74} stroke={c.accent} strokeWidth={0.9} />
+        <text x={416} y={84} fontSize={6.8} fontWeight={600}>+Y⊗</text>
+      </g>
 
       {/* Column shaft (scaled to true dimension along N/X, rotated profile lines, NO dimensions) */}
       <g pointerEvents="none">
@@ -2268,20 +2597,86 @@ export const BasePlateSvg: React.FC<{
             />
           </>
         )}
+
+        {/* Right-Hand-Rule Elevation Force Arrows: Pu (-Z down if comp, +Z up if tension), Vux (±X), Muy (CW if +Muy, CCW if -Muy) */}
+        {Math.abs(input.puKN) > 1e-3 && (() => {
+          const isComp = input.puKN >= 0;
+          const px0 = colShaftCenter;
+          const yTop = 48;
+          const yBot = 64;
+          const colP = isComp ? c.ink : c.ng;
+          return (
+            <g>
+              <line x1={px0} y1={yTop} x2={px0} y2={yBot} stroke={colP} strokeWidth={1.6} />
+              {isComp ? (
+                <polygon points={`${px0},${yBot + 2} ${px0 - 3.2},${yBot - 3.5} ${px0 + 3.2},${yBot - 3.5}`} fill={colP} />
+              ) : (
+                <polygon points={`${px0},${yTop - 2} ${px0 - 3.2},${yTop + 3.5} ${px0 + 3.2},${yTop + 3.5}`} fill={colP} />
+              )}
+            </g>
+          );
+        })()}
+        {Math.abs(result.vuXKN) > 1e-3 && (() => {
+          const sgn = result.vuXKN >= 0 ? 1 : -1;
+          const vx1 = colShaftCenter - sgn * 18;
+          const vx2 = colShaftCenter + sgn * 18;
+          const vy = 136;
+          const shearCol = isDark ? '#38bdf8' : '#0284c7';
+          return (
+            <g>
+              <line x1={vx1} y1={vy} x2={vx2} y2={vy} stroke={shearCol} strokeWidth={1.5} />
+              <polygon
+                points={`${vx2 + sgn * 2},${vy} ${vx2 - sgn * 4.5},${vy - 2.8} ${vx2 - sgn * 4.5},${vy + 2.8}`}
+                fill={shearCol}
+              />
+              <text
+                x={colShaftCenter}
+                y={vy - 4}
+                fill={shearCol}
+                fontSize={7.6}
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                textAnchor="middle"
+              >
+                Vux={formatForce(result.vuXKN, unit, 0)}
+              </text>
+            </g>
+          );
+        })()}
+        {Math.abs(result.muYKNm) > 1e-3 && (() => {
+          // +Y points INTO screen (⊗) => +Muy curls CLOCKWISE (pushes +X right down, lifts -X left up)
+          const cw = result.muYKNm >= 0;
+          const mx = colShaftCenter;
+          const my = 152;
+          return (
+            <g>
+              <path
+                d={`M ${mx - 14} ${my} A 14 9 0 0 1 ${mx + 14} ${my}`}
+                fill="none"
+                stroke={c.warn}
+                strokeWidth={1.5}
+              />
+              {cw ? (
+                <polygon points={`${mx + 15.5},${my + 2} ${mx + 10.5},${my - 3} ${mx + 16},${my - 4.5}`} fill={c.warn} />
+              ) : (
+                <polygon points={`${mx - 15.5},${my + 2} ${mx - 10.5},${my - 3} ${mx - 16},${my - 4.5}`} fill={c.warn} />
+              )}
+            </g>
+          );
+        })()}
       </g>
 
       {/* Load Pu + Biaxial Mu + Biaxial Vu labels */}
-      <text x={elX0 + elW / 2} y={86} fill={c.ink} fontSize={9.0} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
+      <text x={elX0 + elW / 2} y={84} fill={c.ink} fontSize={8.8} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
         Pu={formatForce(input.puKN, unit, 0)} · Vu={formatForce(result.vuResultantKN, unit, 0)}
       </text>
-      <text x={elX0 + elW / 2} y={101} fill={c.warn} fontSize={8.8} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-        Mux={formatMoment(input.muKNm, unit, 0)}
-        {Math.abs(input.muyKNm ?? 0) > 1e-3 ? ` · Muy=${formatMoment(input.muyKNm ?? 0, unit, 0)}` : ''}
+      <text x={elX0 + elW / 2} y={98} fill={c.warn} fontSize={8.6} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
+        Mux={formatMoment(result.muXKNm, unit, 0)} · Muy={formatMoment(result.muYKNm, unit, 0)}
       </text>
       {(Math.abs(input.vuyKN ?? 0) > 1e-3 || result.shearTransferMode === 'shear_lug') && (
-        <text x={elX0 + elW / 2} y={115} fill={c.muted} fontSize={8.0} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
+        <text x={elX0 + elW / 2} y={112} fill={c.muted} fontSize={7.8} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
           {Math.abs(input.vuyKN ?? 0) > 1e-3
-            ? `Vx=${formatForce(result.vuXKN, unit, 0)} / Vy=${formatForce(result.vuYKN, unit, 0)}`
+            ? `Vux=${formatForce(result.vuXKN, unit, 0)} / Vuy=${formatForce(result.vuYKN, unit, 0)}`
             : `剪力榫 ${input.shearLugWidthMm ?? 300}×${input.shearLugDepthMm ?? 150}mm (§17.11)`}
         </text>
       )}
@@ -2366,10 +2761,13 @@ export const BasePlateSvg: React.FC<{
         </g>
       )}
 
-      {/* Embedded Anchor Rods at every unique clustered X-position */}
+      {/* Embedded Anchor Rods at every unique clustered X-position (synced to max stress color in that column) */}
       {elAnchorXs.map((rod, idx) => {
-        const isTensRod = rod.xCenterMm < -1e-3 && result.tensionForceTuKN > 0;
-        const rodStroke = isTensRod ? c.ng : c.muted;
+        const colUtils = anchors
+          .map((a, i) => (Math.abs(a.xMm - rod.xCenterMm) <= 3.0 ? anchorUtils[i] ?? 0 : -1))
+          .filter((u) => u >= 0);
+        const maxColUtil = colUtils.length > 0 ? Math.max(...colUtils) : 0;
+        const rodStroke = maxColUtil > 0.05 ? getAnchorStressStyle(maxColUtil).fill : c.muted;
         const isHook = result.concreteCh17.installType === 'cast_hook';
         return (
           <g key={`el-rod-${idx}`}>
@@ -2457,38 +2855,65 @@ export const BasePlateSvg: React.FC<{
         </text>
       </g>
 
-      {/* Tension force Tu indicator on left tension anchor */}
-      {result.tensionForceTuKN > 0 && elLeftmost && (
-        <text x={elLeftmost.svgX + 8} y={pedTopY + 70} fill={c.ng} fontSize={9.0} fontFamily="JetBrains Mono, monospace" fontWeight={700}>
-          ↑ Tu={formatForce(result.tensionForceTuKN, unit, 0)}
-        </text>
-      )}
+      {/* Tension force Tu indicator positioned on actual right-hand-rule tension side */}
+      {result.tensionForceTuKN > 0 && (() => {
+        const compOnLeft = result.bearingPlaneCx < -1e-6;
+        const tensAnchor = compOnLeft ? elRightmost : elLeftmost;
+        if (!tensAnchor) return null;
+        return (
+          <text
+            x={compOnLeft ? tensAnchor.svgX - 8 : tensAnchor.svgX + 8}
+            y={pedTopY + 70}
+            fill={c.ng}
+            fontSize={9.0}
+            fontFamily="JetBrains Mono, monospace"
+            fontWeight={700}
+            textAnchor={compOnLeft ? 'end' : 'start'}
+          >
+            ↑ Tu={formatForce(result.tensionForceTuKN, unit, 0)}
+          </text>
+        );
+      })()}
 
-      {/* Concrete Bearing Stress Block (Right compressed side, length Y) */}
-      <rect
-        x={elX0 + elW - yWidthPx}
-        y={pedTopY + 5}
-        width={yWidthPx}
-        height={30}
-        fill={result.bearingRatio <= 1.0 ? c.ok : c.ng}
-        fillOpacity={0.28}
-        stroke={result.bearingRatio <= 1.0 ? c.ok : c.ng}
-        strokeWidth={1.4}
-      />
-      <text
-        x={elX0 + elW - yWidthPx / 2}
-        y={pedTopY + 24}
-        fill={c.ink}
-        fontSize={8.6}
-        fontFamily="JetBrains Mono, monospace"
-        textAnchor="middle"
-        fontWeight={700}
-      >
-        fp={result.bearingStressMpa.toFixed(1)} MPa · Y={result.bearingLengthYMm.toFixed(0)}mm
-      </text>
+      {/* Concrete Bearing Stress Block (positioned on actual right-hand-rule compressed side along X) */}
+      {result.compressionAreaRatio > 0.005 && (() => {
+        const compOnLeft = result.bearingPlaneCx < -1e-6;
+        const compOnRight = result.bearingPlaneCx > 1e-6;
+        const blockW = compOnLeft || compOnRight ? yWidthPx : elW;
+        const blockX = compOnRight ? elX0 + elW - blockW : elX0;
+        const dimLabel =
+          Math.abs(result.muXKNm) > 1e-3 && Math.abs(result.muYKNm) <= 1e-3
+            ? `By=${result.bearingLengthBMm.toFixed(0)}mm`
+            : `Y=${result.bearingLengthYMm.toFixed(0)}mm`;
+        return (
+          <>
+            <rect
+              x={blockX}
+              y={pedTopY + 5}
+              width={blockW}
+              height={30}
+              fill={result.bearingRatio <= 1.0 ? c.ok : c.ng}
+              fillOpacity={0.28}
+              stroke={result.bearingRatio <= 1.0 ? c.ok : c.ng}
+              strokeWidth={1.4}
+            />
+            <text
+              x={blockX + blockW / 2}
+              y={pedTopY + 24}
+              fill={c.ink}
+              fontSize={8.5}
+              fontFamily="JetBrains Mono, monospace"
+              textAnchor="middle"
+              fontWeight={700}
+            >
+              fp={result.bearingStressMpa.toFixed(1)} MPa · {dimLabel}
+            </text>
+          </>
+        );
+      })()}
 
-      <text x={elX0 + elW / 2} y={H - 10} fill={c.muted} fontSize={8.3} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-        fc&apos;={input.concreteFcMpa} MPa · λa={result.concreteCh17.lambdaAConcrete.toFixed(2)} · tp={input.plateThicknessMm} mm · e={result.eccentricityMm.toFixed(0)} mm
+      <text x={elX0 + elW / 2} y={H - 10} fill={c.muted} fontSize={8.2} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
+        fc&apos;={input.concreteFcMpa} MPa · λa={result.concreteCh17.lambdaAConcrete.toFixed(2)} · tp={input.plateThicknessMm} mm · ex={result.eccentricityMm.toFixed(0)} ey={result.eccentricityYMm.toFixed(0)} mm
       </text>
     </svg>
   );

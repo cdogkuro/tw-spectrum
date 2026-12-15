@@ -2035,6 +2035,9 @@ function solveBiaxialBasePlate(params: {
   compressionAreaRatio: number;
   bearingLengthXMm: number;
   bearingLengthBMm: number;
+  bearingPlaneC0: number;
+  bearingPlaneCx: number;
+  bearingPlaneCy: number;
   anchorTensionsKN: number[];
   totalTensionKN: number;
 } {
@@ -2059,18 +2062,27 @@ function solveBiaxialBasePlate(params: {
   }
   const nFibers = fibersX.length;
 
-  // Initial linear elastic guess
+  // 右手定則座標系：+X 向右、+Y 向上、+Z 出紙面（向上）
+  // 混凝土向上反力 Rz = +s·dA (s>0)；錨栓向下拉住底板 Rz = -T = +s·kAnchor (s<0)
+  // 力矩平衡 r × R = (y·Rz, -x·Rz, 0)：
+  //   ΣFz = 0 => ΣRz = +Pu
+  //   ΣMx = 0 => Mux + Σ(y·Rz) = 0 => Σ(y·Rz) = -Mux  （+Mux 繞+X軸：+Y受拉、-Y受壓）
+  //   ΣMy = 0 => Muy - Σ(x·Rz) = 0 => Σ(x·Rz) = +Muy  （+Muy 繞+Y軸：-X受拉、+X受壓）
+  const targetX = muyNmm;
+  const targetY = -muxNmm;
+
   const area = N * B;
-  const ixPlate = (B * Math.pow(N, 3)) / 12;
-  const iyPlate = (N * Math.pow(B, 3)) / 12;
-  let c0 = puN / area;
-  let cx = muxNmm / ixPlate;
-  let cy = muyNmm / iyPlate;
+  const ixPlate = (B * Math.pow(N, 3)) / 12; // ∫ x² dA
+  const iyPlate = (N * Math.pow(B, 3)) / 12; // ∫ y² dA
+  const anchorKTotal = Math.max(anchors.length * kAnchor, 1);
+  let c0 = puN >= 0 ? puN / area : puN / anchorKTotal;
+  let cx = targetX / ixPlate;
+  let cy = targetY / iyPlate;
 
   const evalResiduals = (v0: number, vx: number, vy: number) => {
     let fP = 0;
-    let fMx = 0;
-    let fMy = 0;
+    let fX = 0; // Σ(x · Rz) -> targetX = +Muy
+    let fY = 0; // Σ(y · Rz) -> targetY = -Mux
     let j00 = 0, j01 = 0, j02 = 0;
     let j11 = 0, j12 = 0, j22 = 0;
 
@@ -2081,8 +2093,8 @@ function solveBiaxialBasePlate(params: {
       if (s > 0) {
         const f = s * dA;
         fP += f;
-        fMx += f * x;
-        fMy += f * y;
+        fX += f * x;
+        fY += f * y;
         j00 += dA;
         j01 += dA * x;
         j02 += dA * y;
@@ -2096,12 +2108,10 @@ function solveBiaxialBasePlate(params: {
       const y = anchors[i].yMm;
       const s = v0 + vx * x + vy * y;
       if (s < 0) {
-        // Tension force T = (-s) * kAnchor contributes -T to P, -T*x to Mx, -T*y to My
-        // Note: -T = s * kAnchor, so derivative wrt v0 is +kAnchor (SPD!)
         const f = s * kAnchor;
         fP += f;
-        fMx += f * x;
-        fMy += f * y;
+        fX += f * x;
+        fY += f * y;
         j00 += kAnchor;
         j01 += kAnchor * x;
         j02 += kAnchor * y;
@@ -2111,25 +2121,24 @@ function solveBiaxialBasePlate(params: {
       }
     }
     const r0 = fP - puN;
-    const r1 = fMx - muxNmm;
-    const r2 = fMy - muyNmm;
+    const r1 = fX - targetX;
+    const r2 = fY - targetY;
     return { r0, r1, r2, j00, j01, j02, j11, j12, j22 };
   };
 
   const scaleP = Math.max(Math.abs(puN), 1e4);
-  const scaleMx = Math.max(Math.abs(muxNmm), scaleP * N * 0.1, 1e6);
-  const scaleMy = Math.max(Math.abs(muyNmm), scaleP * B * 0.1, 1e6);
+  const scaleX = Math.max(Math.abs(targetX), scaleP * N * 0.1, 1e6);
+  const scaleY = Math.max(Math.abs(targetY), scaleP * B * 0.1, 1e6);
 
   const errNorm = (r0: number, r1: number, r2: number) =>
-    Math.hypot(r0 / scaleP, r1 / scaleMx, r2 / scaleMy);
+    Math.hypot(r0 / scaleP, r1 / scaleX, r2 / scaleY);
 
   // Damped Newton-Raphson iterations
-  for (let iter = 0; iter < 35; iter++) {
+  for (let iter = 0; iter < 40; iter++) {
     const res = evalResiduals(c0, cx, cy);
     const curErr = errNorm(res.r0, res.r1, res.r2);
     if (curErr < 1e-6) break;
 
-    // Small diagonal regularization for numerical safety
     const reg0 = 1e-6 * area;
     const reg1 = 1e-6 * ixPlate;
     const reg2 = 1e-6 * iyPlate;
@@ -2140,7 +2149,6 @@ function solveBiaxialBasePlate(params: {
     const a12 = res.j12;
     const a22 = res.j22 + reg2;
 
-    // Solve 3x3 symmetric system A * delta = -r via Cramer's rule
     const det =
       a00 * (a11 * a22 - a12 * a12) -
       a01 * (a01 * a22 - a12 * a02) +
@@ -2220,6 +2228,9 @@ function solveBiaxialBasePlate(params: {
     compressionAreaRatio,
     bearingLengthXMm,
     bearingLengthBMm,
+    bearingPlaneC0: c0,
+    bearingPlaneCx: cx,
+    bearingPlaneCy: cy,
     anchorTensionsKN,
     totalTensionKN,
   };
@@ -2241,7 +2252,7 @@ export function analyzeSteelBasePlate(
 
   const columnOrientation: BasePlateColumnOrientation = input.columnOrientation ?? 'X';
   const anchorLayoutMode: BasePlateAnchorLayoutMode = input.anchorLayoutMode ?? 'two-side';
-  const shearTransferMode: BasePlateShearMode = input.shearTransferMode ?? 'anchor_friction';
+  const shearTransferMode: BasePlateShearMode = input.shearTransferMode ?? 'anchor_only';
   const threadsInShearPlane = input.anchorThreadsInShearPlane ?? true;
   const { contactType: contactSurfaceType, mu: effectiveMu } = resolveTwContactMu(
     input.contactSurfaceType,
@@ -2274,18 +2285,21 @@ export function analyzeSteelBasePlate(
   const shearLugEccentricMomentKNm =
     shearTransferMode === 'shear_lug' ? vuResultantKN * lugEccArmM : 0;
 
-  // Biaxial bending moments (including shear lug eccentricity if active per §10.10.2(7))
+  // 右手定則彎矩（+X向右、+Y向上、+Z出紙面）：
+  // 剪力榫偏心彎矩 r × V = (0,0,+e_lug) × (Vux, Vuy, 0) = (-e_lug·Vuy, +e_lug·Vux, 0)
   const muXRawKNm = input.muKNm;
   const muYRawKNm = input.muyKNm ?? 0;
   const muXKNm =
     shearTransferMode === 'shear_lug'
-      ? muXRawKNm + Math.sign(muXRawKNm || 1) * Math.abs(vuXKN) * lugEccArmM
+      ? muXRawKNm - vuYKN * lugEccArmM
       : muXRawKNm;
   const muYKNm =
     shearTransferMode === 'shear_lug'
-      ? muYRawKNm + Math.sign(muYRawKNm || 1) * Math.abs(vuYKN) * lugEccArmM
+      ? muYRawKNm + vuXKN * lugEccArmM
       : muYRawKNm;
-  const isBiaxialMoment = Math.abs(muYKNm) > 1e-3;
+  const hasMux = Math.abs(muXKNm) > 1e-3;
+  const hasMuy = Math.abs(muYKNm) > 1e-3;
+  const isBiaxialMoment = hasMux && hasMuy;
 
   // Anchor rod areas: Ab (nominal) & At = Avf ≈ 0.75 Ab (threaded net tensile area per TW LRFD §10.3.3 & §10.10.2)
   const anchorAreaMm2 = (Math.PI * input.anchorDiaMm * input.anchorDiaMm) / 4;
@@ -2298,67 +2312,108 @@ export function analyzeSteelBasePlate(
       ? 0.6 * fpNominalMpa
       : 0.35 * input.concreteFcMpa * sqrtA2A1;
 
-  const puN = Math.max(input.puKN * 1000, 1);
-  const muXNmm = Math.abs(muXKNm) * 1e6;
-  const muYNmm = Math.abs(muYKNm) * 1e6;
-  const eccentricityMm = muXNmm / puN;
-  const eccentricityYMm = muYNmm / puN;
+  const puSignedN = input.puKN * 1000; // 壓正 (+)、拉負 (-)
+  const puAbsN = Math.max(Math.abs(puSignedN), 1);
+  const muXSignedNmm = muXKNm * 1e6; // 繞 +X 軸 (+Mux => +Y受拉、-Y受壓)
+  const muYSignedNmm = muYKNm * 1e6; // 繞 +Y 軸 (+Muy => -X受拉、+X受壓)
+  // 偏心距：ex = |Muy|/Pu（沿 X 方向偏心，由繞 Y 軸彎矩產生）；ey = |Mux|/Pu（沿 Y 方向偏心，由繞 X 軸彎矩產生）
+  const eccentricityMm = Math.abs(muYSignedNmm) / puAbsN;
+  const eccentricityYMm = Math.abs(muXSignedNmm) / puAbsN;
 
-  // Critical eccentricity along X: e_crit = N/2 - Pr / (2 * q_max)
-  const qMaxNPerMm = fpMaxMpa * B;
-  const eCritMm = Math.max(N / 2 - puN / (2 * qMaxNPerMm), 0);
+  // Critical eccentricity along X & Y
+  const qMaxX_NPerMm = fpMaxMpa * B;
+  const qMaxY_NPerMm = fpMaxMpa * N;
+  const eCritXMm = puSignedN > 0 ? Math.max(N / 2 - puSignedN / (2 * qMaxX_NPerMm), 0) : 0;
+  const eCritYMm = puSignedN > 0 ? Math.max(B / 2 - puSignedN / (2 * qMaxY_NPerMm), 0) : 0;
+  const eCritMm = hasMux && !hasMuy ? eCritYMm : eCritXMm;
 
-  // Reference tension-side anchors along X for uniaxial lever arm f
-  const negXAnchors = anchors.filter((a) => a.xMm < -1e-3);
-  const minAnchorX = Math.min(...anchors.map((a) => a.xMm));
-  const refTensAnchorsX =
-    negXAnchors.length > 0
-      ? negXAnchors
-      : anchors.filter((a) => Math.abs(a.xMm - minAnchorX) <= 1.0);
-  const sumAbsXRef = refTensAnchorsX.reduce((acc, a) => acc + Math.abs(a.xMm), 0);
-  const sumX2Ref = refTensAnchorsX.reduce((acc, a) => acc + a.xMm * a.xMm, 0);
-  const rawFMm = sumAbsXRef > 1e-3 ? sumX2Ref / sumAbsXRef : Math.max(N / 2 - input.anchorEdgeDistMm, 10);
-  let fMm = Math.max(rawFMm, dAlongN * 0.35);
+  // Reference tension-side anchors following Right-Hand Rule
+  const pickRefTensAnchorsX = (compSignX: 1 | -1) => {
+    const tensSide = anchors.filter((a) => compSignX * a.xMm < -1e-3);
+    if (tensSide.length > 0) return tensSide;
+    const extX = compSignX > 0 ? Math.min(...anchors.map((a) => a.xMm)) : Math.max(...anchors.map((a) => a.xMm));
+    return anchors.filter((a) => Math.abs(a.xMm - extX) <= 1.0);
+  };
+  const pickRefTensAnchorsY = (compSignY: 1 | -1) => {
+    const tensSide = anchors.filter((a) => compSignY * a.yMm < -1e-3);
+    if (tensSide.length > 0) return tensSide;
+    const extY = compSignY > 0 ? Math.min(...anchors.map((a) => a.yMm)) : Math.max(...anchors.map((a) => a.yMm));
+    return anchors.filter((a) => Math.abs(a.yMm - extY) <= 1.0);
+  };
 
+  const defaultCompSignX: 1 | -1 = muYKNm < -1e-3 ? -1 : 1; // +Muy => +X壓 / -X拉
+  const defaultCompSignY: 1 | -1 = muXKNm >= -1e-3 ? -1 : 1; // +Mux => -Y壓 / +Y拉
+  const refTensAnchorsFallback =
+    hasMux && !hasMuy
+      ? pickRefTensAnchorsY(defaultCompSignY)
+      : pickRefTensAnchorsX(defaultCompSignX);
+
+  let fMm = Math.max(N / 2 - input.anchorEdgeDistMm, dAlongN * 0.35);
   let caseLabel: SteelBasePlateResult['caseLabel'] = '純壓／同心受壓';
   let bearingLengthYMm = N;
   let bearingLengthBMm = B;
-  let bearingStressMpa = puN / a1Mm2;
-  let compressionAreaRatio = 1.0;
+  let bearingStressMpa = Math.max(puSignedN, 0) / a1Mm2;
+  let compressionAreaRatio = puSignedN > 0 ? 1.0 : 0.0;
+  let bearingPlaneC0 = puSignedN >= 0 ? 1.0 : -1.0;
+  let bearingPlaneCx = 0;
+  let bearingPlaneCy = 0;
   let tensionForceTuKN = 0;
   let anchorTensionsKN: number[] = anchors.map(() => 0);
 
-  if (!isBiaxialMoment) {
-    // Classic uniaxial TW §10.9 rectangular stress block
+  if (puSignedN > 1e-3 && !hasMux && !hasMuy) {
+    // 純壓／同心受壓
+    caseLabel = '純壓／同心受壓';
+    bearingLengthYMm = N;
+    bearingLengthBMm = B;
+    bearingStressMpa = puSignedN / a1Mm2;
+    compressionAreaRatio = 1.0;
+    bearingPlaneC0 = 1.0;
+    bearingPlaneCx = 0;
+    bearingPlaneCy = 0;
+  } else if (puSignedN > 1e-3 && hasMuy && !hasMux) {
+    // 純繞 Y 軸單向彎矩 Muy（+Muy => +X 受壓、-X 受拉；-Muy => -X 受壓、+X 受拉）
+    const compSignX: 1 | -1 = muYKNm >= 0 ? 1 : -1;
+    const refTensX = pickRefTensAnchorsX(compSignX);
+    const sumAbsX = refTensX.reduce((acc, a) => acc + Math.abs(a.xMm), 0);
+    const sumX2 = refTensX.reduce((acc, a) => acc + a.xMm * a.xMm, 0);
+    const rawFMm = sumAbsX > 1e-3 ? sumX2 / sumAbsX : Math.max(N / 2 - input.anchorEdgeDistMm, 10);
+    fMm = Math.max(rawFMm, dAlongN * 0.35);
+
     if (eccentricityMm < 1.0) {
       caseLabel = '純壓／同心受壓';
       bearingLengthYMm = N;
-      bearingStressMpa = puN / a1Mm2;
+      bearingStressMpa = puSignedN / a1Mm2;
       compressionAreaRatio = 1.0;
-    } else if (eccentricityMm <= eCritMm) {
+      bearingPlaneC0 = 1.0;
+    } else if (eccentricityMm <= eCritXMm) {
       caseLabel = '小偏心受壓（全斷面受壓）';
       bearingLengthYMm = Math.max(N - 2 * eccentricityMm, 1);
-      bearingStressMpa = puN / (B * bearingLengthYMm);
+      bearingStressMpa = puSignedN / (B * bearingLengthYMm);
       compressionAreaRatio = Math.min(bearingLengthYMm / N, 1.0);
+      bearingPlaneCx = compSignX;
+      bearingPlaneCy = 0;
+      bearingPlaneC0 = bearingLengthYMm - N / 2;
     } else {
       caseLabel = '大偏心壓彎（錨栓受拉）';
       const bTerm = fMm + N / 2;
-      const disc = bTerm * bTerm - (2 * puN * (eccentricityMm + fMm)) / qMaxNPerMm;
+      const disc = bTerm * bTerm - (2 * puSignedN * (eccentricityMm + fMm)) / qMaxX_NPerMm;
       if (disc >= 0) {
         bearingLengthYMm = Math.max(bTerm - Math.sqrt(disc), 10);
         bearingStressMpa = fpMaxMpa;
-        tensionForceTuKN = Math.max((qMaxNPerMm * bearingLengthYMm - puN) / 1000, 0);
+        tensionForceTuKN = Math.max((qMaxX_NPerMm * bearingLengthYMm - puSignedN) / 1000, 0);
       } else {
         bearingLengthYMm = bTerm;
-        const requiredQ = (2 * puN * (eccentricityMm + fMm)) / (bTerm * bTerm);
+        const requiredQ = (2 * puSignedN * (eccentricityMm + fMm)) / (bTerm * bTerm);
         bearingStressMpa = requiredQ / B;
-        tensionForceTuKN = Math.max((requiredQ * bearingLengthYMm - puN) / 1000, 0);
+        tensionForceTuKN = Math.max((requiredQ * bearingLengthYMm - puSignedN) / 1000, 0);
       }
       compressionAreaRatio = Math.min(bearingLengthYMm / N, 1.0);
-      // Distribute total Tu across tension-side anchors proportionally to distance |x|
+      bearingPlaneCx = compSignX;
+      bearingPlaneCy = 0;
+      bearingPlaneC0 = bearingLengthYMm - N / 2;
       if (tensionForceTuKN > 0) {
-        const refSet = new Set(refTensAnchorsX.map((a) => a.id));
-        const denom = refTensAnchorsX.reduce((acc, a) => acc + Math.max(Math.abs(a.xMm), 1), 0);
+        const refSet = new Set(refTensX.map((a) => a.id));
+        const denom = refTensX.reduce((acc, a) => acc + Math.max(Math.abs(a.xMm), 1), 0);
         anchorTensionsKN = anchors.map((a) =>
           refSet.has(a.id)
             ? (tensionForceTuKN * Math.max(Math.abs(a.xMm), 1)) / Math.max(denom, 1)
@@ -2366,14 +2421,65 @@ export function analyzeSteelBasePlate(
         );
       }
     }
+  } else if (puSignedN > 1e-3 && hasMux && !hasMuy) {
+    // 純繞 X 軸單向彎矩 Mux（右手定則：+Mux => -Y 受壓、+Y 受拉；-Mux => +Y 受壓、-Y 受拉）
+    const compSignY: 1 | -1 = muXKNm >= 0 ? -1 : 1;
+    const refTensY = pickRefTensAnchorsY(compSignY);
+    const sumAbsY = refTensY.reduce((acc, a) => acc + Math.abs(a.yMm), 0);
+    const sumY2 = refTensY.reduce((acc, a) => acc + a.yMm * a.yMm, 0);
+    const rawFMm = sumAbsY > 1e-3 ? sumY2 / sumAbsY : Math.max(B / 2 - input.anchorEdgeDistMm, 10);
+    fMm = Math.max(rawFMm, bAlongB * 0.35);
+
+    if (eccentricityYMm < 1.0) {
+      caseLabel = '純壓／同心受壓';
+      bearingLengthBMm = B;
+      bearingStressMpa = puSignedN / a1Mm2;
+      compressionAreaRatio = 1.0;
+      bearingPlaneC0 = 1.0;
+    } else if (eccentricityYMm <= eCritYMm) {
+      caseLabel = '小偏心受壓（全斷面受壓）';
+      bearingLengthBMm = Math.max(B - 2 * eccentricityYMm, 1);
+      bearingStressMpa = puSignedN / (N * bearingLengthBMm);
+      compressionAreaRatio = Math.min(bearingLengthBMm / B, 1.0);
+      bearingPlaneCx = 0;
+      bearingPlaneCy = compSignY;
+      bearingPlaneC0 = bearingLengthBMm - B / 2;
+    } else {
+      caseLabel = '大偏心壓彎（錨栓受拉）';
+      const bTerm = fMm + B / 2;
+      const disc = bTerm * bTerm - (2 * puSignedN * (eccentricityYMm + fMm)) / qMaxY_NPerMm;
+      if (disc >= 0) {
+        bearingLengthBMm = Math.max(bTerm - Math.sqrt(disc), 10);
+        bearingStressMpa = fpMaxMpa;
+        tensionForceTuKN = Math.max((qMaxY_NPerMm * bearingLengthBMm - puSignedN) / 1000, 0);
+      } else {
+        bearingLengthBMm = bTerm;
+        const requiredQ = (2 * puSignedN * (eccentricityYMm + fMm)) / (bTerm * bTerm);
+        bearingStressMpa = requiredQ / N;
+        tensionForceTuKN = Math.max((requiredQ * bearingLengthBMm - puSignedN) / 1000, 0);
+      }
+      compressionAreaRatio = Math.min(bearingLengthBMm / B, 1.0);
+      bearingPlaneCx = 0;
+      bearingPlaneCy = compSignY;
+      bearingPlaneC0 = bearingLengthBMm - B / 2;
+      if (tensionForceTuKN > 0) {
+        const refSet = new Set(refTensY.map((a) => a.id));
+        const denom = refTensY.reduce((acc, a) => acc + Math.max(Math.abs(a.yMm), 1), 0);
+        anchorTensionsKN = anchors.map((a) =>
+          refSet.has(a.id)
+            ? (tensionForceTuKN * Math.max(Math.abs(a.yMm), 1)) / Math.max(denom, 1)
+            : 0
+        );
+      }
+    }
   } else {
-    // Biaxial bending (Pu + Mux + Muy): exact 2D compression-only concrete + tension-only anchors solver
+    // 雙向壓彎（Mux + Muy）或 淨軸拉（Pu ≤ 0）：2D 右手定則精確求解
     const biax = solveBiaxialBasePlate({
       N,
       B,
-      puN,
-      muxNmm: muXNmm,
-      muyNmm: muYNmm,
+      puN: puSignedN,
+      muxNmm: muXSignedNmm,
+      muyNmm: muYSignedNmm,
       anchors,
       anchorAtMm2: anchorTensionAreaAtMm2,
       fcMpa: input.concreteFcMpa,
@@ -2382,6 +2488,9 @@ export function analyzeSteelBasePlate(
     compressionAreaRatio = biax.compressionAreaRatio;
     bearingLengthYMm = biax.bearingLengthXMm;
     bearingLengthBMm = biax.bearingLengthBMm;
+    bearingPlaneC0 = biax.bearingPlaneC0;
+    bearingPlaneCx = biax.bearingPlaneCx;
+    bearingPlaneCy = biax.bearingPlaneCy;
     anchorTensionsKN = biax.anchorTensionsKN;
     tensionForceTuKN = biax.totalTensionKN;
 
@@ -2393,13 +2502,12 @@ export function analyzeSteelBasePlate(
       caseLabel = '小偏心受壓（全斷面受壓）';
     }
 
-    // Update effective resultant lever arm fMm based on actual tension anchors
     if (tensionForceTuKN > 0.1) {
       const fWeighted = anchors.reduce(
         (acc, a, i) => acc + anchorTensionsKN[i] * Math.hypot(a.xMm, a.yMm),
         0
       );
-      fMm = Math.max(fWeighted / tensionForceTuKN, dAlongN * 0.35);
+      fMm = Math.max(fWeighted / tensionForceTuKN, Math.min(dAlongN, bAlongB) * 0.35);
     }
   }
 
@@ -2408,7 +2516,7 @@ export function analyzeSteelBasePlate(
   // Active tension anchors (actual tension > 0, or reference tension-side set if Tu = 0)
   const activeTensionAnchors = anchors.filter((_, i) => anchorTensionsKN[i] > 1e-3);
   const tensionGroupAnchors =
-    activeTensionAnchors.length > 0 ? activeTensionAnchors : refTensAnchorsX;
+    activeTensionAnchors.length > 0 ? activeTensionAnchors : refTensAnchorsFallback;
   const tensionAnchorCount = Math.max(tensionGroupAnchors.length, 1);
   const maxSingleAnchorTensionKN = Math.max(...anchorTensionsKN, 0);
   const effectiveTensionAnchorCount =
@@ -2487,21 +2595,17 @@ export function analyzeSteelBasePlate(
   let mplTensX = 0;
   let mplTensY = 0;
   if (tensionForceTuKN > 0) {
-    if (!isBiaxialMoment) {
-      mplTensX = (tensionForceTuKN * 1000 * xAnchorLeverMm) / B;
-    } else {
-      let sumMxTens = 0;
-      let sumMyTens = 0;
-      anchors.forEach((a, i) => {
-        const tiN = anchorTensionsKN[i] * 1000;
-        if (tiN > 0) {
-          sumMxTens += tiN * Math.max(Math.abs(a.xMm) - flangeHalfAlongN, 10);
-          sumMyTens += tiN * Math.max(Math.abs(a.yMm) - flangeHalfAlongB, 10);
-        }
-      });
-      mplTensX = sumMxTens / B;
-      mplTensY = sumMyTens / N;
-    }
+    let sumMxTens = 0;
+    let sumMyTens = 0;
+    anchors.forEach((a, i) => {
+      const tiN = anchorTensionsKN[i] * 1000;
+      if (tiN > 0) {
+        sumMxTens += tiN * Math.max(Math.abs(a.xMm) - flangeHalfAlongN, 10);
+        sumMyTens += tiN * Math.max(Math.abs(a.yMm) - flangeHalfAlongB, 10);
+      }
+    });
+    mplTensX = sumMxTens / B;
+    mplTensY = sumMyTens / N;
   }
   const mplTens = Math.max(mplTensX, mplTensY);
   const tpTensReqMm =
@@ -2560,7 +2664,9 @@ export function analyzeSteelBasePlate(
   const residualShearKN =
     shearTransferMode === 'shear_lug'
       ? 0
-      : Math.max(vuResultantKN - frictionShearCapKN, 0);
+      : shearTransferMode === 'anchor_only'
+        ? vuResultantKN
+        : Math.max(vuResultantKN - frictionShearCapKN, 0);
 
   // 解說(3) 錨栓剪力摩擦設計強度：φ · Avf · μ · Fy (φ = 0.75, Avf = At)
   const perAnchorShearFrictionKN = applyFactor(
@@ -2621,9 +2727,11 @@ export function analyzeSteelBasePlate(
   const shearRatio =
     shearTransferMode === 'shear_lug'
       ? 0
-      : residualShearKN <= 0
-        ? vuResultantKN / Math.max(frictionShearCapKN, 1)
-        : residualShearKN / Math.max(anchorShearCapTotalKN, 1);
+      : shearTransferMode === 'anchor_only'
+        ? vuResultantKN / Math.max(anchorShearCapTotalKN, 1)
+        : residualShearKN <= 0
+          ? vuResultantKN / Math.max(frictionShearCapKN, 1)
+          : residualShearKN / Math.max(anchorShearCapTotalKN, 1);
 
   // 5. 台灣 LRFD §10.10.2 解說(2) 錨頭側向爆開（Side-Face Blowout）邊距檢核
   //    當 hef > 2.5 ca,min (即 ca,min < 0.4 hef) 且受拉時須檢核側向爆開強度
@@ -2704,6 +2812,7 @@ export function analyzeSteelBasePlate(
     residualShearKN,
     residualShearXKN: vuXKN * resFrac,
     residualShearYKN: vuYKN * resFrac,
+    frictionShearCapKN,
     vuResultantKN,
     unit,
   });
@@ -2776,21 +2885,27 @@ export function analyzeSteelBasePlate(
       title:
         shearTransferMode === 'shear_lug'
           ? '柱底雙向剪力傳遞（配置剪力榫 Shear Lug）'
-          : '柱底雙向剪力傳遞（底板摩擦＋錨栓剪力摩擦／直接抗剪）',
+          : shearTransferMode === 'anchor_only'
+            ? '柱底雙向剪力傳遞（錨栓直接抗剪 · 不計底板摩擦）'
+            : '柱底雙向剪力傳遞（底板摩擦＋錨栓剪力摩擦／直接抗剪）',
       codeRef: '台灣 LRFD §10.10.2 式(10.10-1) / 解說(3)(4)(7) / 表10.3-2',
       demand: `合剪力 Vu = ${formatForce(vuResultantKN, unit)} (Vx=${formatForce(vuXKN, unit, 0)}, Vy=${formatForce(vuYKN, unit, 0)})`,
       capacity:
         shearTransferMode === 'shear_lug'
           ? `由剪力榫承受（偏心彎矩 ΔM=${formatMoment(shearLugEccentricMomentKNm, unit, 1)} 已計入底板）`
-          : `底板摩擦 ${formatForce(frictionShearCapKN, unit)} · 錨栓剪力摩擦 ${formatForce(anchorShearFrictionCapKN, unit)} · 螺桿抗剪 ${formatForce(anchorDirectShearCapKN, unit)}`,
+          : shearTransferMode === 'anchor_only'
+            ? `螺桿直接抗剪 ${formatForce(anchorDirectShearCapKN, unit)} · 錨栓剪力摩擦 ${formatForce(anchorShearFrictionCapKN, unit)} · 基座邊緣半圓錐 ${formatForce(concreteEdgeShearCapKN, unit)}`
+            : `底板摩擦 ${formatForce(frictionShearCapKN, unit)} · 錨栓剪力摩擦 ${formatForce(anchorShearFrictionCapKN, unit)} · 螺桿抗剪 ${formatForce(anchorDirectShearCapKN, unit)}`,
       ratio: shearRatio,
       pass: shearRatio <= 1.0,
       note:
         shearTransferMode === 'shear_lug'
           ? `§10.10.2(7) 剪力由剪力榫（深 ${shearLugDepthMm} mm）傳遞至基座，錨栓不承擔剪力，偏心彎矩已併入基板分析`
-          : residualShearKN <= 0
-            ? `${contactLabelMap[contactSurfaceType]}：底板軸壓摩擦力已足夠抵抗全部雙向基底剪力`
-            : `扣除摩擦後剩餘剪力 ${formatForce(residualShearKN, unit)} 由 ${totalAnchorCount} 支錨栓分擔（單栓 ${formatForce(perAnchorShearKN, unit)}）；基座最小邊距 ca=${minPedestalEdgeDistMm.toFixed(0)} mm，邊緣半圓錐 φVcb=${formatForce(concreteEdgeShearCapKN, unit)}`,
+          : shearTransferMode === 'anchor_only'
+            ? `保守設計不計底板摩擦，全部剪力 ${formatForce(vuResultantKN, unit)} 由 ${totalAnchorCount} 支錨栓分擔（單栓 ${formatForce(perAnchorShearKN, unit)}）；基座最小邊距 ca=${minPedestalEdgeDistMm.toFixed(0)} mm`
+            : residualShearKN <= 0
+              ? `${contactLabelMap[contactSurfaceType]}：底板軸壓摩擦力已足夠抵抗全部雙向基底剪力`
+              : `扣除摩擦後剩餘剪力 ${formatForce(residualShearKN, unit)} 由 ${totalAnchorCount} 支錨栓分擔（單栓 ${formatForce(perAnchorShearKN, unit)}）；基座最小邊距 ca=${minPedestalEdgeDistMm.toFixed(0)} mm，邊緣半圓錐 φVcb=${formatForce(concreteEdgeShearCapKN, unit)}`,
     },
     {
       id: 'anchor-interaction',
@@ -2846,6 +2961,9 @@ export function analyzeSteelBasePlate(
     bearingStressMpa,
     bearingRatio,
     compressionAreaRatio,
+    bearingPlaneC0,
+    bearingPlaneCx,
+    bearingPlaneCy,
     tensionForceTuKN,
     maxSingleAnchorTensionKN,
     mMm,
@@ -3045,8 +3163,8 @@ export function createDefaultSteelModel(): import('../types/steel').SteelDesignM
     baseplate: {
       columnSectionId: 'BOX-600x600x28',
       puKN: 3600,
-      muKNm: 780,
-      muyKNm: 0,
+      muKNm: 0,
+      muyKNm: 780,
       vuKN: 420,
       vuyKN: 0,
       plateNMm: 900,
@@ -3071,7 +3189,7 @@ export function createDefaultSteelModel(): import('../types/steel').SteelDesignM
       frictionCoeff: 0.55,
       contactSurfaceType: 'grout_above',
       anchorThreadsInShearPlane: true,
-      shearTransferMode: 'anchor_friction',
+      shearTransferMode: 'anchor_only',
       shearLugDepthMm: 150,
       shearLugWidthMm: 300,
       groutThicknessMm: 50,

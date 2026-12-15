@@ -3,11 +3,14 @@ import type { SavedSteelRecord, SteelDesignModel } from '../types/steel';
 const RECORDS_STORAGE_KEY = 'tw_steel_saved_records_v1';
 const DRAFT_STORAGE_KEY = 'tw_steel_draft_v1';
 
+const CURRENT_DRAFT_SCHEMA_VERSION = 2;
+
 export interface SteelDraft {
   model: SteelDesignModel;
   activeRecordId: string | null;
   activeRecordName: string;
   updatedAt: number;
+  schemaVersion?: number;
 }
 
 export function createSteelRecordId(): string {
@@ -32,6 +35,19 @@ export function loadSteelDraft(): SteelDraft | null {
     ) {
       return null;
     }
+    // Migrate legacy v1 drafts where 'anchor_only' did not exist and 'anchor_friction' was forced default
+    if ((parsed.schemaVersion ?? 1) < CURRENT_DRAFT_SCHEMA_VERSION) {
+      if (
+        !parsed.model.baseplate.shearTransferMode ||
+        parsed.model.baseplate.shearTransferMode === 'anchor_friction'
+      ) {
+        parsed.model.baseplate = {
+          ...parsed.model.baseplate,
+          shearTransferMode: 'anchor_only',
+        };
+      }
+      parsed.schemaVersion = CURRENT_DRAFT_SCHEMA_VERSION;
+    }
     return parsed;
   } catch {
     return null;
@@ -40,7 +56,10 @@ export function loadSteelDraft(): SteelDraft | null {
 
 export function saveSteelDraft(draft: SteelDraft): void {
   try {
-    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    localStorage.setItem(
+      DRAFT_STORAGE_KEY,
+      JSON.stringify({ ...draft, schemaVersion: CURRENT_DRAFT_SCHEMA_VERSION })
+    );
   } catch {
     // ignore storage quota errors
   }
