@@ -10,4 +10,5 @@ export const DEFAULT_PUBLISHED_MODULES: PublishedModulesMap = {
   dynamics: true,
   shearwall: true,
   steel: true,
+  pipe: true,
 };

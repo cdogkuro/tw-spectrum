@@ -32,6 +32,9 @@ import type { SavedShearWallRecord } from './modules/shearwall/types/shearwall';
 import { SteelModule } from './modules/steel/SteelModule';
 import { listSteelRecords } from './modules/steel/storage/steelStorage';
 import type { SavedSteelRecord } from './modules/steel/types/steel';
+import { PipeModule } from './modules/pipe/PipeModule';
+import { listPipeRecords } from './modules/pipe/storage/pipeStorage';
+import type { SavedPipeRecord } from './modules/pipe/types/pipe';
 import { exportUserManualDocx } from './utils/userManualDocx';
 import { logSessionLoginOnce, logUsageEvent } from './utils/usageLogger';
 
@@ -54,6 +57,7 @@ export default function App() {
   const [pendingDynamicsRecordId, setPendingDynamicsRecordId] = useState<string | null>(null);
   const [pendingShearWallRecordId, setPendingShearWallRecordId] = useState<string | null>(null);
   const [pendingSteelRecordId, setPendingSteelRecordId] = useState<string | null>(null);
+  const [pendingPipeRecordId, setPendingPipeRecordId] = useState<string | null>(null);
   const [savedSeismicRecords, setSavedSeismicRecords] = useState<SavedSpectrumRecord[]>([]);
   const [savedWindRecords, setSavedWindRecords] = useState<SavedWindRecord[]>([]);
   const [savedFrameRecords, setSavedFrameRecords] = useState<SavedFrameRecord[]>([]);
@@ -61,6 +65,7 @@ export default function App() {
   const [savedDynamicsRecords, setSavedDynamicsRecords] = useState<SavedDynamicsRecord[]>([]);
   const [savedShearWallRecords, setSavedShearWallRecords] = useState<SavedShearWallRecord[]>([]);
   const [savedSteelRecords, setSavedSteelRecords] = useState<SavedSteelRecord[]>([]);
+  const [savedPipeRecords, setSavedPipeRecords] = useState<SavedPipeRecord[]>([]);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -118,6 +123,7 @@ export default function App() {
     listDynamicsRecords().then(setSavedDynamicsRecords).catch(() => {});
     listShearWallRecords().then(setSavedShearWallRecords).catch(() => {});
     listSteelRecords().then(setSavedSteelRecords).catch(() => {});
+    setSavedPipeRecords(listPipeRecords());
   }, []);
 
   useEffect(() => {
@@ -190,6 +196,8 @@ export default function App() {
         setPendingShearWallRecordId(recordId);
       } else if (moduleId === 'steel' && recordId) {
         setPendingSteelRecordId(recordId);
+      } else if (moduleId === 'pipe' && recordId) {
+        setPendingPipeRecordId(recordId);
       }
       const modMeta = getModuleById(moduleId);
       void logUsageEvent({
@@ -287,6 +295,10 @@ export default function App() {
     setPendingSteelRecordId(null);
   }, []);
 
+  const handleConsumeInitialPipeRecord = useCallback(() => {
+    setPendingPipeRecordId(null);
+  }, []);
+
   const handleExportUserManual = useCallback(async () => {
     if (exportingManual) return;
     setExportingManual(true);
@@ -345,6 +357,7 @@ export default function App() {
           savedDynamicsRecords={savedDynamicsRecords}
           savedShearWallRecords={savedShearWallRecords}
           savedSteelRecords={savedSteelRecords}
+          savedPipeRecords={savedPipeRecords}
           versionInfo={versionInfo}
           onOpenVersionModal={() => setVersionModalOpen(true)}
           onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
@@ -447,6 +460,22 @@ export default function App() {
           exportingManual={exportingManual}
           showToast={showToast}
           onRecordsChanged={setSavedSteelRecords}
+        />
+      ) : effectiveRoute === 'pipe' ? (
+        <PipeModule
+          isDark={isDark}
+          onToggleDark={handleToggleDark}
+          onBackHome={handleBackHome}
+          initialRecordId={pendingPipeRecordId}
+          onConsumeInitialRecord={handleConsumeInitialPipeRecord}
+          versionInfo={versionInfo}
+          onOpenVersionModal={() => setVersionModalOpen(true)}
+          onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
+          onOpenContentAdmin={openContentAdmin}
+          onExportManual={() => void handleExportUserManual()}
+          exportingManual={exportingManual}
+          showToast={showToast}
+          onRecordsChanged={setSavedPipeRecords}
         />
       ) : (
         <SeismicModule

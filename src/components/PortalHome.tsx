@@ -6,6 +6,7 @@ import {
   ArrowUp,
   BookOpen,
   Box,
+  CircleDot,
   Columns3,
   Compass,
   Eye,
@@ -53,6 +54,7 @@ import type { SavedFem3DRecord } from '../modules/fem3d/types/fem3d';
 import type { SavedDynamicsRecord } from '../modules/dynamics/types/dynamics';
 import type { SavedShearWallRecord } from '../modules/shearwall/types/shearwall';
 import type { SavedSteelRecord } from '../modules/steel/types/steel';
+import type { SavedPipeRecord } from '../modules/pipe/types/pipe';
 
 export interface PortalHomeProps {
   isDark: boolean;
@@ -74,6 +76,7 @@ export interface PortalHomeProps {
   savedDynamicsRecords: SavedDynamicsRecord[];
   savedShearWallRecords: SavedShearWallRecord[];
   savedSteelRecords: SavedSteelRecord[];
+  savedPipeRecords: SavedPipeRecord[];
   versionInfo: VersionInfoContent;
   onOpenVersionModal: () => void;
   onOpenAllowlistModal: () => void;
@@ -116,6 +119,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   savedDynamicsRecords,
   savedShearWallRecords,
   savedSteelRecords,
+  savedPipeRecords,
   versionInfo,
   onOpenVersionModal,
   onOpenAllowlistModal,
@@ -161,7 +165,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     (visibleModuleIdSet.has('fem3d') ? savedFem3DRecords.length : 0) +
     (visibleModuleIdSet.has('dynamics') ? savedDynamicsRecords.length : 0) +
     (visibleModuleIdSet.has('shearwall') ? savedShearWallRecords.length : 0) +
-    (visibleModuleIdSet.has('steel') ? savedSteelRecords.length : 0);
+    (visibleModuleIdSet.has('steel') ? savedSteelRecords.length : 0) +
+    (visibleModuleIdSet.has('pipe') ? savedPipeRecords.length : 0);
 
   const recentRecords = useMemo(() => {
     const seismicItems = visibleModuleIdSet.has('seismic')
@@ -249,6 +254,17 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           updatedAt: rec.updatedAt,
         }))
       : [];
+    const pipeItems = visibleModuleIdSet.has('pipe')
+      ? savedPipeRecords.map((rec) => ({
+          id: rec.id,
+          moduleId: 'pipe' as ModuleId,
+          moduleLabel: '08 · 埋地鋼管變形檢核',
+          name: rec.name,
+          siteLabel: `DN${rec.summary.diameterMm}×t${rec.summary.thicknessMm}mm · H1=${rec.summary.coverDepth1M}m / H2=${rec.summary.coverDepth2M}m`,
+          metricLabel: `Δx/D ${Math.max(rec.summary.case1DeflectionPct, rec.summary.case2DeflectionPct).toFixed(2)}% (${rec.summary.overallPass ? 'OK' : 'NG'})`,
+          updatedAt: rec.updatedAt,
+        }))
+      : [];
     return [
       ...seismicItems,
       ...windItems,
@@ -257,6 +273,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
       ...dynamicsItems,
       ...shearwallItems,
       ...steelItems,
+      ...pipeItems,
     ]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 8);
@@ -268,6 +285,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     savedDynamicsRecords,
     savedShearWallRecords,
     savedSteelRecords,
+    savedPipeRecords,
     visibleModuleIdSet,
   ]);
 
@@ -773,7 +791,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                             ? savedDynamicsRecords.length
                             : mod.id === 'shearwall'
                               ? savedShearWallRecords.length
-                              : savedSteelRecords.length;
+                              : mod.id === 'steel'
+                                ? savedSteelRecords.length
+                                : savedPipeRecords.length;
                 return (
                   <article
                     key={mod.id}
@@ -1063,6 +1083,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                                 <Columns3 className="h-5 w-5" />
                               ) : mod.id === 'steel' ? (
                                 <Wrench className="h-5 w-5" />
+                              ) : mod.id === 'pipe' ? (
+                                <CircleDot className="h-5 w-5" />
                               ) : (
                                 <Activity className="h-5 w-5" />
                               )}

@@ -57,6 +57,10 @@ export function cloneModuleDescriptions(
       ...source.steel,
       capabilities: [...source.steel.capabilities],
     },
+    pipe: {
+      ...source.pipe,
+      capabilities: [...source.pipe.capabilities],
+    },
   };
 }
 

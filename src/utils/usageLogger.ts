@@ -25,7 +25,8 @@ export type UsageModuleId =
   | 'fem3d'
   | 'dynamics'
   | 'shearwall'
-  | 'steel';
+  | 'steel'
+  | 'pipe';
 
 export interface UsageLogDoc {
   id: string;
@@ -58,6 +59,7 @@ export const USAGE_MODULE_LABELS: Record<UsageModuleId, string> = {
   dynamics: '結構動力學',
   shearwall: '剪力牆與深樑',
   steel: '鋼構造與接頭',
+  pipe: '埋地鋼管變形',
 };
 
 function getDeviceSummary(): string {

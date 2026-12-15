@@ -329,8 +329,8 @@ service cloud.firestore {
           'updatedAt'
         ])
         && data.publishedModules is map
-        && data.publishedModules.keys().hasAll(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel'])
-        && data.publishedModules.keys().hasOnly(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel'])
+        && data.publishedModules.keys().hasAll(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel', 'pipe'])
+        && data.publishedModules.keys().hasOnly(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel', 'pipe'])
         && data.publishedModules.seismic is bool
         && data.publishedModules.wind is bool
         && data.publishedModules.frame is bool
@@ -338,6 +338,7 @@ service cloud.firestore {
         && data.publishedModules.dynamics is bool
         && data.publishedModules.shearwall is bool
         && data.publishedModules.steel is bool
+        && data.publishedModules.pipe is bool
         && isValidId(data.updatedByUid)
         && data.updatedByUid == request.auth.uid
         && data.createdAt is timestamp
@@ -379,8 +380,8 @@ service cloud.firestore {
           'updatedAt'
         ])
         && data.modules is map
-        && data.modules.keys().hasAll(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel'])
-        && data.modules.keys().hasOnly(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel'])
+        && data.modules.keys().hasAll(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel', 'pipe'])
+        && data.modules.keys().hasOnly(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel', 'pipe'])
         && isValidModuleDescriptionEntry(data.modules.seismic)
         && isValidModuleDescriptionEntry(data.modules.wind)
         && isValidModuleDescriptionEntry(data.modules.frame)
@@ -388,6 +389,7 @@ service cloud.firestore {
         && isValidModuleDescriptionEntry(data.modules.dynamics)
         && isValidModuleDescriptionEntry(data.modules.shearwall)
         && isValidModuleDescriptionEntry(data.modules.steel)
+        && isValidModuleDescriptionEntry(data.modules.pipe)
         && isValidId(data.updatedByUid)
         && data.updatedByUid == request.auth.uid
         && data.createdAt is timestamp
@@ -430,7 +432,7 @@ service cloud.firestore {
           'save_record'
         ]
         && data.moduleId is string
-        && data.moduleId in ['portal', 'seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel']
+        && data.moduleId in ['portal', 'seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel', 'pipe']
         && data.detail is string
         && data.detail.size() <= 200
         && data.userAgent is string

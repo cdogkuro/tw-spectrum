@@ -1,4 +1,4 @@
-export type ModuleId = 'seismic' | 'wind' | 'frame' | 'fem3d' | 'dynamics' | 'shearwall' | 'steel';
+export type ModuleId = 'seismic' | 'wind' | 'frame' | 'fem3d' | 'dynamics' | 'shearwall' | 'steel' | 'pipe';
 
 export interface PlatformModuleMeta {
   id: ModuleId;
@@ -143,6 +143,24 @@ export const PLATFORM_MODULES: PlatformModuleMeta[] = [
       '梁柱剛接與 RBS 削骨式抗彎接頭檢核：塑性鉸 Mpr、強柱弱梁（SCWB）、柱腹板剪力區（Panel Zone）',
       '剪力板接合、偏心高強度螺栓群（F10T／A325／A490）向量法與角焊道（E70XX／E80XX）檢核',
       '柱底板（Base Plate）承壓應力、偏心拉拔錨栓設計與 Word／PDF 完整計算書匯出',
+    ],
+    status: 'active',
+  },
+  {
+    id: 'pipe',
+    code: '08',
+    name: '埋地鋼管雙工況變形與結構檢核系統',
+    shortName: '埋地鋼管變形檢核',
+    codeStandard: 'AWWA M11・AASHTO LRFD（施工夯實／完工通車雙工況）',
+    folderPath: 'src/modules/pipe/',
+    description:
+      '依據 AWWA M11 與 AASHTO LRFD 規範，整合明挖埋地鋼管「施工回填夯實階段」與「完工通車車輛經過階段」雙工況分析，同步完成修正愛荷華徑向變形率（Δx/D）、管壁環向壓應力、環向挫屈穩定（含地下水位浮力折減）、薄壁隆起（Peaking）評估與最小安全覆土厚度 Hmin 反算。',
+    capabilities: [
+      '雙工況同步檢核：施工夯實階段（靜壓／振動壓路機）與完工通車階段（HS20-44 / HL-93 及重車）',
+      '修正愛荷華公式（Modified Iowa）：自動區分短期 DL1 與長期 DL2（僅乘覆土靜載重）',
+      'AASHTO LRFD 衝擊係數 IM、應力擴散 LLDF 與同軸左右輪重疊自動合併判定',
+      'AWWA M11 環向挫屈檢核（含地下水位浮力係數 Rw）、內建 Howard 回填土反力模數 E\' 互動查表',
+      'Peaking 隆起風險警示（D/t > 120）、最小安全覆土 Hmin 反算、覆土敏感度曲線與 Word／CSV 匯出',
     ],
     status: 'active',
   },

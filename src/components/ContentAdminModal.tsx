@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Box,
+  CircleDot,
   Columns3,
   Compass,
   Eye,
@@ -270,6 +271,7 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
       dynamics: published,
       shearwall: published,
       steel: published,
+      pipe: published,
     });
     setErrorMsg(null);
   };
@@ -599,6 +601,8 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                           <Columns3 className="h-5 w-5" />
                         ) : mod.id === 'steel' ? (
                           <Wrench className="h-5 w-5" />
+                        ) : mod.id === 'pipe' ? (
+                          <CircleDot className="h-5 w-5" />
                         ) : (
                           <Activity className="h-5 w-5" />
                         )}

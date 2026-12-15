@@ -21,6 +21,7 @@ import {
   getDistrictList,
   lookupBasicWindSpeed,
   parseStoryHeightText,
+  topographicComponents,
 } from '../engine/windEngine';
 import type {
   EnclosureType,
@@ -61,6 +62,57 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
   }, [form.storyHeightMode, form.storyHeightsText, form.n_levels, form.h]);
 
   const lowRiseEligibility = useMemo(() => evaluateLowRiseEligibility(form), [form]);
+
+  const topoStatus = useMemo(() => {
+    const minH = form.terrain === 'C' ? 4.5 : 18.0;
+    const hOk = form.topo_H > minH;
+    const hlRaw = form.topo_Lh > 0 ? form.topo_H / form.topo_Lh : 0;
+    const hlOk = form.topo_Lh > 0 && hlRaw >= 0.2;
+    const hlCapped = hlRaw > 0.5;
+    const siteOk = form.topo_site_qualified;
+    const active = form.kztMode === 'topo' && hOk && hlOk && siteOk;
+    const reasons: string[] = [];
+    if (!hOk) reasons.push(`地形高度 H = ${form.topo_H} m 須大於 ${minH} m（地況 ${form.terrain}）`);
+    if (!hlOk) reasons.push(`高寬比 H/Lh = ${hlRaw.toFixed(2)} 須 ≥ 0.20`);
+    if (!siteOk) reasons.push('尚未勾選確認 2.6 節現場地形適用條件');
+    const compBase = topographicComponents(
+      form.topo_H,
+      form.topo_Lh,
+      form.topo_x,
+      0,
+      form.terrain,
+      form.topo_feature
+    );
+    const compTop = topographicComponents(
+      form.topo_H,
+      form.topo_Lh,
+      form.topo_x,
+      form.h,
+      form.terrain,
+      form.topo_feature
+    );
+    return {
+      minH,
+      hOk,
+      hlRaw,
+      hlOk,
+      hlCapped,
+      siteOk,
+      active,
+      reasons,
+      compBase,
+      compTop,
+    };
+  }, [
+    form.kztMode,
+    form.terrain,
+    form.topo_feature,
+    form.topo_H,
+    form.topo_Lh,
+    form.topo_x,
+    form.topo_site_qualified,
+    form.h,
+  ]);
 
   const needsSurfaceInput =
     form.method === 'general' &&
@@ -474,9 +526,22 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
 
       {/* 地形係數 Kzt */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-2.5 flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
-          <Mountain className="h-4 w-4 text-blue-600 dark:text-sky-400" />
-          <span>地形係數 Kzt（式 2.8，表 2.3）</span>
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+            <Mountain className="h-4 w-4 text-blue-600 dark:text-sky-400" />
+            <span>地形係數 Kzt（式 2.8，表 2.3）</span>
+          </div>
+          {form.kztMode === 'topo' && (
+            <span
+              className={`rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${
+                topoStatus.active
+                  ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:ring-emerald-800/70'
+                  : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/70'
+              }`}
+            >
+              {topoStatus.active ? '已套用' : '未生效 (Kzt=1.0)'}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-4 text-xs">
           <label className="flex cursor-pointer items-center gap-1.5">
@@ -552,7 +617,7 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
               </div>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              x 上風側為負；K₃ 隨高度 z 遞減並逐層計算。
+              x 上風側為負、下風側為正；K₃ 隨高度 z 遞減並逐層計算。
             </p>
             <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/60 p-2 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
               <input
@@ -565,6 +630,48 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
               />
               <span>已確認 2.6 節地形突出、上風隔離（100H／3.22 km）及最陡坡來風條件</span>
             </label>
+
+            {/* 即時規範檢核與 K1/K2/K3/Kzt 預覽 */}
+            <div
+              className={`rounded-lg border px-2.5 py-2 text-[11px] leading-relaxed ${
+                topoStatus.active
+                  ? 'border-emerald-200/80 bg-emerald-50/60 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200'
+                  : 'border-slate-200 bg-slate-50/80 text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300'
+              }`}
+            >
+              {topoStatus.active ? (
+                <div className="space-y-1 font-mono text-[10.5px]">
+                  <div className="font-sans font-semibold text-emerald-800 dark:text-emerald-300">
+                    符合 2.6 節條件，已套用特殊地形加速：
+                  </div>
+                  <div>
+                    H/Lh = {topoStatus.hlRaw.toFixed(2)}
+                    {topoStatus.hlCapped
+                      ? `（>0.5 依規範取 0.50，Lh,eff = ${(2 * form.topo_H).toFixed(0)} m）`
+                      : ''}
+                  </div>
+                  <div>
+                    K₁ = {topoStatus.compTop.K1.toFixed(3)} · K₂ = {topoStatus.compTop.K2.toFixed(3)} · K₃(h) ={' '}
+                    {topoStatus.compTop.K3.toFixed(3)}
+                  </div>
+                  <div>
+                    Kzt(0) = {topoStatus.compBase.Kzt.toFixed(3)} → Kzt(h) ={' '}
+                    {topoStatus.compTop.Kzt.toFixed(3)}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-amber-800 dark:text-amber-300">
+                    目前尚未套用（仍以 Kzt = 1.000 計算）：
+                  </div>
+                  <ul className="list-disc pl-4 text-[10.5px]">
+                    {topoStatus.reasons.map((r, i) => (
+                      <li key={i}>{r}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </section>
