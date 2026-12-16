@@ -334,21 +334,22 @@ export function buildBasePlateCalcSteps(
   const steps: CalcStepItem[] = [
     {
       step: 'Step 1',
-      title: `雙向載重下混凝土支承承壓檢核（${res.caseLabel}${res.isBiaxialMoment ? '·雙向壓彎' : ''}）`,
-      codeRef: '台灣 LRFD §10.9 (φc=0.60)',
+      title: `混凝土線性彈性接觸與錨栓開裂斷面分析（${res.caseLabel}${res.isBiaxialMoment ? '·雙向壓彎' : ''}）`,
+      codeRef: 'midas Design+ 線性接觸 · 台灣 LRFD §10.9 (φc=0.60)',
       formula:
-        'fp,max = φc·0.85·fc\'·√(A2/A1) (√(A2/A1)≤2.0)；LRFD 採均勻矩形承壓應力塊（AISC DG1）、ASD 採線性三角形彈性開裂斷面，平衡 ΣRz=Pu, Σ(x·Rz)=+Muy, Σ(y·Rz)=−Mux',
-      substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 A1=${input.plateNMm}×${input.plateBMm}, 基座 A2=${input.pedestalNMm}×${input.pedestalBMm}×ha=${ch17.pedestalHeightMm} mm, √(A2/A1)=${res.sqrtA2A1.toFixed(2)} ⇒ fp,max=${res.fpMaxMpa.toFixed(2)} MPa`,
-      result: `fp = ${res.bearingStressMpa.toFixed(2)} MPa (D/C = ${res.bearingRatio.toFixed(3)}), 受壓面積比 ${(res.compressionAreaRatio * 100).toFixed(0)}%, 錨栓總拉力 Tu = ${formatForce(res.tensionForceTuKN, unit)}（單支最大 ${formatForce(res.maxSingleAnchorTensionKN, unit)}）`,
+        '剛性底板假設：線性應力面 s(x,y)=c0+cx·x+cy·y，混凝土僅受壓 q=max(s,0)、錨栓僅受拉 Ti=max(−s·n·At,0)，平衡 ΣRz=Pu, Σ(x·Rz)=+Muy, Σ(y·Rz)=−Mux；fp,allow=φc·0.85·fc\'·√(A2/A1)',
+      substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 A1=${input.plateNMm}×${input.plateBMm}, 基座 A2=${input.pedestalNMm}×${input.pedestalBMm}×ha=${ch17.pedestalHeightMm} mm, √(A2/A1)=${res.sqrtA2A1.toFixed(2)} ⇒ fp,allow=${res.fpMaxMpa.toFixed(2)} MPa`,
+      result: `fp,max = ${res.bearingStressMpa.toFixed(2)} MPa (D/C = ${res.bearingRatio.toFixed(3)}), 受壓面積比 ${(res.compressionAreaRatio * 100).toFixed(0)}%, 錨栓總拉力 Tu = ${formatForce(res.tensionForceTuKN, unit)}（單支最大 ${formatForce(res.maxSingleAnchorTensionKN, unit)}）`,
       pass: res.bearingRatio <= 1.0,
     },
     {
       step: 'Step 2',
-      title: `柱底板懸臂長度與需求板厚（鋼柱 ${res.columnOrientation} 向）`,
-      codeRef: '台灣 LRFD §10.9',
-      formula: 'm = (N − d_eff)/2, n = (B − b_eff)/2；tp,req = max(√(4Mpl,comp/(φbFy)), √(4Mpl,tens/(φbFy)))',
-      substitution: `m = ${res.mMm.toFixed(1)} mm (X向), n = ${res.nMm.toFixed(1)} mm (Y向), λn' = ${res.lambdaNPrimeMm.toFixed(1)} mm, 等效 f = ${res.effectiveFMm.toFixed(0)} mm ⇒ 壓側 ${res.tpCompReqMm.toFixed(1)} mm, 拉側 ${res.tpTensReqMm.toFixed(1)} mm`,
-      result: `需求板厚 tp,req = ${res.tpReqMm.toFixed(1)} mm vs 配置 tp = ${input.plateThicknessMm} mm (D/C = ${res.plateThicknessRatio.toFixed(3)})`,
+      title: `柱底板 2D Plate FEM 抗彎彎矩與需求厚度（網格 ${res.femMeshLabel} · 鋼柱 ${res.columnOrientation} 向）`,
+      codeRef: 'midas Design+ 2D 板 FEM · φb·Fy·tp²/4',
+      formula:
+        'Mindlin-Reissner Q4 板有限元素法（鋼柱斷面邊界固端、向上線性承壓 q(x,y)＋向下錨栓拉力 −Ti）；M_FEM = max(|Mxx|, |Myy|)，φMn = φb·Fy·tp²/4（LRFD φb=0.90；ASD 0.75·Fy·tp²/6）',
+      substitution: `Mxx = ${res.femMxxKNmPerM.toFixed(1)}, Myy = ${res.femMyyKNmPerM.toFixed(1)}, Mxy = ${res.femMxyKNmPerM.toFixed(1)}, M_princ = ${res.femMPrincipalKNmPerM.toFixed(1)} kN·m/m（最大撓度 ${res.femMaxDeflectionMm.toFixed(2)} mm）⇒ 壓側 tp=${res.tpCompReqMm.toFixed(1)} mm, 拉側 tp=${res.tpTensReqMm.toFixed(1)} mm`,
+      result: `需求板厚 tp,req = ${res.tpReqMm.toFixed(1)} mm vs 配置 tp = ${input.plateThicknessMm} mm（M_FEM=${res.femMDesignKNmPerM.toFixed(1)} vs 抗彎容量 ${res.femPlateCapKNmPerM.toFixed(1)} kN·m/m, D/C = ${res.plateThicknessRatio.toFixed(3)}）`,
       pass: res.plateThicknessRatio <= 1.0,
     },
     {

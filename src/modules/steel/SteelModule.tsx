@@ -4084,10 +4084,19 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
             </aside>
 
             <section className="space-y-4 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-sky-200 bg-sky-50/70 px-3.5 py-2 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">
+                <div className="flex items-center gap-2 font-semibold">
+                  <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />
+                  midas Design+ 計算模式：剛性底板線性彈性接觸（僅受壓混凝土＋僅受拉錨栓）＋ 2D 板 FEM 彎矩分析
+                </div>
+                <div className="font-mono text-[11px] text-sky-700 dark:text-sky-300">
+                  網格 {bpRes.femMeshLabel} · Mxx={bpRes.femMxxKNmPerM.toFixed(1)} / Myy={bpRes.femMyyKNmPerM.toFixed(1)} kN·m/m · δmax={bpRes.femMaxDeflectionMm.toFixed(2)} mm
+                </div>
+              </div>
               <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
                 <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
                   <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
-                    底板需求厚度 tp,req
+                    2D FEM 需求板厚 tp,req
                   </div>
                   <div
                     className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
@@ -4099,13 +4108,13 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     {bpRes.tpReqMm.toFixed(1)} mm
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
-                    配置 {model.baseplate.plateThicknessMm} mm ({bpRes.plateThicknessRatio.toFixed(2)})
+                    配置 {model.baseplate.plateThicknessMm} mm ({bpRes.plateThicknessRatio.toFixed(2)}) · M={bpRes.femMDesignKNmPerM.toFixed(1)} kN·m/m
                   </div>
                 </div>
 
                 <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
                   <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
-                    混凝土支承應力 fp
+                    線性彈性支承應力 fp,max
                   </div>
                   <div
                     className={`mt-1 font-mono text-xl font-bold tabular-nums ${
@@ -4117,7 +4126,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     {bpRes.bearingStressMpa.toFixed(2)} MPa
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
-                    限值 {bpRes.fpMaxMpa.toFixed(2)} MPa · {bpRes.isBiaxialMoment ? `受壓 ${(bpRes.compressionAreaRatio * 100).toFixed(0)}%` : `Y=${bpRes.bearingLengthYMm.toFixed(0)}mm`}
+                    限值 {bpRes.fpMaxMpa.toFixed(2)} MPa · 受壓 {(bpRes.compressionAreaRatio * 100).toFixed(0)}% (Y={bpRes.bearingLengthYMm.toFixed(0)}mm)
                   </div>
                 </div>
 

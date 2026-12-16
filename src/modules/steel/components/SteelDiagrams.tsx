@@ -2070,7 +2070,7 @@ export const BasePlateSvg: React.FC<{
       hasComp,
       hasTens,
       compBadgePos: hasComp ? placeZoneBadge(1) : null,
-      tensBadgePos: hasTens && result.tensionForceTuKN > 0.1 ? placeZoneBadge(-1) : null,
+      tensBadgePos: hasTens ? placeZoneBadge(-1) : null,
     };
   })();
 
@@ -2129,7 +2129,7 @@ export const BasePlateSvg: React.FC<{
       </defs>
       <rect width={W} height={H} fill={c.bg} rx={4} />
       <text x={16} y={22} fill={c.ink} fontSize={11.5} fontWeight={700}>
-        柱底板、混凝土基座尺寸與錨栓受力分佈圖
+        柱底板（midas Design+ 線性接觸＋2D 板 FEM）與錨栓受力分佈圖
       </text>
       <text
         x={W - 16}
