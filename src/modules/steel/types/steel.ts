@@ -768,6 +768,15 @@ export interface SteelBasePlateResult {
   tpTensReqMm: number;
   tpReqMm: number;
   plateThicknessRatio: number;
+  // 2D Plate FEM results (midas Design+ mode)
+  femMxxKNmPerM: number;
+  femMyyKNmPerM: number;
+  femMxyKNmPerM: number;
+  femMPrincipalKNmPerM: number;
+  femMDesignKNmPerM: number;
+  femPlateCapKNmPerM: number;
+  femMaxDeflectionMm: number;
+  femMeshLabel: string;
   // Anchor rods & Taiwan LRFD §10.10 analysis
   tensionAnchorCount: number;
   anchorAreaMm2: number;

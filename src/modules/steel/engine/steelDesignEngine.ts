@@ -10,6 +10,7 @@ import {
   getWeldElectrode,
 } from '../data/steelCatalog';
 import { analyzeConcreteCh17Anchors } from './twConcreteCh17AnchorEngine';
+import { solveBasePlateFem2D } from './basePlateFemSolver';
 import type {
   AnchorForceDetail,
   BasePlateAnchorLayoutMode,
@@ -2556,31 +2557,18 @@ export function analyzeSteelBasePlate(
     bearingPlaneCx = 0;
     bearingPlaneCy = 0;
   } else {
-    // 依設計法區分承壓應力模型（對齊台灣規範實務與 AISC Design Guide 1）：
-    // - LRFD：均勻矩形承壓應力塊（單向採 DG1 式 3.3.14 解析解、雙向採塑性截斷應力塊纖維法）
-    // - ASD：線性三角形彈性開裂斷面分佈
-    const biax =
-      method === 'LRFD' && !isBiaxialMoment
-        ? solveLrfdUniaxialBasePlate({
-            axis: hasMux && !hasMuy ? 'Y' : 'X',
-            N,
-            B,
-            puN: puSignedN,
-            mSignedNmm: hasMux && !hasMuy ? -muXSignedNmm : muYSignedNmm,
-            anchors,
-            fpMaxMpa,
-          })
-        : solveBiaxialBasePlate({
-            N,
-            B,
-            puN: puSignedN,
-            muxNmm: muXSignedNmm,
-            muyNmm: muYSignedNmm,
-            anchors,
-            anchorAtMm2: anchorTensionAreaAtMm2,
-            fcMpa: input.concreteFcMpa,
-            lrfdFpMaxMpa: method === 'LRFD' ? fpMaxMpa : undefined,
-          });
+    // midas Design+ 計算模式：剛性底板假設＋混凝土僅受壓線性彈性支承＋錨栓僅受拉彈性開裂斷面
+    // 採 2D 纖維斷面 Newton-Raphson 求解線性應力平面 s(x,y) = c0 + cx·x + cy·y（統一適用單向／雙向／LRFD／ASD）
+    const biax = solveBiaxialBasePlate({
+      N,
+      B,
+      puN: puSignedN,
+      muxNmm: muXSignedNmm,
+      muyNmm: muYSignedNmm,
+      anchors,
+      anchorAtMm2: anchorTensionAreaAtMm2,
+      fcMpa: input.concreteFcMpa,
+    });
     bearingStressMpa = biax.maxBearingStressMpa;
     compressionAreaRatio = biax.compressionAreaRatio;
     bearingLengthYMm = biax.bearingLengthXMm;
@@ -2591,7 +2579,7 @@ export function analyzeSteelBasePlate(
     anchorTensionsKN = biax.anchorTensionsKN;
     tensionForceTuKN = biax.totalTensionKN;
 
-    if (tensionForceTuKN > 0.1 || (method === 'ASD' && compressionAreaRatio < 0.995)) {
+    if (tensionForceTuKN > 0.1 || compressionAreaRatio < 0.995) {
       caseLabel = '大偏心壓彎（錨栓受拉）';
     } else if (eccentricityMm < 1.0 && eccentricityYMm < 1.0 && puSignedN > 0) {
       caseLabel = '純壓／同心受壓';
@@ -2656,62 +2644,58 @@ export function analyzeSteelBasePlate(
   const lambdaNPrimeMm =
     colSec.category === 'BOX' || colSec.category === 'PIPE' ? 0 : lambdaFactor * nPrimeMm;
 
-  // Compression-side bending moment per unit width Mpl (N-mm/mm) along X and Y
-  const lMax = Math.max(mMm, nMm, lambdaNPrimeMm);
-  const mplCompX =
-    bearingLengthYMm >= mMm
-      ? (bearingStressMpa * lMax * lMax) / 2
-      : bearingStressMpa * bearingLengthYMm * (mMm - bearingLengthYMm / 2);
-  const mplCompY =
-    bearingLengthBMm >= nMm
-      ? (bearingStressMpa * nMm * nMm) / 2
-      : bearingStressMpa * bearingLengthBMm * (nMm - bearingLengthBMm / 2);
-  const mplComp = Math.max(mplCompX, mplCompY);
-
-  const tpCompReqMm =
-    method === 'ASD'
-      ? Math.sqrt((6 * Math.max(mplComp, 0)) / (0.75 * plateMat.fyMpa))
-      : Math.sqrt((4 * Math.max(mplComp, 0)) / (0.9 * plateMat.fyMpa));
-
-  // Tension-side bending moment at tension flange / wall critical section (X & Y)
+  // Tension-side anchor lever reference (kept for geometry display)
   const flangeHalfAlongN =
     colSec.category === 'BOX' || colSec.category === 'PIPE'
       ? dAlongN / 2 - colSec.twMm / 2
       : isRotatedY
         ? 0.4 * dAlongN
         : dAlongN / 2 - colSec.tfMm / 2;
-  const flangeHalfAlongB =
-    colSec.category === 'BOX' || colSec.category === 'PIPE'
-      ? bAlongB / 2 - colSec.tfMm / 2
-      : isRotatedY
-        ? bAlongB / 2 - colSec.tfMm / 2
-        : 0.4 * bAlongB;
   const xAnchorLeverMm = Math.max(fMm - flangeHalfAlongN, 10);
 
-  // Sum per-anchor cantilever bending moments along X and Y critical lines
-  let mplTensX = 0;
-  let mplTensY = 0;
-  if (tensionForceTuKN > 0) {
-    let sumMxTens = 0;
-    let sumMyTens = 0;
-    anchors.forEach((a, i) => {
-      const tiN = anchorTensionsKN[i] * 1000;
-      if (tiN > 0) {
-        sumMxTens += tiN * Math.max(Math.abs(a.xMm) - flangeHalfAlongN, 10);
-        sumMyTens += tiN * Math.max(Math.abs(a.yMm) - flangeHalfAlongB, 10);
-      }
-    });
-    mplTensX = sumMxTens / B;
-    mplTensY = sumMyTens / N;
-  }
-  const mplTens = Math.max(mplTensX, mplTensY);
+  // midas Design+ 2D 板有限元素法 (2D Plate FEM) 求解底板單位寬度彎矩 Mxx, Myy, Mxy, M_principal (kN·m/m)
+  const femResult = solveBasePlateFem2D({
+    N,
+    B,
+    tpMm: input.plateThicknessMm,
+    colCategory: colSec.category,
+    colOrientation: columnOrientation,
+    dAlongN,
+    bAlongB,
+    bearingC0: bearingPlaneC0,
+    bearingCx: bearingPlaneCx,
+    bearingCy: bearingPlaneCy,
+    anchors,
+    anchorTensionsKN,
+  });
+
+  const femMxxKNmPerM = femResult.mxxMaxKNmPerM;
+  const femMyyKNmPerM = femResult.myyMaxKNmPerM;
+  const femMxyKNmPerM = femResult.mxyMaxKNmPerM;
+  const femMPrincipalKNmPerM = femResult.mPrincipalMaxKNmPerM;
+  const femMDesignKNmPerM = femResult.mDesignKNmPerM;
+  const femMaxDeflectionMm = femResult.maxDeflectionMm;
+  const femMeshLabel = `${femResult.meshNx}×${femResult.meshNy}`;
+
+  // 單位寬度底板抗彎設計強度（LRFD: φb·Fy·tp²/4, φb=0.90；ASD: 0.75·Fy·tp²/6），單位 kN·m/m
+  const tpAct = Math.max(input.plateThicknessMm, 1);
+  const femPlateCapKNmPerM =
+    method === 'ASD'
+      ? (0.75 * plateMat.fyMpa * tpAct * tpAct) / 6000
+      : (0.9 * plateMat.fyMpa * tpAct * tpAct) / 4000;
+
+  // 由 2D FEM 壓側／拉側最大彎矩反算需求板厚 tp,req (mm)
+  const tpCompReqMm =
+    method === 'ASD'
+      ? Math.sqrt((6 * Math.max(femResult.mCompMaxKNmPerM, 0) * 1000) / (0.75 * plateMat.fyMpa))
+      : Math.sqrt((4 * Math.max(femResult.mCompMaxKNmPerM, 0) * 1000) / (0.9 * plateMat.fyMpa));
   const tpTensReqMm =
     method === 'ASD'
-      ? Math.sqrt((6 * Math.max(mplTens, 0)) / (0.75 * plateMat.fyMpa))
-      : Math.sqrt((4 * Math.max(mplTens, 0)) / (0.9 * plateMat.fyMpa));
+      ? Math.sqrt((6 * Math.max(femResult.mTensMaxKNmPerM, 0) * 1000) / (0.75 * plateMat.fyMpa))
+      : Math.sqrt((4 * Math.max(femResult.mTensMaxKNmPerM, 0) * 1000) / (0.9 * plateMat.fyMpa));
 
   const tpReqMm = Math.max(tpCompReqMm, tpTensReqMm, 12);
-  const plateThicknessRatio = tpReqMm / Math.max(input.plateThicknessMm, 1);
+  const plateThicknessRatio = tpReqMm / tpAct;
 
   // ================= 台灣規範 §10.10.1 & §10.10.2 錨栓完整分析 =================
   // 1. 錨栓鋼材抗拉設計強度（表 10.3-2: Fnt = 0.75Fu, φ = 0.75）
@@ -2934,26 +2918,29 @@ export function analyzeSteelBasePlate(
   const checks: SteelCheckItem[] = [
     {
       id: 'bp-bearing',
-      title: `混凝土支承承壓檢核 (${caseLabel}${isBiaxialMoment ? '·雙向' : ''})`,
+      title: `混凝土線性彈性承壓檢核 (${caseLabel}${isBiaxialMoment ? '·雙向' : ''})`,
       codeRef:
         method === 'LRFD'
-          ? '台灣 LRFD §10.9 (φc=0.60)'
-          : '台灣鋼構規範 ASD (Fp=0.35fc\')',
-      demand: `fp = ${bearingStressMpa.toFixed(2)} MPa (${isBiaxialMoment ? `受壓面積 ${(compressionAreaRatio * 100).toFixed(0)}%` : `受壓長 Y=${bearingLengthYMm.toFixed(0)} mm`})`,
-      capacity: `fp,max = ${fpMaxMpa.toFixed(2)} MPa (√A2/A1=${sqrtA2A1.toFixed(2)})`,
+          ? 'midas Design+ 線性接觸 · 台灣 LRFD §10.9 (φc=0.60)'
+          : 'midas Design+ 線性接觸 · 台灣 ASD (Fp=0.35fc\')',
+      demand: `fp,max = ${bearingStressMpa.toFixed(2)} MPa (受壓面積 ${(compressionAreaRatio * 100).toFixed(0)}%, Y=${bearingLengthYMm.toFixed(0)} mm)`,
+      capacity: `fp,allow = ${fpMaxMpa.toFixed(2)} MPa (√A2/A1=${sqrtA2A1.toFixed(2)})`,
       ratio: bearingRatio,
       pass: bearingRatio <= 1.0,
-      note: `偏心距 ex=${eccentricityMm.toFixed(0)} mm${isBiaxialMoment ? `, ey=${eccentricityYMm.toFixed(0)} mm` : ` vs e_crit=${eCritMm.toFixed(0)} mm`}（鋼柱 ${columnOrientation} 向${shearLugEccentricMomentKNm > 0 ? `；含剪力榫偏心彎矩 +${formatMoment(shearLugEccentricMomentKNm, unit, 1)}` : ''}）`,
+      note: `剛性底板線性開裂斷面（僅受壓混凝土＋僅受拉錨栓）；偏心距 ex=${eccentricityMm.toFixed(0)} mm${isBiaxialMoment ? `, ey=${eccentricityYMm.toFixed(0)} mm` : ''}（鋼柱 ${columnOrientation} 向${shearLugEccentricMomentKNm > 0 ? `；含剪力榫偏心彎矩 +${formatMoment(shearLugEccentricMomentKNm, unit, 1)}` : ''}）`,
     },
     {
       id: 'bp-thickness',
-      title: '柱底板抗彎需求厚度檢核',
-      codeRef: '台灣 LRFD §10.9',
-      demand: `需求 tp,req = ${tpReqMm.toFixed(1)} mm (壓側 ${tpCompReqMm.toFixed(1)} / 拉側 ${tpTensReqMm.toFixed(1)})`,
-      capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id})`,
+      title: '柱底板 2D Plate FEM 抗彎厚度檢核',
+      codeRef:
+        method === 'LRFD'
+          ? 'midas Design+ 2D 板 FEM · φb·Fy·tp²/4 (φb=0.90)'
+          : 'midas Design+ 2D 板 FEM · 0.75·Fy·tp²/6 (ASD)',
+      demand: `FEM M_max = ${femMDesignKNmPerM.toFixed(1)} kN·m/m → tp,req = ${tpReqMm.toFixed(1)} mm (壓側 ${tpCompReqMm.toFixed(1)} / 拉側 ${tpTensReqMm.toFixed(1)})`,
+      capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id}，${method === 'ASD' ? 'Ma' : 'φMn'} = ${femPlateCapKNmPerM.toFixed(1)} kN·m/m)`,
       ratio: plateThicknessRatio,
       pass: plateThicknessRatio <= 1.0,
-      note: `懸臂長度 m=${mMm.toFixed(0)} mm (X向), n=${nMm.toFixed(0)} mm (Y向)；等效受拉力臂 f=${fMm.toFixed(0)} mm`,
+      note: `Mindlin-Reissner Q4 網格 ${femMeshLabel}：Mxx=${femMxxKNmPerM.toFixed(1)}, Myy=${femMyyKNmPerM.toFixed(1)}, Mxy=${femMxyKNmPerM.toFixed(1)}, M_princ=${femMPrincipalKNmPerM.toFixed(1)} kN·m/m，最大撓度 ${femMaxDeflectionMm.toFixed(2)} mm`,
     },
     {
       id: 'anchor-tension',
@@ -3071,6 +3058,14 @@ export function analyzeSteelBasePlate(
     tpTensReqMm,
     tpReqMm,
     plateThicknessRatio,
+    femMxxKNmPerM,
+    femMyyKNmPerM,
+    femMxyKNmPerM,
+    femMPrincipalKNmPerM,
+    femMDesignKNmPerM,
+    femPlateCapKNmPerM,
+    femMaxDeflectionMm,
+    femMeshLabel,
     tensionAnchorCount,
     anchorAreaMm2,
     anchorTensionAreaAtMm2,
