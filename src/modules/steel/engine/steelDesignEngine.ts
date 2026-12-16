@@ -2019,7 +2019,9 @@ function computeConcreteConeProjectedAreaMm2(
 
 /**
  * 雙向壓彎（Pu + Mux + Muy）剛性底板平衡求解器（混凝土僅受壓纖維 + 錨栓僅受拉彈簧）
- * 求解應力平面 σ(x,y) = c0 + cx*x + cy*y 滿足 ΣC - ΣT = Pu, ΣCx - ΣTx = Mux, ΣCy - ΣTy = Muy
+ * - ASD（未傳入 lrfdFpMaxMpa）：線性三角形彈性開裂斷面分佈
+ * - LRFD（傳入 lrfdFpMaxMpa）：均勻矩形承壓應力塊（達 fpMaxMpa 塑性平台）
+ * 求解應力平面 σ(x,y) = c0 + cx*x + cy*y 滿足 ΣRz = Pu, Σ(x·Rz) = +Muy, Σ(y·Rz) = -Mux
  */
 function solveBiaxialBasePlate(params: {
   N: number;
@@ -2030,6 +2032,7 @@ function solveBiaxialBasePlate(params: {
   anchors: CustomAnchorCoord[];
   anchorAtMm2: number;
   fcMpa: number;
+  lrfdFpMaxMpa?: number;
 }): {
   maxBearingStressMpa: number;
   compressionAreaRatio: number;
@@ -2041,7 +2044,13 @@ function solveBiaxialBasePlate(params: {
   anchorTensionsKN: number[];
   totalTensionKN: number;
 } {
-  const { N, B, puN, muxNmm, muyNmm, anchors, anchorAtMm2, fcMpa } = params;
+  const { N, B, puN, muxNmm, muyNmm, anchors, anchorAtMm2, fcMpa, lrfdFpMaxMpa } = params;
+  const useLrfdBlock = typeof lrfdFpMaxMpa === 'number' && lrfdFpMaxMpa > 0;
+  const fpCap = lrfdFpMaxMpa ?? 0;
+  const sYield = useLrfdBlock ? Math.max(0.08 * fpCap, 0.5) : 1;
+  const kCompElas = useLrfdBlock ? fpCap / sYield : 1;
+  const kCompHard = 0.015;
+
   const gridN = 24;
   const dx = N / gridN;
   const dy = B / gridN;
@@ -2063,11 +2072,9 @@ function solveBiaxialBasePlate(params: {
   const nFibers = fibersX.length;
 
   // 右手定則外力座標系（+X 向右、+Y 向上、+Z 出紙面向上）：
-  // 混凝土向上支承反力 Rz = +s·dA (s>0，受壓)；錨栓向下拉住底板 Rz = -T = +s·kAnchor (s<0，受拉)
-  // 外力平衡 ΣF = 0, M_applied + Σ(r × R) = 0：
   //   ΣRz = +Pu          （+Pu 向下壓、-Pu 向上拉）
-  //   Σ(y·Rz) = -Mux     （+Mux 繞 +X 軸右手定則：-Y 下側受壓、+Y 上側受拉；-Mux 則 +Y 上側受壓、-Y 下側受拉）
-  //   Σ(x·Rz) = +Muy     （+Muy 繞 +Y 軸右手定則：+X 右側受壓、-X 左側受拉；-Muy 則 -X 左側受壓、+X 右側受拉）
+  //   Σ(y·Rz) = -Mux     （+Mux 繞 +X 軸右手定則：-Y 下側受壓、+Y 上側受拉）
+  //   Σ(x·Rz) = +Muy     （+Muy 繞 +Y 軸右手定則：+X 右側受壓、-X 左側受拉）
   const targetX = muyNmm;
   const targetY = -muxNmm;
 
@@ -2075,9 +2082,9 @@ function solveBiaxialBasePlate(params: {
   const ixPlate = (B * Math.pow(N, 3)) / 12; // ∫ x² dA
   const iyPlate = (N * Math.pow(B, 3)) / 12; // ∫ y² dA
   const anchorKTotal = Math.max(anchors.length * kAnchor, 1);
-  let c0 = puN >= 0 ? puN / area : puN / anchorKTotal;
-  let cx = targetX / ixPlate;
-  let cy = targetY / iyPlate;
+  let c0 = puN >= 0 ? (useLrfdBlock ? Math.min(puN / area, fpCap) / kCompElas : puN / area) : puN / anchorKTotal;
+  let cx = targetX / (ixPlate * kCompElas);
+  let cy = targetY / (iyPlate * kCompElas);
 
   const evalResiduals = (v0: number, vx: number, vy: number) => {
     let fP = 0;
@@ -2091,16 +2098,28 @@ function solveBiaxialBasePlate(params: {
       const y = fibersY[i];
       const s = v0 + vx * x + vy * y;
       if (s > 0) {
-        const f = s * dA;
+        let sig = s;
+        let dSig = 1;
+        if (useLrfdBlock) {
+          if (s <= sYield) {
+            sig = kCompElas * s;
+            dSig = kCompElas;
+          } else {
+            sig = fpCap + kCompHard * (s - sYield);
+            dSig = kCompHard;
+          }
+        }
+        const f = sig * dA;
+        const df = dSig * dA;
         fP += f;
         fX += f * x;
         fY += f * y;
-        j00 += dA;
-        j01 += dA * x;
-        j02 += dA * y;
-        j11 += dA * x * x;
-        j12 += dA * x * y;
-        j22 += dA * y * y;
+        j00 += df;
+        j01 += df * x;
+        j02 += df * y;
+        j11 += df * x * x;
+        j12 += df * x * y;
+        j22 += df * y * y;
       }
     }
     for (let i = 0; i < anchors.length; i++) {
@@ -2134,10 +2153,11 @@ function solveBiaxialBasePlate(params: {
     Math.hypot(r0 / scaleP, r1 / scaleX, r2 / scaleY);
 
   // Damped Newton-Raphson iterations
-  for (let iter = 0; iter < 40; iter++) {
+  const maxIter = useLrfdBlock ? 60 : 40;
+  for (let iter = 0; iter < maxIter; iter++) {
     const res = evalResiduals(c0, cx, cy);
     const curErr = errNorm(res.r0, res.r1, res.r2);
-    if (curErr < 1e-6) break;
+    if (curErr < 1e-5) break;
 
     const reg0 = 1e-6 * area;
     const reg1 = 1e-6 * ixPlate;
@@ -2176,9 +2196,9 @@ function solveBiaxialBasePlate(params: {
       det;
 
     let alpha = 1.0;
-    for (let ls = 0; ls < 12; ls++) {
+    for (let ls = 0; ls < 14; ls++) {
       const nextRes = evalResiduals(c0 + alpha * d0, cx + alpha * d1, cy + alpha * d2);
-      if (errNorm(nextRes.r0, nextRes.r1, nextRes.r2) < curErr || alpha < 0.01) {
+      if (errNorm(nextRes.r0, nextRes.r1, nextRes.r2) < curErr || alpha < 0.005) {
         c0 += alpha * d0;
         cx += alpha * d1;
         cy += alpha * d2;
@@ -2188,12 +2208,17 @@ function solveBiaxialBasePlate(params: {
     }
   }
 
-  // Extract peak corner bearing stress, compressed area ratio & effective lengths
+  // Extract peak bearing stress, compressed area ratio & effective lengths
+  const evalConcreteStress = (s: number) => {
+    if (s <= 0) return 0;
+    if (!useLrfdBlock) return s;
+    return s <= sYield ? kCompElas * s : fpCap + kCompHard * (s - sYield);
+  };
   const cornerStresses = [
-    c0 + cx * (N / 2) + cy * (B / 2),
-    c0 + cx * (N / 2) - cy * (B / 2),
-    c0 - cx * (N / 2) + cy * (B / 2),
-    c0 - cx * (N / 2) - cy * (B / 2),
+    evalConcreteStress(c0 + cx * (N / 2) + cy * (B / 2)),
+    evalConcreteStress(c0 + cx * (N / 2) - cy * (B / 2)),
+    evalConcreteStress(c0 - cx * (N / 2) + cy * (B / 2)),
+    evalConcreteStress(c0 - cx * (N / 2) - cy * (B / 2)),
   ];
   const maxBearingStressMpa = Math.max(...cornerStresses, 0);
 
@@ -2233,6 +2258,144 @@ function solveBiaxialBasePlate(params: {
     bearingPlaneCy: cy,
     anchorTensionsKN,
     totalTensionKN,
+  };
+}
+
+/**
+ * LRFD 單向壓彎（或純彎）均勻矩形承壓應力塊解析解（對齊 AISC Design Guide 1 §3.3）
+ * - 小偏心（Pu > 0 且 e ≤ e_crit）：Y = L - 2e，均勻承壓 fp = Pu / (W·Y) ≤ fp,max，Tu = 0
+ * - 大偏心／純彎（Pu ≤ 0 或 e > e_crit）：Y² - 2(f + L/2)Y + 2(Pu·f + M)/qmax = 0（DG1 式 3.3.14），
+ *   受壓長度 Y 與中性軸隨彎矩 M 增大向內擴張移動。
+ */
+function solveLrfdUniaxialBasePlate(params: {
+  axis: 'X' | 'Y'; // 'X' = 繞 Y 軸彎矩 Muy（沿 X 方向壓彎）；'Y' = 繞 X 軸彎矩 Mux（沿 Y 方向壓彎）
+  N: number;
+  B: number;
+  puN: number;
+  mSignedNmm: number; // axis 'X' 傳入 +Muy；axis 'Y' 傳入 -Mux（正值代表 +座標側受壓、-座標側受拉）
+  anchors: CustomAnchorCoord[];
+  fpMaxMpa: number;
+}): {
+  maxBearingStressMpa: number;
+  compressionAreaRatio: number;
+  bearingLengthXMm: number;
+  bearingLengthBMm: number;
+  bearingPlaneC0: number;
+  bearingPlaneCx: number;
+  bearingPlaneCy: number;
+  anchorTensionsKN: number[];
+  totalTensionKN: number;
+} {
+  const { axis, N, B, puN, mSignedNmm, anchors, fpMaxMpa } = params;
+  const L = axis === 'X' ? N : B;
+  const W = axis === 'X' ? B : N;
+  const sgn: 1 | -1 = mSignedNmm >= 0 ? 1 : -1;
+  const M = Math.abs(mSignedNmm);
+  const qMax = fpMaxMpa * W;
+  const getCoord = (a: CustomAnchorCoord) => (axis === 'X' ? a.xMm : a.yMm);
+
+  // 1. 小偏心受壓（Pu > 0 且 e ≤ e_crit）：無錨栓拉力，受壓區長度 Y = L - 2e
+  if (puN > 1e-3) {
+    const e = M / puN;
+    const eCrit = Math.max(L / 2 - puN / (2 * qMax), 0);
+    if (e <= eCrit + 1e-6) {
+      const Y = Math.max(Math.min(L - 2 * e, L), 1);
+      const fp = puN / (W * Y);
+      const xNA = sgn * (L / 2 - Y);
+      let cu = 0;
+      let c0 = fp;
+      if (Y < L - 0.5) {
+        cu = (sgn * fp) / Y;
+        c0 = -cu * xNA;
+      } else if (M > 1e-3) {
+        const S = (W * L * L) / 6;
+        cu = (sgn * (M / S)) / (L / 2);
+        c0 = puN / (L * W);
+      }
+      return {
+        maxBearingStressMpa: fp,
+        compressionAreaRatio: Math.min(Y / L, 1),
+        bearingLengthXMm: axis === 'X' ? Y : N,
+        bearingLengthBMm: axis === 'Y' ? Y : B,
+        bearingPlaneC0: c0,
+        bearingPlaneCx: axis === 'X' ? cu : 0,
+        bearingPlaneCy: axis === 'Y' ? cu : 0,
+        anchorTensionsKN: anchors.map(() => 0),
+        totalTensionKN: 0,
+      };
+    }
+  }
+
+  // 2. 大偏心壓彎／純彎（AISC DG1 式 3.3.14）：受壓側均勻達 fp,max，由受拉側錨栓平衡
+  const tensSideAnchors = anchors.filter((a) => sgn * getCoord(a) < -1e-3);
+  const fallbackF = L * 0.4;
+  let fEff =
+    tensSideAnchors.length > 0
+      ? tensSideAnchors.reduce((acc, a) => acc + Math.abs(getCoord(a)), 0) / tensSideAnchors.length
+      : fallbackF;
+
+  let Y = 0;
+  let fp = fpMaxMpa;
+  let TuN = 0;
+  let xNA = sgn * (L / 2);
+  let anchorTensionsN = anchors.map(() => 0);
+
+  for (let iter = 0; iter < 5; iter++) {
+    const bTerm = fEff + L / 2;
+    const rhs = puN * fEff + M;
+    if (rhs <= 1e-3) {
+      Y = 0;
+      fp = 0;
+      TuN = Math.max(-puN, 0);
+      xNA = sgn * (L / 2);
+      anchorTensionsN = anchors.map(() => TuN / Math.max(anchors.length, 1));
+      break;
+    }
+    const disc = bTerm * bTerm - (2 * rhs) / qMax;
+    if (disc >= 0) {
+      Y = Math.max(bTerm - Math.sqrt(disc), 1e-2);
+      fp = fpMaxMpa;
+      TuN = Math.max(qMax * Y - puN, 0);
+    } else {
+      Y = bTerm;
+      const qReq = (2 * rhs) / (bTerm * bTerm);
+      fp = qReq / W;
+      TuN = Math.max(qReq * Y - puN, 0);
+    }
+    xNA = sgn * (L / 2 - Y);
+
+    // 僅對受拉側（sgn * coord < 0）且位於中性軸受拉側之錨栓分配拉力（依距中性軸距離比例）
+    const weights = anchors.map((a) => {
+      const coord = getCoord(a);
+      if (sgn * coord >= -1e-3) return 0;
+      return Math.max(sgn * (xNA - coord), 0);
+    });
+    const sumW = weights.reduce((acc, w) => acc + w, 0);
+    if (sumW > 1e-6 && TuN > 1e-3) {
+      anchorTensionsN = weights.map((w) => (TuN * w) / sumW);
+      const nextF =
+        anchors.reduce((acc, a, i) => acc + anchorTensionsN[i] * (-sgn * getCoord(a)), 0) / TuN;
+      if (Math.abs(nextF - fEff) < 0.05) break;
+      fEff = Math.max(nextF, 10);
+    } else {
+      anchorTensionsN = anchors.map(() => 0);
+      break;
+    }
+  }
+
+  const cu = Y > 1e-3 ? (sgn * fp) / Y : 0;
+  const c0 = Y > 1e-3 ? -cu * xNA : -1.0;
+
+  return {
+    maxBearingStressMpa: fp,
+    compressionAreaRatio: Math.min(Y / L, 1),
+    bearingLengthXMm: axis === 'X' ? Y : Y > 0 ? N : 0,
+    bearingLengthBMm: axis === 'Y' ? Y : Y > 0 ? B : 0,
+    bearingPlaneC0: c0,
+    bearingPlaneCx: axis === 'X' ? cu : 0,
+    bearingPlaneCy: axis === 'Y' ? cu : 0,
+    anchorTensionsKN: anchorTensionsN.map((t) => t / 1000),
+    totalTensionKN: TuN / 1000,
   };
 }
 
@@ -2393,17 +2556,31 @@ export function analyzeSteelBasePlate(
     bearingPlaneCx = 0;
     bearingPlaneCy = 0;
   } else {
-    // 統一以 2D 剛性底板軸力＋雙向彎矩互制平衡求解（單向／雙向彎矩、零軸力純彎、上拔皆連續一致）
-    const biax = solveBiaxialBasePlate({
-      N,
-      B,
-      puN: puSignedN,
-      muxNmm: muXSignedNmm,
-      muyNmm: muYSignedNmm,
-      anchors,
-      anchorAtMm2: anchorTensionAreaAtMm2,
-      fcMpa: input.concreteFcMpa,
-    });
+    // 依設計法區分承壓應力模型（對齊台灣規範實務與 AISC Design Guide 1）：
+    // - LRFD：均勻矩形承壓應力塊（單向採 DG1 式 3.3.14 解析解、雙向採塑性截斷應力塊纖維法）
+    // - ASD：線性三角形彈性開裂斷面分佈
+    const biax =
+      method === 'LRFD' && !isBiaxialMoment
+        ? solveLrfdUniaxialBasePlate({
+            axis: hasMux && !hasMuy ? 'Y' : 'X',
+            N,
+            B,
+            puN: puSignedN,
+            mSignedNmm: hasMux && !hasMuy ? -muXSignedNmm : muYSignedNmm,
+            anchors,
+            fpMaxMpa,
+          })
+        : solveBiaxialBasePlate({
+            N,
+            B,
+            puN: puSignedN,
+            muxNmm: muXSignedNmm,
+            muyNmm: muYSignedNmm,
+            anchors,
+            anchorAtMm2: anchorTensionAreaAtMm2,
+            fcMpa: input.concreteFcMpa,
+            lrfdFpMaxMpa: method === 'LRFD' ? fpMaxMpa : undefined,
+          });
     bearingStressMpa = biax.maxBearingStressMpa;
     compressionAreaRatio = biax.compressionAreaRatio;
     bearingLengthYMm = biax.bearingLengthXMm;
@@ -2414,7 +2591,7 @@ export function analyzeSteelBasePlate(
     anchorTensionsKN = biax.anchorTensionsKN;
     tensionForceTuKN = biax.totalTensionKN;
 
-    if (tensionForceTuKN > 0.1 || compressionAreaRatio < 0.995) {
+    if (tensionForceTuKN > 0.1 || (method === 'ASD' && compressionAreaRatio < 0.995)) {
       caseLabel = '大偏心壓彎（錨栓受拉）';
     } else if (eccentricityMm < 1.0 && eccentricityYMm < 1.0 && puSignedN > 0) {
       caseLabel = '純壓／同心受壓';

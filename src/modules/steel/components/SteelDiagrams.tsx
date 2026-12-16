@@ -2070,7 +2070,7 @@ export const BasePlateSvg: React.FC<{
       hasComp,
       hasTens,
       compBadgePos: hasComp ? placeZoneBadge(1) : null,
-      tensBadgePos: hasTens ? placeZoneBadge(-1) : null,
+      tensBadgePos: hasTens && result.tensionForceTuKN > 0.1 ? placeZoneBadge(-1) : null,
     };
   })();
 

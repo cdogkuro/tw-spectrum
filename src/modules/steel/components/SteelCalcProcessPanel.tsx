@@ -337,7 +337,7 @@ export function buildBasePlateCalcSteps(
       title: `雙向載重下混凝土支承承壓檢核（${res.caseLabel}${res.isBiaxialMoment ? '·雙向壓彎' : ''}）`,
       codeRef: '台灣 LRFD §10.9 (φc=0.60)',
       formula:
-        'fp,max = φc·0.85·fc\'·√(A2/A1) (√(A2/A1)≤2.0)；剛性底板軸彎互制平衡 ΣRz=Pu, Σ(x·Rz)=+Muy, Σ(y·Rz)=−Mux',
+        'fp,max = φc·0.85·fc\'·√(A2/A1) (√(A2/A1)≤2.0)；LRFD 採均勻矩形承壓應力塊（AISC DG1）、ASD 採線性三角形彈性開裂斷面，平衡 ΣRz=Pu, Σ(x·Rz)=+Muy, Σ(y·Rz)=−Mux',
       substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 A1=${input.plateNMm}×${input.plateBMm}, 基座 A2=${input.pedestalNMm}×${input.pedestalBMm}×ha=${ch17.pedestalHeightMm} mm, √(A2/A1)=${res.sqrtA2A1.toFixed(2)} ⇒ fp,max=${res.fpMaxMpa.toFixed(2)} MPa`,
       result: `fp = ${res.bearingStressMpa.toFixed(2)} MPa (D/C = ${res.bearingRatio.toFixed(3)}), 受壓面積比 ${(res.compressionAreaRatio * 100).toFixed(0)}%, 錨栓總拉力 Tu = ${formatForce(res.tensionForceTuKN, unit)}（單支最大 ${formatForce(res.maxSingleAnchorTensionKN, unit)}）`,
       pass: res.bearingRatio <= 1.0,
