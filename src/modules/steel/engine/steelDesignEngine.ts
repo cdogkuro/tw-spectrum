@@ -2062,12 +2062,12 @@ function solveBiaxialBasePlate(params: {
   }
   const nFibers = fibersX.length;
 
-  // 右手定則座標系：+X 向右、+Y 向上、+Z 出紙面（向上）
-  // 混凝土向上反力 Rz = +s·dA (s>0)；錨栓向下拉住底板 Rz = -T = +s·kAnchor (s<0)
-  // 力矩平衡 r × R = (y·Rz, -x·Rz, 0)：
-  //   ΣFz = 0 => ΣRz = +Pu
-  //   ΣMx = 0 => Mux + Σ(y·Rz) = 0 => Σ(y·Rz) = -Mux  （+Mux 繞+X軸：+Y受拉、-Y受壓）
-  //   ΣMy = 0 => Muy - Σ(x·Rz) = 0 => Σ(x·Rz) = +Muy  （+Muy 繞+Y軸：-X受拉、+X受壓）
+  // 右手定則外力座標系（+X 向右、+Y 向上、+Z 出紙面向上）：
+  // 混凝土向上支承反力 Rz = +s·dA (s>0，受壓)；錨栓向下拉住底板 Rz = -T = +s·kAnchor (s<0，受拉)
+  // 外力平衡 ΣF = 0, M_applied + Σ(r × R) = 0：
+  //   ΣRz = +Pu          （+Pu 向下壓、-Pu 向上拉）
+  //   Σ(y·Rz) = -Mux     （+Mux 繞 +X 軸右手定則：-Y 下側受壓、+Y 上側受拉；-Mux 則 +Y 上側受壓、-Y 下側受拉）
+  //   Σ(x·Rz) = +Muy     （+Muy 繞 +Y 軸右手定則：+X 右側受壓、-X 左側受拉；-Muy 則 -X 左側受壓、+X 右側受拉）
   const targetX = muyNmm;
   const targetY = -muxNmm;
 
@@ -2285,7 +2285,7 @@ export function analyzeSteelBasePlate(
   const shearLugEccentricMomentKNm =
     shearTransferMode === 'shear_lug' ? vuResultantKN * lugEccArmM : 0;
 
-  // 右手定則彎矩（+X向右、+Y向上、+Z出紙面）：
+  // 右手定則外力彎矩（+X向右、+Y向上、+Z出紙面）：
   // 剪力榫偏心彎矩 r × V = (0,0,+e_lug) × (Vux, Vuy, 0) = (-e_lug·Vuy, +e_lug·Vux, 0)
   const muXRawKNm = input.muKNm;
   const muYRawKNm = input.muyKNm ?? 0;
@@ -2314,8 +2314,8 @@ export function analyzeSteelBasePlate(
 
   const puSignedN = input.puKN * 1000; // 壓正 (+)、拉負 (-)
   const puAbsN = Math.max(Math.abs(puSignedN), 1);
-  const muXSignedNmm = muXKNm * 1e6; // 繞 +X 軸 (+Mux => +Y受拉、-Y受壓)
-  const muYSignedNmm = muYKNm * 1e6; // 繞 +Y 軸 (+Muy => -X受拉、+X受壓)
+  const muXSignedNmm = muXKNm * 1e6; // 繞 +X 軸 (+Mux => -Y受壓、+Y受拉；-Mux => +Y受壓、-Y受拉)
+  const muYSignedNmm = muYKNm * 1e6; // 繞 +Y 軸 (+Muy => +X受壓、-X受拉；-Muy => -X受壓、+X受拉)
   // 偏心距：ex = |Muy|/Pu（沿 X 方向偏心，由繞 Y 軸彎矩產生）；ey = |Mux|/Pu（沿 Y 方向偏心，由繞 X 軸彎矩產生）
   const eccentricityMm = Math.abs(muYSignedNmm) / puAbsN;
   const eccentricityYMm = Math.abs(muXSignedNmm) / puAbsN;
@@ -2327,7 +2327,7 @@ export function analyzeSteelBasePlate(
   const eCritYMm = puSignedN > 0 ? Math.max(B / 2 - puSignedN / (2 * qMaxY_NPerMm), 0) : 0;
   const eCritMm = hasMux && !hasMuy ? eCritYMm : eCritXMm;
 
-  // Reference tension-side anchors following Right-Hand Rule
+  // Reference tension-side anchors following Right-Hand Rule (+Mux => -Y壓/+Y拉, +Muy => +X壓/-X拉)
   const pickRefTensAnchorsX = (compSignX: 1 | -1) => {
     const tensSide = anchors.filter((a) => compSignX * a.xMm < -1e-3);
     if (tensSide.length > 0) return tensSide;
@@ -2341,8 +2341,8 @@ export function analyzeSteelBasePlate(
     return anchors.filter((a) => Math.abs(a.yMm - extY) <= 1.0);
   };
 
-  const defaultCompSignX: 1 | -1 = muYKNm < -1e-3 ? -1 : 1; // +Muy => +X壓 / -X拉
-  const defaultCompSignY: 1 | -1 = muXKNm >= -1e-3 ? -1 : 1; // +Mux => -Y壓 / +Y拉
+  const defaultCompSignX: 1 | -1 = muYKNm < -1e-3 ? -1 : 1; // +Muy => +X壓 / -X拉；-Muy => -X壓 / +X拉
+  const defaultCompSignY: 1 | -1 = muXKNm >= -1e-3 ? -1 : 1; // +Mux => -Y壓 / +Y拉；-Mux => +Y壓 / -Y拉
   const refTensAnchorsFallback =
     hasMux && !hasMuy
       ? pickRefTensAnchorsY(defaultCompSignY)
@@ -2353,127 +2353,47 @@ export function analyzeSteelBasePlate(
   let bearingLengthYMm = N;
   let bearingLengthBMm = B;
   let bearingStressMpa = Math.max(puSignedN, 0) / a1Mm2;
-  let compressionAreaRatio = puSignedN > 0 ? 1.0 : 0.0;
-  let bearingPlaneC0 = puSignedN >= 0 ? 1.0 : -1.0;
+  let compressionAreaRatio = puSignedN > 1e-3 ? 1.0 : 0.0;
+  let bearingPlaneC0 = puSignedN > 1e-3 ? puSignedN / a1Mm2 : puSignedN < -1e-3 ? -1.0 : 0;
   let bearingPlaneCx = 0;
   let bearingPlaneCy = 0;
   let tensionForceTuKN = 0;
   let anchorTensionsKN: number[] = anchors.map(() => 0);
 
-  if (puSignedN > 1e-3 && !hasMux && !hasMuy) {
+  if (!hasMux && !hasMuy && Math.abs(puSignedN) <= 1e-3) {
+    // 無軸力與彎矩
+    caseLabel = '純壓／同心受壓';
+    bearingLengthYMm = N;
+    bearingLengthBMm = B;
+    bearingStressMpa = 0;
+    compressionAreaRatio = 0;
+    bearingPlaneC0 = 0;
+    bearingPlaneCx = 0;
+    bearingPlaneCy = 0;
+  } else if (puSignedN > 1e-3 && !hasMux && !hasMuy) {
     // 純壓／同心受壓
     caseLabel = '純壓／同心受壓';
     bearingLengthYMm = N;
     bearingLengthBMm = B;
     bearingStressMpa = puSignedN / a1Mm2;
     compressionAreaRatio = 1.0;
-    bearingPlaneC0 = 1.0;
+    bearingPlaneC0 = puSignedN / a1Mm2;
     bearingPlaneCx = 0;
     bearingPlaneCy = 0;
-  } else if (puSignedN > 1e-3 && hasMuy && !hasMux) {
-    // 純繞 Y 軸單向彎矩 Muy（+Muy => +X 受壓、-X 受拉；-Muy => -X 受壓、+X 受拉）
-    const compSignX: 1 | -1 = muYKNm >= 0 ? 1 : -1;
-    const refTensX = pickRefTensAnchorsX(compSignX);
-    const sumAbsX = refTensX.reduce((acc, a) => acc + Math.abs(a.xMm), 0);
-    const sumX2 = refTensX.reduce((acc, a) => acc + a.xMm * a.xMm, 0);
-    const rawFMm = sumAbsX > 1e-3 ? sumX2 / sumAbsX : Math.max(N / 2 - input.anchorEdgeDistMm, 10);
-    fMm = Math.max(rawFMm, dAlongN * 0.35);
-
-    if (eccentricityMm < 1.0) {
-      caseLabel = '純壓／同心受壓';
-      bearingLengthYMm = N;
-      bearingStressMpa = puSignedN / a1Mm2;
-      compressionAreaRatio = 1.0;
-      bearingPlaneC0 = 1.0;
-    } else if (eccentricityMm <= eCritXMm) {
-      caseLabel = '小偏心受壓（全斷面受壓）';
-      bearingLengthYMm = Math.max(N - 2 * eccentricityMm, 1);
-      bearingStressMpa = puSignedN / (B * bearingLengthYMm);
-      compressionAreaRatio = Math.min(bearingLengthYMm / N, 1.0);
-      bearingPlaneCx = compSignX;
-      bearingPlaneCy = 0;
-      bearingPlaneC0 = bearingLengthYMm - N / 2;
-    } else {
-      caseLabel = '大偏心壓彎（錨栓受拉）';
-      const bTerm = fMm + N / 2;
-      const disc = bTerm * bTerm - (2 * puSignedN * (eccentricityMm + fMm)) / qMaxX_NPerMm;
-      if (disc >= 0) {
-        bearingLengthYMm = Math.max(bTerm - Math.sqrt(disc), 10);
-        bearingStressMpa = fpMaxMpa;
-        tensionForceTuKN = Math.max((qMaxX_NPerMm * bearingLengthYMm - puSignedN) / 1000, 0);
-      } else {
-        bearingLengthYMm = bTerm;
-        const requiredQ = (2 * puSignedN * (eccentricityMm + fMm)) / (bTerm * bTerm);
-        bearingStressMpa = requiredQ / B;
-        tensionForceTuKN = Math.max((requiredQ * bearingLengthYMm - puSignedN) / 1000, 0);
-      }
-      compressionAreaRatio = Math.min(bearingLengthYMm / N, 1.0);
-      bearingPlaneCx = compSignX;
-      bearingPlaneCy = 0;
-      bearingPlaneC0 = bearingLengthYMm - N / 2;
-      if (tensionForceTuKN > 0) {
-        const refSet = new Set(refTensX.map((a) => a.id));
-        const denom = refTensX.reduce((acc, a) => acc + Math.max(Math.abs(a.xMm), 1), 0);
-        anchorTensionsKN = anchors.map((a) =>
-          refSet.has(a.id)
-            ? (tensionForceTuKN * Math.max(Math.abs(a.xMm), 1)) / Math.max(denom, 1)
-            : 0
-        );
-      }
-    }
-  } else if (puSignedN > 1e-3 && hasMux && !hasMuy) {
-    // 純繞 X 軸單向彎矩 Mux（右手定則：+Mux => -Y 受壓、+Y 受拉；-Mux => +Y 受壓、-Y 受拉）
-    const compSignY: 1 | -1 = muXKNm >= 0 ? -1 : 1;
-    const refTensY = pickRefTensAnchorsY(compSignY);
-    const sumAbsY = refTensY.reduce((acc, a) => acc + Math.abs(a.yMm), 0);
-    const sumY2 = refTensY.reduce((acc, a) => acc + a.yMm * a.yMm, 0);
-    const rawFMm = sumAbsY > 1e-3 ? sumY2 / sumAbsY : Math.max(B / 2 - input.anchorEdgeDistMm, 10);
-    fMm = Math.max(rawFMm, bAlongB * 0.35);
-
-    if (eccentricityYMm < 1.0) {
-      caseLabel = '純壓／同心受壓';
-      bearingLengthBMm = B;
-      bearingStressMpa = puSignedN / a1Mm2;
-      compressionAreaRatio = 1.0;
-      bearingPlaneC0 = 1.0;
-    } else if (eccentricityYMm <= eCritYMm) {
-      caseLabel = '小偏心受壓（全斷面受壓）';
-      bearingLengthBMm = Math.max(B - 2 * eccentricityYMm, 1);
-      bearingStressMpa = puSignedN / (N * bearingLengthBMm);
-      compressionAreaRatio = Math.min(bearingLengthBMm / B, 1.0);
-      bearingPlaneCx = 0;
-      bearingPlaneCy = compSignY;
-      bearingPlaneC0 = bearingLengthBMm - B / 2;
-    } else {
-      caseLabel = '大偏心壓彎（錨栓受拉）';
-      const bTerm = fMm + B / 2;
-      const disc = bTerm * bTerm - (2 * puSignedN * (eccentricityYMm + fMm)) / qMaxY_NPerMm;
-      if (disc >= 0) {
-        bearingLengthBMm = Math.max(bTerm - Math.sqrt(disc), 10);
-        bearingStressMpa = fpMaxMpa;
-        tensionForceTuKN = Math.max((qMaxY_NPerMm * bearingLengthBMm - puSignedN) / 1000, 0);
-      } else {
-        bearingLengthBMm = bTerm;
-        const requiredQ = (2 * puSignedN * (eccentricityYMm + fMm)) / (bTerm * bTerm);
-        bearingStressMpa = requiredQ / N;
-        tensionForceTuKN = Math.max((requiredQ * bearingLengthBMm - puSignedN) / 1000, 0);
-      }
-      compressionAreaRatio = Math.min(bearingLengthBMm / B, 1.0);
-      bearingPlaneCx = 0;
-      bearingPlaneCy = compSignY;
-      bearingPlaneC0 = bearingLengthBMm - B / 2;
-      if (tensionForceTuKN > 0) {
-        const refSet = new Set(refTensY.map((a) => a.id));
-        const denom = refTensY.reduce((acc, a) => acc + Math.max(Math.abs(a.yMm), 1), 0);
-        anchorTensionsKN = anchors.map((a) =>
-          refSet.has(a.id)
-            ? (tensionForceTuKN * Math.max(Math.abs(a.yMm), 1)) / Math.max(denom, 1)
-            : 0
-        );
-      }
-    }
+  } else if (puSignedN < -1e-3 && !hasMux && !hasMuy) {
+    // 純軸拉／上拔（全斷面受拉）
+    caseLabel = '大偏心壓彎（錨栓受拉）';
+    bearingLengthYMm = 0;
+    bearingLengthBMm = 0;
+    bearingStressMpa = 0;
+    compressionAreaRatio = 0;
+    tensionForceTuKN = -puSignedN / 1000;
+    anchorTensionsKN = anchors.map(() => tensionForceTuKN / totalAnchorCount);
+    bearingPlaneC0 = -1.0;
+    bearingPlaneCx = 0;
+    bearingPlaneCy = 0;
   } else {
-    // 雙向壓彎（Mux + Muy）或 淨軸拉（Pu ≤ 0）：2D 右手定則精確求解
+    // 統一以 2D 剛性底板軸力＋雙向彎矩互制平衡求解（單向／雙向彎矩、零軸力純彎、上拔皆連續一致）
     const biax = solveBiaxialBasePlate({
       N,
       B,
@@ -2494,9 +2414,9 @@ export function analyzeSteelBasePlate(
     anchorTensionsKN = biax.anchorTensionsKN;
     tensionForceTuKN = biax.totalTensionKN;
 
-    if (tensionForceTuKN > 0.1) {
+    if (tensionForceTuKN > 0.1 || compressionAreaRatio < 0.995) {
       caseLabel = '大偏心壓彎（錨栓受拉）';
-    } else if (eccentricityMm < 1.0 && eccentricityYMm < 1.0) {
+    } else if (eccentricityMm < 1.0 && eccentricityYMm < 1.0 && puSignedN > 0) {
       caseLabel = '純壓／同心受壓';
     } else {
       caseLabel = '小偏心受壓（全斷面受壓）';

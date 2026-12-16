@@ -1460,13 +1460,85 @@ function getAnchorStressStyle(ratio: number): { fill: string; textFill: string }
   };
 }
 
-/** Sutherland-Hodgman 裁剪：求底板矩形 [-N/2,N/2]×[-B/2,B/2] 內滿足 c0 + cx·x + cy·y ≥ 0 之混凝土受壓區多邊形 */
-function clipPlateCompressionPolygon(
+/** 求直線 c0 + cx·x + cy·y = level 與底板矩形 [-N/2,N/2]×[-B/2,B/2] 的交點線段與傾角 */
+function computePlateIsoSegment(
   N: number,
   B: number,
   c0: number,
   cx: number,
-  cy: number
+  cy: number,
+  level = 0
+): { p1: { x: number; y: number }; p2: { x: number; y: number }; angleDeg: number } | null {
+  const halfN = N / 2;
+  const halfB = B / 2;
+  const cEff = c0 - level;
+  const eps = 1e-6;
+  const hits: Array<{ x: number; y: number }> = [];
+
+  if (Math.abs(cy) > 1e-12) {
+    const yL = -(cEff + cx * -halfN) / cy;
+    if (yL >= -halfB - eps && yL <= halfB + eps) {
+      hits.push({ x: -halfN, y: Math.max(-halfB, Math.min(halfB, yL)) });
+    }
+    const yR = -(cEff + cx * halfN) / cy;
+    if (yR >= -halfB - eps && yR <= halfB + eps) {
+      hits.push({ x: halfN, y: Math.max(-halfB, Math.min(halfB, yR)) });
+    }
+  }
+  if (Math.abs(cx) > 1e-12) {
+    const xB = -(cEff + cy * -halfB) / cx;
+    if (xB >= -halfN - eps && xB <= halfN + eps) {
+      hits.push({ x: Math.max(-halfN, Math.min(halfN, xB)), y: -halfB });
+    }
+    const xT = -(cEff + cy * halfB) / cx;
+    if (xT >= -halfN - eps && xT <= halfN + eps) {
+      hits.push({ x: Math.max(-halfN, Math.min(halfN, xT)), y: halfB });
+    }
+  }
+
+  // Deduplicate corner hits
+  const unique: Array<{ x: number; y: number }> = [];
+  for (const h of hits) {
+    if (!unique.some((u) => Math.hypot(u.x - h.x, u.y - h.y) < 1e-2)) {
+      unique.push(h);
+    }
+  }
+  if (unique.length < 2) return null;
+
+  // Pick the farthest pair if >2 due to numerical tolerance
+  let p1 = unique[0];
+  let p2 = unique[1];
+  let bestDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  for (let i = 0; i < unique.length; i++) {
+    for (let j = i + 1; j < unique.length; j++) {
+      const d = Math.hypot(unique[j].x - unique[i].x, unique[j].y - unique[i].y);
+      if (d > bestDist) {
+        bestDist = d;
+        p1 = unique[i];
+        p2 = unique[j];
+      }
+    }
+  }
+  if (bestDist < 1e-2) return null;
+
+  // Order consistently so dx >= 0 (or dy >= 0 when vertical)
+  if (p2.x < p1.x - 1e-4 || (Math.abs(p2.x - p1.x) <= 1e-4 && p2.y < p1.y)) {
+    const tmp = p1;
+    p1 = p2;
+    p2 = tmp;
+  }
+  const angleDeg = (Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI;
+  return { p1, p2, angleDeg };
+}
+
+/** Sutherland-Hodgman 裁剪：求底板矩形 [-N/2,N/2]×[-B/2,B/2] 內滿足 sign*(c0 + cx·x + cy·y) ≥ 0 之半平面多邊形 */
+function clipPlateHalfPlanePolygon(
+  N: number,
+  B: number,
+  c0: number,
+  cx: number,
+  cy: number,
+  sign: 1 | -1 = 1
 ): Array<{ x: number; y: number }> {
   const poly: Array<{ x: number; y: number }> = [
     { x: -N / 2, y: -B / 2 },
@@ -1474,7 +1546,7 @@ function clipPlateCompressionPolygon(
     { x: N / 2, y: B / 2 },
     { x: -N / 2, y: B / 2 },
   ];
-  const evalFn = (p: { x: number; y: number }) => c0 + cx * p.x + cy * p.y;
+  const evalFn = (p: { x: number; y: number }) => sign * (c0 + cx * p.x + cy * p.y);
   const out: Array<{ x: number; y: number }> = [];
   for (let i = 0; i < poly.length; i++) {
     const a = poly[i];
@@ -1496,6 +1568,21 @@ function clipPlateCompressionPolygon(
   }
   return out;
 }
+
+const PLATE_TENSION_COLOR_STOPS: Array<{ t: number; hex: string }> = [
+  { t: 0.0, hex: '#dbeafe' }, // 靠中性軸：極淺冰藍
+  { t: 0.35, hex: '#7dd3fc' }, // 淺天藍
+  { t: 0.7, hex: '#3b82f6' }, // 亮藍
+  { t: 1.0, hex: '#1d4ed8' }, // 最大拉區：深鈷藍
+];
+
+const PLATE_COMPRESSION_COLOR_STOPS = (overBearing: boolean): Array<{ t: number; hex: string }> => [
+  { t: 0.0, hex: '#d1fae5' }, // 靠中性軸：極淺薄荷綠
+  { t: 0.25, hex: '#4ade80' }, // 翠綠
+  { t: 0.5, hex: '#facc15' }, // 金黃
+  { t: 0.75, hex: '#fb923c' }, // 鮮橘
+  { t: 1.0, hex: overBearing ? '#b91c1c' : '#ef4444' }, // 最大壓區：正紅／超限深紅
+];
 
 /** 4. Column Base Plate & Anchor Rod Plan + Stress Elevation SVG (Interactive X/Y Anchors + Column X/Y Rotation) */
 export const BasePlateSvg: React.FC<{
@@ -1525,7 +1612,7 @@ export const BasePlateSvg: React.FC<{
   const dragSnapshotRef = useRef<CustomAnchorCoord[]>([]);
 
   const W = 796;
-  const H = 434;
+  const H = 456;
 
   // Left half: Plan view (shows Concrete Pedestal N2 x B2 + Steel Base Plate N x B + Anchors)
   const planCx = 204;
@@ -1806,6 +1893,187 @@ export const BasePlateSvg: React.FC<{
   const selectedAnchor = selectedIndex >= 0 ? anchors[selectedIndex] : null;
   const pedStrokeCol = isDark ? '#94a3b8' : '#475569';
 
+  // Compute multi-stop diverging stress gradient & inclined neutral axis across the steel base plate
+  const plateStressField = (() => {
+    const c0 = result.bearingPlaneC0;
+    const cx = result.bearingPlaneCx;
+    const cy = result.bearingPlaneCy;
+    const gMag = Math.hypot(cx, cy);
+    const corners = [
+      { x: -plateN / 2, y: -plateB / 2 },
+      { x: plateN / 2, y: -plateB / 2 },
+      { x: plateN / 2, y: plateB / 2 },
+      { x: -plateN / 2, y: plateB / 2 },
+    ];
+    const sVals = corners.map((pt) => c0 + cx * pt.x + cy * pt.y);
+    const sMin = Math.min(...sVals);
+    const sMax = Math.max(...sVals);
+    const overBearing = result.bearingRatio > 1.0;
+    const compStops = PLATE_COMPRESSION_COLOR_STOPS(overBearing);
+    const naNeutralHex = isDark ? '#1e293b' : '#f8fafc';
+
+    // Uniform pure compression, pure uplift, or unloaded neutral state (no bending gradient)
+    if (gMag < 1e-9 || sMax - sMin < 1e-9) {
+      const isNeutralZero = Math.abs(c0) < 1e-6;
+      const isUniformComp = c0 > 1e-6;
+      const uniformFill = isNeutralZero
+        ? c.steelFill
+        : isUniformComp
+          ? overBearing
+            ? '#ef4444'
+            : result.bearingRatio > 0.75
+              ? '#fb923c'
+              : result.bearingRatio > 0.45
+                ? '#facc15'
+                : '#4ade80'
+          : '#3b82f6';
+      return {
+        hasGradient: false,
+        uniformFill,
+        uniformLabel: isNeutralZero ? '' : isUniformComp ? '底板全壓 C+' : '底板全拉 T−',
+        isUniformComp,
+        x1: plateLeft,
+        y1: planCy,
+        x2: plateRight,
+        y2: planCy,
+        stops: [] as Array<{ offset: number; color: string }>,
+        naSeg: null as ReturnType<typeof computePlateIsoSegment>,
+        compIsoSegs: [] as Array<NonNullable<ReturnType<typeof computePlateIsoSegment>>>,
+        tensIsoSegs: [] as Array<NonNullable<ReturnType<typeof computePlateIsoSegment>>>,
+        hasComp: isUniformComp,
+        hasTens: !isNeutralZero && !isUniformComp,
+        compBadgePos: null as { x: number; y: number } | null,
+        tensBadgePos: null as { x: number; y: number } | null,
+      };
+    }
+
+    // SVG gradient unit vector pointing strictly toward increasing compression (+s), perpendicular to inclined N.A.
+    const ux = cx / gMag;
+    const uy = -cy / gMag; // SVG Y is downward while engineering +Y is upward
+    const tMin = ((sMin - c0) / gMag) * pScale;
+    const tMax = ((sMax - c0) / gMag) * pScale;
+    const x1 = planCx + ux * tMin;
+    const y1 = planCy + uy * tMin;
+    const x2 = planCx + ux * tMax;
+    const y2 = planCy + uy * tMax;
+
+    const span = sMax - sMin;
+    const toOffset = (sVal: number) => Math.max(0, Math.min(1, (sVal - sMin) / span));
+    const stops: Array<{ offset: number; color: string }> = [];
+
+    const hasTens = sMin < -1e-6;
+    const hasComp = sMax > 1e-6;
+
+    if (hasTens && hasComp) {
+      // Tension side (sMin -> 0): deep cobalt -> bright blue -> sky -> ice blue
+      for (let i = PLATE_TENSION_COLOR_STOPS.length - 1; i >= 0; i--) {
+        const st = PLATE_TENSION_COLOR_STOPS[i];
+        const sVal = sMin * Math.max(st.t, 0.02);
+        stops.push({ offset: toOffset(sVal), color: st.hex });
+      }
+      // Crisp neutral axis band at s = 0
+      stops.push({ offset: toOffset(0), color: naNeutralHex });
+      // Compression side (0 -> sMax): mint -> emerald -> yellow -> orange -> red
+      for (let i = 0; i < compStops.length; i++) {
+        const st = compStops[i];
+        const sVal = sMax * Math.max(st.t, 0.02);
+        stops.push({ offset: toOffset(sVal), color: st.hex });
+      }
+    } else if (hasComp) {
+      // Entire plate in compression (e.g., kern small eccentricity): map [sMin/sMax, 1] on compression spectrum
+      const fracMin = Math.max(0, sMin / Math.max(sMax, 1e-9));
+      for (const st of compStops) {
+        if (st.t <= fracMin) continue;
+        stops.push({ offset: toOffset(st.t * sMax), color: st.hex });
+      }
+      // Interpolate start color at offset 0
+      const startStop =
+        compStops.find((st) => st.t >= fracMin) ?? compStops[compStops.length - 1];
+      stops.unshift({ offset: 0, color: startStop.hex });
+    } else {
+      // Entire plate in tension/uplift
+      const fracMax = Math.max(0, sMax / Math.min(sMin, -1e-9));
+      for (let i = PLATE_TENSION_COLOR_STOPS.length - 1; i >= 0; i--) {
+        const st = PLATE_TENSION_COLOR_STOPS[i];
+        if (st.t <= fracMax) continue;
+        stops.push({ offset: toOffset(st.t * sMin), color: st.hex });
+      }
+      const endStop =
+        PLATE_TENSION_COLOR_STOPS.find((st) => st.t >= fracMax) ??
+        PLATE_TENSION_COLOR_STOPS[0];
+      stops.push({ offset: 1, color: endStop.hex });
+    }
+
+    stops.sort((a, b) => a.offset - b.offset);
+
+    const naSeg = hasTens && hasComp ? computePlateIsoSegment(plateN, plateB, c0, cx, cy, 0) : null;
+
+    // Iso-stress contour lines parallel to the neutral axis
+    const compIsoSegs: Array<NonNullable<ReturnType<typeof computePlateIsoSegment>>> = [];
+    if (hasComp) {
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const lvl = sMax * frac;
+        if (lvl > Math.max(sMin, 0) + 1e-6 && lvl < sMax - 1e-6) {
+          const seg = computePlateIsoSegment(plateN, plateB, c0, cx, cy, lvl);
+          if (seg) compIsoSegs.push(seg);
+        }
+      }
+    }
+    const tensIsoSegs: Array<NonNullable<ReturnType<typeof computePlateIsoSegment>>> = [];
+    if (hasTens) {
+      for (const frac of [0.35, 0.7]) {
+        const lvl = sMin * frac;
+        if (lvl < Math.min(sMax, 0) - 1e-6 && lvl > sMin + 1e-6) {
+          const seg = computePlateIsoSegment(plateN, plateB, c0, cx, cy, lvl);
+          if (seg) tensIsoSegs.push(seg);
+        }
+      }
+    }
+
+    // Place C+ and T- labels inside their respective polygons, nudged gently toward the peak corner away from the column
+    const placeZoneBadge = (sign: 1 | -1) => {
+      const poly = clipPlateHalfPlanePolygon(plateN, plateB, c0, cx, cy, sign);
+      if (poly.length < 3) return null;
+      const cxP = poly.reduce((acc, p) => acc + p.x, 0) / poly.length;
+      const cyP = poly.reduce((acc, p) => acc + p.y, 0) / poly.length;
+      // Find peak vertex in this zone
+      let peak = poly[0];
+      let bestVal = sign * (c0 + cx * peak.x + cy * peak.y);
+      for (const p of poly) {
+        const v = sign * (c0 + cx * p.x + cy * p.y);
+        if (v > bestVal) {
+          bestVal = v;
+          peak = p;
+        }
+      }
+      // Blend centroid toward peak corner (45%) so label clears the central column cross-section
+      const bxMm = cxP * 0.55 + peak.x * 0.45;
+      const byMm = cyP * 0.55 + peak.y * 0.45;
+      const sx = Math.max(plateLeft + 27, Math.min(plateRight - 27, toPlanX(bxMm)));
+      const sy = Math.max(plateTop + 10, Math.min(plateBottom - 10, toPlanY(byMm)));
+      return { x: sx, y: sy };
+    };
+
+    return {
+      hasGradient: true,
+      uniformFill: c.steelFill,
+      uniformLabel: '',
+      isUniformComp: false,
+      x1,
+      y1,
+      x2,
+      y2,
+      stops,
+      naSeg,
+      compIsoSegs,
+      tensIsoSegs,
+      hasComp,
+      hasTens,
+      compBadgePos: hasComp ? placeZoneBadge(1) : null,
+      tensBadgePos: hasTens ? placeZoneBadge(-1) : null,
+    };
+  })();
+
   return (
     <svg
       ref={svgRef}
@@ -1824,6 +2092,39 @@ export const BasePlateSvg: React.FC<{
               stopColor={st.hex}
             />
           ))}
+        </linearGradient>
+        <clipPath id="bp-plate-clip">
+          <rect x={plateLeft} y={plateTop} width={drawN} height={drawB} />
+        </clipPath>
+        {plateStressField.hasGradient && (
+          <linearGradient
+            id="bp-plate-stress-grad"
+            gradientUnits="userSpaceOnUse"
+            x1={plateStressField.x1}
+            y1={plateStressField.y1}
+            x2={plateStressField.x2}
+            y2={plateStressField.y2}
+          >
+            {plateStressField.stops.map((st, i) => (
+              <stop
+                key={`bps-${i}`}
+                offset={`${(st.offset * 100).toFixed(2)}%`}
+                stopColor={st.color}
+              />
+            ))}
+          </linearGradient>
+        )}
+        <linearGradient id="bp-plate-legend-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="#1d4ed8" />
+          <stop offset="18%" stopColor="#3b82f6" />
+          <stop offset="36%" stopColor="#7dd3fc" />
+          <stop offset="48%" stopColor="#dbeafe" />
+          <stop offset="50%" stopColor={isDark ? '#1e293b' : '#f8fafc'} />
+          <stop offset="52%" stopColor="#d1fae5" />
+          <stop offset="65%" stopColor="#4ade80" />
+          <stop offset="78%" stopColor="#facc15" />
+          <stop offset="90%" stopColor="#fb923c" />
+          <stop offset="100%" stopColor={result.bearingRatio > 1.0 ? '#b91c1c' : '#ef4444'} />
         </linearGradient>
       </defs>
       <rect width={W} height={H} fill={c.bg} rx={4} />
@@ -1937,62 +2238,212 @@ export const BasePlateSvg: React.FC<{
         </text>
       </g>
 
-      {/* Base plate rectangle (double-click to add anchor in interactive mode) */}
+      {/* Base plate rectangle with multi-stop diverging tension/compression stress field (double-click to add anchor) */}
       <rect
         x={plateLeft}
         y={plateTop}
         width={drawN}
         height={drawB}
-        fill={c.steelFill}
-        fillOpacity={0.55}
+        fill={plateStressField.hasGradient ? 'url(#bp-plate-stress-grad)' : plateStressField.uniformFill}
+        fillOpacity={plateStressField.hasGradient ? (isDark ? 0.44 : 0.42) : (isDark ? 0.28 : 0.24)}
         stroke={c.steelStroke}
         strokeWidth={1.7}
         className={interactive ? 'cursor-crosshair' : undefined}
         onDoubleClick={handlePlateDoubleClick}
       />
 
-      {/* Right-Hand-Rule Concrete Compression Bearing Zone Shading on Plan View */}
-      {(() => {
-        if (result.compressionAreaRatio <= 0.005 || result.compressionAreaRatio >= 0.995) return null;
-        const poly = clipPlateCompressionPolygon(
-          plateN,
-          plateB,
-          result.bearingPlaneC0,
-          result.bearingPlaneCx,
-          result.bearingPlaneCy
+      {/* Clipped Iso-Stress Contour Lines Parallel to Inclined Neutral Axis */}
+      {plateStressField.hasGradient && (
+        <g clipPath="url(#bp-plate-clip)" pointerEvents="none">
+          {plateStressField.compIsoSegs.map((seg, i) => (
+            <line
+              key={`iso-c-${i}`}
+              x1={toPlanX(seg.p1.x)}
+              y1={toPlanY(seg.p1.y)}
+              x2={toPlanX(seg.p2.x)}
+              y2={toPlanY(seg.p2.y)}
+              stroke={isDark ? '#fef08a' : '#9a3412'}
+              strokeWidth={0.75}
+              strokeDasharray="2.5 2.5"
+              strokeOpacity={isDark ? 0.42 : 0.36}
+            />
+          ))}
+          {plateStressField.tensIsoSegs.map((seg, i) => (
+            <line
+              key={`iso-t-${i}`}
+              x1={toPlanX(seg.p1.x)}
+              y1={toPlanY(seg.p1.y)}
+              x2={toPlanX(seg.p2.x)}
+              y2={toPlanY(seg.p2.y)}
+              stroke={isDark ? '#bae6fd' : '#1e40af'}
+              strokeWidth={0.75}
+              strokeDasharray="2.5 2.5"
+              strokeOpacity={isDark ? 0.45 : 0.36}
+            />
+          ))}
+        </g>
+      )}
+
+      {/* Inclined / Axial Neutral Axis Line (N.A.) Separating Compression (C+) and Tension (T-) Zones */}
+      {plateStressField.naSeg && (() => {
+        const seg = plateStressField.naSeg;
+        const sx1 = toPlanX(seg.p1.x);
+        const sy1 = toPlanY(seg.p1.y);
+        const sx2 = toPlanX(seg.p2.x);
+        const sy2 = toPlanY(seg.p2.y);
+        const dLen = Math.max(Math.hypot(sx2 - sx1, sy2 - sy1), 1);
+        const ex = ((sx2 - sx1) / dLen) * 7;
+        const ey = ((sy2 - sy1) / dLen) * 7;
+        const nx1 = sx1 - ex;
+        const ny1 = sy1 - ey;
+        const nx2 = sx2 + ex;
+        const ny2 = sy2 + ey;
+        const absAng = Math.abs(seg.angleDeg);
+        const isInclined = absAng > 1.5 && absAng < 88.5;
+        const naLabel = isInclined
+          ? `N.A. ${seg.angleDeg >= 0 ? '+' : ''}${seg.angleDeg.toFixed(0)}°`
+          : 'N.A.';
+        const naStroke = isDark ? '#f8fafc' : '#0f172a';
+        const pillW = isInclined ? 46 : 24;
+        // Anchor N.A. label near the upper plate-edge intersection, nudged inward along the N.A. so it never overlaps the central column
+        const useP1 = sy1 <= sy2;
+        const startX = useP1 ? sx1 : sx2;
+        const startY = useP1 ? sy1 : sy2;
+        const dirToOtherX = (useP1 ? sx2 - sx1 : sx1 - sx2) / dLen;
+        const dirToOtherY = (useP1 ? sy2 - sy1 : sy1 - sy2) / dLen;
+        const nudge = Math.min(14, dLen * 0.25);
+        const labelX = Math.max(
+          plateLeft + pillW / 2 + 2,
+          Math.min(plateRight - pillW / 2 - 2, startX + dirToOtherX * nudge)
         );
-        if (poly.length < 3) return null;
-        const ptsStr = poly
-          .map((p) => `${toPlanX(p.x).toFixed(1)},${toPlanY(p.y).toFixed(1)}`)
-          .join(' ');
-        const cxPoly = poly.reduce((s, p) => s + p.x, 0) / poly.length;
-        const cyPoly = poly.reduce((s, p) => s + p.y, 0) / poly.length;
+        const labelY = Math.max(
+          plateTop + 8,
+          Math.min(plateBottom - 8, startY + dirToOtherY * nudge)
+        );
         return (
           <g pointerEvents="none">
-            <polygon
-              points={ptsStr}
-              fill={result.bearingRatio <= 1.0 ? c.ok : c.ng}
-              fillOpacity={isDark ? 0.16 : 0.14}
-              stroke={result.bearingRatio <= 1.0 ? c.ok : c.ng}
-              strokeWidth={1.0}
-              strokeDasharray="3 2"
+            <line
+              x1={nx1}
+              y1={ny1}
+              x2={nx2}
+              y2={ny2}
+              stroke={c.bg}
+              strokeWidth={3.0}
               strokeOpacity={0.75}
             />
+            <line
+              x1={nx1}
+              y1={ny1}
+              x2={nx2}
+              y2={ny2}
+              stroke={naStroke}
+              strokeWidth={1.6}
+              strokeDasharray="6 2.5 1.5 2.5"
+            />
+            <rect
+              x={labelX - pillW / 2}
+              y={labelY - 6.5}
+              width={pillW}
+              height={12.5}
+              rx={2.5}
+              fill={c.bg}
+              fillOpacity={0.9}
+              stroke={naStroke}
+              strokeWidth={0.8}
+            />
             <text
-              x={toPlanX(cxPoly)}
-              y={toPlanY(cyPoly) + 3}
-              fill={result.bearingRatio <= 1.0 ? c.ok : c.ng}
-              fontSize={7.2}
+              x={labelX}
+              y={labelY + 2.5}
+              fill={naStroke}
+              fontSize={6.8}
               fontFamily="JetBrains Mono, monospace"
               fontWeight={700}
               textAnchor="middle"
-              fillOpacity={0.85}
             >
-              受壓區
+              {naLabel}
             </text>
           </g>
         );
       })()}
+
+      {/* Clear Base Plate Compression (底板受壓 C+) & Tension/Uplift (底板受拉 T−) Zone Callout Badges */}
+      <g pointerEvents="none" fontFamily="JetBrains Mono, monospace">
+        {!plateStressField.hasGradient && plateStressField.uniformLabel && (
+          <g>
+            <rect
+              x={planCx - 30}
+              y={plateTop + 5}
+              width={60}
+              height={13}
+              rx={2.5}
+              fill={c.bg}
+              fillOpacity={0.85}
+              stroke={plateStressField.isUniformComp ? (result.bearingRatio <= 1.0 ? c.ok : c.ng) : '#2563eb'}
+              strokeWidth={0.75}
+            />
+            <text
+              x={planCx}
+              y={plateTop + 14}
+              fill={plateStressField.isUniformComp ? (result.bearingRatio <= 1.0 ? c.ok : c.ng) : '#2563eb'}
+              fontSize={6.8}
+              fontWeight={700}
+              textAnchor="middle"
+            >
+              {plateStressField.uniformLabel}
+            </text>
+          </g>
+        )}
+        {plateStressField.compBadgePos && (
+          <g>
+            <rect
+              x={plateStressField.compBadgePos.x - 25}
+              y={plateStressField.compBadgePos.y - 6.5}
+              width={50}
+              height={12.5}
+              rx={2.5}
+              fill={c.bg}
+              fillOpacity={0.85}
+              stroke={result.bearingRatio > 1.0 ? '#b91c1c' : '#dc2626'}
+              strokeWidth={0.75}
+            />
+            <text
+              x={plateStressField.compBadgePos.x}
+              y={plateStressField.compBadgePos.y + 2.5}
+              fill={isDark ? '#fca5a5' : '#b91c1c'}
+              fontSize={6.6}
+              fontWeight={700}
+              textAnchor="middle"
+            >
+              底板受壓 C+
+            </text>
+          </g>
+        )}
+        {plateStressField.tensBadgePos && (
+          <g>
+            <rect
+              x={plateStressField.tensBadgePos.x - 25}
+              y={plateStressField.tensBadgePos.y - 6.5}
+              width={50}
+              height={12.5}
+              rx={2.5}
+              fill={c.bg}
+              fillOpacity={0.85}
+              stroke="#2563eb"
+              strokeWidth={0.75}
+            />
+            <text
+              x={plateStressField.tensBadgePos.x}
+              y={plateStressField.tensBadgePos.y + 2.5}
+              fill={isDark ? '#93c5fd' : '#1d4ed8'}
+              fontSize={6.6}
+              fontWeight={700}
+              textAnchor="middle"
+            >
+              底板受拉 T−
+            </text>
+          </g>
+        )}
+      </g>
 
       {/* Plate centerlines */}
       <line
@@ -2445,16 +2896,56 @@ export const BasePlateSvg: React.FC<{
         </text>
       </g>
 
-      {/* Plan View: Continuous 9-Stop Anchor Stress Color-Scale Legend Bar */}
+      {/* Plan View Row 1: Diverging Base Plate Underside Tension / Neutral Axis / Compression Color-Scale Legend */}
       <g fontFamily="JetBrains Mono, monospace" pointerEvents="none">
-        <text x={32} y={H - 36} fill={c.muted} fontSize={7.6} fontWeight={600}>
-          錨栓受力色階 (D/C)
+        <rect
+          x={18}
+          y={H - 65.5}
+          width={7.5}
+          height={7.5}
+          rx={1.2}
+          fill="url(#bp-plate-legend-grad)"
+          fillOpacity={0.8}
+          stroke={c.steelStroke}
+          strokeWidth={0.7}
+        />
+        <text x={29} y={H - 59} fill={c.muted} fontSize={7.3} fontWeight={600}>
+          柱底板色階
         </text>
         <rect
-          x={130}
-          y={H - 43}
-          width={230}
-          height={8}
+          x={116}
+          y={H - 66}
+          width={260}
+          height={7.5}
+          rx={2}
+          fill="url(#bp-plate-legend-grad)"
+          fillOpacity={0.75}
+          stroke={c.grid}
+          strokeWidth={0.7}
+        />
+        <line x1={246} y1={H - 67.5} x2={246} y2={H - 57} stroke={c.ink} strokeWidth={1.1} />
+        <text x={116} y={H - 50} fill={isDark ? '#93c5fd' : '#1d4ed8'} fontSize={6.8} fontWeight={700} textAnchor="start">
+          底板受拉 T− (上拔·錨栓受拉)
+        </text>
+        <text x={246} y={H - 50} fill={c.ink} fontSize={6.8} fontWeight={700} textAnchor="middle">
+          N.A.
+        </text>
+        <text x={376} y={H - 50} fill={isDark ? '#fca5a5' : '#b91c1c'} fontSize={6.8} fontWeight={700} textAnchor="end">
+          底板受壓 C+ ({result.bearingStressMpa.toFixed(1)}MPa)
+        </text>
+      </g>
+
+      {/* Plan View Row 2: Continuous 9-Stop Anchor Bolt Circle Stress Color-Scale Legend Bar */}
+      <g fontFamily="JetBrains Mono, monospace" pointerEvents="none">
+        <circle cx={21.8} cy={H - 36.2} r={3.6} fill="#f97316" stroke={c.bg} strokeWidth={0.9} />
+        <text x={29} y={H - 33} fill={c.muted} fontSize={7.3} fontWeight={600}>
+          錨栓圓點(D/C)
+        </text>
+        <rect
+          x={116}
+          y={H - 40}
+          width={260}
+          height={7.5}
           rx={2}
           fill="url(#anchor-stress-scale-grad)"
           stroke={c.grid}
@@ -2468,15 +2959,15 @@ export const BasePlateSvg: React.FC<{
           { label: '1.0', frac: 0.8 },
           { label: '1.25+', frac: 1.0 },
         ].map((tick) => {
-          const tx = 130 + tick.frac * 230;
+          const tx = 116 + tick.frac * 260;
           return (
             <g key={tick.label}>
-              <line x1={tx} y1={H - 35} x2={tx} y2={H - 32.5} stroke={c.muted} strokeWidth={0.7} />
+              <line x1={tx} y1={H - 32.5} x2={tx} y2={H - 30} stroke={c.muted} strokeWidth={0.7} />
               <text
                 x={tx}
-                y={H - 25}
+                y={H - 22.5}
                 fill={tick.label === '1.0' || tick.label === '1.25+' ? c.ng : c.muted}
-                fontSize={7.1}
+                fontSize={7.0}
                 fontWeight={tick.label === '1.0' ? 700 : 500}
                 textAnchor={tick.frac === 0 ? 'start' : tick.frac === 1 ? 'end' : 'middle'}
               >

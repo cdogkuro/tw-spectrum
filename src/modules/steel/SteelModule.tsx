@@ -3205,7 +3205,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
 
                   <div className="rounded-[4px] border border-slate-200/80 bg-slate-50 px-2 py-1.5 font-mono text-[10px] leading-relaxed text-slate-600 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#8494a7]">
-                    右手定則（+X右、+Y上、+Z出紙面）：+Mux 繞 +X 軸（+Y拉 / −Y壓）；+Muy 繞 +Y 軸（−X拉 / +X壓）；可輸入正負號反轉方向。
+                    右手定則（+X右、+Y上、+Z出紙面）：+Mux 繞 +X 軸（−Y受壓 / +Y受拉）；+Muy 繞 +Y 軸（+X受壓 / −X受拉，−Muy 則 −X受壓 / +X受拉）；與軸力 Pu 共同互制平衡。
                   </div>
                 </div>
               </div>
