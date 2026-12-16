@@ -1,5 +1,5 @@
 import React from 'react';
-import { formatForce, KN_PER_TF } from '../engine/steelDesignEngine';
+import { formatDistLoad, formatForce, formatModulus, formatStress } from '../engine/steelDesignEngine';
 import type { SteelUnitSystem } from '../types/steel';
 import type {
   TwCompositeInput,
@@ -203,7 +203,7 @@ export const TwCompositeDiagram: React.FC<{
           {/* Inner concrete core */}
           <rect x={cx - boxSize / 2 + wall} y={cy - boxSize / 2 + wall} width={boxSize - 2 * wall} height={boxSize - 2 * wall} fill={c.concreteFill} stroke={c.concreteStroke} strokeWidth={1.2} />
           <text x={cx} y={cy + 4} fill={c.muted} fontSize={10} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-            填充混凝土 fc&apos;={input.fcMpa} MPa
+            填充混凝土 fc&apos;={formatStress(input.fcMpa, 0)}
           </text>
           <text x={cx} y={cy - boxSize / 2 - 8} fill={c.ink} fontSize={9.5} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
             {result.sectionName} (c1=1.0, c2=0.85, c3=0.4)
@@ -243,10 +243,10 @@ export const TwCompositeDiagram: React.FC<{
           等效合成斷面參數 (§9.3.1)
         </text>
         <text x={14} y={48} fill={c.ink} fontSize={10} fontFamily="JetBrains Mono, monospace">
-          • Fmy = {(result.fmyMpa ?? 0).toFixed(1)} MPa
+          • Fmy = {formatStress(result.fmyMpa ?? 0, 0)}
         </text>
         <text x={14} y={70} fill={c.ink} fontSize={10} fontFamily="JetBrains Mono, monospace">
-          • Em  = {((result.emMpa ?? 0) / 1000).toFixed(1)} GPa
+          • Em  = {formatModulus(result.emMpa ?? 0, 0)}
         </text>
         <text x={14} y={92} fill={c.ink} fontSize={10} fontFamily="JetBrains Mono, monospace">
           • λc  = {(result.lambdaC ?? 0).toFixed(3)} (φc = 0.85)
@@ -369,15 +369,7 @@ export const TwLoadCombServiceDiagram: React.FC<{
       {/* Left: Simply supported beam deflection schematic */}
       <g transform="translate(24, 52)">
         <text x={0} y={-6} fill={c.muted} fontSize={9.5} fontFamily="JetBrains Mono, monospace">
-          wD=
-          {unit === 'tf-m'
-            ? (input.wDeadKNPerM / KN_PER_TF).toFixed(2)
-            : input.wDeadKNPerM}
-          {' + wL='}
-          {unit === 'tf-m'
-            ? (input.wLiveKNPerM / KN_PER_TF).toFixed(2)
-            : input.wLiveKNPerM}{' '}
-          {unit === 'tf-m' ? 'tf/m' : 'kN/m'} · L={input.spanM} m
+          wD={formatDistLoad(input.wDeadKNPerM, 2)} + wL={formatDistLoad(input.wLiveKNPerM, 2)} · L={input.spanM} m
         </text>
         {/* Uniform load arrows */}
         {[20, 55, 90, 125, 160, 195].map((x) => (

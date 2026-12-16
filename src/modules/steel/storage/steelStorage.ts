@@ -3,7 +3,7 @@ import type { SavedSteelRecord, SteelDesignModel } from '../types/steel';
 const RECORDS_STORAGE_KEY = 'tw_steel_saved_records_v1';
 const DRAFT_STORAGE_KEY = 'tw_steel_draft_v1';
 
-const CURRENT_DRAFT_SCHEMA_VERSION = 2;
+const CURRENT_DRAFT_SCHEMA_VERSION = 3;
 
 export interface SteelDraft {
   model: SteelDesignModel;
@@ -48,6 +48,7 @@ export function loadSteelDraft(): SteelDraft | null {
       }
       parsed.schemaVersion = CURRENT_DRAFT_SCHEMA_VERSION;
     }
+    parsed.model.unitSystem = 'tf-m';
     return parsed;
   } catch {
     return null;

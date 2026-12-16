@@ -1,15 +1,24 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { STEEL_MATERIALS, STEEL_SECTIONS } from '../data/steelCatalog';
-import { KN_PER_TF } from '../engine/steelDesignEngine';
+import {
+  KN_PER_TF,
+  formatStress,
+  kgfCm2ToMpa,
+  mpaToKgfCm2,
+} from '../engine/steelDesignEngine';
 import {
   analyzeTwComposite,
   analyzeTwConcentratedForce,
   analyzeTwConnDetail,
   analyzeTwLoadCombAndService,
   type TwCompositeInput,
+  type TwCompositeResult,
   type TwConcentratedForceInput,
+  type TwConcentratedForceResult,
   type TwConnDetailInput,
+  type TwConnDetailResult,
   type TwLoadCombServiceInput,
+  type TwLoadCombServiceResult,
 } from '../engine/twLrfdExtendedEngine';
 import type { SteelCheckItem, SteelUnitSystem } from '../types/steel';
 import {
@@ -35,15 +44,21 @@ const numVal = (v: string, fallback = 0): number => {
   return Number.isFinite(n) ? n : fallback;
 };
 
-const forceUnitOf = (unit: SteelUnitSystem) => (unit === 'tf-m' ? 'tf' : 'kN');
-const momentUnitOf = (unit: SteelUnitSystem) => (unit === 'tf-m' ? 'tf·m' : 'kN·m');
-const distLoadUnitOf = (unit: SteelUnitSystem) => (unit === 'tf-m' ? 'tf/m' : 'kN/m');
-const toDispForce = (valKN: number, unit: SteelUnitSystem) =>
-  unit === 'tf-m' ? Number((valKN / KN_PER_TF).toFixed(2)) : valKN;
-const fromDispForce = (v: string, unit: SteelUnitSystem, fallbackKN = 0) => {
+const forceUnitOf = (_unit: SteelUnitSystem) => 'tonf';
+const momentUnitOf = (_unit: SteelUnitSystem) => 'tonf·m';
+const distLoadUnitOf = (_unit: SteelUnitSystem) => 'tonf/m';
+const toDispForce = (valKN: number, _unit: SteelUnitSystem) =>
+  Number((valKN / KN_PER_TF).toFixed(2));
+const fromDispForce = (v: string, _unit: SteelUnitSystem, fallbackKN = 0) => {
   const n = Number(v);
   if (!Number.isFinite(n)) return fallbackKN;
-  return unit === 'tf-m' ? Number((n * KN_PER_TF).toFixed(4)) : n;
+  return Number((n * KN_PER_TF).toFixed(4));
+};
+const toDispStress = (mpa: number) => Number(mpaToKgfCm2(mpa).toFixed(0));
+const fromDispStress = (v: string, fallbackKgfCm2 = 280) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return Number(kgfCm2ToMpa(fallbackKgfCm2).toFixed(4));
+  return Number(kgfCm2ToMpa(n).toFixed(4));
 };
 
 const CheckListTable: React.FC<{ checks: SteelCheckItem[] }> = ({ checks }) => (
@@ -100,15 +115,16 @@ const CheckListTable: React.FC<{ checks: SteelCheckItem[] }> = ({ checks }) => (
   </div>
 );
 
-export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }> = ({
-  unit,
-  isDark,
-}) => {
+export const TwCompositeTab: React.FC<{
+  unit: SteelUnitSystem;
+  isDark: boolean;
+  onSnapshot?: (data: { input: TwCompositeInput; res: TwCompositeResult }) => void;
+}> = ({ unit, isDark, onSnapshot }) => {
   const [input, setInput] = useState<TwCompositeInput>({
     mode: 'beam',
     sectionId: 'RH-588x300x12x20',
     materialId: 'SN490B',
-    fcMpa: 28,
+    fcMpa: Number(kgfCm2ToMpa(280).toFixed(4)),
     lengthM: 9.0,
     beamSpacingM: 3.0,
     slabThicknessMm: 150,
@@ -121,11 +137,15 @@ export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }
     srcWidthMm: 700,
     srcDepthMm: 700,
     rebarAreaCm2: 45,
-    rebarFyMpa: 420,
+    rebarFyMpa: Number(kgfCm2ToMpa(4200).toFixed(4)),
     puKN: 6500,
   });
 
   const res = useMemo(() => analyzeTwComposite(input, unit), [input, unit]);
+
+  useEffect(() => {
+    onSnapshot?.({ input, res });
+  }, [input, res, onSnapshot]);
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[340px_1fr]">
@@ -193,11 +213,12 @@ export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }
               </select>
             </div>
             <div>
-              <label className={LABEL_CLS}>混凝土 fc&apos; (MPa)</label>
+              <label className={LABEL_CLS}>混凝土 fc&apos; (kgf/cm²)</label>
               <input
                 type="number"
-                value={input.fcMpa}
-                onChange={(e) => setInput((p) => ({ ...p, fcMpa: numVal(e.target.value, 28) }))}
+                step="10"
+                value={toDispStress(input.fcMpa)}
+                onChange={(e) => setInput((p) => ({ ...p, fcMpa: fromDispStress(e.target.value, 280) }))}
                 className={INPUT_CLS}
               />
             </div>
@@ -342,12 +363,13 @@ export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }
                     />
                   </div>
                   <div>
-                    <label className={LABEL_CLS}>鋼筋降伏 Fyr (MPa)</label>
+                    <label className={LABEL_CLS}>鋼筋降伏 Fyr (kgf/cm²)</label>
                     <input
                       type="number"
-                      value={input.rebarFyMpa}
+                      step="100"
+                      value={toDispStress(input.rebarFyMpa)}
                       onChange={(e) =>
-                        setInput((p) => ({ ...p, rebarFyMpa: numVal(e.target.value, 420) }))
+                        setInput((p) => ({ ...p, rebarFyMpa: fromDispStress(e.target.value, 4200) }))
                       }
                       className={INPUT_CLS}
                     />
@@ -392,7 +414,7 @@ export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }
             <div className="mt-1 font-mono text-xl font-bold text-slate-950 dark:text-[#f1f5f9]">
               {input.mode === 'beam'
                 ? `${((res.compositeDegree ?? 0) * 100).toFixed(1)}%`
-                : `${(res.fmyMpa ?? 0).toFixed(0)} MPa`}
+                : formatStress(res.fmyMpa ?? 0, 0)}
             </div>
           </div>
           <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
@@ -417,10 +439,11 @@ export const TwCompositeTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }
   );
 };
 
-export const TwConcentratedForceTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }> = ({
-  unit,
-  isDark,
-}) => {
+export const TwConcentratedForceTab: React.FC<{
+  unit: SteelUnitSystem;
+  isDark: boolean;
+  onSnapshot?: (data: { input: TwConcentratedForceInput; res: TwConcentratedForceResult }) => void;
+}> = ({ unit, isDark, onSnapshot }) => {
   const [input, setInput] = useState<TwConcentratedForceInput>({
     sectionId: 'RH-588x300x12x20',
     materialId: 'SN490B',
@@ -432,6 +455,10 @@ export const TwConcentratedForceTab: React.FC<{ unit: SteelUnitSystem; isDark: b
   });
 
   const res = useMemo(() => analyzeTwConcentratedForce(input, unit), [input, unit]);
+
+  useEffect(() => {
+    onSnapshot?.({ input, res });
+  }, [input, res, onSnapshot]);
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[340px_1fr]">
@@ -553,10 +580,11 @@ export const TwConcentratedForceTab: React.FC<{ unit: SteelUnitSystem; isDark: b
   );
 };
 
-export const TwLoadCombServiceTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }> = ({
-  unit,
-  isDark,
-}) => {
+export const TwLoadCombServiceTab: React.FC<{
+  unit: SteelUnitSystem;
+  isDark: boolean;
+  onSnapshot?: (data: { input: TwLoadCombServiceInput; res: TwLoadCombServiceResult }) => void;
+}> = ({ unit, isDark, onSnapshot }) => {
   const [input, setInput] = useState<TwLoadCombServiceInput>({
     deadLoad: 120,
     liveLoad: 80,
@@ -573,6 +601,10 @@ export const TwLoadCombServiceTab: React.FC<{ unit: SteelUnitSystem; isDark: boo
   });
 
   const res = useMemo(() => analyzeTwLoadCombAndService(input), [input]);
+
+  useEffect(() => {
+    onSnapshot?.({ input, res });
+  }, [input, res, onSnapshot]);
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[340px_1fr]">
@@ -627,7 +659,7 @@ export const TwLoadCombServiceTab: React.FC<{ unit: SteelUnitSystem; isDark: boo
                 setInput((p) => ({ ...p, highLiveLoadFactor: e.target.checked }))
               }
             />
-            車庫 / 公眾場所 / L &gt; 0.5 tf/m²（式 2.2-3/4 活載係數改 1.0）
+            車庫 / 公眾場所 / L &gt; 0.5 tonf/m²（式 2.2-3/4 活載係數改 1.0）
           </label>
         </div>
 
@@ -780,10 +812,11 @@ export const TwLoadCombServiceTab: React.FC<{ unit: SteelUnitSystem; isDark: boo
 };
 
 
-export const TwConnDetailTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean }> = ({
-  unit,
-  isDark,
-}) => {
+export const TwConnDetailTab: React.FC<{
+  unit: SteelUnitSystem;
+  isDark: boolean;
+  onSnapshot?: (data: { input: TwConnDetailInput; res: TwConnDetailResult }) => void;
+}> = ({ unit, isDark, onSnapshot }) => {
   const [input, setInput] = useState<TwConnDetailInput>({
     mode: 'prying',
     materialId: 'SN490B',
@@ -802,6 +835,10 @@ export const TwConnDetailTab: React.FC<{ unit: SteelUnitSystem; isDark: boolean 
   });
 
   const res = useMemo(() => analyzeTwConnDetail(input, unit), [input, unit]);
+
+  useEffect(() => {
+    onSnapshot?.({ input, res });
+  }, [input, res, onSnapshot]);
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[340px_1fr]">

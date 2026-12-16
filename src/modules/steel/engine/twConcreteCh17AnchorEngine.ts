@@ -35,10 +35,15 @@ import type {
 } from '../types/steel';
 
 const KN_PER_TF = 9.80665;
+const MPA_PER_KGF_CM2 = 0.0980665;
+const KGF_CM2_PER_MPA = 1 / MPA_PER_KGF_CM2;
 
-function fmtForce(kN: number, unit: SteelUnitSystem, d = 1): string {
-  if (unit === 'tf-m') return `${(kN / KN_PER_TF).toFixed(d)} tf`;
-  return `${kN.toFixed(d)} kN`;
+function fmtForce(kN: number, _unit: SteelUnitSystem, d = 1): string {
+  return `${(kN / KN_PER_TF).toFixed(d)} tonf`;
+}
+
+function fmtStress(mpa: number, d = 0): string {
+  return `${(mpa * KGF_CM2_PER_MPA).toFixed(d)} kgf/cm²`;
 }
 
 /** 錨栓型式中文標籤 (§17.1.2) */
@@ -168,8 +173,8 @@ function estimateHeadBearingAreaMm2(daMm: number, abMm2: number): number {
 
 /** 判斷錨栓鋼材是否屬韌性鋼材（表 17.5.3a：伸長率 ≥ 14%、斷面縮減率 ≥ 30%） */
 function isDuctileAnchorGrade(gradeId: string): boolean {
-  // F1554-105 & A449 高強度淬火回火螺栓實務上常按脆性/低韌性處理，其餘屬韌性鋼材
-  return gradeId !== 'F1554-105' && gradeId !== 'A449';
+  // F1554-105、A449 與 SCM435-8.8 高強度淬火回火螺栓實務上按非韌性鋼材處理，其餘屬韌性鋼材
+  return gradeId !== 'F1554-105' && gradeId !== 'A449' && gradeId !== 'SCM435-8.8';
 }
 
 export interface ConcreteCh17AnalyzeParams {
@@ -244,15 +249,15 @@ export function analyzeConcreteCh17Anchors(
     isCastIn || installType === 'post_undercut' ? 1.0 * lambda : 0.8 * lambda;
   const lambdaABond = 0.6 * lambda;
 
-  // §17.3.1 規範計算用 fc' 上限（預埋 70 MPa，後置 55 MPa）
-  const fcLimitMpa = isCastIn ? 70 : 55;
-  const fcEffMpa = Math.min(Math.max(input.concreteFcMpa, 17), fcLimitMpa);
+  // §17.3.1 規範計算用 fc' 上限（台灣 112 年規範：預埋 700 kgf/cm²，後置 560 kgf/cm²）
+  const fcLimitMpa = (isCastIn ? 700 : 560) * MPA_PER_KGF_CM2;
+  const fcEffMpa = Math.min(Math.max(input.concreteFcMpa, 175 * MPA_PER_KGF_CM2), fcLimitMpa);
 
   // §17.3 設計限制檢核
   const designLimitViolations: string[] = [];
   if (input.concreteFcMpa > fcLimitMpa) {
     designLimitViolations.push(
-      `fc'=${input.concreteFcMpa} MPa 超過 §17.3.1 ${isCastIn ? '預埋 70' : '後置 55'} MPa 上限（計算採 ${fcLimitMpa} MPa）`
+      `fc'=${fmtStress(input.concreteFcMpa, 0)} 超過 §17.3.1 ${isCastIn ? '預埋 700' : '後置 560'} kgf/cm² 上限（計算採 ${fmtStress(fcLimitMpa, 0)}）`
     );
   }
   if (daMm > 100) {
@@ -269,7 +274,7 @@ export function analyzeConcreteCh17Anchors(
     );
   }
   if (isAdhesive && input.concreteFcMpa < 17) {
-    designLimitViolations.push(`黏結式錨栓最小混凝土強度須 ≥ 17 MPa (§17.6.5.2.5)`);
+    designLimitViolations.push(`黏結式錨栓最小混凝土強度須 ≥ 175 kgf/cm² (§17.6.5.2.5)`);
   }
 
   // §17.5.3 強度折減係數 φ (表 17.5.3a / 17.5.3b / 17.5.3c)
@@ -337,9 +342,8 @@ export function analyzeConcreteCh17Anchors(
         : 4.0 * hefInputMm;
 
   // ============================================================================
-  // §17.6.1 錨栓之鋼材拉力強度 Nsa
-  // ============================================================================
-  const futaMpa = Math.min(anchorGrade.fuMpa, 1.9 * anchorGrade.fyMpa, 860);
+  // §17.6.1 錨栓之鋼材拉力強度 Nsa（台灣 112 年規範 §17.6.1.2：futa ≤ min(1.9 fya, 8,600 kgf/cm²)）
+  const futaMpa = Math.min(anchorGrade.fuMpa, 1.9 * anchorGrade.fyMpa, 8600 * MPA_PER_KGF_CM2);
   const nsaSingleKN = (anchorTensionAreaAtMm2 * futaMpa) / 1000;
   const phiNsaSingleKN = phiSteelTens * nsaSingleKN;
   const steelTensRatio = maxSingleTensionKN > 0 ? maxSingleTensionKN / Math.max(phiNsaSingleKN, 0.1) : 0;
@@ -935,7 +939,7 @@ export function analyzeConcreteCh17Anchors(
       capacityLabel: `φNsa = ${fmtForce(phiNsaSingleKN, unit)} (φ=${phiSteelTens.toFixed(2)})`,
       ratio: steelTensRatio,
       pass: steelTensRatio <= 1.0,
-      note: `${isDuctileSteel ? '韌性鋼材' : '脆性鋼材'}，Ase,N=${anchorTensionAreaAtMm2.toFixed(0)} mm²，futa=min(Fu,1.9Fy,860)=${futaMpa.toFixed(0)} MPa`,
+      note: `${isDuctileSteel ? '韌性鋼材' : '脆性鋼材'}，Ase,N=${anchorTensionAreaAtMm2.toFixed(0)} mm²，futa=min(Fu,1.9Fy,8770)=${fmtStress(futaMpa, 0)}`,
     },
     {
       id: 'ch17-conc-breakout-tens',
@@ -1014,7 +1018,7 @@ export function analyzeConcreteCh17Anchors(
       ratio: bondRatio,
       pass: !isAdhesive || (bondRatio <= 1.0 && sustainedBondPass),
       note: isAdhesive
-        ? `表17.6.5.2.5 τ=${tauUsedMpa.toFixed(2)} MPa, cNa=${cNaMm.toFixed(0)} mm, ANa/ANao=${(aNaMm2 / Math.max(aNaoMm2, 1)).toFixed(2)}, λa=${lambdaABond.toFixed(2)}`
+        ? `表17.6.5.2.5 τ=${fmtStress(tauUsedMpa, 1)}, cNa=${cNaMm.toFixed(0)} mm, ANa/ANao=${(aNaMm2 / Math.max(aNaoMm2, 1)).toFixed(2)}, λa=${lambdaABond.toFixed(2)}`
         : '僅於選擇「後置黏結式錨栓」時檢核',
     },
     {
@@ -1030,12 +1034,12 @@ export function analyzeConcreteCh17Anchors(
       demandLabel: shearLugApplicable
         ? '剪力由剪力榫承受 (§17.11)'
         : frictionAbsorbedAllShear
-          ? `單栓 Vua,i = 0.0 ${unit === 'tf-m' ? 'tf' : 'kN'}（底板摩擦 ${fmtForce(frictionShearCapKN, unit, 0)} ≥ Vu）`
+          ? `單栓 Vua,i = 0.0 tonf（底板摩擦 ${fmtForce(frictionShearCapKN, unit, 0)} ≥ Vu）`
           : `單栓 Vua,i = ${fmtForce(perAnchorShearKN, unit)}（總剪 ${fmtForce(residualShearKN, unit, 0)} ÷ ${totalAnchorCount}支）`,
       capacityLabel: `單栓 φVsa = ${fmtForce(phiVsaSingleKN, unit)} (φ=${phiSteelShear.toFixed(2)}) · 群組 ${fmtForce(phiVsaSingleKN * totalAnchorCount, unit, 0)}`,
       ratio: steelShearRatio,
       pass: shearLugApplicable || steelShearRatio <= 1.0,
-      note: `Vsa = ${vsaCoeff.toFixed(1)}·Ase,V(${aseVMm2.toFixed(0)}mm²)·futa(${futaMpa.toFixed(0)}MPa)${hasGroutPad ? ' × 0.80 (注漿§17.7.1.2.1)' : ''} = ${fmtForce(vsaSingleKN, unit)}${frictionAbsorbedAllShear ? `；若不計摩擦則單栓 ${fmtForce(vuResultantKN / totalAnchorCount, unit)}` : ''}`,
+      note: `Vsa = ${vsaCoeff.toFixed(1)}·Ase,V(${aseVMm2.toFixed(0)}mm²)·futa(${fmtStress(futaMpa, 0)})${hasGroutPad ? ' × 0.80 (無收縮水泥層 §17.7.1.2.1)' : ''} = ${fmtForce(vsaSingleKN, unit)}${frictionAbsorbedAllShear ? `；若不計摩擦則單栓 ${fmtForce(vuResultantKN / totalAnchorCount, unit)}` : ''}`,
     },
     {
       id: 'ch17-conc-breakout-shear',

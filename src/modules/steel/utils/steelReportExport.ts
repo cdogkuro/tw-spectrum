@@ -2,9 +2,11 @@ import {
   AlignmentType,
   BorderStyle,
   Document,
-  HeadingLevel,
+  Footer,
+  Header,
   ImageRun,
   Packer,
+  PageNumber,
   Paragraph,
   ShadingType,
   Table,
@@ -16,21 +18,51 @@ import {
 import { APP_VERSION } from '../../../config/version';
 import {
   EngineeringPdfComposer,
-  escapeXml,
   sanitizeFileName,
   svgStringToHiResPng,
   triggerFileDownload,
   type HiResImageAsset,
   type PdfCellAlign,
+  type PdfKpiItem,
 } from '../../../utils/hiresReportEngine';
 import {
+  buildBasePlateCalcSteps,
+  buildCompositeCalcSteps,
+  buildConcentratedCalcSteps,
+  buildConnDetailCalcSteps,
+  buildConnectionCalcSteps,
+  buildLoadCombServiceCalcSteps,
+  buildMemberCalcSteps,
+  buildRbsCalcSteps,
+  type CalcStepItem,
+} from '../components/SteelCalcProcessPanel';
+import {
+  formatDistLoad,
   formatForce,
+  formatModulus,
   formatMoment,
+  formatStress,
+  formatUnitMoment,
   getSteelDesignCodeLabel,
   getSteelDesignCodeShortLabel,
   KN_PER_TF,
+  knToTonf,
 } from '../engine/steelDesignEngine';
 import type {
+  TwCompositeInput,
+  TwCompositeResult,
+  TwConcentratedForceInput,
+  TwConcentratedForceResult,
+  TwConnDetailInput,
+  TwConnDetailResult,
+  TwLoadCombServiceInput,
+  TwLoadCombServiceResult,
+} from '../engine/twLrfdExtendedEngine';
+import type {
+  AnchorInstallType,
+  AnchorSupplementaryReinf,
+  BasePlateContactType,
+  BasePlateShearMode,
   SteelBasePlateResult,
   SteelCheckItem,
   SteelConnectionResult,
@@ -38,139 +70,578 @@ import type {
   SteelMemberResult,
   SteelRbsResult,
 } from '../types/steel';
+import {
+  buildBasePlateReportSvg,
+  buildConnectionReportSvg,
+  buildMemberReportSvg,
+  buildRbsReportSvg,
+} from './steelReportCharts';
+
+export type SteelReportTargetTab =
+  | 'member'
+  | 'rbs'
+  | 'connection'
+  | 'baseplate'
+  | 'composite'
+  | 'concentrated'
+  | 'loadcomb'
+  | 'conndetail';
+
+export interface SteelLrfdSpecialSnapshot {
+  composite?: { input: TwCompositeInput; res: TwCompositeResult };
+  concentrated?: { input: TwConcentratedForceInput; res: TwConcentratedForceResult };
+  loadcomb?: { input: TwLoadCombServiceInput; res: TwLoadCombServiceResult };
+  conndetail?: { input: TwConnDetailInput; res: TwConnDetailResult };
+}
+
+export function getSteelReportTabLabel(tab: SteelReportTargetTab): string {
+  switch (tab) {
+    case 'member':
+      return '構件設計';
+    case 'rbs':
+      return '梁柱剛接';
+    case 'connection':
+      return '螺栓焊道';
+    case 'baseplate':
+      return '柱底板及錨栓';
+    case 'composite':
+      return '合成構材 (LRFD Ch.9)';
+    case 'concentrated':
+      return '集中力檢核 (§11.2)';
+    case 'loadcomb':
+      return '載重組合與使用性';
+    case 'conndetail':
+      return '接合細部（撬力／樞接）';
+  }
+}
 
 const FONT = 'Microsoft JhengHei';
 const MONO = 'Consolas';
+const HIRES_SCALE = 4; // 4x HiDPI (~384–400 DPI crisp vector-to-PNG)
 
-function buildMemberChartsSvg(
-  model: SteelDesignModel,
-  res: SteelMemberResult
-): string {
-  const W = 860;
-  const H = 360;
-  const scaleF = model.unitSystem === 'tf-m' ? 1 / KN_PER_TF : 1;
-  const unitF = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
-  const unitM = model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
-
-  const padT = 56;
-  const padB = 46;
-  const plotH = H - padT - padB;
-  const lX = 68;
-  const lW = 340;
-  const rX = 486;
-  const rW = 340;
-
-  const maxM = Math.max(res.mcxKNm, Math.abs(model.member.muxKNm) * 1.15, 10) * scaleF;
-  const maxP = Math.max(res.pcKN, Math.abs(model.member.puKN) * 1.15, 10) * scaleF;
-  const sx1 = (m: number) => lX + (m / maxM) * lW;
-  const sy1 = (p: number) => padT + plotH - (p / maxP) * plotH;
-
-  const pmPts = res.pmCurve
-    .map((pt) => `${sx1(pt.mxKNm * scaleF).toFixed(1)},${sy1(pt.pKN * scaleF).toFixed(1)}`)
-    .join(' ');
-  const demX1 = sx1(Math.abs(model.member.muxKNm) * scaleF);
-  const demY1 = sy1(Math.abs(model.member.puKN) * scaleF);
-
-  const maxLb = Math.max(res.ltbCurve[res.ltbCurve.length - 1]?.lbM ?? 6, 1);
-  const maxMc = Math.max(...res.ltbCurve.map((p) => p.mcKNm), Math.abs(model.member.muxKNm) * 1.15, 10) * scaleF * 1.08;
-  const sx2 = (lb: number) => rX + (lb / maxLb) * rW;
-  const sy2 = (mc: number) => padT + plotH - (mc / maxMc) * plotH;
-
-  const ltbPts = res.ltbCurve
-    .map((p) => `${sx2(p.lbM).toFixed(1)},${sy2(p.mcKNm * scaleF).toFixed(1)}`)
-    .join(' ');
-  const demX2 = sx2(Math.min(model.member.lbM, maxLb));
-  const demY2 = sy2(Math.abs(model.member.muxKNm) * scaleF);
-
-  return `
-<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  <rect width="${W}" height="${H}" fill="#FFFFFF"/>
-  <rect x="12" y="10" width="${W - 24}" height="${H - 20}" rx="6" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
-  <text x="28" y="34" font-size="13" font-weight="700" fill="#0F172A" font-family="'Microsoft JhengHei',sans-serif">
-    ${escapeXml(`鋼構構件檢核圖表：${res.section.name} (${res.material.id} · ${model.designMethod})`)}
-  </text>
-  <text x="${W - 28}" y="34" text-anchor="end" font-size="12" font-weight="700" fill="${res.overallPass ? '#059669' : '#DC2626'}" font-family="'Consolas',monospace">
-    PMM=${res.pmmRatio.toFixed(3)} · ${res.overallPass ? 'PASS' : 'NG'}
-  </text>
-
-  <rect x="${lX}" y="${padT}" width="${lW}" height="${plotH}" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1"/>
-  <polyline points="${pmPts}" fill="none" stroke="#2563EB" stroke-width="2.4"/>
-  <line x1="${lX}" y1="${padT + plotH}" x2="${demX1.toFixed(1)}" y2="${demY1.toFixed(1)}" stroke="${res.pmmRatio <= 1 ? '#059669' : '#DC2626'}" stroke-dasharray="4 3" stroke-width="1.3"/>
-  <circle cx="${demX1.toFixed(1)}" cy="${demY1.toFixed(1)}" r="5" fill="${res.pmmRatio <= 1 ? '#059669' : '#DC2626'}"/>
-  <text x="${lX + lW / 2}" y="${H - 16}" text-anchor="middle" font-size="11" fill="#334155" font-family="'Microsoft JhengHei',sans-serif">P-Mx 壓彎互制包絡圖 (${unitM} / ${unitF})</text>
-  <text x="${lX - 6}" y="${padT + 8}" text-anchor="end" font-size="9.5" fill="#475569" font-family="'Consolas',monospace">${maxP.toFixed(0)}</text>
-  <text x="${lX + lW}" y="${padT + plotH + 15}" text-anchor="end" font-size="9.5" fill="#475569" font-family="'Consolas',monospace">${maxM.toFixed(0)}</text>
-
-  <rect x="${rX}" y="${padT}" width="${rW}" height="${plotH}" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1"/>
-  <line x1="${sx2(Math.min(res.lpM, maxLb)).toFixed(1)}" y1="${padT}" x2="${sx2(Math.min(res.lpM, maxLb)).toFixed(1)}" y2="${padT + plotH}" stroke="#059669" stroke-dasharray="3 3" stroke-width="1.2"/>
-  <line x1="${sx2(Math.min(res.lrM, maxLb)).toFixed(1)}" y1="${padT}" x2="${sx2(Math.min(res.lrM, maxLb)).toFixed(1)}" y2="${padT + plotH}" stroke="#D97706" stroke-dasharray="3 3" stroke-width="1.2"/>
-  <polyline points="${ltbPts}" fill="none" stroke="#2563EB" stroke-width="2.4"/>
-  <circle cx="${demX2.toFixed(1)}" cy="${demY2.toFixed(1)}" r="5" fill="${res.flexXRatio <= 1 ? '#059669' : '#DC2626'}"/>
-  <text x="${rX + rW / 2}" y="${H - 16}" text-anchor="middle" font-size="11" fill="#334155" font-family="'Microsoft JhengHei',sans-serif">LTB 側向扭轉挫屈曲線 (Lp=${res.lpM.toFixed(2)}m, Lr=${res.lrM.toFixed(2)}m)</text>
-  <text x="${rX - 6}" y="${padT + 8}" text-anchor="end" font-size="9.5" fill="#475569" font-family="'Consolas',monospace">${maxMc.toFixed(0)}</text>
-  <text x="${rX + rW}" y="${padT + plotH + 15}" text-anchor="end" font-size="9.5" fill="#475569" font-family="'Consolas',monospace">${maxLb.toFixed(1)}m</text>
-</svg>`.trim();
+// ============================================================================
+// Label Formatters
+// ============================================================================
+function getAnchorInstallTypeLabel(t: AnchorInstallType): string {
+  const map: Record<AnchorInstallType, string> = {
+    cast_headed: '預埋帶頭錨栓 (Cast-in Headed)',
+    cast_hook: '預埋彎鉤錨栓 (Cast-in J/L Hook)',
+    cast_stud: '預埋帶頭剪力釘 (Cast-in Stud)',
+    post_expansion_torque: '後置扭力控制膨脹錨栓',
+    post_expansion_disp: '後置位移控制膨脹錨栓',
+    post_undercut: '後置擴底式錨栓 (Undercut)',
+    post_screw: '後置混凝土螺絲錨栓',
+    post_adhesive: '後置黏結式化學錨栓 (Adhesive)',
+  };
+  return map[t] ?? t;
 }
 
-function makeDocxTable(headers: string[], rows: string[][]): Table {
-  const border = {
-    style: BorderStyle.SINGLE,
-    size: 4,
-    color: 'CBD5E1',
+function getSuppReinfLabel(r: AnchorSupplementaryReinf): string {
+  if (r === 'd13_stirrup100') return '含 D13 輔助鋼筋＋間距 ≤100mm 閉合箍筋 (Condition A)';
+  if (r === 'd13') return '含 D13 以上輔助鋼筋 (Condition A)';
+  return '無輔助鋼筋 (Condition B)';
+}
+
+function getContactTypeLabel(c: BasePlateContactType): string {
+  if (c === 'embedded') return '埋置於混凝土內 (μ=0.90)';
+  if (c === 'flush') return '平貼硬化混凝土面 (μ=0.70)';
+  return '無收縮水泥砂漿灌漿層上 (μ=0.55)';
+}
+
+function getShearModeLabel(m: BasePlateShearMode): string {
+  if (m === 'shear_lug') return '配置剪力榫抗剪 (§17.11)';
+  if (m === 'anchor_friction') return '底板摩擦＋錨栓共同抗剪 (§10.10.2)';
+  return '全由錨栓直接抗剪（不計底板摩擦）';
+}
+
+function getSeismicDuctilityLabel(s: 'none' | 'md' | 'hd'): string {
+  if (s === 'hd') return '高韌性構材 (HD · 特殊抗彎構架 SMF)';
+  if (s === 'md') return '中韌性構材 (MD · 中間抗彎構架 IMF)';
+  return '一般非耐震寬厚比檢核';
+}
+
+function formatDateZh(): string {
+  return new Date().toLocaleDateString('zh-TW', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+}
+
+// ============================================================================
+// Structured Parameter & Detail Table Builders (Shared by Word & PDF)
+// ============================================================================
+function buildMemberParamRows(model: SteelDesignModel, res: SteelMemberResult): string[][] {
+  const m = model.member;
+  const sec = res.section;
+  const mat = res.material;
+  const u = model.unitSystem;
+  const fyTf = mat.fyMpa / (KN_PER_TF * 10);
+
+  return [
+    ['構件斷面規格', `${sec.name} (${sec.category})`, '鋼材等級與規範', `${mat.id} (${mat.standard})`],
+    [
+      '材料強度 Fy / Fu',
+      `${formatStress(mat.fyMpa, 0)} / ${formatStress(mat.fuMpa, 0)} (${fyTf.toFixed(2)} tonf/cm²)`,
+      '彈性模數 E / G',
+      `${formatModulus(mat.eMpa, 0)} / ${formatModulus(mat.gMpa, 0)}`,
+    ],
+    [
+      '斷面尺寸 d × bf',
+      `${sec.dMm} × ${sec.bfMm} mm`,
+      '板厚 tw / tf / r',
+      `${sec.twMm} / ${sec.tfMm} / ${sec.rMm} mm`,
+    ],
+    [
+      '全斷面積 Ag / 單位重',
+      `${(sec.areaMm2 / 100).toFixed(2)} cm² / ${sec.weightKgPerM.toFixed(1)} kg/m`,
+      '扭轉與翹曲常數 J / Cw',
+      `${(sec.jMm4 / 1e4).toFixed(1)} cm⁴ / ${(sec.cwMm6 / 1e6).toFixed(0)} cm⁶`,
+    ],
+    [
+      '慣性矩 Ix / Iy',
+      `${(sec.ixMm4 / 1e4).toFixed(0)} / ${(sec.iyMm4 / 1e4).toFixed(0)} cm⁴`,
+      '迴轉半徑 rx / ry',
+      `${(sec.rxMm / 10).toFixed(2)} / ${(sec.ryMm / 10).toFixed(2)} cm`,
+    ],
+    [
+      '彈性模數 Sx / Sy',
+      `${(sec.sxMm3 / 1e3).toFixed(0)} / ${(sec.syMm3 / 1e3).toFixed(0)} cm³`,
+      '塑性模數 Zx / Zy',
+      `${(sec.zxMm3 / 1e3).toFixed(0)} / ${(sec.zyMm3 / 1e3).toFixed(0)} cm³`,
+    ],
+    [
+      '翼板寬厚比 λf (λp/λr)',
+      `${sec.flangeSlenderness.toFixed(2)} (${res.flangeLambdaP.toFixed(1)} / ${res.flangeLambdaR.toFixed(1)}) [${res.flangeClass}]`,
+      '腹板寬厚比 λw (λp/λr)',
+      `${sec.webSlenderness.toFixed(2)} (${res.webLambdaP.toFixed(1)} / ${res.webLambdaR.toFixed(1)}) [${res.webClass}]`,
+    ],
+    [
+      '設計軸力 Pu',
+      `${formatForce(m.puKN, u)} (${m.puKN >= 0 ? '受壓' : '受拉'})`,
+      '設計剪力 Vux / Vuy',
+      `${formatForce(m.vuxKN, u)} / ${formatForce(m.vuyKN, u)}`,
+    ],
+    [
+      '設計彎矩 Mux / Muy',
+      `${formatMoment(m.muxKNm, u)} / ${formatMoment(m.muyKNm, u)}`,
+      '設計扭力 Tu / 二階放大',
+      `${formatMoment(m.tuKNm ?? 0, u)} / ${m.enableSecondOrder ? `B1x=${(res.b1x ?? 1).toFixed(2)}, B2=${(m.b2Factor ?? 1).toFixed(2)}` : '未啟用'}`,
+    ],
+    [
+      '有效長度 KxLx / KyLy',
+      `${m.kx.toFixed(2)}×${m.lxM.toFixed(2)}m / ${m.ky.toFixed(2)}×${m.lyM.toFixed(2)}m`,
+      '扭轉長 Lz / 無側撐 Lb',
+      `Lz=${m.lzM.toFixed(2)}m / Lb=${m.lbM.toFixed(2)}m (Cb=${(res.effectiveCb ?? m.cb).toFixed(2)})`,
+    ],
+    [
+      'LTB 臨界長 Lp / Lr',
+      `${res.lpM.toFixed(2)} m / ${res.lrM.toFixed(2)} m (${res.ltbZone})`,
+      '耐震寬厚比等級',
+      getSeismicDuctilityLabel(m.seismicDuctility),
+    ],
+  ];
+}
+
+function buildRbsParamRows(model: SteelDesignModel, res: SteelRbsResult): string[][] {
+  const r = model.rbs;
+  const u = model.unitSystem;
+  return [
+    [
+      '抗彎接頭型式',
+      r.connectionType === 'RBS' ? 'RBS 削骨式抗彎剛接 (§13.4.5)' : 'WUF-W 全滲透焊接剛接',
+      '接頭配置型式',
+      r.jointSide === 'interior' ? '雙側內柱接頭 (Interior)' : '單側外柱接頭 (Exterior)',
+    ],
+    [
+      '鋼梁斷面與材質',
+      `${res.beamSection.name} · ${res.beamMaterial.id} (Fy=${formatStress(res.beamMaterial.fyMpa, 0)}, Ry=${res.beamMaterial.ry})`,
+      '鋼柱斷面與材質',
+      `${res.colSection.name} · ${res.colMaterial.id} (Fy=${formatStress(res.colMaterial.fyMpa, 0)}, Ry=${res.colMaterial.ry})`,
+    ],
+    [
+      '梁淨跨距 Lclear / Lh',
+      `${r.beamClearSpanM.toFixed(2)} m / Lh=${res.lhM.toFixed(2)} m`,
+      '平均層高 Hstory',
+      `${r.storyHeightM.toFixed(2)} m`,
+    ],
+    [
+      '柱軸壓載重 Pu,col',
+      formatForce(r.colAxialPuKN, u),
+      '塑鉸重力剪力 Vg',
+      formatForce(r.vGravityKN, u),
+    ],
+    [
+      'RBS 削骨幾何 a / b / c',
+      `${r.rbsAMm} / ${r.rbsBMm} / ${r.rbsCMm} mm`,
+      '規範限值 a / b / c',
+      `[${res.aMinMm.toFixed(0)}~${res.aMaxMm.toFixed(0)}] / [${res.bMinMm.toFixed(0)}~${res.bMaxMm.toFixed(0)}] / [${res.cMinMm.toFixed(0)}~${res.cMaxMm.toFixed(0)}] mm`,
+    ],
+    [
+      '塑鉸距 sh / 削骨半徑 R',
+      `sh=${res.shMm.toFixed(1)} mm / R=${res.cutRadiusMm.toFixed(1)} mm`,
+      '削骨模數 ZRBS / 原 Zx',
+      `${(res.zRbsMm3 / 1e3).toFixed(0)} cm³ / ${(res.beamSection.zxMm3 / 1e3).toFixed(0)} cm³`,
+    ],
+    [
+      '應變硬化係數 Cpr / Mpr',
+      `Cpr=${res.cpr.toFixed(3)} / Mpr=${formatMoment(res.mprKNm, u)}`,
+      '柱面彎矩 Mf / 塑鉸剪力 VRBS',
+      `Mf=${formatMoment(res.mfKNm, u)} / VRBS=${formatForce(res.vRbsKN, u)}`,
+    ],
+    [
+      '連續板厚 tcp / 需求最小',
+      `${r.continuityPlateThicknessMm} mm / ≥ ${res.minContinuityPlateMm.toFixed(1)} mm`,
+      '柱腹板補強板厚 tdp',
+      `${r.doublerPlateThicknessMm} mm`,
+    ],
+    [
+      '梁腹板抗剪接合型式',
+      r.webConnType === 'CJP'
+        ? '全滲透對接焊 (CJP)'
+        : `高強度螺栓 ${r.webBoltCount}-M${r.webBoltDiaMm} (${r.webBoltGradeId})`,
+      '強柱弱梁 SCWB / 接頭區 PZ',
+      `SCWB=${res.scwbRatio.toFixed(3)} / PZ=${res.pzRatio.toFixed(3)}`,
+    ],
+  ];
+}
+
+function buildConnectionParamRows(model: SteelDesignModel, res: SteelConnectionResult): string[][] {
+  const c = model.connection;
+  const u = model.unitSystem;
+  const layoutLabel =
+    res.layoutMode === 'custom'
+      ? '自訂座標排列 (Custom)'
+      : res.layoutMode === 'staggered'
+        ? '梅花錯列 (Staggered)'
+        : `矩形陣列 (${c.boltRows}排 × ${c.boltCols}列)`;
+  return [
+    [
+      '設計剪力 Vu / 軸拉力 Nu',
+      `${formatForce(c.vuKN, u)} / ${formatForce(c.nuKN, u)}`,
+      '剪力偏心距 ex / 偏心彎矩 M',
+      `${c.eccentricityMm} mm / ${formatMoment((c.vuKN * c.eccentricityMm) / 1000, u)}`,
+    ],
+    [
+      '高強度螺栓規格',
+      `${res.totalBolts}-M${c.boltDiaMm} ${res.boltGrade.id} (Ab=${res.abMm2.toFixed(0)} mm²)`,
+      '剪力面數 / 螺紋狀態',
+      `${c.shearPlanes} 剪面 / ${c.boltThreadsInShearPlane ? '螺紋在剪力面內 (N)' : '螺紋不在剪力面內 (X)'}`,
+    ],
+    [
+      '螺栓排列方式',
+      layoutLabel,
+      '摩阻防滑檢核',
+      c.checkSlipCritical ? `啟用（Class ${c.fayingSurfaceClass}）` : '承壓型（未啟用防滑）',
+    ],
+    [
+      '螺栓群形心 CG (x̄, ȳ)',
+      `(${res.centroidXMm.toFixed(1)}, ${res.centroidYMm.toFixed(1)}) mm`,
+      '極慣性矩 Σr²',
+      `${(res.sumR2Mm2 / 100).toFixed(1)} cm²`,
+    ],
+    [
+      '孔距實測 / 規範限值',
+      `${res.totalBolts > 1 ? `${res.minActualSpacingMm.toFixed(0)}~${res.maxActualSpacingMm.toFixed(0)}` : '—'} mm / [${res.minPitchMm}~${res.maxPitchMm}] mm`,
+      '四向邊距 左/右/上/下',
+      `${res.edgeLeftMm.toFixed(0)} / ${res.edgeRightMm.toFixed(0)} / ${res.edgeTopMm.toFixed(0)} / ${res.edgeBottomMm.toFixed(0)} mm (限 [${res.minEdgeMm}~${res.maxEdgeMm}])`,
+    ],
+    [
+      '接合板尺寸 W × H × t',
+      `${res.plateWidthMm} × ${res.plateHeightMm} × ${c.plateThicknessMm} mm`,
+      '接合板材質與條件',
+      `${res.plateMaterial.id} (Fy=${formatStress(res.plateMaterial.fyMpa, 0)}, Fu=${formatStress(res.plateMaterial.fuMpa, 0)}) · ${c.plateEdgeType === 'sheared' ? '剪斷邊' : '軋壓/熱切邊'}`,
+    ],
+    [
+      '角焊道焊條與焊腳',
+      `${res.weldElectrode.id} (FEXX=${formatStress(res.weldElectrode.fexxMpa, 0)}) · w=${c.weldLegMm} mm × ${c.weldSides} 面`,
+      '有效喉厚 te / 焊道長度 Lw',
+      `te=${res.weldEffectiveThroatMm.toFixed(2)} mm / Lw=${c.weldLengthMm} mm (角 ${c.weldLoadAngleDeg}°)`,
+    ],
+  ];
+}
+
+function buildBoltForceRows(model: SteelDesignModel, res: SteelConnectionResult): string[][] {
+  const u = model.unitSystem;
+  const sorted = [...res.boltForces];
+  const limit = 24;
+  const shown =
+    sorted.length > limit
+      ? [...sorted].sort((a, b) => b.utilization - a.utilization).slice(0, limit)
+      : sorted;
+
+  return shown.map((b, idx) => [
+    `#${idx + 1} (${b.id})`,
+    `(${b.plateXMm.toFixed(0)}, ${b.plateYMm.toFixed(0)})`,
+    `(${b.xMm.toFixed(1)}, ${b.yMm.toFixed(1)})`,
+    formatForce(b.vxKN, u, 1),
+    formatForce(b.vyKN, u, 1),
+    formatForce(b.resultantKN, u, 1),
+    b.utilization.toFixed(3),
+    b.utilization <= 1.0 ? 'OK' : 'NG',
+  ]);
+}
+
+function buildBasePlateParamRows(model: SteelDesignModel, res: SteelBasePlateResult): string[][] {
+  const b = model.baseplate;
+  const ch17 = res.concreteCh17;
+  const u = model.unitSystem;
+  const layoutLabel =
+    res.anchorLayoutMode === 'custom'
+      ? '自由點位自訂 (Custom)'
+      : res.anchorLayoutMode === 'perimeter'
+        ? `四周環佈 (${b.anchorColsX ?? 2}×${b.anchorRowsY ?? 2})`
+        : `兩側對稱 (${b.anchorRowsY ?? Math.max(2, Math.round(res.totalAnchorCount / 2))}支/側)`;
+
+  return [
+    [
+      '鋼柱斷面與配置方向',
+      `${res.colSection.name} (${res.columnOrientation} 向 · d=${res.colSection.dMm}, bf=${res.colSection.bfMm} mm)`,
+      '接觸應力狀態',
+      `${res.caseLabel}${res.isBiaxialMoment ? ' · 雙向壓彎' : ''}`,
+    ],
+    [
+      '設計軸力 Pu / 合成剪力 Vu',
+      `${formatForce(b.puKN, u)} / ${formatForce(res.vuResultantKN, u)}`,
+      '雙向彎矩 Mux / Muy',
+      `${formatMoment(res.muXKNm, u)} / ${formatMoment(res.muYKNm, u)}`,
+    ],
+    [
+      '雙向剪力 Vux / Vuy',
+      `${formatForce(res.vuXKN, u)} / ${formatForce(res.vuYKN, u)}`,
+      '等值偏心距 ex / ey',
+      `ex=${res.eccentricityMm.toFixed(1)} mm / ey=${res.eccentricityYMm.toFixed(1)} mm`,
+    ],
+    [
+      '柱底板尺寸 N × B × tp',
+      `${b.plateNMm} × ${b.plateBMm} × ${b.plateThicknessMm} mm`,
+      '底板材質與強度',
+      `${res.plateMaterial.id} (Fy=${formatStress(res.plateMaterial.fyMpa, 0)}, Fu=${formatStress(res.plateMaterial.fuMpa, 0)})`,
+    ],
+    [
+      'RC 基座尺寸 N2 × B2 × ha',
+      `${b.pedestalNMm} × ${b.pedestalBMm} × ${ch17.pedestalHeightMm} mm`,
+      '混凝土強度 fc\' / λ / 狀態',
+      `${formatStress(b.concreteFcMpa, 0)} / λ=${ch17.lambda.toFixed(2)} / ${ch17.concreteCracked ? '開裂混凝土' : '未開裂混凝土'}`,
+    ],
+    [
+      '面積放大 √(A2/A1) / fp,allow',
+      `${res.sqrtA2A1.toFixed(2)} / ${formatStress(res.fpMaxMpa, 1)}`,
+      '無收縮水泥層厚 tg ＆ 接觸面',
+      `tg=${b.groutThicknessMm ?? (res.contactSurfaceType === 'grout_above' ? 50 : 0)} mm · ${getContactTypeLabel(res.contactSurfaceType)}`,
+    ],
+    [
+      '剪力傳遞機制',
+      getShearModeLabel(res.shearTransferMode),
+      '剪力榫尺寸 bsl × hsl',
+      ch17.shearLugApplicable ? `${b.shearLugWidthMm ?? 300} × ${b.shearLugDepthMm ?? 120} mm` : '未配置',
+    ],
+    [
+      '錨栓型式 (§17.1.2)',
+      getAnchorInstallTypeLabel(ch17.installType),
+      '錨栓規格、支數與埋深',
+      `${res.totalAnchorCount}-M${b.anchorDiaMm} ${res.anchorGrade.id} (Fy=${formatStress(res.anchorGrade.fyMpa, 0)}, Fu=${formatStress(res.anchorGrade.fuMpa, 0)}) · hef=${ch17.hefInputMm} (有效 ${ch17.hefEffectiveMm.toFixed(0)}) mm`,
+    ],
+    [
+      '錨栓排列與基座最小邊距',
+      `${layoutLabel} · ca,min=${ch17.caMinMm.toFixed(0)} mm`,
+      '輔助鋼筋與耐震設計 (§17.10)',
+      `${getSuppReinfLabel(ch17.supplementaryReinf)} · ${ch17.seismicDesign ? '啟用耐震設計 (×0.75)' : '一般設計'}`,
+    ],
+  ];
+}
+
+function buildBasePlateFemRows(model: SteelDesignModel, res: SteelBasePlateResult): string[][] {
+  return [
+    [
+      'FEM 分析元素與網格',
+      `Mindlin-Reissner Q4 板有限元素 (${res.femMeshLabel})`,
+      '底板最大彈性撓度 δmax',
+      `${res.femMaxDeflectionMm.toFixed(3)} mm`,
+    ],
+    [
+      '板內最大彎矩 Mxx / Myy',
+      `${knToTonf(res.femMxxKNmPerM).toFixed(2)} / ${knToTonf(res.femMyyKNmPerM).toFixed(2)} tonf·m/m`,
+      '扭轉彎矩 Mxy / 最大主彎矩',
+      `${knToTonf(res.femMxyKNmPerM).toFixed(2)} / ${knToTonf(res.femMPrincipalKNmPerM).toFixed(2)} tonf·m/m`,
+    ],
+    [
+      '設計控制彎矩 M_FEM',
+      formatUnitMoment(res.femMDesignKNmPerM, 2),
+      '單位寬度抗彎容量 φMn',
+      `${formatUnitMoment(res.femPlateCapKNmPerM, 2)} (${model.designMethod})`,
+    ],
+    [
+      '壓側需求板厚 / 拉側需求板厚',
+      `${res.tpCompReqMm.toFixed(1)} mm / ${res.tpTensReqMm.toFixed(1)} mm`,
+      '控制需求板厚 tp,req vs 配置 tp',
+      `${res.tpReqMm.toFixed(1)} mm vs ${model.baseplate.plateThicknessMm} mm (D/C = ${res.plateThicknessRatio.toFixed(3)})`,
+    ],
+  ];
+}
+
+function buildCh17FactorRows(model: SteelDesignModel, res: SteelBasePlateResult): string[][] {
+  const ch17 = res.concreteCh17;
+  const u = model.unitSystem;
+  return [
+    [
+      '鋼材折減 φsteel,N / φsteel,V',
+      `${ch17.phiSteelTens.toFixed(2)} / ${ch17.phiSteelShear.toFixed(2)} (${ch17.isDuctileSteel ? '延性鋼材' : '非延性鋼材'})`,
+      '混凝土折減 φc,N / φc,V / φp / φcp',
+      `${ch17.phiConcBreakoutTens.toFixed(2)} / ${ch17.phiConcBreakoutShear.toFixed(2)} / ${ch17.phiPullout.toFixed(2)} / ${ch17.phiPryout.toFixed(2)}`,
+    ],
+    [
+      '拉力投影面積 ANc / ANco',
+      `${(ch17.aNcMm2 / 100).toFixed(0)} / ${(ch17.aNcoMm2 / 100).toFixed(0)} cm² (比 ${(ch17.aNcMm2 / Math.max(ch17.aNcoMm2, 1)).toFixed(2)})`,
+      '基本拉破強度 Nb',
+      `${formatForce(ch17.nbKN, u)} (futa=${formatStress(ch17.futaMpa, 0)}, Abrg=${ch17.abrgMm2.toFixed(0)} mm²)`,
+    ],
+    [
+      '拉力修正 ψec,N / ψed,N',
+      `${ch17.psiEcN.toFixed(3)} / ${ch17.psiEdN.toFixed(3)}`,
+      '開裂/劈裂修正 ψc,N / ψcp,N / ψc,P',
+      `${ch17.psiCN.toFixed(2)} / ${ch17.psiCpN.toFixed(2)} / ${ch17.psiCP.toFixed(2)}`,
+    ],
+    [
+      '剪力投影面積 X向 AVc / AVco',
+      `${(ch17.aVcXMm2 / 100).toFixed(0)} / ${(ch17.aVcoXMm2 / 100).toFixed(0)} cm² (ca1,X=${ch17.ca1XMm.toFixed(0)} mm)`,
+      '剪力投影面積 Y向 AVc / AVco',
+      `${(ch17.aVcYMm2 / 100).toFixed(0)} / ${(ch17.aVcoYMm2 / 100).toFixed(0)} cm² (ca1,Y=${ch17.ca1YMm.toFixed(0)} mm)`,
+    ],
+    [
+      '剪力修正 ψed,V / ψc,V / ψh,V',
+      `${ch17.psiEdV.toFixed(3)} / ${ch17.psiCV.toFixed(2)} / ${ch17.psiHV.toFixed(3)}`,
+      '撬破係數 kcp / 注漿係數 / 耐震折減',
+      `kcp=${ch17.kcp.toFixed(1)} / 注漿=${ch17.groutShearFactor.toFixed(2)} / 耐震=${ch17.seismicTensionFactor.toFixed(2)}`,
+    ],
+    [
+      '控制拉力比 RN / 剪力比 RV',
+      `RN=${ch17.governingTensionRatio.toFixed(3)} (${ch17.governingTensionMode}) / RV=${ch17.governingShearRatio.toFixed(3)}`,
+      '§17.8 拉剪互制 RN + RV',
+      `${ch17.interactionSum.toFixed(3)} ${ch17.interactionIgnored ? '(≤0.2 互制免計)' : '≤ 1.20'} (D/C=${ch17.interactionRatio.toFixed(3)})`,
+    ],
+  ];
+}
+
+function buildCh17ModeRows(res: SteelBasePlateResult): string[][] {
+  const catLabel: Record<string, string> = {
+    tension: '拉力 §17.6',
+    shear: '剪力 §17.7',
+    interaction: '互制 §17.8',
+    geometry: '幾何 §17.9',
+    seismic: '耐震 §17.10',
+    shearlug: '剪力榫 §17.11',
   };
-  const headerRow = new TableRow({
-    tableHeader: true,
-    children: headers.map(
-      (text) =>
-        new TableCell({
-          shading: { type: ShadingType.SOLID, color: '0F172A', fill: '0F172A' },
-          borders: { top: border, bottom: border, left: border, right: border },
-          children: [
-            new Paragraph({
-              alignment: AlignmentType.CENTER,
-              children: [
-                new TextRun({ text, bold: true, color: 'FFFFFF', size: 18, font: FONT }),
-              ],
-            }),
-          ],
-        })
-    ),
-  });
+  return res.concreteCh17.modes
+    .filter((m) => m.applicable)
+    .map((m) => [
+      catLabel[m.category] ?? m.category,
+      `${m.name} (${m.codeRef})`,
+      m.phi > 0 ? m.phi.toFixed(2) : '—',
+      m.demandLabel,
+      m.capacityLabel,
+      m.ratio.toFixed(3),
+      m.pass ? 'OK' : 'NG',
+    ]);
+}
 
-  const dataRows = rows.map(
-    (cells, idx) =>
-      new TableRow({
-        children: cells.map(
-          (val, cIdx) =>
-            new TableCell({
-              shading:
-                idx % 2 === 1
-                  ? { type: ShadingType.SOLID, color: 'F8FAFC', fill: 'F8FAFC' }
-                  : undefined,
-              borders: { top: border, bottom: border, left: border, right: border },
-              children: [
-                new Paragraph({
-                  alignment: cIdx >= 3 ? AlignmentType.CENTER : AlignmentType.LEFT,
-                  children: [
-                    new TextRun({
-                      text: val,
-                      size: 18,
-                      font: cIdx >= 2 ? MONO : FONT,
-                      bold: val === 'OK' || val === 'NG',
-                      color: val === 'NG' ? 'DC2626' : val === 'OK' ? '059669' : '1E293B',
-                    }),
-                  ],
-                }),
-              ],
-            })
-        ),
-      })
-  );
+function buildAnchorForceRows(model: SteelDesignModel, res: SteelBasePlateResult): string[][] {
+  const u = model.unitSystem;
+  const list = res.anchorForces;
+  const limit = 24;
+  const shown =
+    list.length > limit
+      ? [...list].sort((a, b) => b.steelInteractionRatio - a.steelInteractionRatio).slice(0, limit)
+      : list;
 
-  return new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE },
-    rows: [headerRow, ...dataRows],
-  });
+  return shown.map((a, idx) => [
+    `#${idx + 1} (${a.id})`,
+    a.xMm.toFixed(0),
+    a.yMm.toFixed(0),
+    a.tensionKN > 0.01 ? formatForce(a.tensionKN, u, 1) : '0 (壓區)',
+    formatForce(a.shearXKN, u, 1),
+    formatForce(a.shearYKN, u, 1),
+    formatForce(a.shearResultantKN, u, 1),
+    a.steelInteractionRatio.toFixed(3),
+    a.steelInteractionRatio <= 1.0 ? 'OK' : 'NG',
+  ]);
+}
+
+function buildCompositeParamRows(
+  input: TwCompositeInput,
+  res: TwCompositeResult,
+  unit: SteelDesignModel['unitSystem']
+): string[][] {
+  const modeLabel =
+    input.mode === 'beam'
+      ? '合成梁 (Composite Beam)'
+      : input.mode === 'cft'
+        ? '鋼管混凝土柱 (CFT)'
+        : '包覆型鋼骨鋼筋混凝土柱 (SRC)';
+  if (input.mode === 'beam') {
+    return [
+      ['合成構材類型', modeLabel, '鋼梁斷面與材質', `${res.sectionName} (${res.materialName})`],
+      ['梁跨度 L / 梁間距 s', `${input.lengthM.toFixed(2)} m / ${input.beamSpacingM.toFixed(2)} m`, '混凝土強度 fc\'', formatStress(input.fcMpa, 0)],
+      ['樓版總厚 tc / 肋高 hr', `${input.slabThicknessMm} mm / ${input.deckRibHeightMm} mm`, '有效翼寬 beff', `${(res.beffMm ?? 0).toFixed(0)} mm`],
+      ['剪力釘規格與半跨支數', `${input.studCountHalfSpan}-φ${input.studDiaMm} (Fu=${formatStress(input.studFuMpa, 0)})`, '設計正彎矩 Mu', formatMoment(input.muKNm, unit)],
+    ];
+  }
+  return [
+    ['合成構材類型', modeLabel, '鋼柱斷面與材質', `${res.sectionName} (${res.materialName})`],
+    ['無側撐長 L / 有效係數 K', `${input.lengthM.toFixed(2)} m / K=${input.colK.toFixed(2)}`, '混凝土強度 fc\'', formatStress(input.fcMpa, 0)],
+    ['含鋼率 As/Ag', `${(res.steelRatioPct ?? 0).toFixed(2)}%`, '設計軸壓力 Pu', formatForce(input.puKN, unit)],
+    [
+      '等效強度 Fmy / 模數 Em',
+      `${formatStress(res.fmyMpa ?? 0, 0)} / ${formatModulus(res.emMpa ?? 0, 0)}`,
+      input.mode === 'src' ? 'SRC 外包尺寸 / 主筋 Ar' : '細長參數 λc',
+      input.mode === 'src'
+        ? `${input.srcWidthMm}×${input.srcDepthMm} mm / ${input.rebarAreaCm2} cm²`
+        : `${(res.lambdaC ?? 0).toFixed(3)}`,
+    ],
+  ];
+}
+
+function buildConcentratedParamRows(
+  input: TwConcentratedForceInput,
+  res: TwConcentratedForceResult,
+  unit: SteelDesignModel['unitSystem']
+): string[][] {
+  return [
+    ['構材斷面與材質', `${res.sectionName} (${res.materialName})`, '集中設計載重 Ru', formatForce(input.ruKN, unit)],
+    ['承壓支承長度 N', `${input.bearingLengthMm} mm`, '載重作用位置', input.location === 'end' ? '端部（距端 < d/2）' : '中段（距端 ≥ d）'],
+    ['雙側相對壓力', input.doubleSidedCompression ? '是（檢核 §11.2.6）' : '否', '拉力集中載重', input.isTensionLoad ? '是（檢核 §11.2.2）' : '否'],
+  ];
+}
+
+function buildLoadCombParamRows(
+  input: TwLoadCombServiceInput,
+  res: TwLoadCombServiceResult,
+  _unit: SteelDesignModel['unitSystem']
+): string[][] {
+  return [
+    ['靜載重 D / 活載重 L', `${input.deadLoad} / ${input.liveLoad}`, '風力 W / 地震力 E', `${input.windLoad} / ${input.seismicLoad}`],
+    ['活載係數條件', input.highLiveLoadFactor ? '1.0（車庫／公眾場所）' : '0.5（一般建築）', '檢核梁跨度 L', `${input.spanM.toFixed(2)} m (${input.sectionId})`],
+    ['均佈載重 wD / wL', `${formatDistLoad(input.wDeadKNPerM, 2)} / ${formatDistLoad(input.wLiveKNPerM, 2)}`, '撓度限值 活載 / 總載', `L/${input.liveDeflLimitDenom} / L/${input.totalDeflLimitDenom}`],
+    ['最大控制組合', `${res.maxGoverning.eqRef} = ${res.maxGoverning.value.toFixed(2)}`, '基本自然頻率 fn', `${res.naturalFreqHz.toFixed(2)} Hz`],
+  ];
+}
+
+function buildConnDetailParamRows(
+  input: TwConnDetailInput,
+  unit: SteelDesignModel['unitSystem']
+): string[][] {
+  if (input.mode === 'prying') {
+    return [
+      ['檢核類型', '端板受拉螺栓撬力效應 (Ch.10)', '板件鋼材等級', input.materialId],
+      ['單栓外拉力 Tu / 螺栓規格', `${formatForce(input.boltTensionKN, unit)} / M${input.boltDiaMm} (Fnt=${formatStress(input.boltFntMpa, 0)})`, '端板厚度 tp / 有效寬 p', `${input.plateThicknessMm} mm / ${input.tributaryWidthMm} mm`],
+      ['內距 b / 邊距 a', `${input.distBMm} mm / ${input.distAMm} mm`, '設計方法', '台灣鋼構造 LRFD'],
+    ];
+  }
+  return [
+    ['檢核類型', '樞接受拉構材 (§5.4)', '板件鋼材等級', input.materialId],
+    ['設計軸拉力 Tu / 樞梢直徑 d', `${formatForce(input.pinTensionKN, unit)} / φ${input.pinDiaMm} mm`, '樞接板厚 t / 板寬 w', `${input.pinPlateThicknessMm} mm / ${input.pinPlateWidthMm} mm`],
+    ['孔邊至板端淨距 a', `${input.pinEndDistMm} mm`, '設計方法', '台灣鋼構造 LRFD'],
+  ];
 }
 
 function checksToRows(checks: SteelCheckItem[]): string[][] {
@@ -183,244 +654,1281 @@ function checksToRows(checks: SteelCheckItem[]): string[][] {
   ]);
 }
 
-async function renderMemberChartAsset(
+// ============================================================================
+// Render ONLY the Active Tab's High-Resolution (400 DPI) Engineering Diagram
+// ============================================================================
+async function renderTabChart(
+  targetTab: SteelReportTargetTab,
   model: SteelDesignModel,
-  memberRes: SteelMemberResult
+  memberRes: SteelMemberResult,
+  rbsRes: SteelRbsResult,
+  connRes: SteelConnectionResult,
+  bpRes: SteelBasePlateResult
 ): Promise<HiResImageAsset | null> {
-  try {
-    const svg = buildMemberChartsSvg(model, memberRes);
-    return await svgStringToHiResPng(svg, {
-      title: '構件 P-Mx 壓彎互制包絡圖與 LTB 挫屈強度曲線',
-      logicalWidth: 860,
-      logicalHeight: 360,
-      displayWidth: 560,
-      scale: 3,
+  if (targetTab === 'member') {
+    const f = buildMemberReportSvg(model, memberRes, '圖 1');
+    return svgStringToHiResPng(f.svg, {
+      title: `圖 1：${memberRes.section.name} 斷面詳圖、P-Mx 壓彎互制包絡圖與 LTB 側向扭轉挫屈曲線`,
+      logicalWidth: f.width,
+      logicalHeight: f.height,
+      displayWidth: 556,
+      scale: HIRES_SCALE,
       backgroundColor: '#FFFFFF',
     });
-  } catch {
-    return null;
+  }
+  if (targetTab === 'rbs') {
+    const f = buildRbsReportSvg(model, rbsRes, '圖 1');
+    return svgStringToHiResPng(f.svg, {
+      title: `圖 1：${model.rbs.connectionType} 梁柱抗彎剛接工程詳圖（立面圖＋梁上翼板俯視圖）`,
+      logicalWidth: f.width,
+      logicalHeight: f.height,
+      displayWidth: 556,
+      scale: HIRES_SCALE,
+      backgroundColor: '#FFFFFF',
+    });
+  }
+  if (targetTab === 'connection') {
+    const f = buildConnectionReportSvg(model, connRes, '圖 1');
+    return svgStringToHiResPng(f.svg, {
+      title: '圖 1：剪力接合板、偏心高強度螺栓群向量受力與角焊道工程詳圖',
+      logicalWidth: f.width,
+      logicalHeight: f.height,
+      displayWidth: 556,
+      scale: HIRES_SCALE,
+      backgroundColor: '#FFFFFF',
+    });
+  }
+  if (targetTab === 'baseplate') {
+    const f = buildBasePlateReportSvg(model, bpRes, '圖 1');
+    return svgStringToHiResPng(f.svg, {
+      title: '圖 1：柱底板及錨栓雙向線性接觸應力分佈、傾斜中性軸與配置圖（平面圖＋X-Z 剖面圖）',
+      logicalWidth: f.width,
+      logicalHeight: f.height,
+      displayWidth: 556,
+      scale: HIRES_SCALE,
+      backgroundColor: '#FFFFFF',
+    });
+  }
+  return null;
+}
+
+// ============================================================================
+// Active-Tab Report Spec (Header, KPIs, Filename suffix)
+// ============================================================================
+interface TabReportMeta {
+  reportHeading: string;
+  englishBadge: string;
+  codeBasis: string;
+  subHeader: string;
+  overallPass: boolean;
+  kpis: PdfKpiItem[];
+}
+
+function getTabReportMeta(
+  targetTab: SteelReportTargetTab,
+  model: SteelDesignModel,
+  memberRes: SteelMemberResult,
+  rbsRes: SteelRbsResult,
+  connRes: SteelConnectionResult,
+  bpRes: SteelBasePlateResult,
+  lrfdSpecial?: SteelLrfdSpecialSnapshot
+): TabReportMeta {
+  const u = model.unitSystem;
+  switch (targetTab) {
+    case 'member':
+      return {
+        reportHeading: '鋼構造構件壓彎 (PMM) 與側向扭轉挫屈 (LTB) 設計計算書',
+        englishBadge: 'TAIWAN STEEL MEMBER PMM & LTB DESIGN CALCULATION REPORT',
+        codeBasis: `${getSteelDesignCodeLabel(model.designCode)}（§2–§8）`,
+        subHeader: `斷面：${memberRes.section.name} (${memberRes.material.id}) · 設計法：${model.designMethod} · 單位制：${u}`,
+        overallPass: memberRes.overallPass,
+        kpis: [
+          {
+            label: '軸力檢核比 Pr/Pc',
+            value: memberRes.axialRatio.toFixed(3),
+            sub: memberRes.governingBucklingMode,
+            accent: memberRes.axialRatio <= 1 ? 'blue' : 'rose',
+          },
+          {
+            label: '強軸抗彎比 Mrx/Mcx',
+            value: memberRes.flexXRatio.toFixed(3),
+            sub: `${memberRes.ltbZone} (Lb=${model.member.lbM.toFixed(2)}m)`,
+            accent: memberRes.flexXRatio <= 1 ? 'navy' : 'rose',
+          },
+          {
+            label: 'PMM 壓彎互制比',
+            value: `${memberRes.pmmRatio.toFixed(3)}`,
+            sub: memberRes.pmmFormula,
+            accent: memberRes.pmmRatio <= 1 ? 'emerald' : 'rose',
+          },
+          {
+            label: '構件綜合判定',
+            value: memberRes.overallPass ? 'PASS' : 'NG',
+            sub: `主控比 ${memberRes.governingRatio.toFixed(3)}`,
+            accent: memberRes.overallPass ? 'emerald' : 'rose',
+          },
+        ],
+      };
+
+    case 'rbs':
+      return {
+        reportHeading: `鋼構造梁柱抗彎剛接（${model.rbs.connectionType === 'RBS' ? 'RBS 削骨式' : 'WUF-W'}）設計計算書`,
+        englishBadge: 'TAIWAN STEEL BEAM-COLUMN MOMENT CONNECTION CALCULATION REPORT',
+        codeBasis: `${getSteelDesignCodeLabel(model.designCode)}（§13.4 ＆ §11.2.7）`,
+        subHeader: `梁 ${rbsRes.beamSection.name} (${rbsRes.beamMaterial.id}) / 柱 ${rbsRes.colSection.name} (${rbsRes.colMaterial.id}) · 單位制：${u}`,
+        overallPass: rbsRes.overallPass,
+        kpis: [
+          {
+            label: '強柱弱梁 SCWB',
+            value: `${rbsRes.scwbRatio.toFixed(3)}`,
+            sub: rbsRes.scwbOk ? '≥ 1.00 符合' : '< 1.00 不符',
+            accent: rbsRes.scwbOk ? 'emerald' : 'rose',
+          },
+          {
+            label: '接頭區剪力 PZ D/C',
+            value: rbsRes.pzRatio.toFixed(3),
+            sub: `Vu=${formatForce(rbsRes.pzDemandVuKN, u, 0)}`,
+            accent: rbsRes.pzRatio <= 1 ? 'blue' : 'rose',
+          },
+          {
+            label: '柱面彎矩比 Mf/φMpe',
+            value: rbsRes.columnFaceRatio.toFixed(3),
+            sub: `Mf=${formatMoment(rbsRes.mfKNm, u, 0)}`,
+            accent: rbsRes.columnFaceRatio <= 1 ? 'navy' : 'rose',
+          },
+          {
+            label: '接頭綜合判定',
+            value: rbsRes.overallPass ? 'PASS' : 'NG',
+            sub: `腹板接合 D/C ${rbsRes.webConnRatio.toFixed(3)}`,
+            accent: rbsRes.overallPass ? 'emerald' : 'rose',
+          },
+        ],
+      };
+
+    case 'connection':
+      return {
+        reportHeading: '鋼構造剪力接合、高強度螺栓群與角焊道設計計算書',
+        englishBadge: 'TAIWAN STEEL SHEAR CONNECTION, BOLT GROUP & FILLET WELD REPORT',
+        codeBasis: `${getSteelDesignCodeLabel(model.designCode)}（第 10 章 §10.2–§10.5）`,
+        subHeader: `${connRes.totalBolts}-M${model.connection.boltDiaMm} ${connRes.boltGrade.id} · PL ${connRes.plateWidthMm}×${connRes.plateHeightMm}×${model.connection.plateThicknessMm}mm · ${model.designMethod}`,
+        overallPass: connRes.overallPass,
+        kpis: [
+          {
+            label: '螺栓拉剪互制比',
+            value: connRes.boltInteractionRatio.toFixed(3),
+            sub: `Rmax=${formatForce(connRes.maxBoltShearKN, u, 1)}`,
+            accent: connRes.boltInteractionRatio <= 1 ? 'blue' : 'rose',
+          },
+          {
+            label: '角焊道設計比',
+            value: connRes.weldRatio.toFixed(3),
+            sub: `${connRes.weldElectrode.id} w=${model.connection.weldLegMm}×${model.connection.weldSides}面`,
+            accent: connRes.weldRatio <= 1 ? 'navy' : 'rose',
+          },
+          {
+            label: '孔距／邊距幾何比',
+            value: connRes.geomRatio.toFixed(3),
+            sub: connRes.geometryOk ? '符合表 10.3-7' : '超出規範限值',
+            accent: connRes.geometryOk ? 'emerald' : 'rose',
+          },
+          {
+            label: '接合綜合判定',
+            value: connRes.overallPass ? 'PASS' : 'NG',
+            sub: `主控比 ${connRes.governingRatio.toFixed(3)}`,
+            accent: connRes.overallPass ? 'emerald' : 'rose',
+          },
+        ],
+      };
+
+    case 'baseplate':
+      return {
+        reportHeading: '鋼構造柱底板及錨栓（2D Plate FEM ＆ 混凝土第 17 章）設計計算書',
+        englishBadge: 'COLUMN BASE PLATE (2D FEM) & CONCRETE CH. 17 ANCHOR DESIGN REPORT',
+        codeBasis: '台灣鋼構規範 §10.9–§10.10 ＆ 112 混凝土規範第 17 章 ＆ midas Design+ 2D Plate FEM',
+        subHeader: `鋼柱 ${bpRes.colSection.name} (${bpRes.columnOrientation}向) · 底板 ${model.baseplate.plateNMm}×${model.baseplate.plateBMm}×${model.baseplate.plateThicknessMm}mm · ${bpRes.totalAnchorCount}-M${model.baseplate.anchorDiaMm}`,
+        overallPass: bpRes.overallPass,
+        kpis: [
+          {
+            label: '底板 2D FEM 需求厚度',
+            value: `${bpRes.tpReqMm.toFixed(1)} / ${model.baseplate.plateThicknessMm} mm`,
+            sub: `D/C=${bpRes.plateThicknessRatio.toFixed(3)} · δ=${bpRes.femMaxDeflectionMm.toFixed(2)}mm`,
+            accent: bpRes.plateThicknessRatio <= 1 ? 'blue' : 'rose',
+          },
+          {
+            label: '混凝土最大承壓 fp',
+            value: formatStress(bpRes.bearingStressMpa, 1),
+            sub: `容許 ${formatStress(bpRes.fpMaxMpa, 1)} (D/C=${bpRes.bearingRatio.toFixed(3)})`,
+            accent: bpRes.bearingRatio <= 1 ? 'navy' : 'rose',
+          },
+          {
+            label: 'Ch.17 錨栓主控比',
+            value: bpRes.concreteCh17.governingRatio.toFixed(3),
+            sub: `總拉力 Tu=${formatForce(bpRes.tensionForceTuKN, u, 1)}`,
+            accent: bpRes.concreteCh17.overallPass ? 'emerald' : 'rose',
+          },
+          {
+            label: '柱底板及錨栓總評',
+            value: bpRes.overallPass ? 'PASS' : 'NG',
+            sub: bpRes.caseLabel,
+            accent: bpRes.overallPass ? 'emerald' : 'rose',
+          },
+        ],
+      };
+
+    case 'composite': {
+      const snap = lrfdSpecial?.composite;
+      const pass = snap?.res.overallPass ?? true;
+      return {
+        reportHeading: '台灣鋼構造 LRFD 第九章：合成構材設計計算書',
+        englishBadge: 'TAIWAN LRFD CH. 9 COMPOSITE MEMBER DESIGN REPORT',
+        codeBasis: `${getSteelDesignCodeLabel(model.designCode)}（第九章 合成構材）`,
+        subHeader: snap ? `${snap.res.sectionName} (${snap.res.materialName}) · fc'=${formatStress(snap.input.fcMpa, 0)}` : '合成構材檢核',
+        overallPass: pass,
+        kpis: [
+          { label: '檢核模式', value: snap?.input.mode.toUpperCase() ?? 'BEAM', sub: 'LRFD Ch.9', accent: 'blue' },
+          { label: '主控應力比', value: (snap?.res.governingRatio ?? 0).toFixed(3), sub: '需求 / 容量', accent: pass ? 'emerald' : 'rose' },
+          { label: '混凝土強度', value: formatStress(snap?.input.fcMpa ?? 27.4586, 0), sub: `L=${snap?.input.lengthM ?? 0} m`, accent: 'navy' },
+          { label: '綜合判定', value: pass ? 'PASS' : 'NG', sub: model.designMethod, accent: pass ? 'emerald' : 'rose' },
+        ],
+      };
+    }
+
+    case 'concentrated': {
+      const snap = lrfdSpecial?.concentrated;
+      const pass = snap?.res.overallPass ?? true;
+      return {
+        reportHeading: '台灣鋼構造 LRFD §11.2：集中力翼板與腹板檢核計算書',
+        englishBadge: 'TAIWAN LRFD §11.2 CONCENTRATED FORCE DESIGN REPORT',
+        codeBasis: `${getSteelDesignCodeLabel(model.designCode)}（§11.2 集中載重）`,
+        subHeader: snap ? `${snap.res.sectionName} (${snap.res.materialName}) · Ru=${formatForce(snap.input.ruKN, u)}` : '集中力檢核',
+        overallPass: pass,
+        kpis: [
+          { label: '集中載重 Ru', value: formatForce(snap?.input.ruKN ?? 0, u, 0), sub: `支承長 N=${snap?.input.bearingLengthMm ?? 0} mm`, accent: 'blue' },
+          { label: '作用位置', value: snap?.input.location === 'end' ? '端部' : '中段', sub: '§11.2.2–§11.2.6', accent: 'navy' },
+          { label: '主控 D/C 比', value: (snap?.res.governingRatio ?? 0).toFixed(3), sub: '最大控制項目', accent: pass ? 'emerald' : 'rose' },
+          { label: '綜合判定', value: pass ? 'PASS' : 'NG', sub: pass ? '免加勁板' : '須設加勁板', accent: pass ? 'emerald' : 'rose' },
+        ],
+      };
+    }
+
+    case 'loadcomb': {
+      const snap = lrfdSpecial?.loadcomb;
+      const pass = snap?.res.servicePass ?? true;
+      return {
+        reportHeading: '台灣鋼構造 LRFD 載重組合 (§2.2) 與使用性檢核計算書',
+        englishBadge: 'TAIWAN LRFD LOAD COMBINATION & SERVICEABILITY REPORT',
+        codeBasis: `${getSteelDesignCodeLabel(model.designCode)}（第 2 章 §2.2 ＆ 第 11 章使用性）`,
+        subHeader: snap ? `斷面 ${snap.input.sectionId} · 跨度 L=${snap.input.spanM} m` : '載重組合與使用性',
+        overallPass: pass,
+        kpis: [
+          { label: '最大正值組合', value: (snap?.res.maxGoverning.value ?? 0).toFixed(1), sub: snap?.res.maxGoverning.eqRef ?? '', accent: 'blue' },
+          { label: '最小／反向組合', value: (snap?.res.minGoverning.value ?? 0).toFixed(1), sub: snap?.res.minGoverning.eqRef ?? '', accent: 'navy' },
+          { label: '基本自然頻率', value: `${(snap?.res.naturalFreqHz ?? 0).toFixed(2)} Hz`, sub: '建議 ≥ 4.0 Hz', accent: (snap?.res.naturalFreqHz ?? 0) >= 4 ? 'emerald' : 'amber' },
+          { label: '使用性判定', value: pass ? 'PASS' : 'NG', sub: `ΔL=${(snap?.res.deltaLiveMm ?? 0).toFixed(1)}mm`, accent: pass ? 'emerald' : 'rose' },
+        ],
+      };
+    }
+
+    case 'conndetail': {
+      const snap = lrfdSpecial?.conndetail;
+      const pass = snap?.res.overallPass ?? true;
+      return {
+        reportHeading: `台灣鋼構造 LRFD 接合細部（${snap?.input.mode === 'pin' ? '樞接構材 §5.4' : '端板受拉撬力'}）設計計算書`,
+        englishBadge: 'TAIWAN LRFD CONNECTION DETAIL (PRYING / PIN) REPORT',
+        codeBasis: `${getSteelDesignCodeLabel(model.designCode)}（§5.4 ＆ 第 10 章）`,
+        subHeader: `鋼材 ${snap?.input.materialId ?? 'SN490B'} · ${snap?.input.mode === 'pin' ? '樞接構材' : '端板受拉螺栓撬力'}`,
+        overallPass: pass,
+        kpis: [
+          { label: '檢核類型', value: snap?.input.mode === 'pin' ? '樞接 §5.4' : '撬力效應', sub: snap?.input.materialId ?? '', accent: 'blue' },
+          { label: '主控 D/C 比', value: (snap?.res.governingRatio ?? 0).toFixed(3), sub: '設計需求 / 容量', accent: pass ? 'emerald' : 'rose' },
+          { label: '檢核項數', value: `${snap?.res.checks.length ?? 0} 項`, sub: '細部強度檢核', accent: 'navy' },
+          { label: '綜合判定', value: pass ? 'PASS' : 'NG', sub: model.designMethod, accent: pass ? 'emerald' : 'rose' },
+        ],
+      };
+    }
   }
 }
 
+// ============================================================================
+// WORD (.docx) Helper Builders
+// ============================================================================
+const DOCX_BORDER = {
+  style: BorderStyle.SINGLE,
+  size: 4,
+  color: 'CBD5E1',
+};
+
+const DOCX_CELL_MARGINS = {
+  top: 70,
+  bottom: 70,
+  left: 100,
+  right: 100,
+};
+
+function makeDocxChapterBanner(text: string): Table {
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [
+      new TableRow({
+        cantSplit: true,
+        children: [
+          new TableCell({
+            shading: { type: ShadingType.SOLID, color: '1E3A8A', fill: '1E3A8A' },
+            borders: {
+              top: { style: BorderStyle.SINGLE, size: 6, color: '1E3A8A' },
+              bottom: { style: BorderStyle.SINGLE, size: 12, color: '38BDF8' },
+              left: { style: BorderStyle.SINGLE, size: 6, color: '1E3A8A' },
+              right: { style: BorderStyle.SINGLE, size: 6, color: '1E3A8A' },
+            },
+            margins: { top: 100, bottom: 100, left: 160, right: 160 },
+            children: [
+              new Paragraph({
+                keepNext: true,
+                children: [
+                  new TextRun({
+                    text,
+                    bold: true,
+                    color: 'FFFFFF',
+                    size: 23,
+                    font: FONT,
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+function makeDocxSubHeading(text: string): Paragraph {
+  return new Paragraph({
+    spacing: { before: 170, after: 80 },
+    keepNext: true,
+    border: {
+      bottom: { style: BorderStyle.SINGLE, size: 6, color: 'BFDBFE' },
+    },
+    children: [
+      new TextRun({
+        text,
+        bold: true,
+        size: 20,
+        color: '1D4ED8',
+        font: FONT,
+      }),
+    ],
+  });
+}
+
+function makeDocxParamTable(rows: string[][]): Table {
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: rows.map(
+      (r) =>
+        new TableRow({
+          cantSplit: true,
+          children: [
+            new TableCell({
+              width: { size: 21, type: WidthType.PERCENTAGE },
+              shading: { type: ShadingType.SOLID, color: 'F1F5F9', fill: 'F1F5F9' },
+              borders: { top: DOCX_BORDER, bottom: DOCX_BORDER, left: DOCX_BORDER, right: DOCX_BORDER },
+              margins: DOCX_CELL_MARGINS,
+              children: [
+                new Paragraph({
+                  children: [
+                    new TextRun({ text: r[0] ?? '', bold: true, size: 17, color: '334155', font: FONT }),
+                  ],
+                }),
+              ],
+            }),
+            new TableCell({
+              width: { size: 29, type: WidthType.PERCENTAGE },
+              borders: { top: DOCX_BORDER, bottom: DOCX_BORDER, left: DOCX_BORDER, right: DOCX_BORDER },
+              margins: DOCX_CELL_MARGINS,
+              children: [
+                new Paragraph({
+                  children: [
+                    new TextRun({ text: r[1] ?? '', size: 17, color: '0F172A', font: MONO }),
+                  ],
+                }),
+              ],
+            }),
+            new TableCell({
+              width: { size: 21, type: WidthType.PERCENTAGE },
+              shading: { type: ShadingType.SOLID, color: 'F1F5F9', fill: 'F1F5F9' },
+              borders: { top: DOCX_BORDER, bottom: DOCX_BORDER, left: DOCX_BORDER, right: DOCX_BORDER },
+              margins: DOCX_CELL_MARGINS,
+              children: [
+                new Paragraph({
+                  children: [
+                    new TextRun({ text: r[2] ?? '', bold: true, size: 17, color: '334155', font: FONT }),
+                  ],
+                }),
+              ],
+            }),
+            new TableCell({
+              width: { size: 29, type: WidthType.PERCENTAGE },
+              borders: { top: DOCX_BORDER, bottom: DOCX_BORDER, left: DOCX_BORDER, right: DOCX_BORDER },
+              margins: DOCX_CELL_MARGINS,
+              children: [
+                new Paragraph({
+                  children: [
+                    new TextRun({ text: r[3] ?? '', size: 17, color: '0F172A', font: MONO }),
+                  ],
+                }),
+              ],
+            }),
+          ],
+        })
+    ),
+  });
+}
+
+function makeDocxDataTable(
+  headers: string[],
+  rows: string[][],
+  colWidthsPct?: number[],
+  monoCols: number[] = [],
+  centerCols: number[] = []
+): Table {
+  const headerRow = new TableRow({
+    tableHeader: true,
+    cantSplit: true,
+    children: headers.map(
+      (text, idx) =>
+        new TableCell({
+          width: colWidthsPct ? { size: colWidthsPct[idx], type: WidthType.PERCENTAGE } : undefined,
+          shading: { type: ShadingType.SOLID, color: '0F172A', fill: '0F172A' },
+          borders: { top: DOCX_BORDER, bottom: DOCX_BORDER, left: DOCX_BORDER, right: DOCX_BORDER },
+          margins: DOCX_CELL_MARGINS,
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              children: [
+                new TextRun({ text, bold: true, color: 'FFFFFF', size: 17, font: FONT }),
+              ],
+            }),
+          ],
+        })
+    ),
+  });
+
+  const dataRows = rows.map(
+    (cells, rIdx) =>
+      new TableRow({
+        cantSplit: true,
+        children: cells.map((val, cIdx) => {
+          const isStatus = val === 'OK' || val === 'NG';
+          const isMono = monoCols.includes(cIdx);
+          const align =
+            isStatus || centerCols.includes(cIdx)
+              ? AlignmentType.CENTER
+              : isMono
+                ? AlignmentType.RIGHT
+                : AlignmentType.LEFT;
+          const cellShade =
+            val === 'NG'
+              ? { type: ShadingType.SOLID, color: 'FEF2F2', fill: 'FEF2F2' }
+              : val === 'OK'
+                ? { type: ShadingType.SOLID, color: 'ECFDF5', fill: 'ECFDF5' }
+                : rIdx % 2 === 1
+                  ? { type: ShadingType.SOLID, color: 'F8FAFC', fill: 'F8FAFC' }
+                  : undefined;
+          return new TableCell({
+            width: colWidthsPct ? { size: colWidthsPct[cIdx], type: WidthType.PERCENTAGE } : undefined,
+            shading: cellShade,
+            borders: { top: DOCX_BORDER, bottom: DOCX_BORDER, left: DOCX_BORDER, right: DOCX_BORDER },
+            margins: DOCX_CELL_MARGINS,
+            children: [
+              new Paragraph({
+                alignment: align,
+                children: [
+                  new TextRun({
+                    text: val,
+                    size: 16.5,
+                    font: isMono || isStatus ? MONO : FONT,
+                    bold: isStatus,
+                    color: val === 'NG' ? 'DC2626' : val === 'OK' ? '059669' : '1E293B',
+                  }),
+                ],
+              }),
+            ],
+          });
+        }),
+      })
+  );
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [headerRow, ...dataRows],
+  });
+}
+
+function makeDocxCalcStepCard(s: CalcStepItem): Table {
+  const statusText = s.pass === undefined ? '' : s.pass ? '  [OK]' : '  [NG]';
+  const statusColor = s.pass === false ? 'DC2626' : '059669';
+  const accentColor = s.pass === false ? 'DC2626' : '1D4ED8';
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [
+      new TableRow({
+        cantSplit: true,
+        children: [
+          new TableCell({
+            shading: { type: ShadingType.SOLID, color: 'EFF6FF', fill: 'EFF6FF' },
+            borders: {
+              top: DOCX_BORDER,
+              bottom: { style: BorderStyle.SINGLE, size: 4, color: 'BFDBFE' },
+              left: { style: BorderStyle.SINGLE, size: 18, color: accentColor },
+              right: DOCX_BORDER,
+            },
+            margins: { top: 60, bottom: 60, left: 120, right: 120 },
+            children: [
+              new Paragraph({
+                children: [
+                  new TextRun({ text: `${s.step}　`, bold: true, size: 18, color: '1D4ED8', font: MONO }),
+                  new TextRun({ text: s.title, bold: true, size: 18, color: '0F172A', font: FONT }),
+                  new TextRun({ text: `　（${s.codeRef}）`, size: 16, color: '047857', font: FONT }),
+                  ...(statusText
+                    ? [new TextRun({ text: statusText, bold: true, size: 17, color: statusColor, font: MONO })]
+                    : []),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+      new TableRow({
+        cantSplit: true,
+        children: [
+          new TableCell({
+            shading: { type: ShadingType.SOLID, color: 'F8FAFC', fill: 'F8FAFC' },
+            borders: {
+              top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+              bottom: DOCX_BORDER,
+              left: { style: BorderStyle.SINGLE, size: 18, color: accentColor },
+              right: DOCX_BORDER,
+            },
+            margins: { top: 75, bottom: 75, left: 120, right: 120 },
+            children: [
+              new Paragraph({
+                spacing: { after: 45 },
+                children: [
+                  new TextRun({ text: '【公式】 ', bold: true, size: 16.5, color: '475569', font: FONT }),
+                  new TextRun({ text: s.formula, size: 16.5, color: '334155', font: MONO }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { after: 45 },
+                children: [
+                  new TextRun({ text: '【代入】 ', bold: true, size: 16.5, color: '1D4ED8', font: FONT }),
+                  new TextRun({ text: s.substitution, size: 16.5, color: '0F172A', font: MONO }),
+                ],
+              }),
+              new Paragraph({
+                children: [
+                  new TextRun({ text: '⇒ 結果： ', bold: true, size: 17, color: statusColor, font: FONT }),
+                  new TextRun({ text: s.result, bold: true, size: 17, color: statusColor, font: MONO }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+function makeDocxFigureBlock(asset: HiResImageAsset | null, caption: string): Paragraph[] {
+  if (!asset) return [];
+  return [
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 140, after: 40 },
+      keepNext: true,
+      children: [
+        new ImageRun({
+          data: asset.bytes,
+          transformation: { width: asset.width, height: asset.height },
+          type: 'png',
+        }),
+      ],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 140 },
+      children: [
+        new TextRun({
+          text: `${caption}（400 DPI 高解析工程向量圖）`,
+          size: 16.5,
+          italics: true,
+          color: '475569',
+          font: FONT,
+        }),
+      ],
+    }),
+  ];
+}
+
+function makeDocxSpacer(pt = 80): Paragraph {
+  return new Paragraph({ spacing: { before: pt, after: 0 }, children: [] });
+}
+
+// ============================================================================
+// EXPORT 1: Microsoft Word (.docx) Calculation Report (Active Tab Only)
+// ============================================================================
 export async function exportSteelWordReport(
   model: SteelDesignModel,
   memberRes: SteelMemberResult,
   rbsRes: SteelRbsResult,
   connRes: SteelConnectionResult,
   bpRes: SteelBasePlateResult,
-  projectName: string
+  projectName: string,
+  targetTab: SteelReportTargetTab = model.subTab,
+  lrfdSpecial?: SteelLrfdSpecialSnapshot
 ): Promise<void> {
-  const chartAsset = await renderMemberChartAsset(model, memberRes);
-  const title = (projectName || model.title || '鋼構造構件與抗彎接頭設計計算書').trim();
+  const tabLabel = getSteelReportTabLabel(targetTab);
+  const title = (projectName || model.title || `鋼構造${tabLabel}設計計算書`).trim();
+  const dateStr = formatDateZh();
+  const chartAsset = await renderTabChart(targetTab, model, memberRes, rbsRes, connRes, bpRes);
+  const meta = getTabReportMeta(targetTab, model, memberRes, rbsRes, connRes, bpRes, lrfdSpecial);
 
   const children: Array<Paragraph | Table> = [
-    new Paragraph({
-      heading: HeadingLevel.TITLE,
-      children: [
-        new TextRun({
-          text: '鋼構造構件與抗彎接頭設計計算書',
-          bold: true,
-          size: 32,
-          font: FONT,
-          color: '0F172A',
+    // Cover Title Banner
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      rows: [
+        new TableRow({
+          cantSplit: true,
+          children: [
+            new TableCell({
+              shading: { type: ShadingType.SOLID, color: '0F172A', fill: '0F172A' },
+              borders: {
+                top: { style: BorderStyle.SINGLE, size: 8, color: '0F172A' },
+                bottom: { style: BorderStyle.SINGLE, size: 18, color: '38BDF8' },
+                left: { style: BorderStyle.SINGLE, size: 8, color: '0F172A' },
+                right: { style: BorderStyle.SINGLE, size: 8, color: '0F172A' },
+              },
+              margins: { top: 190, bottom: 190, left: 220, right: 220 },
+              children: [
+                new Paragraph({
+                  spacing: { after: 55 },
+                  children: [
+                    new TextRun({
+                      text: meta.englishBadge,
+                      bold: true,
+                      size: 16,
+                      color: '7DD3FC',
+                      font: MONO,
+                    }),
+                  ],
+                }),
+                new Paragraph({
+                  spacing: { after: 75 },
+                  children: [
+                    new TextRun({
+                      text: meta.reportHeading,
+                      bold: true,
+                      size: 28,
+                      color: 'FFFFFF',
+                      font: FONT,
+                    }),
+                  ],
+                }),
+                new Paragraph({
+                  children: [
+                    new TextRun({
+                      text: `專案名稱：${title}   |   分頁項目：${tabLabel}   |   日期：${dateStr}   |   版本：${APP_VERSION}`,
+                      size: 17.5,
+                      color: 'DBEAFE',
+                      font: FONT,
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          ],
         }),
       ],
     }),
-    new Paragraph({
-      spacing: { after: 200 },
-      children: [
-        new TextRun({
-          text: `專案名稱：${title}  |  規範：${getSteelDesignCodeLabel(model.designCode)}  |  設計法：${model.designMethod}  |  單位制：${model.unitSystem}  |  系統版本：${APP_VERSION}`,
-          size: 20,
-          font: FONT,
-          color: '475569',
-        }),
+    makeDocxSpacer(100),
+
+    // Active-Tab Metadata Strip
+    makeDocxParamTable([
+      ['設計依據規範', meta.codeBasis, '設計法 / 單位制', `${model.designMethod} / 公制 (tonf, kgf/cm², mm, cm, m)`],
+      [
+        '檢核項目摘要',
+        meta.subHeader,
+        '綜合檢核判定',
+        meta.overallPass ? '全數符合規範要求 (PASS)' : '部分項目超出規範限值 (NG)',
       ],
-    }),
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      spacing: { before: 200, after: 120 },
-      children: [
-        new TextRun({
-          text: `一、構件壓彎雙軸互制 (PMM) 與側向扭轉挫屈 (LTB) 檢核（${memberRes.section.name} · ${memberRes.material.id}）`,
-          bold: true,
-          size: 24,
-          font: FONT,
-        }),
-      ],
-    }),
-    makeDocxTable(
-      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
-      checksToRows(memberRes.checks)
-    ),
+    ]),
+    makeDocxSpacer(110),
   ];
 
-  if (chartAsset) {
+  // Append ONLY the selected tab's complete sections
+  if (targetTab === 'member') {
+    const steps = buildMemberCalcSteps(model.member, memberRes, model.unitSystem);
     children.push(
-      new Paragraph({
-        alignment: AlignmentType.CENTER,
-        spacing: { before: 180, after: 180 },
-        children: [
-          new ImageRun({
-            data: chartAsset.bytes,
-            transformation: { width: chartAsset.width, height: chartAsset.height },
-            type: 'png',
-          }),
-        ],
-      })
+      makeDocxChapterBanner(
+        `構件壓彎雙軸互制 (PMM) 與側向扭轉挫屈 (LTB) 設計（${memberRes.section.name} · ${memberRes.material.id}）`
+      ),
+      makeDocxSubHeading('一、斷面幾何性質、材料性質與設計載重輸入參數'),
+      makeDocxParamTable(buildMemberParamRows(model, memberRes)),
+      ...makeDocxFigureBlock(
+        chartAsset,
+        `圖 1　${memberRes.section.name} 斷面詳圖、P-Mx 壓彎互制包絡圖與 LTB 側向扭轉挫屈曲線`
+      ),
+      makeDocxSubHeading('二、詳細計算步驟、規範公式與數值代入過程'),
+      ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
+      makeDocxSubHeading('三、構件設計強度檢核總表'),
+      makeDocxDataTable(
+        ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
+        checksToRows(memberRes.checks),
+        [26, 18, 38, 10, 8],
+        [3],
+        [4]
+      )
+    );
+  } else if (targetTab === 'rbs') {
+    const steps = buildRbsCalcSteps(model.rbs, rbsRes, model.unitSystem);
+    children.push(
+      makeDocxChapterBanner(
+        `梁柱抗彎剛接設計（${model.rbs.connectionType === 'RBS' ? 'RBS 削骨式' : 'WUF-W'}：梁 ${rbsRes.beamSection.name} / 柱 ${rbsRes.colSection.name}）`
+      ),
+      makeDocxSubHeading('一、梁柱斷面、接頭幾何與設計載重輸入參數'),
+      makeDocxParamTable(buildRbsParamRows(model, rbsRes)),
+      ...makeDocxFigureBlock(
+        chartAsset,
+        `圖 1　${model.rbs.connectionType} 梁柱抗彎剛接工程詳圖（立面圖＋梁上翼板俯視圖）`
+      ),
+      makeDocxSubHeading('二、詳細計算步驟、規範公式與數值代入過程'),
+      ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
+      makeDocxSubHeading('三、梁柱抗彎剛接檢核總表'),
+      makeDocxDataTable(
+        ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
+        checksToRows(rbsRes.checks),
+        [26, 18, 38, 10, 8],
+        [3],
+        [4]
+      )
+    );
+  } else if (targetTab === 'connection') {
+    const steps = buildConnectionCalcSteps(model.connection, connRes, model.unitSystem);
+    children.push(
+      makeDocxChapterBanner(
+        `剪力接合、高強度螺栓群與角焊道設計（${connRes.totalBolts}-M${model.connection.boltDiaMm} ${connRes.boltGrade.id}）`
+      ),
+      makeDocxSubHeading('一、螺栓規格、接合板幾何與角焊道輸入參數'),
+      makeDocxParamTable(buildConnectionParamRows(model, connRes)),
+      ...makeDocxFigureBlock(
+        chartAsset,
+        '圖 1　剪力接合板、偏心高強度螺栓群向量受力與角焊道工程詳圖'
+      ),
+      makeDocxSubHeading('二、詳細計算步驟、規範公式與數值代入過程'),
+      ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
+      makeDocxSubHeading(
+        `三、偏心螺栓群各單栓座標與向量剪力明細表（共 ${connRes.boltForces.length} 支${connRes.boltForces.length > 24 ? '，列出最不利前 24 支' : ''}）`
+      ),
+      makeDocxDataTable(
+        ['螺栓編號', '板座標 (X,Y) mm', '形心距 (dx,dy) mm', '水平 Vx', '垂直 Vy', '合成 R_i', '剪力 D/C', '判定'],
+        buildBoltForceRows(model, connRes),
+        [13, 15, 16, 12, 12, 13, 11, 8],
+        [1, 2, 3, 4, 5, 6],
+        [0, 7]
+      ),
+      makeDocxSubHeading('四、剪力接合、螺栓群與角焊道檢核總表'),
+      makeDocxDataTable(
+        ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
+        checksToRows(connRes.checks),
+        [26, 18, 38, 10, 8],
+        [3],
+        [4]
+      )
+    );
+  } else if (targetTab === 'baseplate') {
+    const steps = buildBasePlateCalcSteps(model.baseplate, bpRes, model.unitSystem);
+    children.push(
+      makeDocxChapterBanner(
+        `柱底板及錨栓設計（${bpRes.colSection.name} · ${model.baseplate.plateNMm}×${model.baseplate.plateBMm}×${model.baseplate.plateThicknessMm}mm · ${bpRes.totalAnchorCount}-M${model.baseplate.anchorDiaMm}）`
+      ),
+      makeDocxSubHeading('一、柱底板、混凝土基座、雙向載重與錨栓配置輸入參數'),
+      makeDocxParamTable(buildBasePlateParamRows(model, bpRes)),
+      ...makeDocxFigureBlock(
+        chartAsset,
+        '圖 1　柱底板及錨栓雙向線性接觸應力分佈、傾斜中性軸與配置圖（平面圖＋X-Z 剖面圖）'
+      ),
+      makeDocxSubHeading('二、midas Design+ 2D Plate FEM 板有限元素抗彎分析摘要'),
+      makeDocxParamTable(buildBasePlateFemRows(model, bpRes)),
+      makeDocxSubHeading('三、詳細計算步驟、規範公式與數值代入過程'),
+      ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
+      makeDocxSubHeading('四、混凝土結構設計規範 第十七章 (§17.6～§17.11) 修正係數與全模式強度明細'),
+      makeDocxParamTable(buildCh17FactorRows(model, bpRes)),
+      makeDocxSpacer(80),
+      makeDocxDataTable(
+        ['類別', '破壞模式與規範條文', 'φ', '設計需求', '設計強度', 'D/C', '判定'],
+        buildCh17ModeRows(bpRes),
+        [12, 31, 6, 18, 18, 8, 7],
+        [2, 5],
+        [0, 2, 6]
+      ),
+      makeDocxSubHeading(
+        `五、各單支基礎錨栓座標、拉力、剪力與鋼材合應力明細表（共 ${bpRes.anchorForces.length} 支${bpRes.anchorForces.length > 24 ? '，列出最不利前 24 支' : ''}）`
+      ),
+      makeDocxDataTable(
+        ['錨栓編號', 'X (mm)', 'Y (mm)', '拉力 Ti', '剪力 Vxi', '剪力 Vyi', '合成 Vi', '合應力 D/C', '判定'],
+        buildAnchorForceRows(model, bpRes),
+        [12, 9, 9, 14, 12, 12, 12, 12, 8],
+        [1, 2, 3, 4, 5, 6, 7],
+        [0, 8]
+      ),
+      makeDocxSubHeading('六、柱底板及錨栓設計總合檢核表'),
+      makeDocxDataTable(
+        ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
+        checksToRows(bpRes.checks),
+        [26, 18, 38, 10, 8],
+        [3],
+        [4]
+      )
+    );
+  } else if (targetTab === 'composite' && lrfdSpecial?.composite) {
+    const { input, res } = lrfdSpecial.composite;
+    const steps = buildCompositeCalcSteps(input, res, model.unitSystem);
+    children.push(
+      makeDocxChapterBanner(`合成構材設計（${res.sectionName} · ${res.materialName}）`),
+      makeDocxSubHeading('一、合成構材輸入參數'),
+      makeDocxParamTable(buildCompositeParamRows(input, res, model.unitSystem)),
+      makeDocxSubHeading('二、詳細計算步驟與規範公式'),
+      ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
+      makeDocxSubHeading('三、合成構材設計強度檢核總表'),
+      makeDocxDataTable(
+        ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
+        checksToRows(res.checks),
+        [26, 18, 38, 10, 8],
+        [3],
+        [4]
+      )
+    );
+  } else if (targetTab === 'concentrated' && lrfdSpecial?.concentrated) {
+    const { input, res } = lrfdSpecial.concentrated;
+    const steps = buildConcentratedCalcSteps(input, res, model.unitSystem);
+    children.push(
+      makeDocxChapterBanner(`集中力翼板與腹板檢核（${res.sectionName} · ${res.materialName}）`),
+      makeDocxSubHeading('一、集中力檢核輸入參數'),
+      makeDocxParamTable(buildConcentratedParamRows(input, res, model.unitSystem)),
+      makeDocxSubHeading('二、詳細計算步驟與規範公式'),
+      ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
+      makeDocxSubHeading('三、集中力局部強度檢核總表'),
+      makeDocxDataTable(
+        ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
+        checksToRows(res.checks),
+        [26, 18, 38, 10, 8],
+        [3],
+        [4]
+      )
+    );
+  } else if (targetTab === 'loadcomb' && lrfdSpecial?.loadcomb) {
+    const { input, res } = lrfdSpecial.loadcomb;
+    const steps = buildLoadCombServiceCalcSteps(input, res, model.unitSystem);
+    children.push(
+      makeDocxChapterBanner('LRFD 載重組合 (§2.2) 與簡支梁使用性檢核'),
+      makeDocxSubHeading('一、載重與使用性檢核輸入參數'),
+      makeDocxParamTable(buildLoadCombParamRows(input, res, model.unitSystem)),
+      makeDocxSubHeading('二、第二章 §2.2 LRFD 載重組合包絡明細表'),
+      makeDocxDataTable(
+        ['規範式號', '載重組合公式', '組合設計值', '控制狀態'],
+        res.combinations.map((c) => [
+          c.eqRef,
+          c.formula,
+          c.value.toFixed(2),
+          c.isMaxGoverning ? '最大正值控制' : c.isMinGoverning ? '最小／反向控制' : '—',
+        ]),
+        [20, 40, 18, 22],
+        [2],
+        [0, 3]
+      ),
+      makeDocxSubHeading('三、詳細計算步驟與規範公式'),
+      ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
+      makeDocxSubHeading('四、使用性檢核總表'),
+      makeDocxDataTable(
+        ['檢核項目', '規範依據', '設計需求 / 設計限值', 'D/C 比', '判定'],
+        checksToRows(res.checks),
+        [26, 18, 38, 10, 8],
+        [3],
+        [4]
+      )
+    );
+  } else if (targetTab === 'conndetail' && lrfdSpecial?.conndetail) {
+    const { input, res } = lrfdSpecial.conndetail;
+    const steps = buildConnDetailCalcSteps(input, res, model.unitSystem);
+    children.push(
+      makeDocxChapterBanner(
+        `接合細部檢核（${input.mode === 'pin' ? '樞接構材 §5.4' : '端板受拉螺栓撬力'}）`
+      ),
+      makeDocxSubHeading('一、接合細部輸入參數'),
+      makeDocxParamTable(buildConnDetailParamRows(input, model.unitSystem)),
+      makeDocxSubHeading('二、詳細計算步驟與規範公式'),
+      ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
+      makeDocxSubHeading('三、接合細部強度檢核總表'),
+      makeDocxDataTable(
+        ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
+        checksToRows(res.checks),
+        [26, 18, 38, 10, 8],
+        [3],
+        [4]
+      )
     );
   }
 
-  children.push(
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      spacing: { before: 220, after: 120 },
-      children: [
-        new TextRun({
-          text: `二、梁柱抗彎剛接檢核（${model.rbs.connectionType === 'RBS' ? 'RBS 削骨式' : 'WUF-W'}：梁 ${rbsRes.beamSection.name} / 柱 ${rbsRes.colSection.name}）`,
-          bold: true,
-          size: 24,
-          font: FONT,
-        }),
-      ],
-    }),
-    makeDocxTable(
-      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
-      checksToRows(rbsRes.checks)
-    ),
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      spacing: { before: 220, after: 120 },
-      children: [
-        new TextRun({
-          text: `三、剪力接合、高強度螺栓群與角焊道檢核（${connRes.totalBolts}-M${model.connection.boltDiaMm} ${connRes.boltGrade.id}）`,
-          bold: true,
-          size: 24,
-          font: FONT,
-        }),
-      ],
-    }),
-    makeDocxTable(
-      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
-      checksToRows(connRes.checks)
-    ),
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      spacing: { before: 220, after: 120 },
-      children: [
-        new TextRun({
-          text: `四、柱底板與基礎錨栓設計檢核（${bpRes.colSection.name} · ${model.baseplate.plateNMm}×${model.baseplate.plateBMm}×${model.baseplate.plateThicknessMm}mm）`,
-          bold: true,
-          size: 24,
-          font: FONT,
-        }),
-      ],
-    }),
-    makeDocxTable(
-      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C 比', '判定'],
-      checksToRows(bpRes.checks)
-    )
-  );
-
   const doc = new Document({
-    sections: [{ children }],
+    sections: [
+      {
+        properties: {
+          page: {
+            margin: {
+              top: 900,
+              bottom: 900,
+              left: 820,
+              right: 820,
+            },
+          },
+        },
+        headers: {
+          default: new Header({
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.RIGHT,
+                border: {
+                  bottom: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
+                },
+                children: [
+                  new TextRun({
+                    text: `${title}　|　${tabLabel}設計計算書（${model.designMethod} · 公制 tonf/kgf/cm²）`,
+                    size: 16,
+                    color: '64748B',
+                    font: FONT,
+                  }),
+                ],
+              }),
+            ],
+          }),
+        },
+        footers: {
+          default: new Footer({
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.RIGHT,
+                border: {
+                  top: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
+                },
+                children: [
+                  new TextRun({
+                    text: `${tabLabel} · ${meta.codeBasis} · ${APP_VERSION}　　第 `,
+                    size: 14.5,
+                    color: '64748B',
+                    font: FONT,
+                  }),
+                  new TextRun({ children: [PageNumber.CURRENT], size: 15, color: '334155', font: MONO }),
+                  new TextRun({ text: ' 頁 / 共 ', size: 14.5, color: '64748B', font: FONT }),
+                  new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 15, color: '334155', font: MONO }),
+                  new TextRun({ text: ' 頁', size: 14.5, color: '64748B', font: FONT }),
+                ],
+              }),
+            ],
+          }),
+        },
+        children,
+      },
+    ],
   });
+
   const blob = await Packer.toBlob(doc);
-  triggerFileDownload(blob, `${sanitizeFileName(title, '鋼構造設計計算書')}_${model.designMethod}.docx`);
+  triggerFileDownload(
+    blob,
+    `${sanitizeFileName(title, '鋼構造設計計算書')}_${sanitizeFileName(tabLabel)}_${model.designMethod}.docx`
+  );
 }
 
+// ============================================================================
+// PDF Helper: Render Calc Steps & 4-Column Parameter Tables cleanly
+// ============================================================================
+function drawPdfParamTable(composer: EngineeringPdfComposer, rows: string[][]): void {
+  composer.drawTable(['參數項目', '數值／設定', '參數項目', '數值／設定'], rows, {
+    colWidths: [1.85, 2.75, 1.85, 2.75],
+    alignments: ['left', 'left', 'left', 'left'],
+    monoCols: [1, 3],
+    compact: true,
+  });
+}
+
+function drawPdfCalcSteps(composer: EngineeringPdfComposer, steps: CalcStepItem[]): void {
+  for (const s of steps) {
+    const verdict = s.pass === undefined ? '' : s.pass ? '  [OK]' : '  [NG]';
+    const label = `${s.step}　${s.title}　(${s.codeRef})${verdict}`;
+    const body = `公式：${s.formula}\n代入：${s.substitution}\n⇒ 結果：${s.result}`;
+    composer.drawFormulaBox(body, label);
+  }
+}
+
+// ============================================================================
+// EXPORT 2: High-Resolution Engineering PDF Calculation Report (Active Tab Only)
+// ============================================================================
 export async function exportSteelPdfReport(
   model: SteelDesignModel,
   memberRes: SteelMemberResult,
   rbsRes: SteelRbsResult,
   connRes: SteelConnectionResult,
   bpRes: SteelBasePlateResult,
-  projectName: string
+  projectName: string,
+  targetTab: SteelReportTargetTab = model.subTab,
+  lrfdSpecial?: SteelLrfdSpecialSnapshot
 ): Promise<void> {
   await EngineeringPdfComposer.waitForFonts();
-  const title = (projectName || model.title || '鋼構造構件與抗彎接頭設計計算書').trim();
-  const chartAsset = await renderMemberChartAsset(model, memberRes);
+  const tabLabel = getSteelReportTabLabel(targetTab);
+  const title = (projectName || model.title || `鋼構造${tabLabel}設計計算書`).trim();
+  const chartAsset = await renderTabChart(targetTab, model, memberRes, rbsRes, connRes, bpRes);
+  const meta = getTabReportMeta(targetTab, model, memberRes, rbsRes, connRes, bpRes, lrfdSpecial);
 
   const composer = new EngineeringPdfComposer({
     docTitle: title,
-    headerRightText: '鋼構造構件與抗彎接頭設計計算書',
-    footerLeftText: '模組 07 鋼構造構件與抗彎接頭檢核系統（台灣鋼構造建築物鋼結構設計技術規範）',
+    headerRightText: `${tabLabel}設計計算書（${model.designMethod}）`,
+    footerLeftText: `模組 07 ${tabLabel} · ${getSteelDesignCodeShortLabel(model.designCode)}`,
     appVersion: APP_VERSION,
   });
 
   composer.drawCoverHeader(
-    title,
-    `規範：${getSteelDesignCodeShortLabel(model.designCode)} · 設計法：${model.designMethod} · 單位制：${model.unitSystem} · 構件：${memberRes.section.name} (${memberRes.material.id})`,
-    [
-      {
-        label: '構件 PMM 互制比',
-        value: `${memberRes.pmmRatio.toFixed(3)} ${memberRes.overallPass ? 'OK' : 'NG'}`,
-        sub: `${memberRes.pmmFormula} · ${memberRes.ltbZone}`,
-        accent: memberRes.overallPass ? 'emerald' : 'rose',
-      },
-      {
-        label: '梁柱剛接 SCWB',
-        value: `${rbsRes.scwbRatio.toFixed(2)} ${rbsRes.scwbOk ? '≥ 1.0' : '< 1.0'}`,
-        sub: `${model.rbs.connectionType} · PZ=${rbsRes.pzRatio.toFixed(2)}`,
-        accent: rbsRes.overallPass ? 'blue' : 'rose',
-      },
-      {
-        label: '螺栓與焊道主控比',
-        value: `${connRes.governingRatio.toFixed(3)} ${connRes.overallPass ? 'OK' : 'NG'}`,
-        sub: `${connRes.totalBolts}-M${model.connection.boltDiaMm} ${connRes.boltGrade.id}`,
-        accent: connRes.overallPass ? 'navy' : 'rose',
-      },
-      {
-        label: '柱底板需求厚度',
-        value: `${bpRes.tpReqMm.toFixed(1)} / ${model.baseplate.plateThicknessMm} mm`,
-        sub: `${bpRes.caseLabel}`,
-        accent: bpRes.overallPass ? 'emerald' : 'amber',
-      },
-    ],
-    'TAIWAN STEEL STRUCTURE DESIGN REPORT (LRFD / ASD · CH. 2–13 & CONCRETE CH. 17)'
+    meta.reportHeading,
+    `專案：${title} · ${meta.subHeader}`,
+    meta.kpis,
+    meta.englishBadge
   );
 
-  const alignments: PdfCellAlign[] = ['left', 'left', 'left', 'right', 'center'];
-  const colWidths = [2.2, 1.3, 3.0, 0.75, 0.65];
+  const checkAlign: PdfCellAlign[] = ['left', 'left', 'left', 'right', 'center'];
+  const checkWidths = [2.2, 1.35, 3.0, 0.72, 0.58];
 
-  composer.drawSectionTitle(`一、構件壓彎互制 (PMM) 與側向扭轉挫屈 (LTB) — ${memberRes.section.name}`);
-  composer.drawParagraph(
-    `設計載重：Pu = ${formatForce(model.member.puKN, model.unitSystem)}，Mux = ${formatMoment(model.member.muxKNm, model.unitSystem)}，Muy = ${formatMoment(model.member.muyKNm, model.unitSystem)}；LTB 分界長度 Lp = ${memberRes.lpM.toFixed(2)} m，Lr = ${memberRes.lrM.toFixed(2)} m，Lb = ${model.member.lbM.toFixed(2)} m。`,
-    { size: 8.8 }
-  );
-  composer.drawTable(
-    ['檢核項目', '規範依據', '需求 / 強度', 'D/C', '判定'],
-    checksToRows(memberRes.checks),
-    { alignments, colWidths, monoCols: [3], compact: true }
-  );
+  if (targetTab === 'member') {
+    const steps = buildMemberCalcSteps(model.member, memberRes, model.unitSystem);
+    composer.drawSectionTitle(
+      `構件壓彎互制 (PMM) 與側向扭轉挫屈 (LTB) — ${memberRes.section.name} (${memberRes.material.id})`
+    );
+    composer.drawSubTitle('一、斷面幾何性質、材料性質與設計載重輸入參數');
+    drawPdfParamTable(composer, buildMemberParamRows(model, memberRes));
 
-  if (chartAsset) {
-    await composer.drawChartImage(
-      chartAsset,
-      '圖 1：構件 P-Mx 壓彎互制包絡圖與 LTB 挫屈強度曲線（300 DPI）'
+    if (chartAsset) {
+      await composer.drawChartImage(
+        chartAsset,
+        `圖 1：${memberRes.section.name} 斷面詳圖、P-Mx 壓彎互制包絡圖與 LTB 側向扭轉挫屈曲線`,
+        '400 DPI 工程向量圖 · 包含斷面幾何尺寸、Pr/Pc=0.20 折點包絡線與 Lp / Lr / Lb 挫屈分區',
+        310
+      );
+    }
+
+    composer.drawSubTitle('二、詳細計算步驟、規範公式與數值代入過程');
+    drawPdfCalcSteps(composer, steps);
+
+    composer.drawSubTitle('三、構件設計強度檢核總表');
+    composer.drawTable(
+      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C', '判定'],
+      checksToRows(memberRes.checks),
+      { alignments: checkAlign, colWidths: checkWidths, monoCols: [3], compact: true }
+    );
+  } else if (targetTab === 'rbs') {
+    const steps = buildRbsCalcSteps(model.rbs, rbsRes, model.unitSystem);
+    composer.drawSectionTitle(
+      `梁柱抗彎剛接 (${model.rbs.connectionType}) — 梁 ${rbsRes.beamSection.name} / 柱 ${rbsRes.colSection.name}`
+    );
+    composer.drawSubTitle('一、梁柱斷面、接頭幾何與設計載重輸入參數');
+    drawPdfParamTable(composer, buildRbsParamRows(model, rbsRes));
+
+    if (chartAsset) {
+      await composer.drawChartImage(
+        chartAsset,
+        `圖 1：${model.rbs.connectionType} 梁柱抗彎剛接工程詳圖（立面圖＋上翼板俯視圖）`,
+        '400 DPI 工程向量圖 · 含 RBS 削骨圓弧半徑 R、塑鉸中心 sh、柱腹板接頭區 PZ 與 SCWB 檢核摘要',
+        325
+      );
+    }
+
+    composer.drawSubTitle('二、詳細計算步驟、規範公式與數值代入過程');
+    drawPdfCalcSteps(composer, steps);
+
+    composer.drawSubTitle('三、梁柱抗彎剛接檢核總表');
+    composer.drawTable(
+      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C', '判定'],
+      checksToRows(rbsRes.checks),
+      { alignments: checkAlign, colWidths: checkWidths, monoCols: [3], compact: true }
+    );
+  } else if (targetTab === 'connection') {
+    const steps = buildConnectionCalcSteps(model.connection, connRes, model.unitSystem);
+    composer.drawSectionTitle(
+      `剪力接合、高強度螺栓群與角焊道 (${connRes.totalBolts}-M${model.connection.boltDiaMm} ${connRes.boltGrade.id})`
+    );
+    composer.drawSubTitle('一、螺栓規格、接合板幾何與角焊道輸入參數');
+    drawPdfParamTable(composer, buildConnectionParamRows(model, connRes));
+
+    if (chartAsset) {
+      await composer.drawChartImage(
+        chartAsset,
+        '圖 1：剪力接合板、偏心高強度螺栓群向量受力與角焊道工程詳圖',
+        '400 DPI 工程向量圖 · 含螺栓群形心 CG、偏心距 ex、單栓合成剪力向量與 9 階 D/C 色階標示',
+        335
+      );
+    }
+
+    composer.drawSubTitle('二、詳細計算步驟、規範公式與數值代入過程');
+    drawPdfCalcSteps(composer, steps);
+
+    composer.drawSubTitle(
+      `三、偏心螺栓群各單栓座標與向量剪力明細表（共 ${connRes.boltForces.length} 支${connRes.boltForces.length > 24 ? '，列出最不利前 24 支' : ''}）`
+    );
+    composer.drawTable(
+      ['編號', '板座標(X,Y)', '形心距(dx,dy)', 'Vx', 'Vy', '合成 R_i', 'D/C', '判定'],
+      buildBoltForceRows(model, connRes),
+      {
+        colWidths: [1.1, 1.3, 1.35, 1.0, 1.0, 1.05, 0.72, 0.55],
+        alignments: ['center', 'right', 'right', 'right', 'right', 'right', 'right', 'center'],
+        monoCols: [1, 2, 3, 4, 5, 6],
+        compact: true,
+      }
+    );
+
+    composer.drawSubTitle('四、剪力接合、螺栓群與角焊道檢核總表');
+    composer.drawTable(
+      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C', '判定'],
+      checksToRows(connRes.checks),
+      { alignments: checkAlign, colWidths: checkWidths, monoCols: [3], compact: true }
+    );
+  } else if (targetTab === 'baseplate') {
+    const steps = buildBasePlateCalcSteps(model.baseplate, bpRes, model.unitSystem);
+    composer.drawSectionTitle(
+      `柱底板及錨栓設計 (${bpRes.colSection.name} · ${model.baseplate.plateNMm}×${model.baseplate.plateBMm}×${model.baseplate.plateThicknessMm}mm)`
+    );
+    composer.drawSubTitle('一、柱底板、混凝土基座、雙向載重與錨栓配置輸入參數');
+    drawPdfParamTable(composer, buildBasePlateParamRows(model, bpRes));
+
+    if (chartAsset) {
+      await composer.drawChartImage(
+        chartAsset,
+        '圖 1：柱底板及錨栓雙向線性接觸應力分佈、傾斜中性軸與配置圖（平面圖＋X-Z 剖面圖）',
+        '400 DPI 工程向量圖 · 依右手定則呈現底板受壓 C+ / 受拉 T− 應力色階、傾斜中性軸 N.A. 與錨栓 D/C 色階',
+        370
+      );
+    }
+
+    composer.drawSubTitle('二、midas Design+ 2D Plate FEM 板有限元素抗彎分析摘要');
+    drawPdfParamTable(composer, buildBasePlateFemRows(model, bpRes));
+
+    composer.drawSubTitle('三、詳細計算步驟、規範公式與數值代入過程');
+    drawPdfCalcSteps(composer, steps);
+
+    composer.drawSubTitle('四、混凝土結構設計規範 第十七章 (§17.6～§17.11) 修正係數與全模式強度明細');
+    drawPdfParamTable(composer, buildCh17FactorRows(model, bpRes));
+    composer.drawTable(
+      ['類別', '破壞模式與規範條文', 'φ', '設計需求', '設計強度', 'D/C', '判定'],
+      buildCh17ModeRows(bpRes),
+      {
+        colWidths: [0.95, 2.55, 0.45, 1.45, 1.45, 0.65, 0.52],
+        alignments: ['center', 'left', 'center', 'left', 'left', 'right', 'center'],
+        monoCols: [2, 5],
+        compact: true,
+      }
+    );
+
+    composer.drawSubTitle(
+      `五、各單支基礎錨栓座標、拉力、剪力與鋼材合應力明細表（共 ${bpRes.anchorForces.length} 支${bpRes.anchorForces.length > 24 ? '，列出最不利前 24 支' : ''}）`
+    );
+    composer.drawTable(
+      ['編號', 'X', 'Y', '拉力 Ti', '剪力 Vxi', '剪力 Vyi', '合成 Vi', '合應力D/C', '判定'],
+      buildAnchorForceRows(model, bpRes),
+      {
+        colWidths: [1.0, 0.65, 0.65, 1.15, 0.95, 0.95, 0.95, 0.85, 0.52],
+        alignments: ['center', 'right', 'right', 'right', 'right', 'right', 'right', 'right', 'center'],
+        monoCols: [1, 2, 3, 4, 5, 6, 7],
+        compact: true,
+      }
+    );
+
+    composer.drawSubTitle('六、柱底板及錨栓設計總合檢核表');
+    composer.drawTable(
+      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C', '判定'],
+      checksToRows(bpRes.checks),
+      { alignments: checkAlign, colWidths: checkWidths, monoCols: [3], compact: true }
+    );
+  } else if (targetTab === 'composite' && lrfdSpecial?.composite) {
+    const { input, res } = lrfdSpecial.composite;
+    composer.drawSectionTitle(`合成構材設計 — ${res.sectionName} (${res.materialName})`);
+    composer.drawSubTitle('一、合成構材輸入參數');
+    drawPdfParamTable(composer, buildCompositeParamRows(input, res, model.unitSystem));
+    composer.drawSubTitle('二、詳細計算步驟與規範公式');
+    drawPdfCalcSteps(composer, buildCompositeCalcSteps(input, res, model.unitSystem));
+    composer.drawSubTitle('三、合成構材設計強度檢核總表');
+    composer.drawTable(
+      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C', '判定'],
+      checksToRows(res.checks),
+      { alignments: checkAlign, colWidths: checkWidths, monoCols: [3], compact: true }
+    );
+  } else if (targetTab === 'concentrated' && lrfdSpecial?.concentrated) {
+    const { input, res } = lrfdSpecial.concentrated;
+    composer.drawSectionTitle(`集中力翼板與腹板檢核 — ${res.sectionName} (${res.materialName})`);
+    composer.drawSubTitle('一、集中力檢核輸入參數');
+    drawPdfParamTable(composer, buildConcentratedParamRows(input, res, model.unitSystem));
+    composer.drawSubTitle('二、詳細計算步驟與規範公式');
+    drawPdfCalcSteps(composer, buildConcentratedCalcSteps(input, res, model.unitSystem));
+    composer.drawSubTitle('三、集中力局部強度檢核總表');
+    composer.drawTable(
+      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C', '判定'],
+      checksToRows(res.checks),
+      { alignments: checkAlign, colWidths: checkWidths, monoCols: [3], compact: true }
+    );
+  } else if (targetTab === 'loadcomb' && lrfdSpecial?.loadcomb) {
+    const { input, res } = lrfdSpecial.loadcomb;
+    composer.drawSectionTitle('LRFD 載重組合 (§2.2) 與簡支梁使用性檢核');
+    composer.drawSubTitle('一、載重與使用性檢核輸入參數');
+    drawPdfParamTable(composer, buildLoadCombParamRows(input, res, model.unitSystem));
+    composer.drawSubTitle('二、第二章 §2.2 LRFD 載重組合包絡明細表');
+    composer.drawTable(
+      ['規範式號', '載重組合公式', '組合設計值', '控制狀態'],
+      res.combinations.map((c) => [
+        c.eqRef,
+        c.formula,
+        c.value.toFixed(2),
+        c.isMaxGoverning ? '最大正值控制' : c.isMinGoverning ? '最小／反向控制' : '—',
+      ]),
+      {
+        colWidths: [1.4, 3.0, 1.3, 1.7],
+        alignments: ['center', 'left', 'right', 'center'],
+        monoCols: [2],
+        compact: true,
+      }
+    );
+    composer.drawSubTitle('三、詳細計算步驟與規範公式');
+    drawPdfCalcSteps(composer, buildLoadCombServiceCalcSteps(input, res, model.unitSystem));
+    composer.drawSubTitle('四、使用性檢核總表');
+    composer.drawTable(
+      ['檢核項目', '規範依據', '設計需求 / 設計限值', 'D/C', '判定'],
+      checksToRows(res.checks),
+      { alignments: checkAlign, colWidths: checkWidths, monoCols: [3], compact: true }
+    );
+  } else if (targetTab === 'conndetail' && lrfdSpecial?.conndetail) {
+    const { input, res } = lrfdSpecial.conndetail;
+    composer.drawSectionTitle(
+      `接合細部檢核 — ${input.mode === 'pin' ? '樞接構材 (§5.4)' : '端板受拉螺栓撬力'}`
+    );
+    composer.drawSubTitle('一、接合細部輸入參數');
+    drawPdfParamTable(composer, buildConnDetailParamRows(input, model.unitSystem));
+    composer.drawSubTitle('二、詳細計算步驟與規範公式');
+    drawPdfCalcSteps(composer, buildConnDetailCalcSteps(input, res, model.unitSystem));
+    composer.drawSubTitle('三、接合細部強度檢核總表');
+    composer.drawTable(
+      ['檢核項目', '規範依據', '設計需求 / 設計強度', 'D/C', '判定'],
+      checksToRows(res.checks),
+      { alignments: checkAlign, colWidths: checkWidths, monoCols: [3], compact: true }
     );
   }
 
-  composer.drawSectionTitle(`二、梁柱抗彎剛接 (${model.rbs.connectionType}) — 梁 ${rbsRes.beamSection.name} / 柱 ${rbsRes.colSection.name}`);
-  composer.drawTable(
-    ['檢核項目', '規範依據', '需求 / 強度', 'D/C', '判定'],
-    checksToRows(rbsRes.checks),
-    { alignments, colWidths, monoCols: [3], compact: true }
+  composer.save(
+    `${sanitizeFileName(title, '鋼構造設計計算書')}_${sanitizeFileName(tabLabel)}_${model.designMethod}.pdf`
   );
-
-  composer.drawSectionTitle(`三、剪力接合、高強度螺栓群與角焊道 (${connRes.totalBolts}-M${model.connection.boltDiaMm} ${connRes.boltGrade.id})`);
-  composer.drawTable(
-    ['檢核項目', '規範依據', '需求 / 強度', 'D/C', '判定'],
-    checksToRows(connRes.checks),
-    { alignments, colWidths, monoCols: [3], compact: true }
-  );
-
-  composer.drawSectionTitle(`四、柱底板與基礎錨栓設計 (${bpRes.colSection.name} · ${model.baseplate.plateNMm}×${model.baseplate.plateBMm}×${model.baseplate.plateThicknessMm}mm)`);
-  composer.drawTable(
-    ['檢核項目', '規範依據', '需求 / 強度', 'D/C', '判定'],
-    checksToRows(bpRes.checks),
-    { alignments, colWidths, monoCols: [3], compact: true }
-  );
-
-  composer.save(`${sanitizeFileName(title, '鋼構造設計計算書')}_${model.designMethod}.pdf`);
 }

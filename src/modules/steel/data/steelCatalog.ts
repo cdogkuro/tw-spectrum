@@ -8,71 +8,75 @@ import type {
   WeldElectrodeSpec,
 } from '../types/steel';
 
-/** 台灣常用結構鋼材規範 (CNS 13812 / JIS G3136 / ASTM) */
+/** 台灣常用結構鋼材規範 (CNS 13812 / CNS 2947 / CNS 2473 / ASTM)
+ *  註：台灣鋼構規範 §1.4 採 E = 2,040 tonf/cm² (200,056 MPa)、G = 785 tonf/cm² (76,982 MPa) */
+const TW_STEEL_E_MPA = 2040 * 98.0665; // 200,055.66 MPa → 精準對應 2,040 tonf/cm²
+const TW_STEEL_G_MPA = 785 * 98.0665; // 76,982.20 MPa → 精準對應 785 tonf/cm²
+
 export const STEEL_MATERIALS: SteelMaterialGrade[] = [
   {
     id: 'SN490B',
     name: 'SN490B（建築結構用耐震鋼）',
-    standard: 'CNS 13812 / 台灣鋼構最常用',
+    standard: 'CNS 13812 / t≤40mm: 3314 · 40<t≤100mm: 3008 kgf/cm²',
     fyMpa: 325,
     fuMpa: 490,
-    eMpa: 204000,
-    gMpa: 78500,
+    eMpa: TW_STEEL_E_MPA,
+    gMpa: TW_STEEL_G_MPA,
     ry: 1.1,
     rt: 1.1,
   },
   {
     id: 'SN400B',
     name: 'SN400B（建築結構用鋼）',
-    standard: 'CNS 13812',
+    standard: 'CNS 13812 / t≤40mm: 2396 · 40<t≤100mm: 2192 kgf/cm²',
     fyMpa: 235,
     fuMpa: 400,
-    eMpa: 204000,
-    gMpa: 78500,
+    eMpa: TW_STEEL_E_MPA,
+    gMpa: TW_STEEL_G_MPA,
     ry: 1.3,
     rt: 1.2,
   },
   {
     id: 'SM570M',
     name: 'SM570M（高強度焊接結構鋼）',
-    standard: 'CNS 2947 / 高層柱常用',
+    standard: 'CNS 2947 / t≤40mm: 4589 · 40<t≤75mm: 4385 kgf/cm²',
     fyMpa: 450,
     fuMpa: 570,
-    eMpa: 204000,
-    gMpa: 78500,
+    eMpa: TW_STEEL_E_MPA,
+    gMpa: TW_STEEL_G_MPA,
     ry: 1.1,
     rt: 1.1,
   },
   {
     id: 'A572Gr50',
     name: 'ASTM A572 Gr.50 / A992',
-    standard: 'ASTM A572（台灣鋼構規範適用）',
-    fyMpa: 345,
-    fuMpa: 450,
-    eMpa: 200000,
-    gMpa: 77200,
+    standard: 'ASTM A572（t≤100mm 不折減 · Fy=3515 kgf/cm²）',
+    fyMpa: 344.74, // 50 ksi = 3,515 kgf/cm²
+    fuMpa: 448.16, // 65 ksi = 4,570 kgf/cm²
+    eMpa: TW_STEEL_E_MPA,
+    gMpa: TW_STEEL_G_MPA,
     ry: 1.1,
     rt: 1.1,
   },
   {
     id: 'A36',
     name: 'ASTM A36',
-    standard: 'ASTM A36（台灣鋼構規範適用）',
-    fyMpa: 250,
-    fuMpa: 400,
-    eMpa: 200000,
-    gMpa: 77200,
+    standard: 'ASTM A36（t≤200mm 不折減 · Fy=2531 kgf/cm²）',
+    fyMpa: 248.21, // 36 ksi = 2,531 kgf/cm²
+    fuMpa: 399.9, // 58 ksi = 4,078 kgf/cm²
+    eMpa: TW_STEEL_E_MPA,
+    gMpa: TW_STEEL_G_MPA,
     ry: 1.5,
     rt: 1.2,
   },
   {
     id: 'SS400',
     name: 'SS400（一般結構用軋鋼）',
-    standard: 'CNS 2473 / 次梁與接合板',
+    standard: 'CNS 2473 / t≤16: 2498 · ≤40: 2396 · ≤100: 2192 kgf/cm²',
     fyMpa: 245,
     fuMpa: 400,
-    eMpa: 204000,
-    gMpa: 78500,
+    eMpa: TW_STEEL_E_MPA,
+    gMpa: TW_STEEL_G_MPA,
     ry: 1.3,
     rt: 1.2,
   },
@@ -283,23 +287,99 @@ export function getTwBoltMinEdgeDistMm(diaMm: number): {
 export const BOLT_DIAMETERS_MM = [16, 20, 22, 24, 27, 30] as const;
 
 export const WELD_ELECTRODES: WeldElectrodeSpec[] = [
-  { id: 'E70XX', name: 'E70XX (485 MPa · SN400B/SN490B 常用)', fexxMpa: 485 },
-  { id: 'E80XX', name: 'E80XX (550 MPa · SM570M 高強度鋼)', fexxMpa: 550 },
+  { id: 'E70XX', name: 'E70XX (4900 kgf/cm² · 台灣表10.2-5 常用)', fexxMpa: 4.9 * TF_CM2_TO_MPA },
+  { id: 'E80XX', name: 'E80XX (5600 kgf/cm² · SM570M 高強度鋼)', fexxMpa: 5.6 * TF_CM2_TO_MPA },
 ];
 
 export const ANCHOR_ROD_GRADES: AnchorRodGradeSpec[] = [
-  { id: 'F1554-36', name: 'ASTM F1554 Gr.36 / SS400', standard: 'Fy=248 / Fu=400 MPa', fyMpa: 248, fuMpa: 400 },
-  { id: 'F1554-55', name: 'ASTM F1554 Gr.55 / SN490B', standard: 'Fy=380 / Fu=517 MPa', fyMpa: 380, fuMpa: 517 },
-  { id: 'F1554-105', name: 'ASTM F1554 Gr.105 / SCM435', standard: 'Fy=724 / Fu=862 MPa', fyMpa: 724, fuMpa: 862 },
-  { id: 'A307', name: 'ASTM A307 基礎螺桿（無預力）', standard: '§10.10.1 · Fy=248 / Fu=414 MPa', fyMpa: 248, fuMpa: 414 },
-  { id: 'A449', name: 'ASTM A449 高強度錨栓（隨徑折減）', standard: '§10.10.1 · Fu=824/721/618 MPa', fyMpa: 560, fuMpa: 721 },
-  { id: 'CNS-3.6', name: 'CNS 4426 B2246 (3.6 級)', standard: '§10.10.1 · Fy=180 / Fu=300 MPa', fyMpa: 180, fuMpa: 300 },
+  { id: 'F1554-36', name: 'ASTM F1554 Gr.36', standard: '36/58 ksi · Fy=2531 / Fu=4078 kgf/cm²', fyMpa: 248.21, fuMpa: 399.9 },
+  { id: 'F1554-55', name: 'ASTM F1554 Gr.55', standard: '55/75 ksi · Fy=3867 / Fu=5273 kgf/cm²', fyMpa: 379.21, fuMpa: 517.11 },
+  { id: 'F1554-105', name: 'ASTM F1554 Gr.105', standard: '105/125 ksi · Fy=7383 / Fu=8788 kgf/cm²', fyMpa: 723.95, fuMpa: 861.84 },
+  { id: 'ABR490', name: 'ABR490 / SN490B 錨栓圓鋼（隨徑折減）', standard: 'JIS G3138 · Fy=3314(≤40)/3008(>40) · Fu=4997 kgf/cm²', fyMpa: 325, fuMpa: 490 },
+  { id: 'ABR400', name: 'ABR400 / SS400 錨栓圓鋼（隨徑折減）', standard: 'JIS G3138 · Fy=2396(≤40)/2192(>40) · Fu=4079 kgf/cm²', fyMpa: 235, fuMpa: 400 },
+  { id: 'SCM435-8.8', name: 'SCM435 / ISO 8.8 級合金鋼錨栓', standard: 'CNS 4426 8.8級 · Fy=6526 / Fu=8158 kgf/cm²', fyMpa: 640, fuMpa: 800 },
+  { id: 'A307', name: 'ASTM A307 基礎螺桿（無預力）', standard: '§10.10.1 · Fy=2531 / Fu=4218 kgf/cm²', fyMpa: 248.21, fuMpa: 413.69 },
+  { id: 'A449', name: 'ASTM A449 高強度錨栓（隨徑折減）', standard: '§10.10.1 · Fu=8400(≤25)/7350(≤38)/6300(>38) kgf/cm²', fyMpa: 558.48, fuMpa: 7.35 * TF_CM2_TO_MPA },
+  { id: 'CNS-3.6', name: 'CNS 4426 B2246 (3.6 級)', standard: '§10.10.1 · Fy=1835 / Fu=3059 kgf/cm²', fyMpa: 180, fuMpa: 300 },
 ];
 
 export const ANCHOR_DIAMETERS_MM = [20, 24, 27, 30, 36, 42, 48, 56, 64] as const;
 
 export function getSteelMaterial(id: string): SteelMaterialGrade {
   return STEEL_MATERIALS.find((m) => m.id === id) ?? STEEL_MATERIALS[0];
+}
+
+/** 依 CNS 13812 / CNS 2947 / CNS 2473 與台灣鋼構規範表 1.1 考慮鋼板厚度折減後之有效鋼材強度 */
+export function getEffectivePlateSteelMaterial(
+  id: string,
+  thicknessMm: number
+): SteelMaterialGrade & { thicknessReduced: boolean; thicknessNote: string } {
+  const base = getSteelMaterial(id);
+  const t = Math.max(thicknessMm, 1);
+  if (base.id === 'SN490B') {
+    if (t > 40) {
+      return {
+        ...base,
+        fyMpa: 295,
+        thicknessReduced: true,
+        thicknessNote: `CNS 13812 厚板 (40 < t=${t}mm ≤ 100mm) Fy 折減為 3,008 kgf/cm²`,
+      };
+    }
+    return { ...base, fyMpa: 325, thicknessReduced: false, thicknessNote: `CNS 13812 (t=${t}mm ≤ 40mm)` };
+  }
+  if (base.id === 'SN400B') {
+    if (t > 40) {
+      return {
+        ...base,
+        fyMpa: 215,
+        thicknessReduced: true,
+        thicknessNote: `CNS 13812 厚板 (40 < t=${t}mm ≤ 100mm) Fy 折減為 2,192 kgf/cm²`,
+      };
+    }
+    return { ...base, fyMpa: 235, thicknessReduced: false, thicknessNote: `CNS 13812 (t=${t}mm ≤ 40mm)` };
+  }
+  if (base.id === 'SS400') {
+    if (t > 40) {
+      return {
+        ...base,
+        fyMpa: 215,
+        thicknessReduced: true,
+        thicknessNote: `CNS 2473 厚板 (40 < t=${t}mm ≤ 100mm) Fy 折減為 2,192 kgf/cm²`,
+      };
+    }
+    if (t > 16) {
+      return {
+        ...base,
+        fyMpa: 235,
+        thicknessReduced: true,
+        thicknessNote: `CNS 2473 中厚板 (16 < t=${t}mm ≤ 40mm) Fy 折減為 2,396 kgf/cm²`,
+      };
+    }
+    return { ...base, fyMpa: 245, thicknessReduced: false, thicknessNote: `CNS 2473 (t=${t}mm ≤ 16mm)` };
+  }
+  if (base.id === 'SM570M') {
+    if (t > 75) {
+      return {
+        ...base,
+        fyMpa: 420,
+        thicknessReduced: true,
+        thicknessNote: `CNS 2947 特厚板 (75 < t=${t}mm ≤ 100mm) Fy 折減為 4,283 kgf/cm²`,
+      };
+    }
+    if (t > 40) {
+      return {
+        ...base,
+        fyMpa: 430,
+        thicknessReduced: true,
+        thicknessNote: `CNS 2947 厚板 (40 < t=${t}mm ≤ 75mm) Fy 折減為 4,385 kgf/cm²`,
+      };
+    }
+    if (t <= 16) {
+      return { ...base, fyMpa: 460, thicknessReduced: false, thicknessNote: `CNS 2947 (t=${t}mm ≤ 16mm)` };
+    }
+    return { ...base, fyMpa: 450, thicknessReduced: false, thicknessNote: `CNS 2947 (16 < t=${t}mm ≤ 40mm)` };
+  }
+  return { ...base, thicknessReduced: false, thicknessNote: `${base.id}（規範板厚範圍不折減）` };
 }
 
 export function getSteelSectionItem(id: string): SteelSectionCatalogItem {
@@ -318,7 +398,7 @@ export function getAnchorRodGrade(id: string): AnchorRodGradeSpec {
   return ANCHOR_ROD_GRADES.find((a) => a.id === id) ?? ANCHOR_ROD_GRADES[1];
 }
 
-/** 依台灣 LRFD §10.10.1 解說及表 C10.3-2 取得考慮直徑效應之錨栓材料強度 (MPa) */
+/** 依台灣 LRFD §10.10.1 解說、表 C10.3-2 及 JIS G3138 取得考慮直徑效應之錨栓材料強度 (MPa) */
 export function getAnchorRodEffectiveStrength(
   id: string,
   diaMm: number
@@ -326,14 +406,22 @@ export function getAnchorRodEffectiveStrength(
   const base = getAnchorRodGrade(id);
   if (base.id === 'A449') {
     // 台灣 LRFD §10.10.1 解說：A449 標稱抗拉強度隨直徑減小：
-    // M6–M25: 8.4 tf/cm² (824 MPa, Fy≈635), M27–M38: 7.35 tf/cm² (721 MPa, Fy≈560), M40–M75: 6.3 tf/cm² (618 MPa, Fy≈400)
+    // M6–M25: 8.4 tonf/cm² (Fy=92 ksi ≈ 634 MPa), M27–M38: 7.35 tonf/cm² (Fy=81 ksi ≈ 558 MPa), M40–M75: 6.3 tonf/cm² (Fy=58 ksi ≈ 400 MPa)
     if (diaMm <= 25) {
-      return { ...base, fyMpa: 635, fuMpa: 8.4 * TF_CM2_TO_MPA };
+      return { ...base, fyMpa: 634.32, fuMpa: 8.4 * TF_CM2_TO_MPA };
     }
     if (diaMm <= 38) {
-      return { ...base, fyMpa: 560, fuMpa: 7.35 * TF_CM2_TO_MPA };
+      return { ...base, fyMpa: 558.48, fuMpa: 7.35 * TF_CM2_TO_MPA };
     }
-    return { ...base, fyMpa: 400, fuMpa: 6.3 * TF_CM2_TO_MPA };
+    return { ...base, fyMpa: 399.9, fuMpa: 6.3 * TF_CM2_TO_MPA };
+  }
+  if (base.id === 'ABR490') {
+    // JIS G3138 ABR490 / CNS 13812 SN490B 圓鋼：d ≤ 40mm Fy=325 MPa；d > 40mm Fy=295 MPa
+    return { ...base, fyMpa: diaMm > 40 ? 295 : 325, fuMpa: 490 };
+  }
+  if (base.id === 'ABR400') {
+    // JIS G3138 ABR400 / CNS 2473 SS400 圓鋼：d ≤ 40mm Fy=235 MPa；d > 40mm Fy=215 MPa
+    return { ...base, fyMpa: diaMm > 40 ? 215 : 235, fuMpa: 400 };
   }
   return base;
 }

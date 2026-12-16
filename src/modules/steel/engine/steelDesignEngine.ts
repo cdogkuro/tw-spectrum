@@ -4,6 +4,7 @@ import {
   getBoltGrade,
   getBoltMinPretensionKN,
   getBoltStrengthForCode,
+  getEffectivePlateSteelMaterial,
   getSteelMaterial,
   getSteelSectionItem,
   getTwBoltMinEdgeDistMm,
@@ -37,6 +38,25 @@ import type {
 } from '../types/steel';
 
 export const KN_PER_TF = 9.80665;
+export const MPA_PER_KGF_CM2 = 0.0980665;
+export const KGF_CM2_PER_MPA = 1 / MPA_PER_KGF_CM2; // ≈ 10.197162 kgf/cm² per MPa
+export const MPA_PER_TF_CM2 = 98.0665; // 1 tonf/cm² = 1000 kgf/cm² = 98.0665 MPa
+
+export function knToTonf(kn: number): number {
+  return kn / KN_PER_TF;
+}
+
+export function tonfToKn(tonf: number): number {
+  return tonf * KN_PER_TF;
+}
+
+export function mpaToKgfCm2(mpa: number): number {
+  return mpa * KGF_CM2_PER_MPA;
+}
+
+export function kgfCm2ToMpa(kgfCm2: number): number {
+  return kgfCm2 * MPA_PER_KGF_CM2;
+}
 
 export function getSteelDesignCodeLabel(_code?: SteelDesignCode): string {
   return '台灣鋼構造建築物鋼結構設計技術規範';
@@ -46,18 +66,28 @@ export function getSteelDesignCodeShortLabel(_code?: SteelDesignCode): string {
   return '台灣規範';
 }
 
-export function formatForce(kn: number, unit: SteelUnitSystem, digits = 1): string {
-  if (unit === 'tf-m') {
-    return `${(kn / KN_PER_TF).toFixed(digits)} tf`;
-  }
-  return `${kn.toFixed(digits)} kN`;
+export function formatForce(kn: number, _unit?: SteelUnitSystem, digits = 1): string {
+  return `${(kn / KN_PER_TF).toFixed(digits)} tonf`;
 }
 
-export function formatMoment(knm: number, unit: SteelUnitSystem, digits = 1): string {
-  if (unit === 'tf-m') {
-    return `${(knm / KN_PER_TF).toFixed(digits)} tf·m`;
-  }
-  return `${knm.toFixed(digits)} kN·m`;
+export function formatMoment(knm: number, _unit?: SteelUnitSystem, digits = 1): string {
+  return `${(knm / KN_PER_TF).toFixed(digits)} tonf·m`;
+}
+
+export function formatUnitMoment(knmPerM: number, digits = 2): string {
+  return `${(knmPerM / KN_PER_TF).toFixed(digits)} tonf·m/m`;
+}
+
+export function formatDistLoad(knPerM: number, digits = 2): string {
+  return `${(knPerM / KN_PER_TF).toFixed(digits)} tonf/m`;
+}
+
+export function formatStress(mpa: number, digits = 0): string {
+  return `${(mpa * KGF_CM2_PER_MPA).toFixed(digits)} kgf/cm²`;
+}
+
+export function formatModulus(mpa: number, digits = 0): string {
+  return `${(mpa / MPA_PER_TF_CM2).toFixed(digits)} tonf/cm²`;
 }
 
 function applyFactor(nominal: number, method: SteelDesignMethod, phi: number, omega: number): number {
@@ -670,7 +700,7 @@ export function analyzeSteelMember(
         ? isTwLrfd
           ? `Ag=${(sec.areaMm2 / 100).toFixed(1)} cm², Ae=${(tensionAeMm2 / 100).toFixed(1)} cm²（An/Ag=${(input.netAreaRatio ?? 1).toFixed(2)}, U=${(input.shearLagU ?? 1).toFixed(2)}）`
           : `Ag=${(sec.areaMm2 / 100).toFixed(1)} cm²`
-        : `KL/rx=${klRx.toFixed(1)}, KL/ry=${klRy.toFixed(1)}, λc=${lambdaC.toFixed(2)}, Fcr=${fcrMpa.toFixed(1)} MPa`,
+        : `KL/rx=${klRx.toFixed(1)}, KL/ry=${klRy.toFixed(1)}, λc=${lambdaC.toFixed(2)}, Fcr=${formatStress(fcrMpa, 0)}`,
     },
     {
       id: 'flex-x',
@@ -682,7 +712,7 @@ export function analyzeSteelMember(
       capacity: `${methodPrefix}Mnx = ${formatMoment(mcxKNm, unit)}`,
       ratio: flexXRatio,
       pass: flexXRatio <= 1.0,
-      note: `Lp=${(lpMm / 1000).toFixed(2)}m, Lr=${(lrMm / 1000).toFixed(2)}m${lpdM !== undefined ? `, Lpd=${lpdM.toFixed(2)}m` : ''}, Lb=${input.lbM.toFixed(2)}m, Cb=${cb.toFixed(2)}, Fr=${frMpa.toFixed(0)}MPa`,
+      note: `Lp=${(lpMm / 1000).toFixed(2)}m, Lr=${(lrMm / 1000).toFixed(2)}m${lpdM !== undefined ? `, Lpd=${lpdM.toFixed(2)}m` : ''}, Lb=${input.lbM.toFixed(2)}m, Cb=${cb.toFixed(2)}, Fr=${formatStress(frMpa, 0)}`,
     },
     {
       id: 'flex-y',
@@ -1303,7 +1333,7 @@ export function analyzeSteelConnection(
 ): SteelConnectionResult {
   const boltGrade = getBoltGrade(input.boltGradeId);
   const boltStrength = getBoltStrengthForCode(input.boltGradeId);
-  const plateMat = getSteelMaterial(input.plateMaterialId);
+  const plateMat = getEffectivePlateSteelMaterial(input.plateMaterialId, input.plateThicknessMm);
   const electrode = getWeldElectrode(input.weldElectrodeId);
 
   const geom = generateConnectionBoltLayout(input);
@@ -2411,7 +2441,7 @@ export function analyzeSteelBasePlate(
 ): SteelBasePlateResult {
   const colItem = getSteelSectionItem(input.columnSectionId);
   const colSec = computeSectionProperties(colItem);
-  const plateMat = getSteelMaterial(input.plateMaterialId);
+  const plateMat = getEffectivePlateSteelMaterial(input.plateMaterialId, input.plateThicknessMm);
   const anchorGrade = getAnchorRodEffectiveStrength(input.anchorGradeId, input.anchorDiaMm);
 
   const columnOrientation: BasePlateColumnOrientation = input.columnOrientation ?? 'X';
@@ -2440,12 +2470,19 @@ export function analyzeSteelBasePlate(
   const anchors = generateBasePlateAnchorLayout({ ...input, plateNMm: N, plateBMm: B });
   const totalAnchorCount = Math.max(anchors.length, 1);
 
-  // Biaxial shears & shear lug eccentric moment (§10.10.2 解說(7))
+  // Biaxial shears & shear lug eccentric moment (§10.10.2 解說(7) & §17.11.2 — 含無收縮水泥層厚 tg)
   const vuXKN = input.vuKN;
   const vuYKN = input.vuyKN ?? 0;
   const vuResultantKN = Math.hypot(vuXKN, vuYKN);
+  const groutThicknessMm =
+    input.groutThicknessMm !== undefined
+      ? Math.max(0, input.groutThicknessMm)
+      : contactSurfaceType === 'grout_above'
+        ? 50
+        : 0;
   const shearLugDepthMm = Math.max(input.shearLugDepthMm ?? 150, 50);
-  const lugEccArmM = (shearLugDepthMm / 2 + input.plateThicknessMm) / 1000;
+  const hefSlMm = Math.max(shearLugDepthMm - groutThicknessMm, 25);
+  const lugEccArmM = (groutThicknessMm + hefSlMm / 2 + input.plateThicknessMm) / 1000;
   const shearLugEccentricMomentKNm =
     shearTransferMode === 'shear_lug' ? vuResultantKN * lugEccArmM : 0;
 
@@ -2923,8 +2960,8 @@ export function analyzeSteelBasePlate(
         method === 'LRFD'
           ? 'midas Design+ 線性接觸 · 台灣 LRFD §10.9 (φc=0.60)'
           : 'midas Design+ 線性接觸 · 台灣 ASD (Fp=0.35fc\')',
-      demand: `fp,max = ${bearingStressMpa.toFixed(2)} MPa (受壓面積 ${(compressionAreaRatio * 100).toFixed(0)}%, Y=${bearingLengthYMm.toFixed(0)} mm)`,
-      capacity: `fp,allow = ${fpMaxMpa.toFixed(2)} MPa (√A2/A1=${sqrtA2A1.toFixed(2)})`,
+      demand: `fp,max = ${formatStress(bearingStressMpa, 1)} (受壓面積 ${(compressionAreaRatio * 100).toFixed(0)}%, Y=${bearingLengthYMm.toFixed(0)} mm)`,
+      capacity: `fp,allow = ${formatStress(fpMaxMpa, 1)} (√A2/A1=${sqrtA2A1.toFixed(2)})`,
       ratio: bearingRatio,
       pass: bearingRatio <= 1.0,
       note: `剛性底板線性開裂斷面（僅受壓混凝土＋僅受拉錨栓）；偏心距 ex=${eccentricityMm.toFixed(0)} mm${isBiaxialMoment ? `, ey=${eccentricityYMm.toFixed(0)} mm` : ''}（鋼柱 ${columnOrientation} 向${shearLugEccentricMomentKNm > 0 ? `；含剪力榫偏心彎矩 +${formatMoment(shearLugEccentricMomentKNm, unit, 1)}` : ''}）`,
@@ -2936,11 +2973,11 @@ export function analyzeSteelBasePlate(
         method === 'LRFD'
           ? 'midas Design+ 2D 板 FEM · φb·Fy·tp²/4 (φb=0.90)'
           : 'midas Design+ 2D 板 FEM · 0.75·Fy·tp²/6 (ASD)',
-      demand: `FEM M_max = ${femMDesignKNmPerM.toFixed(1)} kN·m/m → tp,req = ${tpReqMm.toFixed(1)} mm (壓側 ${tpCompReqMm.toFixed(1)} / 拉側 ${tpTensReqMm.toFixed(1)})`,
-      capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id}，${method === 'ASD' ? 'Ma' : 'φMn'} = ${femPlateCapKNmPerM.toFixed(1)} kN·m/m)`,
+      demand: `FEM M_max = ${formatUnitMoment(femMDesignKNmPerM, 2)} → tp,req = ${tpReqMm.toFixed(1)} mm (壓側 ${tpCompReqMm.toFixed(1)} / 拉側 ${tpTensReqMm.toFixed(1)})`,
+      capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id}，${method === 'ASD' ? 'Ma' : 'φMn'} = ${formatUnitMoment(femPlateCapKNmPerM, 2)})`,
       ratio: plateThicknessRatio,
       pass: plateThicknessRatio <= 1.0,
-      note: `Mindlin-Reissner Q4 網格 ${femMeshLabel}：Mxx=${femMxxKNmPerM.toFixed(1)}, Myy=${femMyyKNmPerM.toFixed(1)}, Mxy=${femMxyKNmPerM.toFixed(1)}, M_princ=${femMPrincipalKNmPerM.toFixed(1)} kN·m/m，最大撓度 ${femMaxDeflectionMm.toFixed(2)} mm`,
+      note: `Mindlin-Reissner Q4 網格 ${femMeshLabel}：Mxx=${knToTonf(femMxxKNmPerM).toFixed(2)}, Myy=${knToTonf(femMyyKNmPerM).toFixed(2)}, Mxy=${knToTonf(femMxyKNmPerM).toFixed(2)}, M_princ=${knToTonf(femMPrincipalKNmPerM).toFixed(2)} tonf·m/m，最大撓度 ${femMaxDeflectionMm.toFixed(2)} mm`,
     },
     {
       id: 'anchor-tension',
@@ -2950,7 +2987,7 @@ export function analyzeSteelBasePlate(
       capacity: `單栓鋼材 ${formatForce(perAnchorTensCapKN, unit)} · 群組應力錐 φRn=${formatForce(concreteBreakoutCapKN, unit)}`,
       ratio: anchorTensRatio,
       pass: anchorTensRatio <= 1.0,
-      note: `§10.10.2(1) 應力錐有效投影面積 Ap=${(concreteConeProjAreaMm2 / 100).toFixed(0)} cm²（已扣重疊與基座邊界），1.06√fc'=${concreteConeStrengthMpa.toFixed(2)} MPa，φ=0.75`,
+      note: `§10.10.2(1) 應力錐有效投影面積 Ap=${(concreteConeProjAreaMm2 / 100).toFixed(0)} cm²（已扣重疊與基座邊界），1.06√fc'=${formatStress(concreteConeStrengthMpa, 1)}，φ=0.75`,
     },
     {
       id: 'anchor-ductility',
@@ -3204,7 +3241,7 @@ export function createDefaultSteelModel(): import('../types/steel').SteelDesignM
     description: '台灣鋼構造建築物鋼結構設計技術規範構件 PMM、LTB、RBS 剛接、螺栓群與柱底板計算',
     designCode: 'TW_STEEL',
     designMethod: 'LRFD',
-    unitSystem: 'kN-m',
+    unitSystem: 'tf-m',
     subTab: 'member',
     member: { ...STEEL_MEMBER_PRESETS[0].input },
     rbs: {
@@ -3266,7 +3303,7 @@ export function createDefaultSteelModel(): import('../types/steel').SteelDesignM
       pedestalNMm: 1800,
       pedestalBMm: 1800,
       pedestalHeightMm: 1000,
-      concreteFcMpa: 28,
+      concreteFcMpa: Number((280 * MPA_PER_KGF_CM2).toFixed(4)),
       concreteLambda: 1.0,
       concreteCracked: true,
       anchorGradeId: 'F1554-55',

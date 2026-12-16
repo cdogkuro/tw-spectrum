@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { formatForce, formatMoment, KN_PER_TF } from '../engine/steelDesignEngine';
+import { formatForce, formatMoment, formatStress, KN_PER_TF } from '../engine/steelDesignEngine';
 import type {
   CustomAnchorCoord,
   CustomBoltCoord,
@@ -262,7 +262,7 @@ export const MemberPmChartSvg: React.FC<{
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const scaleF = unit === 'tf-m' ? 1 / KN_PER_TF : 1;
+  const scaleF = 1 / KN_PER_TF;
   const maxM = Math.max(result.mcxKNm, Math.abs(input.muxKNm) * 1.15, 10) * scaleF;
   const maxP = Math.max(result.pcKN, Math.abs(input.puKN) * 1.15, 10) * scaleF;
 
@@ -319,7 +319,7 @@ export const MemberPmChartSvg: React.FC<{
         0
       </text>
       <text x={padL + plotW / 2} y={H - 8} fill={c.muted} fontSize={9.5} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-        強軸彎矩 Mx ({unit === 'tf-m' ? 'tf·m' : 'kN·m'})
+        強軸彎矩 Mx (tonf·m)
       </text>
       <text
         x={14}
@@ -330,7 +330,7 @@ export const MemberPmChartSvg: React.FC<{
         textAnchor="middle"
         transform={`rotate(-90 14 ${padT + plotH / 2})`}
       >
-        軸力 P ({unit === 'tf-m' ? 'tf' : 'kN'})
+        軸力 P (tonf)
       </text>
       <text x={W - padR} y={padT + plotH + 14} fill={c.muted} fontSize={9} fontFamily="JetBrains Mono, monospace" textAnchor="end">
         {maxM.toFixed(0)}
@@ -356,7 +356,7 @@ export const MemberLtbChartSvg: React.FC<{
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const scaleF = unit === 'tf-m' ? 1 / KN_PER_TF : 1;
+  const scaleF = 1 / KN_PER_TF;
   const maxLb = Math.max(result.ltbCurve[result.ltbCurve.length - 1]?.lbM ?? 6, 1);
   const maxMc = Math.max(...result.ltbCurve.map((p) => p.mcKNm), Math.abs(input.muxKNm) * 1.15, 10) * scaleF * 1.08;
 
@@ -1832,12 +1832,20 @@ export const BasePlateSvg: React.FC<{
   };
 
   // Right half: Side elevation & stress block (looking along Y, horizontal = X / plate N & pedestal N2)
+  const groutMm =
+    input.groutThicknessMm !== undefined
+      ? Math.max(0, input.groutThicknessMm)
+      : result.contactSurfaceType === 'grout_above'
+        ? 50
+        : 0;
   const elX0 = 472;
   const elW = 240;
-  const plateTopY = 170;
-  const plateH = 15;
-  const pedTopY = plateTopY + plateH;
-  const pedH = 148;
+  const plateTopY = 166;
+  const plateH = 14;
+  const plateBotY = plateTopY + plateH;
+  const groutH = groutMm > 0 ? Math.min(Math.max(groutMm * 0.22, 10), 16) : 0;
+  const pedTopY = plateBotY + groutH;
+  const pedH = 333 - pedTopY;
   const elPedMarginX =
     pedN <= plateN + 1
       ? 6
@@ -2126,6 +2134,11 @@ export const BasePlateSvg: React.FC<{
           <stop offset="90%" stopColor="#fb923c" />
           <stop offset="100%" stopColor={result.bearingRatio > 1.0 ? '#b91c1c' : '#ef4444'} />
         </linearGradient>
+        <pattern id="bp-grout-stipple" width="8" height="6" patternUnits="userSpaceOnUse">
+          <circle cx="2" cy="2" r="0.85" fill={isDark ? '#fbbf24' : '#b45309'} fillOpacity={isDark ? 0.55 : 0.45} />
+          <circle cx="6" cy="4.5" r="0.75" fill={isDark ? '#f59e0b' : '#92400e'} fillOpacity={isDark ? 0.48 : 0.4} />
+          <circle cx="5.5" cy="1.5" r="0.55" fill={isDark ? '#fde68a' : '#d97706'} fillOpacity={0.35} />
+        </pattern>
       </defs>
       <rect width={W} height={H} fill={c.bg} rx={4} />
       <text x={16} y={22} fill={c.ink} fontSize={11.5} fontWeight={700}>
@@ -2931,7 +2944,7 @@ export const BasePlateSvg: React.FC<{
           N.A.
         </text>
         <text x={376} y={H - 50} fill={isDark ? '#fca5a5' : '#b91c1c'} fontSize={6.8} fontWeight={700} textAnchor="end">
-          底板受壓 C+ ({result.bearingStressMpa.toFixed(1)}MPa)
+          底板受壓 C+ ({formatStress(result.bearingStressMpa, 1)})
         </text>
       </g>
 
@@ -3184,6 +3197,64 @@ export const BasePlateSvg: React.FC<{
         strokeWidth={1.6}
       />
 
+      {/* Non-Shrink Cement Grout Layer (無收縮水泥層, beveled mortar pad between base plate and RC pedestal) */}
+      {groutH > 0 && (() => {
+        const groutBevel = Math.min(Math.max(groutH * 0.55, 4), Math.max(elPedMarginX - 1.5, 2));
+        const groutPts = [
+          `${elX0.toFixed(1)},${plateBotY.toFixed(1)}`,
+          `${(elX0 + elW).toFixed(1)},${plateBotY.toFixed(1)}`,
+          `${(elX0 + elW + groutBevel).toFixed(1)},${pedTopY.toFixed(1)}`,
+          `${(elX0 - groutBevel).toFixed(1)},${pedTopY.toFixed(1)}`,
+        ].join(' ');
+        const groutMidY = plateBotY + groutH / 2;
+        const groutStroke = isDark ? '#f59e0b' : '#b45309';
+        const groutLabelCol = isDark ? '#fbbf24' : '#92400e';
+        const anchorPtX = elX0 + elW + groutBevel * 0.55;
+        const elbowX = Math.min(elX0 + elW + 18, W - 64);
+        const shelfY = plateTopY - 2;
+        return (
+          <g pointerEvents="none">
+            <polygon
+              points={groutPts}
+              fill={isDark ? '#78350f' : '#fef3c7'}
+              fillOpacity={isDark ? 0.55 : 0.92}
+              stroke={groutStroke}
+              strokeWidth={1.25}
+            />
+            <polygon points={groutPts} fill="url(#bp-grout-stipple)" />
+            {/* Leader & Callout for Non-Shrink Cement Grout Layer */}
+            <polyline
+              points={`${anchorPtX.toFixed(1)},${groutMidY.toFixed(1)} ${elbowX.toFixed(1)},${shelfY.toFixed(1)} ${(W - 10).toFixed(1)},${shelfY.toFixed(1)}`}
+              fill="none"
+              stroke={groutStroke}
+              strokeWidth={0.95}
+            />
+            <circle cx={anchorPtX} cy={groutMidY} r={1.8} fill={groutStroke} />
+            <text
+              x={W - 10}
+              y={shelfY - 4}
+              fill={groutLabelCol}
+              fontSize={7.8}
+              fontWeight={700}
+              textAnchor="end"
+            >
+              無收縮水泥層
+            </text>
+            <text
+              x={W - 10}
+              y={shelfY + 9.5}
+              fill={groutLabelCol}
+              fontSize={7.6}
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight={700}
+              textAnchor="end"
+            >
+              tg={groutMm}mm
+            </text>
+          </g>
+        );
+      })()}
+
       {/* Concrete Pedestal (N2 x ha) */}
       <rect
         x={elPedX}
@@ -3225,32 +3296,36 @@ export const BasePlateSvg: React.FC<{
         </text>
       </g>
 
-      {/* Optional Shear Lug (§10.10.2 解說(7) & §17.11) */}
-      {result.shearTransferMode === 'shear_lug' && (
-        <g pointerEvents="none">
-          <rect
-            x={elX0 + elW / 2 - 7}
-            y={pedTopY}
-            width={14}
-            height={Math.min(Math.max(((input.shearLugDepthMm ?? 150) / Math.max(pedHeightMm, 400)) * pedH, 22), 58)}
-            fill={c.accent}
-            fillOpacity={0.55}
-            stroke={c.accent}
-            strokeWidth={1.4}
-          />
-          <text
-            x={elX0 + elW / 2}
-            y={pedTopY + Math.min(Math.max(((input.shearLugDepthMm ?? 150) / Math.max(pedHeightMm, 400)) * pedH, 22), 58) + 11}
-            fill={c.accent}
-            fontSize={7.6}
-            fontFamily="JetBrains Mono, monospace"
-            textAnchor="middle"
-            fontWeight={700}
-          >
-            剪力榫
-          </text>
-        </g>
-      )}
+      {/* Optional Shear Lug (§10.10.2 解說(7) & §17.11) — penetrates through grout pad into RC pedestal */}
+      {result.shearTransferMode === 'shear_lug' && (() => {
+        const lugConcretePx = Math.min(Math.max(((input.shearLugDepthMm ?? 150) / Math.max(pedHeightMm, 400)) * pedH, 22), 54);
+        const lugTotalH = groutH + lugConcretePx;
+        return (
+          <g pointerEvents="none">
+            <rect
+              x={elX0 + elW / 2 - 7}
+              y={plateBotY}
+              width={14}
+              height={lugTotalH}
+              fill={c.accent}
+              fillOpacity={0.55}
+              stroke={c.accent}
+              strokeWidth={1.4}
+            />
+            <text
+              x={elX0 + elW / 2}
+              y={plateBotY + lugTotalH + 11}
+              fill={c.accent}
+              fontSize={7.6}
+              fontFamily="JetBrains Mono, monospace"
+              textAnchor="middle"
+              fontWeight={700}
+            >
+              剪力榫
+            </text>
+          </g>
+        );
+      })()}
 
       {/* Embedded Anchor Rods at every unique clustered X-position (synced to max stress color in that column) */}
       {elAnchorXs.map((rod, idx) => {
@@ -3397,14 +3472,14 @@ export const BasePlateSvg: React.FC<{
               textAnchor="middle"
               fontWeight={700}
             >
-              fp={result.bearingStressMpa.toFixed(1)} MPa · {dimLabel}
+              fp={formatStress(result.bearingStressMpa, 1)} · {dimLabel}
             </text>
           </>
         );
       })()}
 
-      <text x={elX0 + elW / 2} y={H - 10} fill={c.muted} fontSize={8.2} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-        fc&apos;={input.concreteFcMpa} MPa · λa={result.concreteCh17.lambdaAConcrete.toFixed(2)} · tp={input.plateThicknessMm} mm · ex={result.eccentricityMm.toFixed(0)} ey={result.eccentricityYMm.toFixed(0)} mm
+      <text x={elX0 + elW / 2} y={H - 10} fill={c.muted} fontSize={8.0} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
+        fc&apos;={formatStress(input.concreteFcMpa, 0)} · tp={input.plateThicknessMm}mm{groutMm > 0 ? ` · 無收縮水泥層 tg=${groutMm}mm` : ''} · ex={result.eccentricityMm.toFixed(0)} ey={result.eccentricityYMm.toFixed(0)} mm
       </text>
     </svg>
   );

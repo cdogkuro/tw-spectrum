@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Anchor,
   ArrowLeft,
@@ -74,10 +74,15 @@ import {
   createDefaultSteelModel,
   formatForce,
   formatMoment,
+  formatStress,
+  formatUnitMoment,
   generateBasePlateAnchorLayout,
   generateConnectionBoltLayout,
   getSteelDesignCodeLabel,
   getSteelDesignCodeShortLabel,
+  kgfCm2ToMpa,
+  knToTonf,
+  mpaToKgfCm2,
 } from './engine/steelDesignEngine';
 import { ANCHOR_INSTALL_TYPE_OPTIONS } from './engine/twConcreteCh17AnchorEngine';
 import {
@@ -108,6 +113,9 @@ import type {
 import {
   exportSteelPdfReport,
   exportSteelWordReport,
+  getSteelReportTabLabel,
+  type SteelLrfdSpecialSnapshot,
+  type SteelReportTargetTab,
 } from './utils/steelReportExport';
 
 export interface SteelModuleProps {
@@ -719,6 +727,36 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
     showToast(`已依台灣規範 §13.4.5 自動建議削骨尺寸：a=${a}, b=${b}, c=${c} mm`);
   };
 
+  const lrfdSpecialSnapshotRef = useRef<SteelLrfdSpecialSnapshot>({});
+  const handleCompositeSnapshot = useCallback(
+    (data: NonNullable<SteelLrfdSpecialSnapshot['composite']>) => {
+      lrfdSpecialSnapshotRef.current.composite = data;
+    },
+    []
+  );
+  const handleConcentratedSnapshot = useCallback(
+    (data: NonNullable<SteelLrfdSpecialSnapshot['concentrated']>) => {
+      lrfdSpecialSnapshotRef.current.concentrated = data;
+    },
+    []
+  );
+  const handleLoadCombSnapshot = useCallback(
+    (data: NonNullable<SteelLrfdSpecialSnapshot['loadcomb']>) => {
+      lrfdSpecialSnapshotRef.current.loadcomb = data;
+    },
+    []
+  );
+  const handleConnDetailSnapshot = useCallback(
+    (data: NonNullable<SteelLrfdSpecialSnapshot['conndetail']>) => {
+      lrfdSpecialSnapshotRef.current.conndetail = data;
+    },
+    []
+  );
+
+  const exportTargetTab: SteelReportTargetTab =
+    activeTab === 'theory' || activeTab === 'saved' ? model.subTab : activeTab;
+  const exportTabLabel = getSteelReportTabLabel(exportTargetTab);
+
   const handleExportWord = async () => {
     try {
       setExportingWord(true);
@@ -728,14 +766,16 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
         rbsRes,
         connRes,
         bpRes,
-        activeRecordName || model.title
+        activeRecordName || model.title,
+        exportTargetTab,
+        lrfdSpecialSnapshotRef.current
       );
       void logUsageEvent({
         action: 'export_word',
         moduleId: 'steel',
-        detail: `匯出鋼構造計算書 Word（${activeRecordName || model.title}）`,
+        detail: `匯出鋼構造「${exportTabLabel}」計算書 Word（${activeRecordName || model.title}）`,
       });
-      showToast('已匯出鋼構造設計計算書 Word (.docx)');
+      showToast(`已匯出「${exportTabLabel}」設計計算書 Word (.docx)`);
     } catch {
       showToast('Word 計算書匯出失敗，請重試');
     } finally {
@@ -752,14 +792,16 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
         rbsRes,
         connRes,
         bpRes,
-        activeRecordName || model.title
+        activeRecordName || model.title,
+        exportTargetTab,
+        lrfdSpecialSnapshotRef.current
       );
       void logUsageEvent({
         action: 'export_pdf',
         moduleId: 'steel',
-        detail: `匯出鋼構造計算書 PDF（${activeRecordName || model.title}）`,
+        detail: `匯出鋼構造「${exportTabLabel}」計算書 PDF（${activeRecordName || model.title}）`,
       });
-      showToast('已匯出鋼構造設計計算書 PDF (.pdf，含 300 DPI 圖表)');
+      showToast(`已匯出「${exportTabLabel}」設計計算書 PDF (.pdf，含 400 DPI 工程圖)`);
     } catch {
       showToast('PDF 計算書匯出失敗，請重試');
     } finally {
@@ -860,14 +902,19 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
     return Number.isFinite(n) ? n : fallback;
   };
 
-  const forceUnit = model.unitSystem === 'tf-m' ? 'tf' : 'kN';
-  const momentUnit = model.unitSystem === 'tf-m' ? 'tf·m' : 'kN·m';
-  const toDispForce = (kn: number) =>
-    model.unitSystem === 'tf-m' ? Number((kn / KN_PER_TF).toFixed(2)) : kn;
+  const forceUnit = 'tonf';
+  const momentUnit = 'tonf·m';
+  const toDispForce = (kn: number) => Number((kn / KN_PER_TF).toFixed(2));
   const fromDispForce = (val: string, fallbackKN = 0) => {
     const n = Number(val);
     if (!Number.isFinite(n)) return fallbackKN;
-    return model.unitSystem === 'tf-m' ? Number((n * KN_PER_TF).toFixed(4)) : n;
+    return Number((n * KN_PER_TF).toFixed(4));
+  };
+  const toDispStress = (mpa: number) => Number(mpaToKgfCm2(mpa).toFixed(0));
+  const fromDispStress = (val: string, fallbackKgfCm2 = 280) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return Number(kgfCm2ToMpa(fallbackKgfCm2).toFixed(4));
+    return Number(kgfCm2ToMpa(n).toFixed(4));
   };
 
   const isTwLrfdMode = model.designMethod === 'LRFD';
@@ -881,7 +928,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
     { id: 'member', label: '構件設計', shortLabel: '構件' },
     { id: 'rbs', label: '梁柱剛接', shortLabel: 'RBS' },
     { id: 'connection', label: '螺栓焊道', shortLabel: '螺栓' },
-    { id: 'baseplate', label: '柱底板', shortLabel: '底板' },
+    { id: 'baseplate', label: '柱底板及錨栓', shortLabel: '底板錨栓' },
     ...(isTwLrfdMode
       ? ([{ id: 'composite', label: 'LRFD 專項', shortLabel: 'LRFD 專項' }] as Array<{
           id: SteelSubTab;
@@ -1025,22 +1072,9 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
             ))}
           </div>
 
-          {/* Unit System Segmented Switch */}
-          <div className="inline-flex rounded-[4px] border border-slate-200 bg-white p-0.5 dark:border-[#212c3d] dark:bg-[#0a0d13]">
-            {(['kN-m', 'tf-m'] as const).map((u) => (
-              <button
-                key={u}
-                type="button"
-                onClick={() => setModel((prev) => ({ ...prev, unitSystem: u }))}
-                className={`rounded-[3px] px-2 py-0.5 text-[11px] font-bold transition-colors ${
-                  model.unitSystem === u
-                    ? 'bg-[#2563eb] text-white'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
-                }`}
-              >
-                {u}
-              </button>
-            ))}
+          {/* Unified Metric Unit System Badge */}
+          <div className="inline-flex items-center rounded-[4px] border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#cbd5e1]">
+            公制 (tonf · kgf/cm² · mm · cm · m)
           </div>
 
           <span className="hidden text-slate-500 md:inline dark:text-[#8494a7]">
@@ -1057,6 +1091,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
           <button
             type="button"
             disabled={exportingWord}
+            title={`匯出目前分頁「${exportTabLabel}」Word 計算書`}
             onClick={() => void handleExportWord()}
             className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-slate-200 bg-white px-2.5 font-mono text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-50 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6] dark:hover:text-[#38bdf8] whitespace-nowrap"
           >
@@ -1066,6 +1101,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
           <button
             type="button"
             disabled={exportingPdf}
+            title={`匯出目前分頁「${exportTabLabel}」PDF 計算書`}
             onClick={() => void handleExportPdf()}
             className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-slate-200 bg-white px-2.5 font-mono text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-50 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] dark:hover:border-[#3b82f6] dark:hover:text-[#38bdf8] whitespace-nowrap"
           >
@@ -1301,7 +1337,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     >
                       {STEEL_MATERIALS.map((m) => (
                         <option key={m.id} value={m.id}>
-                          {m.name} (Fy={m.fyMpa} MPa)
+                          {m.name} (Fy={formatStress(m.fyMpa, 0)})
                         </option>
                       ))}
                     </select>
@@ -1725,7 +1761,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     {formatForce(memberRes.pcKN, model.unitSystem)}
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
-                    Fcr={memberRes.fcrMpa.toFixed(0)} MPa · KL/ry={memberRes.klRy.toFixed(1)}
+                    Fcr={formatStress(memberRes.fcrMpa, 0)} · KL/ry={memberRes.klRy.toFixed(1)}
                   </div>
                 </div>
 
@@ -1896,7 +1932,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     >
                       {STEEL_MATERIALS.map((m) => (
                         <option key={m.id} value={m.id}>
-                          {m.id} (Fy={m.fyMpa}, Ry={m.ry})
+                          {m.id} (Fy={formatStress(m.fyMpa, 0)}, Ry={m.ry})
                         </option>
                       ))}
                     </select>
@@ -1934,7 +1970,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     >
                       {STEEL_MATERIALS.map((m) => (
                         <option key={m.id} value={m.id}>
-                          {m.id} (Fy={m.fyMpa} MPa)
+                          {m.id} (Fy={formatStress(m.fyMpa, 0)})
                         </option>
                       ))}
                     </select>
@@ -3338,16 +3374,17 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className={LABEL_CLS}>混凝土 fc' (MPa)</label>
+                    <label className={LABEL_CLS}>混凝土 fc' (kgf/cm²)</label>
                     <input
                       type="number"
-                      value={model.baseplate.concreteFcMpa}
+                      step="10"
+                      value={toDispStress(model.baseplate.concreteFcMpa)}
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
                           baseplate: {
                             ...p.baseplate,
-                            concreteFcMpa: numChange(e.target.value, 28),
+                            concreteFcMpa: fromDispStress(e.target.value, 280),
                           },
                         }))
                       }
@@ -3375,6 +3412,61 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </select>
                   </div>
                 </div>
+
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-1 rounded-[4px] border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 font-mono text-[10.5px] text-slate-700 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#cbd5e1]">
+                  <span>
+                    底板有效強度 ({bpRes.plateMaterial.id}, tp={model.baseplate.plateThicknessMm}mm)
+                  </span>
+                  <span className="font-semibold text-blue-700 dark:text-[#38bdf8]">
+                    Fy={formatStress(bpRes.plateMaterial.fyMpa, 0)} · Fu={formatStress(bpRes.plateMaterial.fuMpa, 0)}
+                  </span>
+                </div>
+
+                {/* 無收縮水泥層 (柱底板與 RC 基座間灌漿層) */}
+                {(() => {
+                  const activeGroutMm =
+                    model.baseplate.groutThicknessMm !== undefined
+                      ? Math.max(0, model.baseplate.groutThicknessMm)
+                      : bpRes.contactSurfaceType === 'grout_above'
+                        ? 50
+                        : 0;
+                  return (
+                    <div className="mt-2.5 grid grid-cols-12 items-end gap-2 rounded-lg border border-amber-200/80 bg-amber-50/55 px-2.5 py-2 dark:border-amber-500/25 dark:bg-amber-950/20">
+                      <div className="col-span-5">
+                        <label className={LABEL_CLS}>無收縮水泥層厚 tg (mm)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="5"
+                          value={activeGroutMm}
+                          onChange={(e) => {
+                            const val = Math.max(0, numChange(e.target.value, 50));
+                            setModel((p) => ({
+                              ...p,
+                              baseplate: {
+                                ...p.baseplate,
+                                groutThicknessMm: val,
+                              },
+                            }));
+                          }}
+                          className={INPUT_CLS}
+                        />
+                      </div>
+                      <div className="col-span-7 pb-0.5 text-[10.5px] leading-snug text-amber-900 dark:text-amber-200/90">
+                        <div className="font-semibold">
+                          {activeGroutMm > 0
+                            ? `柱底板下無收縮水泥砂漿層 (${activeGroutMm} mm)`
+                            : '未配置無收縮水泥層（底板直貼基座）'}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-amber-700/90 dark:text-amber-300/80">
+                          {activeGroutMm > 0
+                            ? '§17.7.1.2.1 錨栓鋼材抗剪 ×0.80 · hef 自基座頂面起算'
+                            : '§17.7.1.2.1 錨栓抗剪折減 = 1.00'}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className={CARD_CLS}>
@@ -3430,6 +3522,12 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         </option>
                       ))}
                     </select>
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 rounded-[4px] border border-slate-200/80 bg-slate-50 px-2.5 py-1 font-mono text-[10.5px] text-slate-700 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#cbd5e1]">
+                      <span>M{model.baseplate.anchorDiaMm} 有效強度</span>
+                      <span className="font-semibold text-blue-700 dark:text-[#38bdf8]">
+                        Fy={formatStress(bpRes.anchorGrade.fyMpa, 0)} · Fu={formatStress(bpRes.anchorGrade.fuMpa, 0)} · futa={formatStress(bpRes.concreteCh17.futaMpa, 0)}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
@@ -3854,7 +3952,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         </div>
                       ) : (
                         <div>
-                          <label className={LABEL_CLS}>灌漿層厚 tg (mm)</label>
+                          <label className={LABEL_CLS}>無收縮水泥層厚 tg (mm)</label>
                           <input
                             type="number"
                             min="0"
@@ -3894,8 +3992,8 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                             }
                             className={SELECT_CLS}
                           >
-                            <option value="indoor_dry">室內乾燥 (τcr=2.1 MPa)</option>
-                            <option value="outdoor_wet">室外潮濕 (τcr=1.4 MPa)</option>
+                            <option value="indoor_dry">室內乾燥 (τcr=21.4 kgf/cm²)</option>
+                            <option value="outdoor_wet">室外潮濕 (τcr=14.3 kgf/cm²)</option>
                           </select>
                         </div>
                         <div>
@@ -3971,7 +4069,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         }}
                         className={SELECT_CLS}
                       >
-                        <option value="grout_above">灌漿面高於混凝土表面（μ = 0.55 · 注漿剪力×0.80）</option>
+                        <option value="grout_above">無收縮水泥層灌漿面（μ = 0.55 · §17.7.1.2.1 抗剪 ×0.80）</option>
                         <option value="flush">與混凝土表面齊平（μ = 0.70）</option>
                         <option value="embedded">埋置深度大於底板厚（μ = 0.90）</option>
                       </select>
@@ -4059,7 +4157,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           />
                         </div>
                         <div>
-                          <label className={LABEL_CLS}>灌漿層厚 tg (mm)</label>
+                          <label className={LABEL_CLS}>無收縮水泥層厚 tg (mm)</label>
                           <input
                             type="number"
                             min="0"
@@ -4090,7 +4188,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   midas Design+ 計算模式：剛性底板線性彈性接觸（僅受壓混凝土＋僅受拉錨栓）＋ 2D 板 FEM 彎矩分析
                 </div>
                 <div className="font-mono text-[11px] text-sky-700 dark:text-sky-300">
-                  網格 {bpRes.femMeshLabel} · Mxx={bpRes.femMxxKNmPerM.toFixed(1)} / Myy={bpRes.femMyyKNmPerM.toFixed(1)} kN·m/m · δmax={bpRes.femMaxDeflectionMm.toFixed(2)} mm
+                  網格 {bpRes.femMeshLabel} · Mxx={knToTonf(bpRes.femMxxKNmPerM).toFixed(2)} / Myy={knToTonf(bpRes.femMyyKNmPerM).toFixed(2)} tonf·m/m · δmax={bpRes.femMaxDeflectionMm.toFixed(2)} mm
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
@@ -4108,7 +4206,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     {bpRes.tpReqMm.toFixed(1)} mm
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
-                    配置 {model.baseplate.plateThicknessMm} mm ({bpRes.plateThicknessRatio.toFixed(2)}) · M={bpRes.femMDesignKNmPerM.toFixed(1)} kN·m/m
+                    配置 {model.baseplate.plateThicknessMm} mm ({bpRes.plateThicknessRatio.toFixed(2)}) · M={formatUnitMoment(bpRes.femMDesignKNmPerM, 2)}
                   </div>
                 </div>
 
@@ -4123,10 +4221,10 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         : 'text-red-600 dark:text-red-400'
                     }`}
                   >
-                    {bpRes.bearingStressMpa.toFixed(2)} MPa
+                    {formatStress(bpRes.bearingStressMpa, 1)}
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
-                    限值 {bpRes.fpMaxMpa.toFixed(2)} MPa · 受壓 {(bpRes.compressionAreaRatio * 100).toFixed(0)}% (Y={bpRes.bearingLengthYMm.toFixed(0)}mm)
+                    限值 {formatStress(bpRes.fpMaxMpa, 1)} · 受壓 {(bpRes.compressionAreaRatio * 100).toFixed(0)}% (Y={bpRes.bearingLengthYMm.toFixed(0)}mm)
                   </div>
                 </div>
 
@@ -4348,14 +4446,34 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
             })}
           </div>
         )}
-        {activeTab === 'composite' && <TwCompositeTab unit={model.unitSystem} isDark={isDark} />}
+        {activeTab === 'composite' && (
+          <TwCompositeTab
+            unit={model.unitSystem}
+            isDark={isDark}
+            onSnapshot={handleCompositeSnapshot}
+          />
+        )}
         {activeTab === 'concentrated' && (
-          <TwConcentratedForceTab unit={model.unitSystem} isDark={isDark} />
+          <TwConcentratedForceTab
+            unit={model.unitSystem}
+            isDark={isDark}
+            onSnapshot={handleConcentratedSnapshot}
+          />
         )}
         {activeTab === 'loadcomb' && (
-          <TwLoadCombServiceTab unit={model.unitSystem} isDark={isDark} />
+          <TwLoadCombServiceTab
+            unit={model.unitSystem}
+            isDark={isDark}
+            onSnapshot={handleLoadCombSnapshot}
+          />
         )}
-        {activeTab === 'conndetail' && <TwConnDetailTab unit={model.unitSystem} isDark={isDark} />}
+        {activeTab === 'conndetail' && (
+          <TwConnDetailTab
+            unit={model.unitSystem}
+            isDark={isDark}
+            onSnapshot={handleConnDetailSnapshot}
+          />
+        )}
         {activeTab === 'theory' && <SteelTheoryGuideView />}
 
         {/* ================= TAB 6: SAVED PROJECTS ================= */}
@@ -4468,7 +4586,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
             { id: 'member', label: '構件', icon: SlidersHorizontal },
             { id: 'rbs', label: 'RBS剛接', icon: GitBranch },
             { id: 'connection', label: '螺栓焊道', icon: Wrench },
-            { id: 'baseplate', label: '柱底板', icon: Anchor },
+            { id: 'baseplate', label: '柱底板及錨栓', icon: Anchor },
             { id: 'saved', label: '專案', icon: Database },
           ] as const
         ).map((item) => {

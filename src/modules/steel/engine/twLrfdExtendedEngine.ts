@@ -3,7 +3,7 @@ import {
   getSteelMaterial,
   getSteelSectionItem,
 } from '../data/steelCatalog';
-import { formatForce, formatMoment, KN_PER_TF } from './steelDesignEngine';
+import { formatForce, formatModulus, formatMoment, formatStress, KN_PER_TF } from './steelDesignEngine';
 import type { SteelCheckItem, SteelUnitSystem } from '../types/steel';
 
 const MPA_PER_TF_CM2 = KN_PER_TF * 10; // 98.0665 MPa = 1 tf/cm²
@@ -219,7 +219,7 @@ export function analyzeTwComposite(
       capacity: `φcPn = ${formatForce(phiPnKN, unit)}`,
       ratio: colAxialRatio,
       pass: colAxialRatio <= 1.0,
-      note: `Fmy=${fmyMpa.toFixed(0)} MPa, Em=${(emMpa / 1000).toFixed(1)} GPa, λc=${lambdaC.toFixed(2)}, rm=${rmMm.toFixed(1)} mm`,
+      note: `Fmy=${formatStress(fmyMpa, 0)}, Em=${formatModulus(emMpa, 0)}, λc=${lambdaC.toFixed(2)}, rm=${rmMm.toFixed(1)} mm`,
     },
     {
       id: 'comp-col-ratio',
