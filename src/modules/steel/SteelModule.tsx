@@ -949,100 +949,102 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-[#090c10] dark:text-[#f1f5f9]">
-      {/* Top Technical Header (48px Variation 2 CAD Workstation) */}
-      <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 sm:px-4 dark:border-[#212c3d] dark:bg-[#0f141c]">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onBackHome}
-            className="inline-flex h-7 items-center gap-1.5 rounded-[4px] border border-slate-200 bg-slate-50 px-2.5 font-mono text-[11px] font-medium text-slate-600 transition-colors hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#8494a7] dark:hover:border-[#3b82f6] dark:hover:text-[#f1f5f9] whitespace-nowrap shrink-0"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">主頁</span>
-          </button>
-
-          <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[4px] bg-[#2563eb] text-white">
-              <Wrench className="h-3.5 w-3.5" />
-            </div>
-            <span className="truncate text-[13px] font-bold tracking-tight text-slate-950 dark:text-[#f1f5f9] whitespace-nowrap">
-              07 · 鋼構造構件與抗彎接頭檢核
-            </span>
+      {/* Top Technical Header (48px Variation 2 CAD Workstation + iPad Safe Area Clearance) */}
+      <header className="no-print sticky top-0 z-30 shrink-0 border-b border-slate-200 bg-white/95 pt-safe px-safe backdrop-blur-sm [@media(display-mode:standalone)]:pt-[max(env(safe-area-inset-top,0px),28px)] dark:border-[#212c3d] dark:bg-[#0f141c]/95">
+        <div className="flex h-12 w-full items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             <button
               type="button"
-              onClick={onOpenVersionModal}
-              className="hidden rounded-[3px] bg-blue-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-blue-700 sm:inline dark:bg-[#38bdf8]/10 dark:text-[#38bdf8] whitespace-nowrap shrink-0"
+              onClick={onBackHome}
+              className="inline-flex h-7 items-center gap-1.5 rounded-[4px] border border-slate-200 bg-slate-50 px-2.5 font-mono text-[11px] font-medium text-slate-600 transition-colors hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#8494a7] dark:hover:border-[#3b82f6] dark:hover:text-[#f1f5f9] whitespace-nowrap shrink-0"
             >
-              {versionInfo.currentVersion}
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">主頁</span>
             </button>
-          </div>
-        </div>
 
-        {/* Center Navigation Tabs (Desktop) */}
-        <nav className="hidden h-full items-center lg:flex">
-          {navTabs.map((t) => {
-            const active = t.id === 'composite' ? isLrfdSpecialTab : activeTab === t.id;
-            return (
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[4px] bg-[#2563eb] text-white">
+                <Wrench className="h-3.5 w-3.5" />
+              </div>
+              <span className="truncate text-[13px] font-bold tracking-tight text-slate-950 dark:text-[#f1f5f9] whitespace-nowrap">
+                07 · 鋼構造構件與抗彎接頭檢核
+              </span>
               <button
-                key={t.id}
                 type="button"
-                onClick={() => handleSelectTab(t.id)}
-                className={`flex h-full items-center border-b-2 px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'border-[#38bdf8] bg-gradient-to-b from-transparent to-[#38bdf8]/10 text-blue-700 dark:text-[#f1f5f9]'
-                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
-                }`}
+                onClick={onOpenVersionModal}
+                className="hidden rounded-[3px] bg-blue-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-blue-700 sm:inline dark:bg-[#38bdf8]/10 dark:text-[#38bdf8] whitespace-nowrap shrink-0"
               >
-                {t.label}
+                {versionInfo.currentVersion}
               </button>
-            );
-          })}
-        </nav>
+            </div>
+          </div>
 
-        {/* Right Compact CAD Actions */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={openSaveModal}
-            className="inline-flex h-7 items-center gap-1.5 rounded-[4px] bg-[#2563eb] px-2.5 font-mono text-[11px] font-semibold text-white transition-colors hover:bg-blue-500 whitespace-nowrap"
-          >
-            <Save className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">儲存專案</span>
-          </button>
+          {/* Center Navigation Tabs (Desktop & iPad Landscape) */}
+          <nav className="hidden h-full min-w-0 items-center overflow-x-auto lg:flex">
+            {navTabs.map((t) => {
+              const active = t.id === 'composite' ? isLrfdSpecialTab : activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => handleSelectTab(t.id)}
+                  className={`flex h-full items-center border-b-2 px-2.5 text-xs font-semibold transition-colors xl:px-3 whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'border-[#38bdf8] bg-gradient-to-b from-transparent to-[#38bdf8]/10 text-blue-700 dark:text-[#f1f5f9]'
+                      : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </nav>
 
-          <button
-            type="button"
-            onClick={onToggleDark}
-            aria-label={isDark ? '切換淺色模式' : '切換深色模式'}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] border border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-400 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9]"
-          >
-            {isDark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5" />}
-          </button>
-
-          <PWAInstallButton compact />
-
-          {isAdmin && (
+          {/* Right Compact CAD Actions */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={onOpenAllowlistModal}
-              title="白名單與後台管理"
-              className="hidden h-7 items-center gap-1 rounded-[4px] border border-slate-200 bg-slate-50 px-2 font-mono text-[11px] font-semibold text-slate-700 hover:border-blue-400 xl:inline-flex dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#38bdf8] whitespace-nowrap"
+              onClick={openSaveModal}
+              className="inline-flex h-7 items-center gap-1.5 rounded-[4px] bg-[#2563eb] px-2.5 font-mono text-[11px] font-semibold text-white transition-colors hover:bg-blue-500 whitespace-nowrap"
             >
-              <Shield className="h-3.5 w-3.5" />
-              {pendingRequestCount > 0 && <span>({pendingRequestCount})</span>}
+              <Save className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">儲存專案</span>
             </button>
-          )}
 
-          {user?.email && (
             <button
               type="button"
-              onClick={() => void signOut()}
-              title={`登出 (${user.email})`}
-              className="hidden h-7 items-center gap-1 rounded-[4px] border border-red-200 bg-red-50 px-2 font-mono text-[11px] font-semibold text-red-700 hover:bg-red-100 md:inline-flex dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300 whitespace-nowrap"
+              onClick={onToggleDark}
+              aria-label={isDark ? '切換淺色模式' : '切換深色模式'}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] border border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-400 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9]"
             >
-              <LogOut className="h-3 w-3" />
+              {isDark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5" />}
             </button>
-          )}
+
+            <PWAInstallButton compact />
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAllowlistModal}
+                title="白名單與後台管理"
+                className="hidden h-7 items-center gap-1 rounded-[4px] border border-slate-200 bg-slate-50 px-2 font-mono text-[11px] font-semibold text-slate-700 hover:border-blue-400 xl:inline-flex dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#38bdf8] whitespace-nowrap"
+              >
+                <Shield className="h-3.5 w-3.5" />
+                {pendingRequestCount > 0 && <span>({pendingRequestCount})</span>}
+              </button>
+            )}
+
+            {user?.email && (
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                title={`登出 (${user.email})`}
+                className="hidden h-7 items-center gap-1 rounded-[4px] border border-red-200 bg-red-50 px-2 font-mono text-[11px] font-semibold text-red-700 hover:bg-red-100 md:inline-flex dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300 whitespace-nowrap"
+              >
+                <LogOut className="h-3 w-3" />
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
