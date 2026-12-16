@@ -77,17 +77,6 @@
   }
 }
 
-/* iPad Home Screen PWA (standalone): unlayered so it strictly overrides @layer utilities .pt-safe */
-html.ipad-pwa .pt-safe {
-  padding-top: max(env(safe-area-inset-top, 0px), 52px);
-}
-
-@media (display-mode: standalone) and (pointer: coarse) and (min-width: 744px) {
-  .pt-safe {
-    padding-top: max(env(safe-area-inset-top, 0px), 52px);
-  }
-}
-
 /* Custom subtle scrollbars for CAD split panels */
 ::-webkit-scrollbar {
   width: 6px;
