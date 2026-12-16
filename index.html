@@ -41,6 +41,23 @@
         e.preventDefault();
         window.__deferredPWAInstallPrompt = e;
       });
+      (function () {
+        try {
+          var isStandalone =
+            window.navigator.standalone === true ||
+            (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+          var ua = navigator.userAgent || '';
+          var isIPad =
+            /iPad/i.test(ua) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          if (isStandalone) {
+            document.documentElement.classList.add('pwa-standalone');
+          }
+          if (isStandalone && isIPad) {
+            document.documentElement.classList.add('ipad-pwa');
+          }
+        } catch (e) {}
+      })();
     </script>
   </head>
   <body class="bg-slate-50 text-slate-900 dark:bg-[#090c10] dark:text-[#f1f5f9] antialiased selection:bg-[#2563eb] selection:text-white">

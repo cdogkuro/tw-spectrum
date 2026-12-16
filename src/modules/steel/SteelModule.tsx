@@ -950,7 +950,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-[#090c10] dark:text-[#f1f5f9]">
       {/* Top Technical Header (48px Variation 2 CAD Workstation + iPad Safe Area Clearance) */}
-      <header className="no-print sticky top-0 z-30 shrink-0 border-b border-slate-200 bg-white/95 pt-safe px-safe backdrop-blur-sm [@media(display-mode:standalone)]:pt-[max(env(safe-area-inset-top,0px),28px)] dark:border-[#212c3d] dark:bg-[#0f141c]/95">
+      <header className="no-print sticky top-0 z-30 shrink-0 border-b border-slate-200 bg-white/95 pt-safe px-safe backdrop-blur-sm dark:border-[#212c3d] dark:bg-[#0f141c]/95">
         <div className="flex h-12 w-full items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4">
           <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             <button
