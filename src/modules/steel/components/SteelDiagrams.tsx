@@ -1558,10 +1558,10 @@ function clipPlateHalfPlanePolygon(
     if (inA && inB) {
       out.push(b);
     } else if (inA && !inB) {
-      const t = fa / Math.max(fa - fb, 1e-12);
+      const t = Math.max(0, Math.min(1, fa / Math.max(fa - fb, 1e-12)));
       out.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
     } else if (!inA && inB) {
-      const t = fa / Math.max(fa - fb, 1e-12);
+      const t = Math.max(0, Math.min(1, -fa / Math.max(fb - fa, 1e-12)));
       out.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
       out.push(b);
     }
