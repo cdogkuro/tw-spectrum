@@ -400,6 +400,32 @@ export function buildBasePlateCalcSteps(
       pass: res.plateThicknessRatio <= 1.0,
     },
     {
+      step: 'Step 2B',
+      title: '基礎錨栓鋼材拉應力 ft、剪應力 fv 與拉剪合應力檢核',
+      codeRef: isAsd
+        ? '台灣鋼構規範 ASD · 表 10.3-2 / 表 10.3-3 (Ω=2.0)'
+        : '台灣鋼構規範 LRFD §10.3.3 / §10.3.4 · 表 10.3-2 / 表 10.3-3 (φ=0.75)',
+      formula: (() => {
+        const threadsIn = input.anchorThreadsInShearPlane ?? true;
+        const fnvStr = threadsIn ? '0.40Fu（螺紋在剪力面）' : '0.50Fu（螺紋不在剪力面）';
+        return `Ab=πd²/4, At=0.75Ab, n=Es/Ec；單栓 ft=Ti/Ab, fv=Vu,bolt/Ab；Fnt=0.75Fu, Fnv=${fnvStr}；合應力 Ft'=min(1.3Fnt−R·fv, Fnt)，D/C=max(ft/(φFt'), fv/(φFnv)) ≤ 1.0`;
+      })(),
+      substitution: (() => {
+        const abMm2 = Math.max(res.anchorAreaMm2, 1);
+        const ftMaxMpa = (res.maxSingleAnchorTensionKN * 1000) / abMm2;
+        const fvMpa = (res.perAnchorShearKN * 1000) / abMm2;
+        const fntMpa = 0.75 * res.anchorGrade.fuMpa;
+        const threadsIn = input.anchorThreadsInShearPlane ?? true;
+        const fnvMpa = (threadsIn ? 0.4 : 0.5) * res.anchorGrade.fuMpa;
+        const phiVal = isAsd ? 0.5 : 0.75;
+        const ecMpa = 4700 * Math.sqrt(Math.max(input.concreteFcMpa, 15));
+        const nRatio = 200000 / Math.max(ecMpa, 10000);
+        return `M${input.anchorDiaMm} ${res.anchorGrade.id}：Ab=${abMm2.toFixed(0)} mm², At=${res.anchorTensionAreaAtMm2.toFixed(0)} mm², n=${nRatio.toFixed(2)}；最不利單栓 Ti,max=${formatForce(res.maxSingleAnchorTensionKN, unit, 1)} ⇒ ft=${formatStress(ftMaxMpa, 0)}（容許 φFnt=${formatStress(phiVal * fntMpa, 0)}）；單栓剪力 Vu,bolt=${formatForce(res.perAnchorShearKN, unit, 1)} ⇒ fv=${formatStress(fvMpa, 0)}（容許 φFnv=${formatStress(phiVal * fnvMpa, 0)}）`;
+      })(),
+      result: `錨栓鋼材合應力比 D/C = ${res.steelInteractionRatio.toFixed(3)} ${res.steelInteractionRatio <= 1.0 ? '≤ 1.00 (PASS)' : '> 1.00 (NG)'}`,
+      pass: res.steelInteractionRatio <= 1.0,
+    },
+    {
       step: 'Step 3A',
       title: '混凝土規範 §17.6.2 混凝土拉破強度 (φNcbg) 逐項核對（公制 kgf · cm · tonf）',
       codeRef: '混凝土結構設計規範 §17.6.2.1～§17.6.2.6 / §17.3.1 / 表17.5.3b',

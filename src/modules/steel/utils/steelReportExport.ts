@@ -392,8 +392,11 @@ function buildBasePlateParamRows(model: SteelDesignModel, res: SteelBasePlateRes
       : res.anchorLayoutMode === 'perimeter'
         ? `四周環佈 (${b.anchorColsX ?? 2}×${b.anchorRowsY ?? 2})`
         : `兩側對稱 (${b.anchorRowsY ?? Math.max(2, Math.round(res.totalAnchorCount / 2))}支/側)`;
+  const ecMpa = 4700 * Math.sqrt(Math.max(b.concreteFcMpa, 15));
+  const modularN = 200000 / Math.max(ecMpa, 10000);
+  const threadsLabel = (b.anchorThreadsInShearPlane ?? true) ? '螺紋在剪力面 (0.40Fu)' : '螺紋不在剪力面 (0.50Fu)';
 
-  return [
+  const rows: string[][] = [
     [
       '鋼柱斷面與配置方向',
       `${res.colSection.name} (${res.columnOrientation} 向 · d=${res.colSection.dMm}, bf=${res.colSection.bfMm} mm)`,
@@ -415,7 +418,7 @@ function buildBasePlateParamRows(model: SteelDesignModel, res: SteelBasePlateRes
     [
       '柱底板尺寸 N × B × tp',
       `${b.plateNMm} × ${b.plateBMm} × ${b.plateThicknessMm} mm`,
-      '底板材質與強度',
+      '底板材質與有效強度',
       `${res.plateMaterial.id} (Fy=${formatStress(res.plateMaterial.fyMpa, 0)}, Fu=${formatStress(res.plateMaterial.fuMpa, 0)})`,
     ],
     [
@@ -425,14 +428,16 @@ function buildBasePlateParamRows(model: SteelDesignModel, res: SteelBasePlateRes
       `${formatStress(b.concreteFcMpa, 0)} / λ=${ch17.lambda.toFixed(2)} / ${ch17.concreteCracked ? '開裂混凝土' : '未開裂混凝土'}`,
     ],
     [
-      '承壓面積 A1 / 截頭錐 A2 / fp,allow',
-      `A1=${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)} · A2=${res.a2NMm.toFixed(0)}×${res.a2BMm.toFixed(0)} mm · √(A2/A1)=${res.sqrtA2A1.toFixed(2)} / ${formatStress(res.fpMaxMpa, 1)}`,
-      '無收縮水泥層厚 tg ＆ 接觸面',
-      `tg=${res.groutThicknessMm.toFixed(0)} mm (${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)} mm) · ${getContactTypeLabel(res.contactSurfaceType)}`,
+      '無收縮水泥層 tg ＆ 接觸面 A1',
+      res.groutThicknessMm > 0
+        ? `tg=${res.groutThicknessMm.toFixed(0)} mm · A1=${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)} mm (${(res.a1Mm2 / 100).toFixed(0)} cm²)`
+        : `無灌漿層 (tg=0) · A1=${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)} mm (${(res.a1Mm2 / 100).toFixed(0)} cm²)`,
+      '圖 R22.8.3.2 截頭錐 A2 / fp,allow',
+      `A2=${res.a2NMm.toFixed(0)}×${res.a2BMm.toFixed(0)} mm (Δ=${res.a2SpreadMm.toFixed(0)}) · √(A2/A1)=${res.sqrtA2A1.toFixed(2)} / ${formatStress(res.fpMaxMpa, 1)}`,
     ],
     [
-      '剪力傳遞機制',
-      getShearModeLabel(res.shearTransferMode),
+      '底板接觸面與剪力傳遞機制',
+      `${getContactTypeLabel(res.contactSurfaceType)} · ${getShearModeLabel(res.shearTransferMode)}`,
       '剪力榫尺寸 bsl × hsl',
       ch17.shearLugApplicable ? `${b.shearLugWidthMm ?? 300} × ${b.shearLugDepthMm ?? 120} mm` : '未配置',
     ],
@@ -443,16 +448,50 @@ function buildBasePlateParamRows(model: SteelDesignModel, res: SteelBasePlateRes
       `${res.totalAnchorCount}-M${b.anchorDiaMm} ${res.anchorGrade.id} (Fy=${formatStress(res.anchorGrade.fyMpa, 0)}, Fu=${formatStress(res.anchorGrade.fuMpa, 0)}) · hef=${ch17.hefInputMm} (有效 ${ch17.hefEffectiveMm.toFixed(0)}) mm`,
     ],
     [
-      '錨栓排列與基座最小邊距',
-      `${layoutLabel} · ca,min=${ch17.caMinMm.toFixed(0)} mm`,
+      '單栓面積 Ab / At ＆ 模數比 n',
+      `Ab=${res.anchorAreaMm2.toFixed(0)} mm², At=${res.anchorTensionAreaAtMm2.toFixed(0)} mm² · n=Es/Ec=${modularN.toFixed(2)}`,
+      '螺紋剪力面 ＆ 排列邊距',
+      `${threadsLabel} · ${layoutLabel} (ca,min=${ch17.caMinMm.toFixed(0)} mm)`,
+    ],
+    [
       '輔助鋼筋與耐震設計 (§17.10)',
       `${getSuppReinfLabel(ch17.supplementaryReinf)} · ${ch17.seismicDesign ? '啟用耐震設計 (×0.75)' : '一般設計'}`,
+      '2D Plate FEM 網格密度設定',
+      `${b.femMeshSize ?? 64}×${b.femMeshSize ?? 64} 網格（實際 ${res.femMeshLabel}）`,
     ],
   ];
+
+  if (ch17.installType === 'cast_hook' || ch17.adhesiveApplicable || ch17.installType.startsWith('post_')) {
+    rows.push([
+      ch17.installType === 'cast_hook' ? 'J/L 彎鉤水平投影 eh' : '後置錨栓可靠度類別',
+      ch17.installType === 'cast_hook'
+        ? `eh = ${b.anchorHookEhMm ?? b.anchorDiaMm * 4} mm`
+        : `Category ${b.postInstallCategory ?? 1}`,
+      ch17.adhesiveApplicable ? '化學錨栓環境 ＆ 長期拉力比' : '混凝土與鋼材設計法',
+      ch17.adhesiveApplicable
+        ? `${b.adhesiveEnv ?? 'indoor_dry'} · Nua,s/Nua=${(b.sustainedTensionRatio ?? 0.3).toFixed(2)}`
+        : `${model.designMethod}（線性接觸 ＋ 2D Plate FEM ＋ Ch.17）`,
+    ]);
+  }
+
+  return rows;
 }
 
 function buildBasePlateFemRows(model: SteelDesignModel, res: SteelBasePlateResult): string[][] {
+  const u = model.unitSystem;
   return [
+    [
+      '線性接觸最大承壓 fp,max / fp,allow',
+      `${formatStress(res.bearingStressMpa, 1)} / ${formatStress(res.fpMaxMpa, 1)} (D/C=${res.bearingRatio.toFixed(3)})`,
+      '受壓面積比 / 受壓區長 Y',
+      `${(res.compressionAreaRatio * 100).toFixed(1)}% / Y=${res.bearingLengthYMm.toFixed(0)} mm`,
+    ],
+    [
+      '錨栓總拉力 Tu / 單栓最大拉力',
+      `${formatForce(res.tensionForceTuKN, u, 1)} / ${formatForce(res.maxSingleAnchorTensionKN, u, 1)}`,
+      '底板摩擦 / 錨栓剩餘剪力',
+      `${formatForce(res.frictionShearCapKN, u, 1)} / ${formatForce(res.residualShearKN, u, 1)}`,
+    ],
     [
       'FEM 分析元素與網格',
       `Mindlin-Reissner Q4 板有限元素 (${res.femMeshLabel})`,
@@ -548,23 +587,27 @@ function buildCh17ModeRows(res: SteelBasePlateResult): string[][] {
 function buildAnchorForceRows(model: SteelDesignModel, res: SteelBasePlateResult): string[][] {
   const u = model.unitSystem;
   const list = res.anchorForces;
+  const abMm2 = Math.max(res.anchorAreaMm2, 1);
   const limit = 24;
   const shown =
     list.length > limit
       ? [...list].sort((a, b) => b.steelInteractionRatio - a.steelInteractionRatio).slice(0, limit)
       : list;
 
-  return shown.map((a, idx) => [
-    `#${idx + 1} (${a.id})`,
-    a.xMm.toFixed(0),
-    a.yMm.toFixed(0),
-    a.tensionKN > 0.01 ? formatForce(a.tensionKN, u, 1) : '0 (壓區)',
-    formatForce(a.shearXKN, u, 1),
-    formatForce(a.shearYKN, u, 1),
-    formatForce(a.shearResultantKN, u, 1),
-    a.steelInteractionRatio.toFixed(3),
-    a.steelInteractionRatio <= 1.0 ? 'OK' : 'NG',
-  ]);
+  return shown.map((a, idx) => {
+    const ftMpa = (a.tensionKN * 1000) / abMm2;
+    const fvMpa = (a.shearResultantKN * 1000) / abMm2;
+    return [
+      `#${idx + 1} (${a.id})`,
+      `${a.xMm.toFixed(0)}, ${a.yMm.toFixed(0)}`,
+      a.tensionKN > 0.01 ? formatForce(a.tensionKN, u, 1) : '0 (壓區)',
+      formatForce(a.shearResultantKN, u, 1),
+      a.tensionKN > 0.01 ? formatStress(ftMpa, 0) : '0',
+      fvMpa > 0.01 ? formatStress(fvMpa, 0) : '0',
+      a.steelInteractionRatio.toFixed(3),
+      a.steelInteractionRatio <= 1.0 ? 'OK' : 'NG',
+    ];
+  });
 }
 
 function buildCompositeParamRows(
@@ -842,22 +885,22 @@ function getTabReportMeta(
 
     case 'baseplate':
       return {
-        reportHeading: '鋼構造柱底板及錨栓（2D Plate FEM ＆ 混凝土第 17 章）設計計算書',
+        reportHeading: '鋼構造柱底板及錨栓（midas Design+ 2D Plate FEM ＆ 混凝土第 17 章）設計計算書',
         englishBadge: 'COLUMN BASE PLATE (2D FEM) & CONCRETE CH. 17 ANCHOR DESIGN REPORT',
-        codeBasis: '台灣鋼構規範 §10.9–§10.10 ＆ 112 混凝土規範第 17 章 ＆ 2D Plate FEM',
-        subHeader: `鋼柱 ${bpRes.colSection.name} (${bpRes.columnOrientation}向) · 底板 ${model.baseplate.plateNMm}×${model.baseplate.plateBMm}×${model.baseplate.plateThicknessMm}mm · ${bpRes.totalAnchorCount}-M${model.baseplate.anchorDiaMm}`,
+        codeBasis: '台灣鋼構規範 §10.9–§10.10 ＆ 112 混凝土規範 第 17 章 ＆ 圖 R22.8.3.2 ＆ 2D Plate FEM',
+        subHeader: `鋼柱 ${bpRes.colSection.name} (${bpRes.columnOrientation}向) · 底板 ${model.baseplate.plateNMm}×${model.baseplate.plateBMm}×${model.baseplate.plateThicknessMm}mm · 砂漿 A1=${bpRes.groutNMm.toFixed(0)}×${bpRes.groutBMm.toFixed(0)}mm · ${bpRes.totalAnchorCount}-M${model.baseplate.anchorDiaMm}`,
         overallPass: bpRes.overallPass,
         kpis: [
           {
             label: '底板 2D FEM 需求厚度',
             value: `${bpRes.tpReqMm.toFixed(1)} / ${model.baseplate.plateThicknessMm} mm`,
-            sub: `D/C=${bpRes.plateThicknessRatio.toFixed(3)} · δ=${bpRes.femMaxDeflectionMm.toFixed(2)}mm`,
+            sub: `D/C=${bpRes.plateThicknessRatio.toFixed(3)} · M=${knToTonf(bpRes.femMDesignKNmPerM).toFixed(2)} t·m/m`,
             accent: bpRes.plateThicknessRatio <= 1 ? 'blue' : 'rose',
           },
           {
             label: '混凝土最大承壓 fp',
             value: formatStress(bpRes.bearingStressMpa, 1),
-            sub: `容許 ${formatStress(bpRes.fpMaxMpa, 1)} (D/C=${bpRes.bearingRatio.toFixed(3)})`,
+            sub: `容許 ${formatStress(bpRes.fpMaxMpa, 1)} · √(A2/A1)=${bpRes.sqrtA2A1.toFixed(2)}`,
             accent: bpRes.bearingRatio <= 1 ? 'navy' : 'rose',
           },
           {
@@ -1460,7 +1503,7 @@ export async function exportSteelWordReport(
         chartAsset,
         '圖 1　柱底板及錨栓雙向線性接觸應力分佈、傾斜中性軸與配置圖（平面圖＋X-Z 剖面圖）'
       ),
-      makeDocxSubHeading('二、2D Plate FEM 板有限元素抗彎分析摘要'),
+      makeDocxSubHeading('二、線性彈性接觸與 2D Plate FEM 板有限元素抗彎分析摘要'),
       makeDocxParamTable(buildBasePlateFemRows(model, bpRes)),
       makeDocxSubHeading('三、詳細計算步驟、規範公式與數值代入過程'),
       ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
@@ -1475,14 +1518,14 @@ export async function exportSteelWordReport(
         [0, 2, 6]
       ),
       makeDocxSubHeading(
-        `五、各單支基礎錨栓座標、拉力、剪力與鋼材合應力明細表（共 ${bpRes.anchorForces.length} 支${bpRes.anchorForces.length > 24 ? '，列出最不利前 24 支' : ''}）`
+        `五、各單支基礎錨栓座標、拉力、剪力、鋼材應力 (ft / fv) 與合應力明細表（共 ${bpRes.anchorForces.length} 支${bpRes.anchorForces.length > 24 ? '，列出最不利前 24 支' : ''}）`
       ),
       makeDocxDataTable(
-        ['錨栓編號', 'X (mm)', 'Y (mm)', '拉力 Ti', '剪力 Vxi', '剪力 Vyi', '合成 Vi', '合應力 D/C', '判定'],
+        ['錨栓編號', '座標 (X,Y) mm', '拉力 Ti', '合剪力 Vi', '拉應力 ft', '剪應力 fv', '合應力 D/C', '判定'],
         buildAnchorForceRows(model, bpRes),
-        [12, 9, 9, 14, 12, 12, 12, 12, 8],
-        [1, 2, 3, 4, 5, 6, 7],
-        [0, 8]
+        [13, 14, 13, 13, 14, 14, 11, 8],
+        [1, 2, 3, 4, 5, 6],
+        [0, 7]
       ),
       makeDocxSubHeading('六、柱底板及錨栓設計總合檢核表'),
       makeDocxDataTable(
@@ -1817,7 +1860,7 @@ export async function exportSteelPdfReport(
       );
     }
 
-    composer.drawSubTitle('二、2D Plate FEM 板有限元素抗彎分析摘要');
+    composer.drawSubTitle('二、線性彈性接觸與 2D Plate FEM 板有限元素抗彎分析摘要');
     drawPdfParamTable(composer, buildBasePlateFemRows(model, bpRes));
 
     composer.drawSubTitle('三、詳細計算步驟、規範公式與數值代入過程');
@@ -1837,15 +1880,15 @@ export async function exportSteelPdfReport(
     );
 
     composer.drawSubTitle(
-      `五、各單支基礎錨栓座標、拉力、剪力與鋼材合應力明細表（共 ${bpRes.anchorForces.length} 支${bpRes.anchorForces.length > 24 ? '，列出最不利前 24 支' : ''}）`
+      `五、各單支基礎錨栓座標、拉力、剪力、鋼材應力 (ft / fv) 與合應力明細表（共 ${bpRes.anchorForces.length} 支${bpRes.anchorForces.length > 24 ? '，列出最不利前 24 支' : ''}）`
     );
     composer.drawTable(
-      ['編號', 'X', 'Y', '拉力 Ti', '剪力 Vxi', '剪力 Vyi', '合成 Vi', '合應力D/C', '判定'],
+      ['編號', '座標 (X,Y)', '拉力 Ti', '合剪力 Vi', '拉應力 ft', '剪應力 fv', '合應力D/C', '判定'],
       buildAnchorForceRows(model, bpRes),
       {
-        colWidths: [1.0, 0.65, 0.65, 1.15, 0.95, 0.95, 0.95, 0.85, 0.52],
-        alignments: ['center', 'right', 'right', 'right', 'right', 'right', 'right', 'right', 'center'],
-        monoCols: [1, 2, 3, 4, 5, 6, 7],
+        colWidths: [0.95, 1.05, 1.05, 1.0, 1.1, 1.1, 0.85, 0.52],
+        alignments: ['center', 'right', 'right', 'right', 'right', 'right', 'right', 'center'],
+        monoCols: [1, 2, 3, 4, 5, 6],
         compact: true,
       }
     );
