@@ -341,13 +341,11 @@ export function buildBasePlateCalcSteps(
   unit: SteelUnitSystem
 ): CalcStepItem[] {
   const ch17 = res.concreteCh17;
-  const groutMm =
-    input.groutThicknessMm !== undefined
-      ? Math.max(0, input.groutThicknessMm)
-      : res.contactSurfaceType === 'grout_above'
-        ? 50
-        : 0;
-  const groutNote = groutMm > 0 ? `、無收縮水泥層 tg=${groutMm} mm` : '、無灌漿層 (tg=0 mm)';
+  const groutMm = res.groutThicknessMm;
+  const hasGroutLayer = groutMm > 0;
+  const groutNote = hasGroutLayer
+    ? `、無收縮水泥層 tg=${groutMm} mm（接觸面 ${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)} mm）`
+    : '、無灌漿層 (tg=0 mm)';
   const isAsd = res.checks[0]?.codeRef.includes('ASD') ?? false;
   const a1Cm2 = res.a1Mm2 / 100;
   const a2Cm2 = res.a2Mm2 / 100;
@@ -355,11 +353,9 @@ export function buildBasePlateCalcSteps(
   const fcKgfCm2 = mpaToKgfCm2(input.concreteFcMpa);
   const fpNomKgfCm2 = 0.85 * fcKgfCm2 * res.sqrtA2A1;
   const fpAllowKgfCm2 = mpaToKgfCm2(res.fpMaxMpa);
-  const isPlateAreaClamped = Math.abs(res.a1Mm2 - input.plateNMm * input.plateBMm) > 10;
-  const a1DimNote = isPlateAreaClamped
-    ? `含鋼柱最小邊距補足，有效 A1 = ${a1Cm2.toFixed(0)} cm²`
-    : `${(input.plateNMm / 10).toFixed(1)} × ${(input.plateBMm / 10).toFixed(1)} = ${a1Cm2.toFixed(0)} cm²`;
-  const a2DimNote = `${(ch17.pedestalNMm / 10).toFixed(1)} × ${(ch17.pedestalBMm / 10).toFixed(1)} = ${a2Cm2.toFixed(0)} cm²`;
+  const a1Label = hasGroutLayer ? '無收縮水泥砂漿層與混凝土接觸面積 A1' : '柱底板承載面積 A1';
+  const a1DimNote = `${(res.groutNMm / 10).toFixed(1)} × ${(res.groutBMm / 10).toFixed(1)} = ${a1Cm2.toFixed(0)} cm²`;
+  const a2DimNote = `${(res.a2NMm / 10).toFixed(1)} × ${(res.a2BMm / 10).toFixed(1)} = ${a2Cm2.toFixed(0)} cm²（1:2 截頭錐單邊擴展 Δ=${(res.a2SpreadMm / 10).toFixed(1)} cm，受限於基座 ${(ch17.pedestalNMm / 10).toFixed(1)}×${(ch17.pedestalBMm / 10).toFixed(1)}×h=${(ch17.pedestalHeightMm / 10).toFixed(1)} cm）`;
   const sqrtCapNote =
     rawSqrtA2A1 > 2.0
       ? `√(${a2Cm2.toFixed(0)} / ${a1Cm2.toFixed(0)}) = ${rawSqrtA2A1.toFixed(3)} > 2.00 ⇒ 依規範上限取 2.00`
@@ -370,14 +366,14 @@ export function buildBasePlateCalcSteps(
       step: 'Step 1A',
       title: '混凝土設計承壓強度 fp,allow 逐項計算（公制 kgf · cm）',
       codeRef: isAsd
-        ? "台灣鋼構 ASD · 混凝土承壓 (Fp=0.35fc')"
-        : '台灣鋼構 LRFD §10.9 · 混凝土承壓 (φc=0.60)',
+        ? "台灣鋼構 ASD · 混凝土規範 圖 R22.8.3.2 (Fp=0.35fc')"
+        : '台灣鋼構 LRFD §10.9 · 混凝土規範 圖 R22.8.3.2 (φc=0.60)',
       formula: isAsd
-        ? "A1 = N × B；A2 = N2 × B2（A2 ≥ A1）；√(A2/A1) ≤ 2.00；容許承壓應力 fp,allow = 0.35 · fc' · √(A2/A1)"
-        : "A1 = N × B；A2 = N2 × B2（A2 ≥ A1）；√(A2/A1) ≤ 2.00；標稱承壓強度 fp,nom = 0.85·fc'·√(A2/A1)；設計承壓強度 fp,allow = φc·fp,nom = 0.60 × 0.85 · fc' · √(A2/A1)",
+        ? "A1 = Ng × Bg（無收縮水泥砂漿層與混凝土接觸面）；A2 = (Ng+2Δ)(Bg+2Δ)，Δ = min((N2−Ng)/2, (B2−Bg)/2, 2ha)（圖 R22.8.3.2 1:2 截頭錐、平面 45°）；√(A2/A1) ≤ 2.00；fp,allow = 0.35·fc'·√(A2/A1)"
+        : "A1 = Ng × Bg（無收縮水泥砂漿層與混凝土接觸面）；A2 = (Ng+2Δ)(Bg+2Δ)，Δ = min((N2−Ng)/2, (B2−Bg)/2, 2ha)（圖 R22.8.3.2 1:2 截頭錐、平面 45°）；√(A2/A1) ≤ 2.00；fp,nom = 0.85·fc'·√(A2/A1)；fp,allow = 0.60·fp,nom",
       substitution: isAsd
-        ? `底板面積 A1 = ${a1DimNote}；混凝土基座面積 A2 = ${a2DimNote}；面積放大係數 ${sqrtCapNote}；fc' = ${fcKgfCm2.toFixed(0)} kgf/cm² ⇒ fp,allow = 0.35 × ${fcKgfCm2.toFixed(0)} × ${res.sqrtA2A1.toFixed(3)} = ${fpAllowKgfCm2.toFixed(1)} kgf/cm²`
-        : `底板面積 A1 = ${a1DimNote}；混凝土基座面積 A2 = ${a2DimNote}；面積放大係數 ${sqrtCapNote}；fc' = ${fcKgfCm2.toFixed(0)} kgf/cm² ⇒ 標稱承壓 fp,nom = 0.85 × ${fcKgfCm2.toFixed(0)} × ${res.sqrtA2A1.toFixed(3)} = ${fpNomKgfCm2.toFixed(1)} kgf/cm² ⇒ 乘上強度折減係數 φc = 0.60 得 fp,allow = 0.60 × ${fpNomKgfCm2.toFixed(1)} = ${fpAllowKgfCm2.toFixed(1)} kgf/cm²`,
+        ? `${a1Label} = ${a1DimNote}；截頭錐面積 A2 = ${a2DimNote}；面積放大係數 ${sqrtCapNote}；fc' = ${fcKgfCm2.toFixed(0)} kgf/cm² ⇒ fp,allow = 0.35 × ${fcKgfCm2.toFixed(0)} × ${res.sqrtA2A1.toFixed(3)} = ${fpAllowKgfCm2.toFixed(1)} kgf/cm²`
+        : `${a1Label} = ${a1DimNote}；截頭錐面積 A2 = ${a2DimNote}；面積放大係數 ${sqrtCapNote}；fc' = ${fcKgfCm2.toFixed(0)} kgf/cm² ⇒ 標稱承壓 fp,nom = 0.85 × ${fcKgfCm2.toFixed(0)} × ${res.sqrtA2A1.toFixed(3)} = ${fpNomKgfCm2.toFixed(1)} kgf/cm² ⇒ 乘上強度折減係數 φc = 0.60 得 fp,allow = 0.60 × ${fpNomKgfCm2.toFixed(1)} = ${fpAllowKgfCm2.toFixed(1)} kgf/cm²`,
       result: `fp,allow = ${formatStress(res.fpMaxMpa, 1)}（實際最大承壓 fp,max = ${formatStress(res.bearingStressMpa, 1)} · D/C = ${res.bearingRatio.toFixed(3)} ${res.bearingRatio <= 1.0 ? '≤ 1.00 PASS' : '> 1.00 NG'}）`,
       pass: res.bearingRatio <= 1.0,
     },
@@ -389,7 +385,7 @@ export function buildBasePlateCalcSteps(
         : '線性接觸分析 · 台灣 LRFD §10.9 (φc=0.60)',
       formula:
         '剛性底板假設：線性應力面 s(x,y)=c0+cx·x+cy·y，混凝土僅受壓 q=max(s,0)、錨栓僅受拉 Ti=max(−s·n·At,0)，平衡 ΣRz=Pu, Σ(x·Rz)=+Muy, Σ(y·Rz)=−Mux',
-      substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 A1=${input.plateNMm}×${input.plateBMm}, 基座 A2=${input.pedestalNMm}×${input.pedestalBMm}×ha=${ch17.pedestalHeightMm} mm${groutNote}；fp,allow=${formatStress(res.fpMaxMpa, 1)}（詳 Step 1A）`,
+      substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 ${input.plateNMm}×${input.plateBMm}, 砂漿接觸面 A1=${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)}, 截頭錐 A2=${res.a2NMm.toFixed(0)}×${res.a2BMm.toFixed(0)} mm${groutNote}；fp,allow=${formatStress(res.fpMaxMpa, 1)}（詳 Step 1A）`,
       result: `fp,max = ${formatStress(res.bearingStressMpa, 1)} (D/C = ${res.bearingRatio.toFixed(3)}), 受壓面積比 ${(res.compressionAreaRatio * 100).toFixed(0)}%, 錨栓總拉力 Tu = ${formatForce(res.tensionForceTuKN, unit)}（單支最大 ${formatForce(res.maxSingleAnchorTensionKN, unit)}）`,
       pass: res.bearingRatio <= 1.0,
     },

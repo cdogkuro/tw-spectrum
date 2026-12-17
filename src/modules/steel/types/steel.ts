@@ -547,6 +547,10 @@ export interface SteelBasePlateInput {
   shearLugWidthMm?: number;
   /** Grout pad thickness tg (mm, default 50 when grout_above, else 0) */
   groutThicknessMm?: number;
+  /** Non-shrink grout pad length along X at concrete contact face Ng (mm, default min(N + 2*tg, pedN) when tg > 0) */
+  groutNMm?: number;
+  /** Non-shrink grout pad width along Y at concrete contact face Bg (mm, default min(B + 2*tg, pedB) when tg > 0) */
+  groutBMm?: number;
   /** 2D Plate FEM mesh density per side (16, 32, or 64; default 64) */
   femMeshSize?: 16 | 32 | 64;
 }
@@ -788,8 +792,14 @@ export interface SteelBasePlateResult {
   eccentricityMm: number;
   eccentricityYMm: number;
   eCritMm: number;
-  // Geometry & bearing
+  // Geometry & bearing (A1 = 無收縮水泥砂漿層與混凝土接觸面積；A2 = 依圖 R22.8.3.2 之 1:2 截頭錐面積)
+  groutThicknessMm: number;
+  groutNMm: number;
+  groutBMm: number;
   a1Mm2: number;
+  a2NMm: number;
+  a2BMm: number;
+  a2SpreadMm: number;
   a2Mm2: number;
   sqrtA2A1: number;
   fpMaxMpa: number;

@@ -2460,10 +2460,40 @@ export function analyzeSteelBasePlate(
 
   const N = Math.max(input.plateNMm, dAlongN + 40);
   const B = Math.max(input.plateBMm, bAlongB + 40);
+  const plateAreaMm2 = N * B;
   const pedN = Math.max(input.pedestalNMm, N);
   const pedB = Math.max(input.pedestalBMm, B);
-  const a1Mm2 = N * B;
-  const a2Mm2 = Math.max(pedN * pedB, a1Mm2);
+  const pedHeightMm = Math.max(
+    input.pedestalHeightMm ?? Math.max(input.anchorEmbedmentMm + 200, 600),
+    150
+  );
+
+  // 無收縮水泥砂漿層厚度 tg 與與混凝土基座接觸面尺寸 Ng × Bg（無灌漿層時退化為鋼底板 N × B）
+  const groutThicknessMm =
+    input.groutThicknessMm !== undefined
+      ? Math.max(0, input.groutThicknessMm)
+      : contactSurfaceType === 'grout_above'
+        ? 50
+        : 0;
+  const groutNMm =
+    groutThicknessMm > 0
+      ? Math.min(Math.max(input.groutNMm ?? N + 2 * groutThicknessMm, N), pedN)
+      : N;
+  const groutBMm =
+    groutThicknessMm > 0
+      ? Math.min(Math.max(input.groutBMm ?? B + 2 * groutThicknessMm, B), pedB)
+      : B;
+
+  // 承載面積 A1 以無收縮水泥砂漿層與混凝土接觸之面起算；
+  // 截頭錐面積 A2 依台灣混凝土規範 圖 R22.8.3.2（1 垂直 : 2 水平、平面四角 45°）完全包含於基座內之最大面積
+  const a1Mm2 = groutNMm * groutBMm;
+  const a2SpreadMm = Math.max(
+    Math.min((pedN - groutNMm) / 2, (pedB - groutBMm) / 2, 2 * pedHeightMm),
+    0
+  );
+  const a2NMm = groutNMm + 2 * a2SpreadMm;
+  const a2BMm = groutBMm + 2 * a2SpreadMm;
+  const a2Mm2 = Math.max(a2NMm * a2BMm, a1Mm2);
   const sqrtA2A1 = Math.min(Math.sqrt(a2Mm2 / a1Mm2), 2.0);
 
   // Generate actual anchor layout in plate-center coordinates (xMm, yMm)
@@ -2474,12 +2504,6 @@ export function analyzeSteelBasePlate(
   const vuXKN = input.vuKN;
   const vuYKN = input.vuyKN ?? 0;
   const vuResultantKN = Math.hypot(vuXKN, vuYKN);
-  const groutThicknessMm =
-    input.groutThicknessMm !== undefined
-      ? Math.max(0, input.groutThicknessMm)
-      : contactSurfaceType === 'grout_above'
-        ? 50
-        : 0;
   const shearLugDepthMm = Math.max(input.shearLugDepthMm ?? 150, 50);
   const hefSlMm = Math.max(shearLugDepthMm - groutThicknessMm, 25);
   const lugEccArmM = (groutThicknessMm + hefSlMm / 2 + input.plateThicknessMm) / 1000;
@@ -2553,9 +2577,9 @@ export function analyzeSteelBasePlate(
   let caseLabel: SteelBasePlateResult['caseLabel'] = '純壓／同心受壓';
   let bearingLengthYMm = N;
   let bearingLengthBMm = B;
-  let bearingStressMpa = Math.max(puSignedN, 0) / a1Mm2;
+  let bearingStressMpa = Math.max(puSignedN, 0) / plateAreaMm2;
   let compressionAreaRatio = puSignedN > 1e-3 ? 1.0 : 0.0;
-  let bearingPlaneC0 = puSignedN > 1e-3 ? puSignedN / a1Mm2 : puSignedN < -1e-3 ? -1.0 : 0;
+  let bearingPlaneC0 = puSignedN > 1e-3 ? puSignedN / plateAreaMm2 : puSignedN < -1e-3 ? -1.0 : 0;
   let bearingPlaneCx = 0;
   let bearingPlaneCy = 0;
   let tensionForceTuKN = 0;
@@ -2576,9 +2600,9 @@ export function analyzeSteelBasePlate(
     caseLabel = '純壓／同心受壓';
     bearingLengthYMm = N;
     bearingLengthBMm = B;
-    bearingStressMpa = puSignedN / a1Mm2;
+    bearingStressMpa = puSignedN / plateAreaMm2;
     compressionAreaRatio = 1.0;
-    bearingPlaneC0 = puSignedN / a1Mm2;
+    bearingPlaneC0 = puSignedN / plateAreaMm2;
     bearingPlaneCx = 0;
     bearingPlaneCy = 0;
   } else if (puSignedN < -1e-3 && !hasMux && !hasMuy) {
@@ -3077,7 +3101,13 @@ export function analyzeSteelBasePlate(
     eccentricityMm,
     eccentricityYMm,
     eCritMm,
+    groutThicknessMm,
+    groutNMm,
+    groutBMm,
     a1Mm2,
+    a2NMm,
+    a2BMm,
+    a2SpreadMm,
     a2Mm2,
     sqrtA2A1,
     fpMaxMpa,
