@@ -1259,17 +1259,57 @@ export function buildBasePlateReportSvg(
   const ePlateW = Math.max(ePedW * (plateN / pedN), 140);
   const ePedH = Math.min(Math.max(pedH * eScale, 114), 156);
   const ePlateH = Math.min(Math.max(input.plateThicknessMm * 0.28, 10), 17);
-  const groutMm =
-    input.groutThicknessMm !== undefined
-      ? Math.max(0, input.groutThicknessMm)
-      : res.contactSurfaceType === 'grout_above'
-        ? 50
-        : 0;
+  const groutMm = res.groutThicknessMm;
   const eGroutH = groutMm > 0 ? Math.min(Math.max(groutMm * 0.22, 10), 16) : 0;
+  const pedDeltaX = Math.max(pedN - plateN, 1);
+  const pedDeltaY = Math.max(pedB - plateB, 1);
+  const groutFracX = Math.min(Math.max((res.groutNMm - plateN) / pedDeltaX, 0), 1);
+  const groutFracY = Math.min(Math.max((res.groutBMm - plateB) / pedDeltaY, 0), 1);
+  const a2FracX = Math.min(Math.max((res.a2NMm - plateN) / pedDeltaX, 0), 1);
+  const a2FracY = Math.min(Math.max((res.a2BMm - plateB) / pedDeltaY, 0), 1);
+
+  // Plan view A1 (non-shrink grout contact face) & A2 (Fig. R22.8.3.2 1:2 frustum, 45° corners)
+  const a1PlanMx = pedMarginX * groutFracX;
+  const a1PlanMy = pedMarginY * groutFracY;
+  const a1Left = plateLeft - a1PlanMx;
+  const a1Right = plateRight + a1PlanMx;
+  const a1Top = plateTop - a1PlanMy;
+  const a1Bottom = plateBottom + a1PlanMy;
+
+  const a2PlanMx = pedMarginX * a2FracX;
+  const a2PlanMy = pedMarginY * a2FracY;
+  const a2Left = plateLeft - a2PlanMx;
+  const a2Right = plateRight + a2PlanMx;
+  const a2Top = plateTop - a2PlanMy;
+  const a2Bottom = plateBottom + a2PlanMy;
+
+  const planA1A2Svg = `
+    ${
+      res.a2SpreadMm > 1 && (a2PlanMx > a1PlanMx + 1 || a2PlanMy > a1PlanMy + 1)
+        ? `
+          <rect x="${a2Left.toFixed(1)}" y="${a2Top.toFixed(1)}" width="${(a2Right - a2Left).toFixed(1)}" height="${(a2Bottom - a2Top).toFixed(1)}" fill="#D97706" fill-opacity="0.08" stroke="#92400E" stroke-width="1.0" stroke-dasharray="4 3"/>
+          <line x1="${a1Left.toFixed(1)}" y1="${a1Top.toFixed(1)}" x2="${a2Left.toFixed(1)}" y2="${a2Top.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
+          <line x1="${a1Right.toFixed(1)}" y1="${a1Top.toFixed(1)}" x2="${a2Right.toFixed(1)}" y2="${a2Top.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
+          <line x1="${a1Left.toFixed(1)}" y1="${a1Bottom.toFixed(1)}" x2="${a2Left.toFixed(1)}" y2="${a2Bottom.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
+          <line x1="${a1Right.toFixed(1)}" y1="${a1Bottom.toFixed(1)}" x2="${a2Right.toFixed(1)}" y2="${a2Bottom.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
+        `
+        : ''
+    }
+    ${
+      groutMm > 0 && (a1PlanMx > 1 || a1PlanMy > 1)
+        ? `<rect x="${a1Left.toFixed(1)}" y="${a1Top.toFixed(1)}" width="${(a1Right - a1Left).toFixed(1)}" height="${(a1Bottom - a1Top).toFixed(1)}" fill="#FEF3C7" fill-opacity="0.45" stroke="#B45309" stroke-width="1.2" stroke-dasharray="3 2"/>`
+        : ''
+    }
+  `;
+
   const eGroutBevel =
     eGroutH > 0
-      ? Math.min(Math.max(eGroutH * 0.55, 5), Math.max((ePedW - ePlateW) / 2 - 2, 3))
+      ? Math.min(
+          Math.max(((ePedW - ePlateW) / 2) * groutFracX, res.groutNMm > plateN + 1 ? 4 : 0),
+          Math.max((ePedW - ePlateW) / 2, 0)
+        )
       : 0;
+  const eA2Bevel = Math.min(((ePedW - ePlateW) / 2) * a2FracX, Math.max((ePedW - ePlateW) / 2, 0));
 
   const ePlateTop = pTop + 118;
   const ePlateBot = ePlateTop + ePlateH;
@@ -1277,6 +1317,10 @@ export function buildBasePlateReportSvg(
   const ePedBot = ePedTop + ePedH;
   const eColW = Math.min(Math.max((isRotY ? colSec.bfMm : colSec.dMm) * (ePlateW / plateN), 44), ePlateW * 0.72);
   const eHefPx = Math.min(Math.max((ch17.hefEffectiveMm / Math.max(pedH, 1)) * ePedH, 48), ePedH - 18);
+  const eA2DepthPx = Math.min(
+    Math.max(((res.a2SpreadMm / 2) / Math.max(pedH, 1)) * ePedH, res.a2SpreadMm > 1 ? 14 : 0),
+    ePedH - 6
+  );
 
   // Bearing stress block along X (evaluate along y=0 centerline)
   const sLeftX = Math.max(0, c0 + cx * (-plateN / 2));
@@ -1394,6 +1438,8 @@ export function buildBasePlateReportSvg(
   <!-- RC Pedestal Outer Frame -->
   <rect x="${pedLeft.toFixed(1)}" y="${pedTop.toFixed(1)}" width="${(pedRight - pedLeft).toFixed(1)}" height="${(pedBottom - pedTop).toFixed(1)}" fill="${C.concrete}" stroke="${C.concreteStroke}" stroke-width="1.4"/>
   <rect x="${pedLeft.toFixed(1)}" y="${pedTop.toFixed(1)}" width="${(pedRight - pedLeft).toFixed(1)}" height="${(pedBottom - pedTop).toFixed(1)}" fill="url(#concHatchBp)"/>
+  <!-- Non-shrink grout contact face A1 & Fig. R22.8.3.2 1:2 frustum A2 -->
+  ${planA1A2Svg}
 
   <!-- Base Plate Stress Contours (Diverging Compression C+ / Tension T-) -->
   <rect x="${plateLeft.toFixed(1)}" y="${plateTop.toFixed(1)}" width="${drawN.toFixed(1)}" height="${drawB.toFixed(1)}" fill="#F8FAFC"/>
@@ -1410,7 +1456,7 @@ export function buildBasePlateReportSvg(
   <!-- CAD Dimensions on Plan -->
   ${hPlanChain}
   ${drawCadHDim(plateLeft, plateRight, pedBottom + 38, `N=${plateN} mm`, plateBottom, C.navy, 9)}
-  ${drawCadHDim(pedLeft, pedRight, pedTop - 16, `RC 基座 N2=${pedN} × B2=${pedB} mm`, pedTop, C.muted, 8.8)}
+  ${drawCadHDim(pedLeft, pedRight, pedTop - 16, `RC 基座 N2=${pedN} × B2=${pedB} mm (A1=${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)})`, pedTop, C.muted, 8.4)}
   ${vPlanChain}
   ${drawCadVDim(pedLeft - 38, plateTop, plateBottom, `B=${plateB} mm`, plateLeft, C.navy, 9)}
 
@@ -1425,7 +1471,7 @@ export function buildBasePlateReportSvg(
     (b) 柱底板與混凝土基座 X-Z 剖面圖
   </text>
   <text x="${p2X + p2W - 10}" y="${pTop + 20}" text-anchor="end" font-size="9" font-weight="700" fill="${res.bearingRatio <= 1 ? C.ok : C.ng}" font-family="${FONT_MONO}">
-    ${escapeXml(`fp=${formatStress(res.bearingStressMpa, 1)} / ${formatStress(res.fpMaxMpa, 1)}`)}
+    ${escapeXml(`fp=${formatStress(res.bearingStressMpa, 1)} / ${formatStress(res.fpMaxMpa, 1)} (√A2/A1=${res.sqrtA2A1.toFixed(2)})`)}
   </text>
 
   <!-- Column Stub -->
@@ -1452,6 +1498,21 @@ export function buildBasePlateReportSvg(
   }
   <rect x="${(elevCx - ePedW / 2).toFixed(1)}" y="${ePedTop.toFixed(1)}" width="${ePedW.toFixed(1)}" height="${ePedH.toFixed(1)}" fill="${C.concrete}" stroke="${C.concreteStroke}" stroke-width="1.5"/>
   <rect x="${(elevCx - ePedW / 2).toFixed(1)}" y="${ePedTop.toFixed(1)}" width="${ePedW.toFixed(1)}" height="${ePedH.toFixed(1)}" fill="url(#concHatchBp)"/>
+  ${
+    res.a2SpreadMm > 1 && eA2DepthPx > 4
+      ? (() => {
+          const x1L = ePlateLeft - eGroutBevel;
+          const x1R = ePlateRight + eGroutBevel;
+          const x2L = ePlateLeft - eA2Bevel;
+          const x2R = ePlateRight + eA2Bevel;
+          const y2 = ePedTop + eA2DepthPx;
+          return `
+            <polygon points="${x1L.toFixed(1)},${ePedTop.toFixed(1)} ${x1R.toFixed(1)},${ePedTop.toFixed(1)} ${x2R.toFixed(1)},${y2.toFixed(1)} ${x2L.toFixed(1)},${y2.toFixed(1)}" fill="#D97706" fill-opacity="0.14" stroke="#92400E" stroke-width="1.1" stroke-dasharray="4 2.5"/>
+            <text x="${(x2R - 4).toFixed(1)}" y="${(y2 - 3).toFixed(1)}" text-anchor="end" font-size="7.6" font-weight="700" fill="#92400E" font-family="${FONT_MONO}">1:2 截頭錐 A2</text>
+          `;
+        })()
+      : ''
+  }
 
   ${shearLugSvg}
   ${elevAnchorsSvg}
