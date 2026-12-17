@@ -2594,7 +2594,7 @@ export function analyzeSteelBasePlate(
     bearingPlaneCx = 0;
     bearingPlaneCy = 0;
   } else {
-    // midas Design+ 計算模式：剛性底板假設＋混凝土僅受壓線性彈性支承＋錨栓僅受拉彈性開裂斷面
+    // 計算模式：剛性底板假設＋混凝土僅受壓線性彈性支承＋錨栓僅受拉彈性開裂斷面
     // 採 2D 纖維斷面 Newton-Raphson 求解線性應力平面 s(x,y) = c0 + cx·x + cy·y（統一適用單向／雙向／LRFD／ASD）
     const biax = solveBiaxialBasePlate({
       N,
@@ -2690,7 +2690,7 @@ export function analyzeSteelBasePlate(
         : dAlongN / 2 - colSec.tfMm / 2;
   const xAnchorLeverMm = Math.max(fMm - flangeHalfAlongN, 10);
 
-  // midas Design+ 2D 板有限元素法 (2D Plate FEM) 求解底板單位寬度彎矩 Mxx, Myy, Mxy, M_principal (kN·m/m)
+  // 2D 板有限元素法 (2D Plate FEM) 求解底板單位寬度彎矩 Mxx, Myy, Mxy, M_principal (kN·m/m)
   const femResult = solveBasePlateFem2D({
     N,
     B,
@@ -2958,8 +2958,8 @@ export function analyzeSteelBasePlate(
       title: `混凝土線性彈性承壓檢核 (${caseLabel}${isBiaxialMoment ? '·雙向' : ''})`,
       codeRef:
         method === 'LRFD'
-          ? 'midas Design+ 線性接觸 · 台灣 LRFD §10.9 (φc=0.60)'
-          : 'midas Design+ 線性接觸 · 台灣 ASD (Fp=0.35fc\')',
+          ? '線性接觸分析 · 台灣 LRFD §10.9 (φc=0.60)'
+          : '線性接觸分析 · 台灣 ASD (Fp=0.35fc\')',
       demand: `fp,max = ${formatStress(bearingStressMpa, 1)} (受壓面積 ${(compressionAreaRatio * 100).toFixed(0)}%, Y=${bearingLengthYMm.toFixed(0)} mm)`,
       capacity: `fp,allow = ${formatStress(fpMaxMpa, 1)} (√A2/A1=${sqrtA2A1.toFixed(2)})`,
       ratio: bearingRatio,
@@ -2971,8 +2971,8 @@ export function analyzeSteelBasePlate(
       title: '柱底板 2D Plate FEM 抗彎厚度檢核',
       codeRef:
         method === 'LRFD'
-          ? 'midas Design+ 2D 板 FEM · φb·Fy·tp²/4 (φb=0.90)'
-          : 'midas Design+ 2D 板 FEM · 0.75·Fy·tp²/6 (ASD)',
+          ? '2D 板 FEM · φb·Fy·tp²/4 (φb=0.90)'
+          : '2D 板 FEM · 0.75·Fy·tp²/6 (ASD)',
       demand: `FEM M_max = ${formatUnitMoment(femMDesignKNmPerM, 2)} → tp,req = ${tpReqMm.toFixed(1)} mm (壓側 ${tpCompReqMm.toFixed(1)} / 拉側 ${tpTensReqMm.toFixed(1)})`,
       capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id}，${method === 'ASD' ? 'Ma' : 'φMn'} = ${formatUnitMoment(femPlateCapKNmPerM, 2)})`,
       ratio: plateThicknessRatio,

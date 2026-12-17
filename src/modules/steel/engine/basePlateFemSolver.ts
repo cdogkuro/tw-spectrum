@@ -83,7 +83,7 @@ function buildAxisGrid(halfSpan: number, keyPoints: number[], minSubdiv = 3): nu
 
 /**
  * 2D Mindlin-Reissner Q4 Plate FEM Solver (Selective Reduced Integration: 2×2 bending, 1×1 shear)
- * Matches midas Design+ base plate 2D plate FEM thickness analysis:
+ * Base plate 2D plate FEM thickness analysis:
  * - Plate supported (clamped) along the steel column cross-section footprint (H-flanges/web, BOX walls, PIPE circle)
  * - Loaded by upward linear concrete bearing stress q(x,y) = max(c0 + cx·x + cy·y, 0)
  *   and downward point anchor tensions -Ti at each anchor coordinate (xi, yi)
@@ -433,8 +433,7 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
         continue;
       }
 
-      // Evaluate centroidal plate moments at element center (xi=0, eta=0),
-      // matching midas Design+ Plate Center output (avoids unphysical corner-node singularities)
+      // Evaluate centroidal plate moments at element center (xi=0, eta=0) to avoid corner-node singularities
       evalShape(0, 0, hx, hy);
       const nodes = [n0, n1, n2, n3];
       let kxx = 0;

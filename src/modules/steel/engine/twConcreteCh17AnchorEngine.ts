@@ -55,7 +55,7 @@ export const ANCHOR_INSTALL_TYPE_OPTIONS: Array<{
 }> = [
   { id: 'cast_headed', label: '預埋式擴頭螺栓 (Cast-in Headed Bolt)', shortLabel: '預埋擴頭螺栓', isCastIn: true },
   { id: 'cast_hook', label: '預埋式 J/L 彎鉤螺栓 (Cast-in Hooked Bolt)', shortLabel: '預埋彎鉤螺栓', isCastIn: true },
-  { id: 'cast_stud', label: '預埋式擴頭錨釘 (Cast-in Headed Stud)', shortLabel: '預埋擴頭錨釘', isCastIn: true },
+  { id: 'cast_stud', label: '預埋式熔焊剪力釘 (Cast-in Headed Stud)', shortLabel: '預埋熔焊剪力釘', isCastIn: true },
   { id: 'post_expansion_torque', label: '後置扭力控制膨脹錨栓', shortLabel: '後置扭力膨脹', isCastIn: false },
   { id: 'post_expansion_disp', label: '後置位移控制膨脹錨栓', shortLabel: '後置位移膨脹', isCastIn: false },
   { id: 'post_undercut', label: '後置擴底式錨栓 (Undercut)', shortLabel: '後置擴底錨栓', isCastIn: false },
@@ -352,18 +352,19 @@ export function analyzeConcreteCh17Anchors(
   // §17.6.2 錨栓之混凝土拉破強度 Ncb / Ncbg
   // ============================================================================
   // 檢查 §17.6.2.1.2：若受拉錨栓群有三邊或更多邊距 < 1.5*hef，須縮減有效埋深 hef
+  const isReferenceGroup = activeTensIdx.length === 0;
   const minLeftT = Math.min(...tensAnchors.map((a) => Math.max(pedNMm / 2 + a.xMm, 10)));
   const minRightT = Math.min(...tensAnchors.map((a) => Math.max(pedNMm / 2 - a.xMm, 10)));
   const minBotT = Math.min(...tensAnchors.map((a) => Math.max(pedBMm / 2 + a.yMm, 10)));
   const minTopT = Math.min(...tensAnchors.map((a) => Math.max(pedBMm / 2 - a.yMm, 10)));
   const fourEdgesT = [minLeftT, minRightT, minBotT, minTopT];
   const tightEdgesT = fourEdgesT.filter((d) => d < 1.5 * hefInputMm);
+  const caMaxTightMm = tightEdgesT.length > 0 ? Math.max(...tightEdgesT) : 0;
   const tensSpacing = computeAnchorSpacingStats(tensAnchors);
   let hefEffectiveMm = hefInputMm;
   let hefReducedByEdges = false;
   if (tightEdgesT.length >= 3) {
-    const caMaxTight = Math.max(...tightEdgesT);
-    const reduced = Math.max(caMaxTight / 1.5, tensSpacing.maxSpacingMm / 3);
+    const reduced = Math.max(caMaxTightMm / 1.5, tensSpacing.maxSpacingMm / 3);
     if (reduced < hefInputMm) {
       hefEffectiveMm = Math.max(reduced, 40);
       hefReducedByEdges = true;
@@ -371,18 +372,46 @@ export function analyzeConcreteCh17Anchors(
   }
 
   const aNcoMm2 = 9 * hefEffectiveMm * hefEffectiveMm;
-  const aNcMm2 = Math.min(
-    computeRectUnionAreaMm2(tensAnchors, 1.5 * hefEffectiveMm, pedNMm, pedBMm),
-    nTens * aNcoMm2
+  const aNcRawUnionMm2 = computeRectUnionAreaMm2(
+    tensAnchors,
+    1.5 * hefEffectiveMm,
+    pedNMm,
+    pedBMm
   );
+  const aNcCapMm2 = nTens * aNcoMm2;
+  const aNcMm2 = Math.min(aNcRawUnionMm2, aNcCapMm2);
 
-  // §17.6.2.2 單根基本拉破強度 Nb (SI: N, mm, MPa)
+  // 外包投影寬度與長度（供工程師手算 ANc 核對）
+  const projMinX = Math.max(
+    -pedNMm / 2,
+    Math.min(...tensAnchors.map((a) => a.xMm - 1.5 * hefEffectiveMm))
+  );
+  const projMaxX = Math.min(
+    pedNMm / 2,
+    Math.max(...tensAnchors.map((a) => a.xMm + 1.5 * hefEffectiveMm))
+  );
+  const projMinY = Math.max(
+    -pedBMm / 2,
+    Math.min(...tensAnchors.map((a) => a.yMm - 1.5 * hefEffectiveMm))
+  );
+  const projMaxY = Math.min(
+    pedBMm / 2,
+    Math.max(...tensAnchors.map((a) => a.yMm + 1.5 * hefEffectiveMm))
+  );
+  const projSpanXMm = Math.max(projMaxX - projMinX, 0);
+  const projSpanYMm = Math.max(projMaxY - projMinY, 0);
+
+  // §17.6.2.2 單根基本拉破強度 Nb（台灣 112 年規範公制 kgf, cm, kgf/cm²：
+  // 式 17.6.2.2.1：Nb = kc · λa · √fc' · hef^1.5，預埋 kc=10、後置 kc=7；
+  // 式 17.6.2.2.3：預埋擴頭且 28 cm ≤ hef ≤ 63.5 cm 時 Nb = 5.8 · λa · √fc' · hef^(5/3)）
   const kc = isCastIn ? 10 : 7;
   const useDeepCastFormula = isHeaded && hefEffectiveMm >= 280 && hefEffectiveMm <= 635;
-  const nbKN =
-    (useDeepCastFormula
-      ? 3.9 * lambdaAConcrete * Math.sqrt(fcEffMpa) * Math.pow(hefEffectiveMm, 5 / 3)
-      : kc * lambdaAConcrete * Math.sqrt(fcEffMpa) * Math.pow(hefEffectiveMm, 1.5)) / 1000;
+  const fcEffKgfCm2 = fcEffMpa * KGF_CM2_PER_MPA;
+  const hefEffCm = hefEffectiveMm / 10;
+  const nbKgf = useDeepCastFormula
+    ? 5.8 * lambdaAConcrete * Math.sqrt(fcEffKgfCm2) * Math.pow(hefEffCm, 5 / 3)
+    : kc * lambdaAConcrete * Math.sqrt(fcEffKgfCm2) * Math.pow(hefEffCm, 1.5);
+  const nbKN = (nbKgf / 1000) * KN_PER_TF;
 
   // §17.6.2.3 偏心修正因數 ψec,N（兩正交軸分別計算相乘）
   let eNxMm = 0;
@@ -423,6 +452,50 @@ export function analyzeConcreteCh17Anchors(
   const ncbgKN = (aNcMm2 / Math.max(aNcoMm2, 1)) * psiEcN * psiEdN * psiCN * psiCpN * nbKN;
   const phiNcbgKN = seismicTensionFactor * phiConcBreakoutTens * ncbgKN;
   const concBreakoutTensRatio = totalTensionKN > 0 ? totalTensionKN / Math.max(phiNcbgKN, 0.1) : 0;
+
+  const tensionBreakoutDetail = {
+    isReferenceGroup,
+    nTens,
+    totalTensionKN,
+    fcInputMpa: input.concreteFcMpa,
+    fcLimitMpa,
+    fcEffMpa,
+    edgeLeftMm: minLeftT,
+    edgeRightMm: minRightT,
+    edgeBottomMm: minBotT,
+    edgeTopMm: minTopT,
+    tightEdgeCount: tightEdgesT.length,
+    caMaxTightMm,
+    tensMaxSpacingMm: tensSpacing.maxSpacingMm,
+    hefInputMm,
+    hefEffectiveMm,
+    hefReducedByEdges,
+    projSpanXMm,
+    projSpanYMm,
+    aNcRawUnionMm2,
+    aNcCapMm2,
+    aNcMm2,
+    aNcoMm2,
+    kc,
+    useDeepCastFormula,
+    lambdaA: lambdaAConcrete,
+    nbKN,
+    eNxMm,
+    eNyMm,
+    psiEcNx,
+    psiEcNy,
+    psiEcN,
+    caMinTensMm,
+    psiEdN,
+    psiCN,
+    cacMm,
+    psiCpN,
+    ncbgKN,
+    phi: phiConcBreakoutTens,
+    seismicFactor: seismicTensionFactor,
+    phiNcbgKN,
+    ratio: concBreakoutTensRatio,
+  };
 
   // ============================================================================
   // §17.6.3 單根拔出強度 Npn (擴頭 / 彎鉤 / 後置膨脹、螺紋、擴底)
@@ -939,7 +1012,7 @@ export function analyzeConcreteCh17Anchors(
       capacityLabel: `φNsa = ${fmtForce(phiNsaSingleKN, unit)} (φ=${phiSteelTens.toFixed(2)})`,
       ratio: steelTensRatio,
       pass: steelTensRatio <= 1.0,
-      note: `${isDuctileSteel ? '韌性鋼材' : '脆性鋼材'}，Ase,N=${anchorTensionAreaAtMm2.toFixed(0)} mm²，futa=min(Fu,1.9Fy,8770)=${fmtStress(futaMpa, 0)}`,
+      note: `${isDuctileSteel ? '韌性鋼材' : '脆性鋼材'}，Ase,N=${anchorTensionAreaAtMm2.toFixed(0)} mm²，futa=min(Fu,1.9Fy,8600)=${fmtStress(futaMpa, 0)}`,
     },
     {
       id: 'ch17-conc-breakout-tens',
@@ -1195,6 +1268,7 @@ export function analyzeConcreteCh17Anchors(
     psiCN,
     psiCpN,
     phiNcbgKN,
+    tensionBreakoutDetail,
     psiCP,
     phiNpnSingleKN,
     sideFaceBlowoutApplicable,

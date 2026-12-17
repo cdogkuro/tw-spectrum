@@ -363,6 +363,50 @@ export interface ConcreteCh17AnchorResult {
   psiCN: number;
   psiCpN: number;
   phiNcbgKN: number;
+  /** §17.6.2 混凝土拉破強度完整中間參數（供與台灣 112 年混凝土規範逐項核對） */
+  tensionBreakoutDetail: {
+    isReferenceGroup: boolean;
+    nTens: number;
+    totalTensionKN: number;
+    fcInputMpa: number;
+    fcLimitMpa: number;
+    fcEffMpa: number;
+    edgeLeftMm: number;
+    edgeRightMm: number;
+    edgeBottomMm: number;
+    edgeTopMm: number;
+    tightEdgeCount: number;
+    caMaxTightMm: number;
+    tensMaxSpacingMm: number;
+    hefInputMm: number;
+    hefEffectiveMm: number;
+    hefReducedByEdges: boolean;
+    projSpanXMm: number;
+    projSpanYMm: number;
+    aNcRawUnionMm2: number;
+    aNcCapMm2: number;
+    aNcMm2: number;
+    aNcoMm2: number;
+    kc: number;
+    useDeepCastFormula: boolean;
+    lambdaA: number;
+    nbKN: number;
+    eNxMm: number;
+    eNyMm: number;
+    psiEcNx: number;
+    psiEcNy: number;
+    psiEcN: number;
+    caMinTensMm: number;
+    psiEdN: number;
+    psiCN: number;
+    cacMm: number;
+    psiCpN: number;
+    ncbgKN: number;
+    phi: number;
+    seismicFactor: number;
+    phiNcbgKN: number;
+    ratio: number;
+  };
   psiCP: number;
   phiNpnSingleKN: number;
   sideFaceBlowoutApplicable: boolean;
@@ -768,7 +812,7 @@ export interface SteelBasePlateResult {
   tpTensReqMm: number;
   tpReqMm: number;
   plateThicknessRatio: number;
-  // 2D Plate FEM results (midas Design+ mode)
+  // 2D Plate FEM results
   femMxxKNmPerM: number;
   femMyyKNmPerM: number;
   femMxyKNmPerM: number;

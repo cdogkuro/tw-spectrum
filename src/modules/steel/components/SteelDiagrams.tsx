@@ -1,5 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { formatForce, formatMoment, formatStress, KN_PER_TF } from '../engine/steelDesignEngine';
+import {
+  BasePlate3DObliqueGroup,
+  BASE_PLATE_3D_PRESETS,
+  type BasePlate3DCamera,
+  type BasePlate3DPresetId,
+  type BasePlateViewMode,
+} from './BasePlate3DObliqueGroup';
 import type {
   CustomAnchorCoord,
   CustomBoltCoord,
@@ -13,6 +20,9 @@ import type {
   SteelRbsResult,
   SteelUnitSystem,
 } from '../types/steel';
+
+export { BASE_PLATE_3D_PRESETS };
+export type { BasePlate3DCamera, BasePlate3DPresetId, BasePlateViewMode };
 
 interface ThemePalette {
   bg: string;
@@ -589,7 +599,9 @@ export const BoltConnectionSvg: React.FC<{
   interactive?: boolean;
   snapMm?: number;
   selectedBoltId?: string | null;
+  selectedBoltIds?: string[];
   onSelectBolt?: (id: string | null) => void;
+  onSelectBolts?: (ids: string[]) => void;
   onChangeCustomBolts?: (
     bolts: CustomBoltCoord[],
     plateWidthMm: number,
@@ -603,18 +615,41 @@ export const BoltConnectionSvg: React.FC<{
   interactive = false,
   snapMm = 5,
   selectedBoltId = null,
+  selectedBoltIds,
   onSelectBolt,
+  onSelectBolts,
   onChangeCustomBolts,
 }) => {
   const c = getPalette(isDark);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [marquee, setMarquee] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    additive: boolean;
+  } | null>(null);
+  const justMarqueedRef = useRef(false);
   const dragSnapshotRef = useRef<{
     boltId: string;
-    bolts: CustomBoltCoord[];
+    movingIds: Set<string>;
+    startPosMm: { xMm: number; yMm: number };
+    origBolts: CustomBoltCoord[];
     plateW: number;
     plateH: number;
   } | null>(null);
+
+  const effectiveSelectedIds = selectedBoltIds ?? (selectedBoltId ? [selectedBoltId] : []);
+  const selectedSet = new Set(effectiveSelectedIds);
+  const notifySelection = (ids: string[]) => {
+    const dedup = Array.from(new Set(ids));
+    if (onSelectBolts) {
+      onSelectBolts(dedup);
+    } else {
+      onSelectBolt?.(dedup.length > 0 ? dedup[dedup.length - 1] : null);
+    }
+  };
 
   const W = 620;
   const H = 370;
@@ -641,7 +676,7 @@ export const BoltConnectionSvg: React.FC<{
   const cgSvgY = toSvgY(result.centroidYMm);
   const maxForce = Math.max(result.maxBoltShearKN, 1);
 
-  const clientToPlateMm = (clientX: number, clientY: number) => {
+  const clientToSvgPt = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
     if (!svg) return null;
     const ctm = svg.getScreenCTM();
@@ -650,6 +685,12 @@ export const BoltConnectionSvg: React.FC<{
     pt.x = clientX;
     pt.y = clientY;
     const svgPt = pt.matrixTransform(ctm.inverse());
+    return { x: svgPt.x, y: svgPt.y };
+  };
+
+  const clientToPlateMm = (clientX: number, clientY: number) => {
+    const svgPt = clientToSvgPt(clientX, clientY);
+    if (!svgPt) return null;
     const rawX = (svgPt.x - plateLeftX) / scale;
     const rawY = (plateMidY - svgPt.y) / scale;
     return { xMm: rawX, yMm: rawY };
@@ -665,18 +706,85 @@ export const BoltConnectionSvg: React.FC<{
     return { xMm: cx, yMm: cy };
   };
 
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive || e.button !== 0) return;
+    const svgPt = clientToSvgPt(e.clientX, e.clientY);
+    if (!svgPt) return;
+    (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
+    setMarquee({
+      x1: svgPt.x,
+      y1: svgPt.y,
+      x2: svgPt.x,
+      y2: svgPt.y,
+      additive: e.shiftKey,
+    });
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!marquee) return;
+    const svgPt = clientToSvgPt(e.clientX, e.clientY);
+    if (!svgPt) return;
+    setMarquee((prev) => (prev ? { ...prev, x2: svgPt.x, y2: svgPt.y } : null));
+  };
+
+  const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!marquee) return;
+    try {
+      (e.currentTarget as SVGSVGElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore if already released
+    }
+    const dist = Math.hypot(marquee.x2 - marquee.x1, marquee.y2 - marquee.y1);
+    if (dist >= 5) {
+      const minX = Math.min(marquee.x1, marquee.x2);
+      const maxX = Math.max(marquee.x1, marquee.x2);
+      const minY = Math.min(marquee.y1, marquee.y2);
+      const maxY = Math.max(marquee.y1, marquee.y2);
+      const hitIds = result.boltForces
+        .filter((bf) => {
+          const bx = toSvgX(bf.plateXMm);
+          const by = toSvgY(bf.plateYMm);
+          return bx >= minX && bx <= maxX && by >= minY && by <= maxY;
+        })
+        .map((bf) => bf.id);
+      const nextIds = marquee.additive ? [...effectiveSelectedIds, ...hitIds] : hitIds;
+      notifySelection(nextIds);
+      justMarqueedRef.current = true;
+      window.setTimeout(() => {
+        justMarqueedRef.current = false;
+      }, 0);
+    }
+    setMarquee(null);
+  };
+
   const handleBoltPointerDown = (
     e: React.PointerEvent<SVGGElement>,
     boltId: string
   ) => {
     if (!interactive || !onChangeCustomBolts) return;
     e.stopPropagation();
+    if (e.shiftKey) {
+      const next = selectedSet.has(boltId)
+        ? effectiveSelectedIds.filter((id) => id !== boltId)
+        : [...effectiveSelectedIds, boltId];
+      notifySelection(next);
+      return;
+    }
+    const pos = clientToPlateMm(e.clientX, e.clientY);
+    if (!pos) return;
     (e.currentTarget as SVGGElement).setPointerCapture(e.pointerId);
-    onSelectBolt?.(boltId);
+    const movingIds = selectedSet.has(boltId)
+      ? new Set(effectiveSelectedIds)
+      : new Set([boltId]);
+    if (!selectedSet.has(boltId)) {
+      notifySelection([boltId]);
+    }
     setDraggingId(boltId);
     dragSnapshotRef.current = {
       boltId,
-      bolts: result.boltForces.map((bf) => ({
+      movingIds,
+      startPosMm: pos,
+      origBolts: result.boltForces.map((bf) => ({
         id: bf.id,
         xMm: Math.round(bf.plateXMm * 10) / 10,
         yMm: Math.round(bf.plateYMm * 10) / 10,
@@ -692,11 +800,43 @@ export const BoltConnectionSvg: React.FC<{
     const pos = clientToPlateMm(e.clientX, e.clientY);
     if (!pos) return;
     const step = e.shiftKey ? 1 : snapMm;
-    const nextCoord = snapAndClamp(pos.xMm, pos.yMm, snap.plateW, snap.plateH, step);
-    const updated = snap.bolts.map((b) =>
-      b.id === snap.boltId ? { ...b, xMm: nextCoord.xMm, yMm: nextCoord.yMm } : b
+    if (snap.movingIds.size <= 1) {
+      const nextCoord = snapAndClamp(pos.xMm, pos.yMm, snap.plateW, snap.plateH, step);
+      const updated = snap.origBolts.map((b) =>
+        b.id === snap.boltId ? { ...b, xMm: nextCoord.xMm, yMm: nextCoord.yMm } : b
+      );
+      onChangeCustomBolts(updated, snap.plateW, snap.plateH);
+      return;
+    }
+    // Rigid-body group drag preserving bolt-to-bolt spacing
+    const s = Math.max(step, 1);
+    const rawDx = Math.round((pos.xMm - snap.startPosMm.xMm) / s) * s;
+    const rawDy = Math.round((pos.yMm - snap.startPosMm.yMm) / s) * s;
+    const minXBound = 10;
+    const maxXBound = Math.max(snap.plateW - 10, 10);
+    const halfH = Math.max(snap.plateH / 2 - 10, 0);
+    let minDx = -Infinity;
+    let maxDx = Infinity;
+    let minDy = -Infinity;
+    let maxDy = Infinity;
+    for (const b of snap.origBolts) {
+      if (!snap.movingIds.has(b.id)) continue;
+      minDx = Math.max(minDx, minXBound - b.xMm);
+      maxDx = Math.min(maxDx, maxXBound - b.xMm);
+      minDy = Math.max(minDy, -halfH - b.yMm);
+      maxDy = Math.min(maxDy, halfH - b.yMm);
+    }
+    const clampedDx = Math.max(minDx, Math.min(maxDx, rawDx));
+    const clampedDy = Math.max(minDy, Math.min(maxDy, rawDy));
+    const updated = snap.origBolts.map((b) =>
+      snap.movingIds.has(b.id)
+        ? {
+            ...b,
+            xMm: Math.round((b.xMm + clampedDx) * 10) / 10,
+            yMm: Math.round((b.yMm + clampedDy) * 10) / 10,
+          }
+        : b
     );
-    snap.bolts = updated;
     onChangeCustomBolts(updated, snap.plateW, snap.plateH);
   };
 
@@ -730,8 +870,24 @@ export const BoltConnectionSvg: React.FC<{
       { id: newId, xMm: coord.xMm, yMm: coord.yMm },
     ];
     onChangeCustomBolts(nextBolts, plateW, plateH);
-    onSelectBolt?.(newId);
+    notifySelection([newId]);
   };
+
+  // Live preview of bolts inside active marquee box
+  const marqueePreviewSet = (() => {
+    const s = new Set<string>();
+    if (!marquee || Math.hypot(marquee.x2 - marquee.x1, marquee.y2 - marquee.y1) < 5) return s;
+    const minX = Math.min(marquee.x1, marquee.x2);
+    const maxX = Math.max(marquee.x1, marquee.x2);
+    const minY = Math.min(marquee.y1, marquee.y2);
+    const maxY = Math.max(marquee.y1, marquee.y2);
+    for (const bf of result.boltForces) {
+      const bx = toSvgX(bf.plateXMm);
+      const by = toSvgY(bf.plateYMm);
+      if (bx >= minX && bx <= maxX && by >= minY && by <= maxY) s.add(bf.id);
+    }
+    return s;
+  })();
 
   // Subtle CAD snap grid inside the shear tab plate
   const gridStepMm = result.plateHeightMm > 450 || result.plateWidthMm > 350 ? 50 : 25;
@@ -875,7 +1031,17 @@ export const BoltConnectionSvg: React.FC<{
       ref={svgRef}
       viewBox={`0 0 ${W} ${H}`}
       className="h-full w-full select-none touch-none"
-      onClick={() => onSelectBolt?.(null)}
+      onPointerDown={handleSvgPointerDown}
+      onPointerMove={handleSvgPointerMove}
+      onPointerUp={handleSvgPointerUp}
+      onPointerCancel={handleSvgPointerUp}
+      onClick={() => {
+        if (justMarqueedRef.current) {
+          justMarqueedRef.current = false;
+          return;
+        }
+        notifySelection([]);
+      }}
     >
       <rect width={W} height={H} fill={c.bg} rx={4} />
       <text x={14} y={20} fill={c.ink} fontSize={11.5} fontWeight={700}>
@@ -1234,8 +1400,10 @@ export const BoltConnectionSvg: React.FC<{
         const bx = toSvgX(bf.plateXMm);
         const by = toSvgY(bf.plateYMm);
         const isMax = Math.abs(bf.resultantKN - result.maxBoltShearKN) < 0.05;
-        const isSelected = bf.id === selectedBoltId;
-        const isDragging = bf.id === draggingId;
+        const isSelected = selectedSet.has(bf.id) || marqueePreviewSet.has(bf.id);
+        const isDragging =
+          bf.id === draggingId ||
+          (draggingId !== null && dragSnapshotRef.current?.movingIds.has(bf.id));
         const arrowLen = (bf.resultantKN / maxForce) * 28;
         const ux = bf.resultantKN > 0 ? bf.vxKN / bf.resultantKN : 0;
         const uy = bf.resultantKN > 0 ? bf.vyKN / bf.resultantKN : 1;
@@ -1259,7 +1427,6 @@ export const BoltConnectionSvg: React.FC<{
             onPointerUp={handleBoltPointerUp}
             onClick={(e) => {
               e.stopPropagation();
-              onSelectBolt?.(bf.id);
             }}
             className={
               interactive
@@ -1400,6 +1567,42 @@ export const BoltConnectionSvg: React.FC<{
           {input.weldSides === 2 ? '雙側' : '單側'}角焊 w={input.weldLegMm} · L={input.weldLengthMm} mm
         </text>
       </g>
+
+      {/* Active Marquee Selection Box */}
+      {marquee && Math.hypot(marquee.x2 - marquee.x1, marquee.y2 - marquee.y1) >= 5 && (() => {
+        const mx = Math.min(marquee.x1, marquee.x2);
+        const my = Math.min(marquee.y1, marquee.y2);
+        const mw = Math.abs(marquee.x2 - marquee.x1);
+        const mh = Math.abs(marquee.y2 - marquee.y1);
+        return (
+          <g pointerEvents="none">
+            <rect
+              x={mx}
+              y={my}
+              width={mw}
+              height={mh}
+              fill={c.accent}
+              fillOpacity={0.14}
+              stroke={c.accent}
+              strokeWidth={1.2}
+              strokeDasharray="4 2.5"
+            />
+            {marqueePreviewSet.size > 0 && (
+              <text
+                x={mx + mw - 3}
+                y={my + mh - 4}
+                fill={c.accent}
+                fontSize={8.2}
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                textAnchor="end"
+              >
+                窗選 {marqueePreviewSet.size} 支
+              </text>
+            )}
+          </g>
+        );
+      })()}
     </svg>
   );
 };
@@ -1593,8 +1796,13 @@ export const BasePlateSvg: React.FC<{
   interactive?: boolean;
   snapMm?: number;
   selectedAnchorId?: string | null;
+  selectedAnchorIds?: string[];
   onSelectAnchor?: (id: string | null) => void;
+  onSelectAnchors?: (ids: string[]) => void;
   onChangeCustomAnchors?: (anchors: CustomAnchorCoord[]) => void;
+  sectionViewMode?: BasePlateViewMode;
+  camera3D?: BasePlate3DCamera;
+  onChangeCamera3D?: (next: BasePlate3DCamera) => void;
 }> = ({
   input,
   result,
@@ -1603,13 +1811,48 @@ export const BasePlateSvg: React.FC<{
   interactive = false,
   snapMm = 10,
   selectedAnchorId = null,
+  selectedAnchorIds,
   onSelectAnchor,
+  onSelectAnchors,
   onChangeCustomAnchors,
+  sectionViewMode = '3d',
+  camera3D,
+  onChangeCamera3D,
 }) => {
   const c = getPalette(isDark);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
-  const dragSnapshotRef = useRef<CustomAnchorCoord[]>([]);
+  const [marquee, setMarquee] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    additive: boolean;
+  } | null>(null);
+  const justMarqueedRef = useRef(false);
+  const dragSnapshotRef = useRef<{
+    anchorId: string;
+    movingIds: Set<string>;
+    startPosMm: { xMm: number; yMm: number };
+    origAnchors: CustomAnchorCoord[];
+  } | null>(null);
+  const [internalCamera, setInternalCamera] = useState<BasePlate3DCamera>({
+    yawDeg: BASE_PLATE_3D_PRESETS[0].yawDeg,
+    pitchDeg: BASE_PLATE_3D_PRESETS[0].pitchDeg,
+  });
+  const activeCamera = camera3D ?? internalCamera;
+  const handleCameraChange = onChangeCamera3D ?? setInternalCamera;
+
+  const effectiveSelectedIds = selectedAnchorIds ?? (selectedAnchorId ? [selectedAnchorId] : []);
+  const selectedSet = new Set(effectiveSelectedIds);
+  const notifySelection = (ids: string[]) => {
+    const dedup = Array.from(new Set(ids));
+    if (onSelectAnchors) {
+      onSelectAnchors(dedup);
+    } else {
+      onSelectAnchor?.(dedup.length > 0 ? dedup[dedup.length - 1] : null);
+    }
+  };
 
   const W = 796;
   const H = 456;
@@ -1663,7 +1906,7 @@ export const BasePlateSvg: React.FC<{
   const anchors = result.anchors;
   const minEdgeClamp = Math.min(Math.max(input.anchorDiaMm, 20), Math.min(plateN, plateB) * 0.35);
 
-  const clientToPlateCenterMm = (clientX: number, clientY: number) => {
+  const clientToSvgPt = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
     if (!svg) return null;
     const ctm = svg.getScreenCTM();
@@ -1672,6 +1915,12 @@ export const BasePlateSvg: React.FC<{
     pt.x = clientX;
     pt.y = clientY;
     const local = pt.matrixTransform(ctm.inverse());
+    return { x: local.x, y: local.y };
+  };
+
+  const clientToPlateCenterMm = (clientX: number, clientY: number) => {
+    const local = clientToSvgPt(clientX, clientY);
+    if (!local) return null;
     return {
       xMm: (local.x - planCx) / pScale,
       yMm: (planCy - local.y) / pScale,
@@ -1690,26 +1939,138 @@ export const BasePlateSvg: React.FC<{
     };
   };
 
+  const handlePlanSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive || e.button !== 0) return;
+    const pt = clientToSvgPt(e.clientX, e.clientY);
+    // Start marquee only inside the left Plan View pane (right pane x >= 404 is 3D orbit / elevation)
+    if (!pt || pt.x >= 404) return;
+    (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
+    setMarquee({
+      x1: pt.x,
+      y1: pt.y,
+      x2: pt.x,
+      y2: pt.y,
+      additive: e.shiftKey,
+    });
+  };
+
+  const handlePlanSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!marquee) return;
+    const pt = clientToSvgPt(e.clientX, e.clientY);
+    if (!pt) return;
+    setMarquee((prev) =>
+      prev
+        ? {
+            ...prev,
+            x2: Math.max(2, Math.min(402, pt.x)),
+            y2: Math.max(2, Math.min(H - 2, pt.y)),
+          }
+        : null
+    );
+  };
+
+  const handlePlanSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!marquee) return;
+    try {
+      (e.currentTarget as SVGSVGElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const dist = Math.hypot(marquee.x2 - marquee.x1, marquee.y2 - marquee.y1);
+    if (dist >= 5) {
+      const minX = Math.min(marquee.x1, marquee.x2);
+      const maxX = Math.max(marquee.x1, marquee.x2);
+      const minY = Math.min(marquee.y1, marquee.y2);
+      const maxY = Math.max(marquee.y1, marquee.y2);
+      const hitIds = anchors
+        .filter((a) => {
+          const ax = toPlanX(a.xMm);
+          const ay = toPlanY(a.yMm);
+          return ax >= minX && ax <= maxX && ay >= minY && ay <= maxY;
+        })
+        .map((a) => a.id);
+      const nextIds = marquee.additive ? [...effectiveSelectedIds, ...hitIds] : hitIds;
+      notifySelection(nextIds);
+      justMarqueedRef.current = true;
+      window.setTimeout(() => {
+        justMarqueedRef.current = false;
+      }, 0);
+    }
+    setMarquee(null);
+  };
+
   const handleAnchorPointerDown = (
     e: React.PointerEvent<SVGGElement>,
     anchorId: string
   ) => {
     if (!interactive || !onChangeCustomAnchors) return;
     e.stopPropagation();
+    if (e.shiftKey) {
+      const next = selectedSet.has(anchorId)
+        ? effectiveSelectedIds.filter((id) => id !== anchorId)
+        : [...effectiveSelectedIds, anchorId];
+      notifySelection(next);
+      return;
+    }
+    const pos = clientToPlateCenterMm(e.clientX, e.clientY);
+    if (!pos) return;
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
-    onSelectAnchor?.(anchorId);
+    const movingIds = selectedSet.has(anchorId)
+      ? new Set(effectiveSelectedIds)
+      : new Set([anchorId]);
+    if (!selectedSet.has(anchorId)) {
+      notifySelection([anchorId]);
+    }
     setDraggingId(anchorId);
-    dragSnapshotRef.current = anchors.map((a) => ({ ...a }));
+    dragSnapshotRef.current = {
+      anchorId,
+      movingIds,
+      startPosMm: pos,
+      origAnchors: anchors.map((a) => ({ ...a })),
+    };
   };
 
   const handleAnchorPointerMove = (e: React.PointerEvent<SVGGElement>) => {
-    if (!draggingId || !interactive || !onChangeCustomAnchors) return;
+    const snap = dragSnapshotRef.current;
+    if (!draggingId || !snap || !interactive || !onChangeCustomAnchors) return;
     const pos = clientToPlateCenterMm(e.clientX, e.clientY);
     if (!pos) return;
     const step = e.shiftKey ? 1 : snapMm;
-    const { xMm, yMm } = snapAndClamp(pos.xMm, pos.yMm, step);
-    const next = dragSnapshotRef.current.map((a) =>
-      a.id === draggingId ? { ...a, xMm, yMm } : a
+    if (snap.movingIds.size <= 1) {
+      const { xMm, yMm } = snapAndClamp(pos.xMm, pos.yMm, step);
+      const next = snap.origAnchors.map((a) =>
+        a.id === draggingId ? { ...a, xMm, yMm } : a
+      );
+      onChangeCustomAnchors(next);
+      return;
+    }
+    // Rigid-body group drag preserving anchor-to-anchor spacing
+    const s = Math.max(step, 1);
+    const rawDx = Math.round((pos.xMm - snap.startPosMm.xMm) / s) * s;
+    const rawDy = Math.round((pos.yMm - snap.startPosMm.yMm) / s) * s;
+    const maxX = Math.max(plateN / 2 - minEdgeClamp, 0);
+    const maxY = Math.max(plateB / 2 - minEdgeClamp, 0);
+    let minDx = -Infinity;
+    let maxDx = Infinity;
+    let minDy = -Infinity;
+    let maxDy = Infinity;
+    for (const a of snap.origAnchors) {
+      if (!snap.movingIds.has(a.id)) continue;
+      minDx = Math.max(minDx, -maxX - a.xMm);
+      maxDx = Math.min(maxDx, maxX - a.xMm);
+      minDy = Math.max(minDy, -maxY - a.yMm);
+      maxDy = Math.min(maxDy, maxY - a.yMm);
+    }
+    const clampedDx = Math.max(minDx, Math.min(maxDx, rawDx));
+    const clampedDy = Math.max(minDy, Math.min(maxDy, rawDy));
+    const next = snap.origAnchors.map((a) =>
+      snap.movingIds.has(a.id)
+        ? {
+            ...a,
+            xMm: Math.round((a.xMm + clampedDx) * 10) / 10,
+            yMm: Math.round((a.yMm + clampedDy) * 10) / 10,
+          }
+        : a
     );
     onChangeCustomAnchors(next);
   };
@@ -1721,6 +2082,7 @@ export const BasePlateSvg: React.FC<{
     } catch {
       // ignore if pointer capture already released
     }
+    dragSnapshotRef.current = null;
     setDraggingId(null);
   };
 
@@ -1735,8 +2097,23 @@ export const BasePlateSvg: React.FC<{
       { id: newId, xMm, yMm },
     ];
     onChangeCustomAnchors(next);
-    onSelectAnchor?.(newId);
+    notifySelection([newId]);
   };
+
+  const marqueePreviewSet = (() => {
+    const s = new Set<string>();
+    if (!marquee || Math.hypot(marquee.x2 - marquee.x1, marquee.y2 - marquee.y1) < 5) return s;
+    const minX = Math.min(marquee.x1, marquee.x2);
+    const maxX = Math.max(marquee.x1, marquee.x2);
+    const minY = Math.min(marquee.y1, marquee.y2);
+    const maxY = Math.max(marquee.y1, marquee.y2);
+    for (const a of anchors) {
+      const ax = toPlanX(a.xMm);
+      const ay = toPlanY(a.yMm);
+      if (ax >= minX && ax <= maxX && ay >= minY && ay <= maxY) s.add(a.id);
+    }
+    return s;
+  })();
 
   // Clustered unique X-coordinates (measured from left plate edge, 0 -> plateN)
   const xFromLeftMm = clusterAxisCoords(
@@ -1895,9 +2272,12 @@ export const BasePlateSvg: React.FC<{
   });
 
   // Selected anchor live readout details
-  const selectedIndex = selectedAnchorId
-    ? anchors.findIndex((a) => a.id === selectedAnchorId)
-    : -1;
+  const primaryAnchorId =
+    effectiveSelectedIds.length === 1 ? effectiveSelectedIds[0] : selectedAnchorId;
+  const selectedIndex =
+    effectiveSelectedIds.length === 1 && primaryAnchorId
+      ? anchors.findIndex((a) => a.id === primaryAnchorId)
+      : -1;
   const selectedAnchor = selectedIndex >= 0 ? anchors[selectedIndex] : null;
   const pedStrokeCol = isDark ? '#94a3b8' : '#475569';
 
@@ -2086,9 +2466,17 @@ export const BasePlateSvg: React.FC<{
     <svg
       ref={svgRef}
       viewBox={`0 0 ${W} ${H}`}
-      className="h-full w-full select-none"
+      className="h-full w-full select-none touch-none"
+      onPointerDown={handlePlanSvgPointerDown}
+      onPointerMove={handlePlanSvgPointerMove}
+      onPointerUp={handlePlanSvgPointerUp}
+      onPointerCancel={handlePlanSvgPointerUp}
       onClick={() => {
-        if (interactive && !draggingId) onSelectAnchor?.(null);
+        if (justMarqueedRef.current) {
+          justMarqueedRef.current = false;
+          return;
+        }
+        if (interactive && !draggingId) notifySelection([]);
       }}
     >
       <defs>
@@ -2142,7 +2530,7 @@ export const BasePlateSvg: React.FC<{
       </defs>
       <rect width={W} height={H} fill={c.bg} rx={4} />
       <text x={16} y={22} fill={c.ink} fontSize={11.5} fontWeight={700}>
-        柱底板（midas Design+ 線性接觸＋2D 板 FEM）與錨栓受力分佈圖
+        柱底板（線性接觸＋2D 板 FEM）與錨栓受力分佈圖
       </text>
       <text
         x={W - 16}
@@ -2660,7 +3048,7 @@ export const BasePlateSvg: React.FC<{
       {anchors.map((a, idx) => {
         const ax = toPlanX(a.xMm);
         const ay = toPlanY(a.yMm);
-        const isSelected = selectedAnchorId === a.id;
+        const isSelected = selectedSet.has(a.id) || marqueePreviewSet.has(a.id);
         const af = result.anchorForces[idx];
         const util = anchorUtils[idx] ?? 0;
         const { fill: fillCol, textFill } = getAnchorStressStyle(util);
@@ -2673,7 +3061,6 @@ export const BasePlateSvg: React.FC<{
             onClick={(e) => {
               if (!interactive) return;
               e.stopPropagation();
-              onSelectAnchor?.(a.id);
             }}
             onPointerDown={(e) => handleAnchorPointerDown(e, a.id)}
             onPointerMove={handleAnchorPointerMove}
@@ -2991,8 +3378,56 @@ export const BasePlateSvg: React.FC<{
         })}
       </g>
 
-      {/* Bottom Plan Summary OR Selected Anchor Live Readout (including individual Ti, Vi, D/C & pedestal ca) */}
-      {selectedAnchor ? (() => {
+      {/* Active Plan View Marquee Selection Box */}
+      {marquee && Math.hypot(marquee.x2 - marquee.x1, marquee.y2 - marquee.y1) >= 5 && (() => {
+        const mx = Math.min(marquee.x1, marquee.x2);
+        const my = Math.min(marquee.y1, marquee.y2);
+        const mw = Math.abs(marquee.x2 - marquee.x1);
+        const mh = Math.abs(marquee.y2 - marquee.y1);
+        return (
+          <g pointerEvents="none">
+            <rect
+              x={mx}
+              y={my}
+              width={mw}
+              height={mh}
+              fill={c.accent}
+              fillOpacity={0.14}
+              stroke={c.accent}
+              strokeWidth={1.2}
+              strokeDasharray="4 2.5"
+            />
+            {marqueePreviewSet.size > 0 && (
+              <text
+                x={mx + mw - 3}
+                y={my + mh - 4}
+                fill={c.accent}
+                fontSize={8.0}
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                textAnchor="end"
+              >
+                窗選 {marqueePreviewSet.size} 支
+              </text>
+            )}
+          </g>
+        );
+      })()}
+
+      {/* Bottom Plan Summary OR Selected Anchor(s) Live Readout */}
+      {effectiveSelectedIds.length > 1 ? (
+        <text
+          x={planCx}
+          y={H - 9}
+          fill={c.accent}
+          fontSize={8.0}
+          fontFamily="JetBrains Mono, monospace"
+          fontWeight={700}
+          textAnchor="middle"
+        >
+          已窗選 {effectiveSelectedIds.length} 支錨栓 · 可直接拖曳群組或使用上方 ΔX/ΔY 平移
+        </text>
+      ) : selectedAnchor ? (() => {
         const selForce = result.anchorForces[selectedIndex];
         const selUtil = anchorUtils[selectedIndex] ?? 0;
         const caL = pedN / 2 + selectedAnchor.xMm;
@@ -3028,10 +3463,31 @@ export const BasePlateSvg: React.FC<{
         </text>
       )}
 
-      {/* ================= ELEVATION VIEW (Right: X-Z plane looking toward +Y) ================= */}
-      <text x={elX0 + elW / 2} y={42} fill={c.muted} fontSize={9.4} textAnchor="middle">
-        側視立面圖 (X-Z 平面) · 基座 ({pedN} × {pedHeightMm} mm) 與支承應力
-      </text>
+      {/* ================= ELEVATION / 3D OBLIQUE VIEW (Right Pane) ================= */}
+      {sectionViewMode === '3d' ? (
+        <BasePlate3DObliqueGroup
+          input={input}
+          result={result}
+          unit={unit}
+          isDark={isDark}
+          camera={activeCamera}
+          onChangeCamera={handleCameraChange}
+          anchorUtils={anchorUtils}
+          selectedAnchorId={primaryAnchorId}
+          selectedAnchorIds={effectiveSelectedIds}
+          onSelectAnchor={(id) => notifySelection(id ? [id] : [])}
+          interactive={interactive}
+          paneLeft={406}
+          paneTop={34}
+          paneWidth={388}
+          paneHeight={414}
+          svgHeight={H}
+        />
+      ) : (
+        <>
+          <text x={elX0 + elW / 2} y={42} fill={c.muted} fontSize={9.4} textAnchor="middle">
+            側視立面圖 (X-Z 平面) · 基座 ({pedN} × {pedHeightMm} mm) 與支承應力
+          </text>
 
       {/* Elevation Coordinate Triad (+X right, +Z up, +Y into screen ⊗) */}
       <g fontFamily="JetBrains Mono, monospace" fontSize={7.4} fill={c.accent} pointerEvents="none">
@@ -3478,9 +3934,11 @@ export const BasePlateSvg: React.FC<{
         );
       })()}
 
-      <text x={elX0 + elW / 2} y={H - 10} fill={c.muted} fontSize={8.0} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
-        fc&apos;={formatStress(input.concreteFcMpa, 0)} · tp={input.plateThicknessMm}mm{groutMm > 0 ? ` · 無收縮水泥層 tg=${groutMm}mm` : ''} · ex={result.eccentricityMm.toFixed(0)} ey={result.eccentricityYMm.toFixed(0)} mm
-      </text>
+          <text x={elX0 + elW / 2} y={H - 10} fill={c.muted} fontSize={8.0} fontFamily="JetBrains Mono, monospace" textAnchor="middle">
+            fc&apos;={formatStress(input.concreteFcMpa, 0)} · tp={input.plateThicknessMm}mm{groutMm > 0 ? ` · 無收縮水泥層 tg=${groutMm}mm` : ''} · ex={result.eccentricityMm.toFixed(0)} ey={result.eccentricityYMm.toFixed(0)} mm
+          </text>
+        </>
+      )}
     </svg>
   );
 };

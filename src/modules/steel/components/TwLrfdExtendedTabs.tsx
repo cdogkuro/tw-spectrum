@@ -27,6 +27,7 @@ import {
   TwConnDetailDiagram,
   TwLoadCombServiceDiagram,
 } from './TwLrfdExtendedDiagrams';
+import { SteelNumberInput } from './SteelNumberInput';
 import {
   SteelCalcProcessPanel,
   buildCompositeCalcSteps,
@@ -214,8 +215,7 @@ export const TwCompositeTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>混凝土 fc&apos; (kgf/cm²)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 step="10"
                 value={toDispStress(input.fcMpa)}
                 onChange={(e) => setInput((p) => ({ ...p, fcMpa: fromDispStress(e.target.value, 280) }))}
@@ -228,8 +228,7 @@ export const TwCompositeTab: React.FC<{
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className={LABEL_CLS}>梁跨度 L (m)</label>
-                <input
-                  type="number"
+                <SteelNumberInput
                   step="0.5"
                   value={input.lengthM}
                   onChange={(e) => setInput((p) => ({ ...p, lengthM: numVal(e.target.value, 9) }))}
@@ -238,8 +237,7 @@ export const TwCompositeTab: React.FC<{
               </div>
               <div>
                 <label className={LABEL_CLS}>梁中心距 s (m)</label>
-                <input
-                  type="number"
+                <SteelNumberInput
                   step="0.2"
                   value={input.beamSpacingM}
                   onChange={(e) =>
@@ -250,8 +248,7 @@ export const TwCompositeTab: React.FC<{
               </div>
               <div>
                 <label className={LABEL_CLS}>樓版總厚 tc (mm)</label>
-                <input
-                  type="number"
+                <SteelNumberInput
                   value={input.slabThicknessMm}
                   onChange={(e) =>
                     setInput((p) => ({ ...p, slabThicknessMm: numVal(e.target.value, 150) }))
@@ -261,8 +258,7 @@ export const TwCompositeTab: React.FC<{
               </div>
               <div>
                 <label className={LABEL_CLS}>鋼承板肋高 hr (mm)</label>
-                <input
-                  type="number"
+                <SteelNumberInput
                   value={input.deckRibHeightMm}
                   onChange={(e) =>
                     setInput((p) => ({ ...p, deckRibHeightMm: numVal(e.target.value, 50) }))
@@ -272,8 +268,7 @@ export const TwCompositeTab: React.FC<{
               </div>
               <div>
                 <label className={LABEL_CLS}>剪力釘直徑 (mm)</label>
-                <input
-                  type="number"
+                <SteelNumberInput
                   value={input.studDiaMm}
                   onChange={(e) =>
                     setInput((p) => ({ ...p, studDiaMm: numVal(e.target.value, 19) }))
@@ -283,8 +278,7 @@ export const TwCompositeTab: React.FC<{
               </div>
               <div>
                 <label className={LABEL_CLS}>半跨剪力釘數</label>
-                <input
-                  type="number"
+                <SteelNumberInput
                   value={input.studCountHalfSpan}
                   onChange={(e) =>
                     setInput((p) => ({ ...p, studCountHalfSpan: numVal(e.target.value, 24) }))
@@ -294,8 +288,7 @@ export const TwCompositeTab: React.FC<{
               </div>
               <div className="col-span-2">
                 <label className={LABEL_CLS}>設計正彎矩 Mu ({momentUnitOf(unit)})</label>
-                <input
-                  type="number"
+                <SteelNumberInput
                   step={unit === 'tf-m' ? '1' : '10'}
                   value={toDispForce(input.muKNm, unit)}
                   onChange={(e) =>
@@ -309,8 +302,7 @@ export const TwCompositeTab: React.FC<{
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className={LABEL_CLS}>柱長 L (m)</label>
-                <input
-                  type="number"
+                <SteelNumberInput
                   step="0.2"
                   value={input.lengthM}
                   onChange={(e) => setInput((p) => ({ ...p, lengthM: numVal(e.target.value, 4.2) }))}
@@ -319,8 +311,7 @@ export const TwCompositeTab: React.FC<{
               </div>
               <div>
                 <label className={LABEL_CLS}>有效長度係數 K</label>
-                <input
-                  type="number"
+                <SteelNumberInput
                   step="0.05"
                   value={input.colK}
                   onChange={(e) => setInput((p) => ({ ...p, colK: numVal(e.target.value, 1.0) }))}
@@ -331,8 +322,7 @@ export const TwCompositeTab: React.FC<{
                 <>
                   <div>
                     <label className={LABEL_CLS}>SRC 斷面寬 Bc (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={input.srcWidthMm}
                       onChange={(e) =>
                         setInput((p) => ({ ...p, srcWidthMm: numVal(e.target.value, 700) }))
@@ -342,8 +332,7 @@ export const TwCompositeTab: React.FC<{
                   </div>
                   <div>
                     <label className={LABEL_CLS}>SRC 斷面深 Hc (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={input.srcDepthMm}
                       onChange={(e) =>
                         setInput((p) => ({ ...p, srcDepthMm: numVal(e.target.value, 700) }))
@@ -353,8 +342,7 @@ export const TwCompositeTab: React.FC<{
                   </div>
                   <div>
                     <label className={LABEL_CLS}>縱向主筋 Ar (cm²)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={input.rebarAreaCm2}
                       onChange={(e) =>
                         setInput((p) => ({ ...p, rebarAreaCm2: numVal(e.target.value, 45) }))
@@ -364,8 +352,7 @@ export const TwCompositeTab: React.FC<{
                   </div>
                   <div>
                     <label className={LABEL_CLS}>鋼筋降伏 Fyr (kgf/cm²)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step="100"
                       value={toDispStress(input.rebarFyMpa)}
                       onChange={(e) =>
@@ -378,8 +365,7 @@ export const TwCompositeTab: React.FC<{
               )}
               <div className="col-span-2">
                 <label className={LABEL_CLS}>設計軸壓力 Pu ({forceUnitOf(unit)})</label>
-                <input
-                  type="number"
+                <SteelNumberInput
                   step={unit === 'tf-m' ? '5' : '50'}
                   value={toDispForce(input.puKN, unit)}
                   onChange={(e) =>
@@ -511,8 +497,7 @@ export const TwConcentratedForceTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>設計集中力 Ru ({forceUnitOf(unit)})</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 step={unit === 'tf-m' ? '1' : '10'}
                 value={toDispForce(input.ruKN, unit)}
                 onChange={(e) =>
@@ -523,8 +508,7 @@ export const TwConcentratedForceTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>承壓支承長 N (mm)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.bearingLengthMm}
                 onChange={(e) =>
                   setInput((p) => ({ ...p, bearingLengthMm: numVal(e.target.value, 150) }))
@@ -616,8 +600,7 @@ export const TwLoadCombServiceTab: React.FC<{
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className={LABEL_CLS}>靜載重 D</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.deadLoad}
                 onChange={(e) => setInput((p) => ({ ...p, deadLoad: numVal(e.target.value, 0) }))}
                 className={INPUT_CLS}
@@ -625,8 +608,7 @@ export const TwLoadCombServiceTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>活載重 L</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.liveLoad}
                 onChange={(e) => setInput((p) => ({ ...p, liveLoad: numVal(e.target.value, 0) }))}
                 className={INPUT_CLS}
@@ -634,8 +616,7 @@ export const TwLoadCombServiceTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>風力載重 W</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.windLoad}
                 onChange={(e) => setInput((p) => ({ ...p, windLoad: numVal(e.target.value, 0) }))}
                 className={INPUT_CLS}
@@ -643,8 +624,7 @@ export const TwLoadCombServiceTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>地震力 E (αy=1.0)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.seismicLoad}
                 onChange={(e) => setInput((p) => ({ ...p, seismicLoad: numVal(e.target.value, 0) }))}
                 className={INPUT_CLS}
@@ -684,8 +664,7 @@ export const TwLoadCombServiceTab: React.FC<{
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className={LABEL_CLS}>跨度 L (m)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 step="0.5"
                 value={input.spanM}
                 onChange={(e) => setInput((p) => ({ ...p, spanM: numVal(e.target.value, 9) }))}
@@ -694,8 +673,7 @@ export const TwLoadCombServiceTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>均佈靜載 wD ({distLoadUnitOf(unit)})</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 step={unit === 'tf-m' ? '0.2' : '1'}
                 value={toDispForce(input.wDeadKNPerM, unit)}
                 onChange={(e) =>
@@ -709,8 +687,7 @@ export const TwLoadCombServiceTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>均佈活載 wL ({distLoadUnitOf(unit)})</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 step={unit === 'tf-m' ? '0.2' : '1'}
                 value={toDispForce(input.wLiveKNPerM, unit)}
                 onChange={(e) =>
@@ -724,8 +701,7 @@ export const TwLoadCombServiceTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>活載撓度限值 L/n</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.liveDeflLimitDenom}
                 onChange={(e) =>
                   setInput((p) => ({ ...p, liveDeflLimitDenom: numVal(e.target.value, 360) }))
@@ -887,8 +863,7 @@ export const TwConnDetailTab: React.FC<{
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className={LABEL_CLS}>單栓外拉力 T ({forceUnitOf(unit)})</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 step={unit === 'tf-m' ? '1' : '5'}
                 value={toDispForce(input.boltTensionKN, unit)}
                 onChange={(e) =>
@@ -902,8 +877,7 @@ export const TwConnDetailTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>螺栓直徑 db (mm)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.boltDiaMm}
                 onChange={(e) => setInput((p) => ({ ...p, boltDiaMm: numVal(e.target.value, 22) }))}
                 className={INPUT_CLS}
@@ -911,8 +885,7 @@ export const TwConnDetailTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>端板厚度 tp (mm)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.plateThicknessMm}
                 onChange={(e) =>
                   setInput((p) => ({ ...p, plateThicknessMm: numVal(e.target.value, 20) }))
@@ -922,8 +895,7 @@ export const TwConnDetailTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>單栓有效寬度 p (mm)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.tributaryWidthMm}
                 onChange={(e) =>
                   setInput((p) => ({ ...p, tributaryWidthMm: numVal(e.target.value, 90) }))
@@ -933,8 +905,7 @@ export const TwConnDetailTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>距翼板面 b (mm)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.distBMm}
                 onChange={(e) => setInput((p) => ({ ...p, distBMm: numVal(e.target.value, 45) }))}
                 className={INPUT_CLS}
@@ -942,8 +913,7 @@ export const TwConnDetailTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>距板邊緣 a (mm)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.distAMm}
                 onChange={(e) => setInput((p) => ({ ...p, distAMm: numVal(e.target.value, 40) }))}
                 className={INPUT_CLS}
@@ -954,8 +924,7 @@ export const TwConnDetailTab: React.FC<{
           <div className="grid grid-cols-2 gap-2">
             <div className="col-span-2">
               <label className={LABEL_CLS}>樞接設計軸拉力 Tu ({forceUnitOf(unit)})</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 step={unit === 'tf-m' ? '1' : '10'}
                 value={toDispForce(input.pinTensionKN, unit)}
                 onChange={(e) =>
@@ -969,8 +938,7 @@ export const TwConnDetailTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>樞接板厚 t (mm)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.pinPlateThicknessMm}
                 onChange={(e) =>
                   setInput((p) => ({ ...p, pinPlateThicknessMm: numVal(e.target.value, 20) }))
@@ -980,8 +948,7 @@ export const TwConnDetailTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>樞接板寬 w (mm)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.pinPlateWidthMm}
                 onChange={(e) =>
                   setInput((p) => ({ ...p, pinPlateWidthMm: numVal(e.target.value, 180) }))
@@ -991,8 +958,7 @@ export const TwConnDetailTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>樞梢直徑 d (mm)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.pinDiaMm}
                 onChange={(e) => setInput((p) => ({ ...p, pinDiaMm: numVal(e.target.value, 50) }))}
                 className={INPUT_CLS}
@@ -1000,8 +966,7 @@ export const TwConnDetailTab: React.FC<{
             </div>
             <div>
               <label className={LABEL_CLS}>孔邊至端距 a (mm)</label>
-              <input
-                type="number"
+              <SteelNumberInput
                 value={input.pinEndDistMm}
                 onChange={(e) => setInput((p) => ({ ...p, pinEndDistMm: numVal(e.target.value, 75) }))}
                 className={INPUT_CLS}

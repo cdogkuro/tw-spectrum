@@ -3,7 +3,10 @@ import {
   Anchor,
   ArrowLeft,
   BookOpen,
+  Box,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Database,
   FileDown,
   FileText,
@@ -31,12 +34,15 @@ import { PWAInstallButton } from '../../components/PWAInstallButton';
 import type { VersionInfoContent } from '../../config/version';
 import { logUsageEvent } from '../../utils/usageLogger';
 import {
+  BASE_PLATE_3D_PRESETS,
   BasePlateSvg,
   BoltConnectionSvg,
   MemberLtbChartSvg,
   MemberPmChartSvg,
   RbsConnectionSvg,
   SteelSectionSvg,
+  type BasePlate3DCamera,
+  type BasePlateViewMode,
 } from './components/SteelDiagrams';
 import { SteelTheoryGuideView } from './components/SteelTheoryGuideView';
 import {
@@ -85,6 +91,7 @@ import {
   mpaToKgfCm2,
 } from './engine/steelDesignEngine';
 import { ANCHOR_INSTALL_TYPE_OPTIONS } from './engine/twConcreteCh17AnchorEngine';
+import { SteelNumberInput } from './components/SteelNumberInput';
 import {
   createSteelRecordId,
   deleteSteelRecord,
@@ -270,9 +277,33 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
   const [exportingWord, setExportingWord] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [selectedBoltId, setSelectedBoltId] = useState<string | null>(null);
+  const [selectedBoltIds, setSelectedBoltIds] = useState<string[]>([]);
   const [boltSnapMm, setBoltSnapMm] = useState<number>(5);
+  const [boltShiftXMm, setBoltShiftXMm] = useState<number>(10);
+  const [boltShiftYMm, setBoltShiftYMm] = useState<number>(10);
   const [selectedAnchorId, setSelectedAnchorId] = useState<string | null>(null);
+  const [selectedAnchorIds, setSelectedAnchorIds] = useState<string[]>([]);
   const [anchorSnapMm, setAnchorSnapMm] = useState<number>(10);
+  const [anchorShiftXMm, setAnchorShiftXMm] = useState<number>(10);
+  const [anchorShiftYMm, setAnchorShiftYMm] = useState<number>(10);
+  const [bpSectionViewMode, setBpSectionViewMode] = useState<BasePlateViewMode>('3d');
+  const [bpCamera3D, setBpCamera3D] = useState<BasePlate3DCamera>({
+    yawDeg: BASE_PLATE_3D_PRESETS[0].yawDeg,
+    pitchDeg: BASE_PLATE_3D_PRESETS[0].pitchDeg,
+  });
+  const [showCh17BreakoutDetail, setShowCh17BreakoutDetail] = useState<boolean>(true);
+
+  const handleSelectBolts = (ids: string[]) => {
+    const dedup = Array.from(new Set(ids));
+    setSelectedBoltIds(dedup);
+    setSelectedBoltId(dedup.length > 0 ? dedup[dedup.length - 1] : null);
+  };
+
+  const handleSelectAnchors = (ids: string[]) => {
+    const dedup = Array.from(new Set(ids));
+    setSelectedAnchorIds(dedup);
+    setSelectedAnchorId(dedup.length > 0 ? dedup[dedup.length - 1] : null);
+  };
 
   const { user, isAdmin, pendingRequestCount, signOut } = useAuth();
 
@@ -414,7 +445,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
       plateW,
       plateH
     );
-    setSelectedBoltId(newId);
+    handleSelectBolts([newId]);
   };
 
   const handleDeleteBolt = (id: string) => {
@@ -432,7 +463,71 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
       Math.round(geom.plateWidthMm),
       Math.round(geom.plateHeightMm)
     );
-    if (selectedBoltId === id) setSelectedBoltId(null);
+    handleSelectBolts(selectedBoltIds.filter((bid) => bid !== id));
+  };
+
+  const handleDeleteSelectedBolts = () => {
+    const geom = generateConnectionBoltLayout(model.connection);
+    const targetSet = new Set(
+      selectedBoltIds.length > 0 ? selectedBoltIds : selectedBoltId ? [selectedBoltId] : []
+    );
+    if (targetSet.size === 0) return;
+    const remaining: CustomBoltCoord[] = geom.bolts
+      .filter((b) => !targetSet.has(b.id))
+      .map((b) => ({
+        id: b.id,
+        xMm: Math.round(b.plateXMm * 10) / 10,
+        yMm: Math.round(b.plateYMm * 10) / 10,
+      }));
+    if (remaining.length < 1) return;
+    handleChangeCustomBolts(
+      remaining,
+      Math.round(geom.plateWidthMm),
+      Math.round(geom.plateHeightMm)
+    );
+    handleSelectBolts([]);
+  };
+
+  const handleTranslateSelectedBolts = (dxMm: number, dyMm: number) => {
+    if (!Number.isFinite(dxMm) || !Number.isFinite(dyMm)) return;
+    if (Math.abs(dxMm) < 1e-6 && Math.abs(dyMm) < 1e-6) return;
+    const geom = generateConnectionBoltLayout(model.connection);
+    const targetSet = new Set(
+      selectedBoltIds.length > 0 ? selectedBoltIds : selectedBoltId ? [selectedBoltId] : []
+    );
+    const activeBolts = geom.bolts.filter((b) => targetSet.has(b.id));
+    if (activeBolts.length === 0) return;
+    const plateW = Math.round(geom.plateWidthMm);
+    const plateH = Math.round(geom.plateHeightMm);
+    const minXBound = 10;
+    const maxXBound = Math.max(plateW - 10, 10);
+    const halfH = Math.max(plateH / 2 - 10, 0);
+    let minDx = -Infinity;
+    let maxDx = Infinity;
+    let minDy = -Infinity;
+    let maxDy = Infinity;
+    for (const b of activeBolts) {
+      minDx = Math.max(minDx, minXBound - b.plateXMm);
+      maxDx = Math.min(maxDx, maxXBound - b.plateXMm);
+      minDy = Math.max(minDy, -halfH - b.plateYMm);
+      maxDy = Math.min(maxDy, halfH - b.plateYMm);
+    }
+    const clampedDx = Math.max(minDx, Math.min(maxDx, dxMm));
+    const clampedDy = Math.max(minDy, Math.min(maxDy, dyMm));
+    const updated: CustomBoltCoord[] = geom.bolts.map((b) =>
+      targetSet.has(b.id)
+        ? {
+            id: b.id,
+            xMm: Math.round((b.plateXMm + clampedDx) * 10) / 10,
+            yMm: Math.round((b.plateYMm + clampedDy) * 10) / 10,
+          }
+        : {
+            id: b.id,
+            xMm: Math.round(b.plateXMm * 10) / 10,
+            yMm: Math.round(b.plateYMm * 10) / 10,
+          }
+    );
+    handleChangeCustomBolts(updated, plateW, plateH);
   };
 
   const handleAutoFitPlate = () => {
@@ -583,7 +678,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
       ...current.map((a) => ({ ...a })),
       { id: newId, xMm: chosen.x, yMm: chosen.y },
     ]);
-    setSelectedAnchorId(newId);
+    handleSelectAnchors([newId]);
   };
 
   const handleDeleteAnchor = (id: string) => {
@@ -591,7 +686,60 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
     if (current.length <= 2) return;
     const remaining = current.filter((a) => a.id !== id).map((a) => ({ ...a }));
     handleChangeCustomAnchors(remaining);
-    if (selectedAnchorId === id) setSelectedAnchorId(null);
+    handleSelectAnchors(selectedAnchorIds.filter((aid) => aid !== id));
+  };
+
+  const handleDeleteSelectedAnchors = () => {
+    const current = generateBasePlateAnchorLayout(model.baseplate);
+    const targetSet = new Set(
+      selectedAnchorIds.length > 0 ? selectedAnchorIds : selectedAnchorId ? [selectedAnchorId] : []
+    );
+    if (targetSet.size === 0) return;
+    const remaining = current.filter((a) => !targetSet.has(a.id)).map((a) => ({ ...a }));
+    if (remaining.length < 2) return;
+    handleChangeCustomAnchors(remaining);
+    handleSelectAnchors([]);
+  };
+
+  const handleTranslateSelectedAnchors = (dxMm: number, dyMm: number) => {
+    if (!Number.isFinite(dxMm) || !Number.isFinite(dyMm)) return;
+    if (Math.abs(dxMm) < 1e-6 && Math.abs(dyMm) < 1e-6) return;
+    const current = generateBasePlateAnchorLayout(model.baseplate).map((a) => ({ ...a }));
+    const targetSet = new Set(
+      selectedAnchorIds.length > 0 ? selectedAnchorIds : selectedAnchorId ? [selectedAnchorId] : []
+    );
+    const activeAnchors = current.filter((a) => targetSet.has(a.id));
+    if (activeAnchors.length === 0) return;
+    const plateN = Math.max(model.baseplate.plateNMm, 1);
+    const plateB = Math.max(model.baseplate.plateBMm, 1);
+    const minEdgeClamp = Math.min(
+      Math.max(model.baseplate.anchorDiaMm, 20),
+      Math.min(plateN, plateB) * 0.35
+    );
+    const maxX = Math.max(plateN / 2 - minEdgeClamp, 0);
+    const maxY = Math.max(plateB / 2 - minEdgeClamp, 0);
+    let minDx = -Infinity;
+    let maxDx = Infinity;
+    let minDy = -Infinity;
+    let maxDy = Infinity;
+    for (const a of activeAnchors) {
+      minDx = Math.max(minDx, -maxX - a.xMm);
+      maxDx = Math.min(maxDx, maxX - a.xMm);
+      minDy = Math.max(minDy, -maxY - a.yMm);
+      maxDy = Math.min(maxDy, maxY - a.yMm);
+    }
+    const clampedDx = Math.max(minDx, Math.min(maxDx, dxMm));
+    const clampedDy = Math.max(minDy, Math.min(maxDy, dyMm));
+    const updated = current.map((a) =>
+      targetSet.has(a.id)
+        ? {
+            ...a,
+            xMm: Math.round((a.xMm + clampedDx) * 10) / 10,
+            yMm: Math.round((a.yMm + clampedDy) * 10) / 10,
+          }
+        : a
+    );
+    handleChangeCustomAnchors(updated);
   };
 
   const handleMirrorSelectedAnchor = (axis: 'x' | 'y' | 'quad') => {
@@ -1260,8 +1408,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     <div className="grid grid-cols-2 gap-2">
                       <div>
                         <label className={LABEL_CLS}>高度 H / d (mm)</label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           value={model.member.customD}
                           onChange={(e) =>
                             setModel((p) => ({
@@ -1274,8 +1421,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       </div>
                       <div>
                         <label className={LABEL_CLS}>寬度 B / bf (mm)</label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           value={model.member.customBf}
                           onChange={(e) =>
                             setModel((p) => ({
@@ -1290,8 +1436,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         <label className={LABEL_CLS}>
                           {model.member.customCategory === 'BOX' ? '箱板厚 t (mm)' : '腹板厚 tw (mm)'}
                         </label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           value={model.member.customTw}
                           onChange={(e) =>
                             setModel((p) => ({
@@ -1305,8 +1450,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       {model.member.customCategory !== 'BOX' && (
                         <div>
                           <label className={LABEL_CLS}>翼板厚 tf (mm)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             value={model.member.customTf}
                             onChange={(e) =>
                               setModel((p) => ({
@@ -1374,8 +1518,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className={LABEL_CLS}>軸力 Pu ({forceUnit}, 壓正拉負)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step={model.unitSystem === 'tf-m' ? '1' : '10'}
                       value={toDispForce(model.member.puKN)}
                       onChange={(e) =>
@@ -1389,8 +1532,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>強軸彎矩 Mux ({momentUnit})</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step={model.unitSystem === 'tf-m' ? '1' : '10'}
                       value={toDispForce(model.member.muxKNm)}
                       onChange={(e) =>
@@ -1404,8 +1546,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>弱軸彎矩 Muy ({momentUnit})</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step={model.unitSystem === 'tf-m' ? '1' : '10'}
                       value={toDispForce(model.member.muyKNm)}
                       onChange={(e) =>
@@ -1419,8 +1560,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>強軸剪力 Vux ({forceUnit})</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step={model.unitSystem === 'tf-m' ? '1' : '10'}
                       value={toDispForce(model.member.vuxKN)}
                       onChange={(e) =>
@@ -1440,8 +1580,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className={LABEL_CLS}>強軸長度 Lx (m)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step="0.1"
                       value={model.member.lxM}
                       onChange={(e) =>
@@ -1455,8 +1594,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>有效長度係數 Kx</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step="0.05"
                       value={model.member.kx}
                       onChange={(e) =>
@@ -1470,8 +1608,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>弱軸長度 Ly (m)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step="0.1"
                       value={model.member.lyM}
                       onChange={(e) =>
@@ -1485,8 +1622,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>有效長度係數 Ky</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step="0.05"
                       value={model.member.ky}
                       onChange={(e) =>
@@ -1500,8 +1636,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>LTB 無側撐長 Lb (m)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step="0.1"
                       value={model.member.lbM}
                       onChange={(e) =>
@@ -1515,8 +1650,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>彎矩梯度係數 Cb</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step="0.05"
                       min="1"
                       max="3"
@@ -1548,8 +1682,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           <label className={LABEL_CLS}>
                             設計扭矩 Tu ({momentUnit})
                           </label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             step={model.unitSystem === 'tf-m' ? '0.5' : '5'}
                             min="0"
                             value={toDispForce(model.member.tuKNm ?? 0)}
@@ -1564,8 +1697,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         </div>
                         <div>
                           <label className={LABEL_CLS}>加勁板淨距 a (m, 0=無)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             step="0.1"
                             min="0"
                             value={model.member.stiffenerSpacingM ?? 0}
@@ -1583,8 +1715,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         </div>
                         <div>
                           <label className={LABEL_CLS}>端彎矩比 M1/M2 (-1~1)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             step="0.1"
                             min="-1"
                             max="1"
@@ -1638,8 +1769,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           <div className="grid grid-cols-2 gap-2 pt-1">
                             <div>
                               <label className={LABEL_CLS}>側移放大係數 B2</label>
-                              <input
-                                type="number"
+                              <SteelNumberInput
                                 step="0.05"
                                 min="1"
                                 value={model.member.b2Factor ?? 1.0}
@@ -1686,8 +1816,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         <div className="grid grid-cols-2 gap-2.5 rounded-[4px] border border-amber-200/70 bg-amber-50/50 p-2.5 dark:border-amber-500/25 dark:bg-amber-950/15">
                           <div>
                             <label className={LABEL_CLS}>淨面積比 An/Ag (§4.2)</label>
-                            <input
-                              type="number"
+                            <SteelNumberInput
                               step="0.05"
                               min="0.5"
                               max="1"
@@ -1706,8 +1835,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           </div>
                           <div>
                             <label className={LABEL_CLS}>剪力遲滯係數 U (§4.3)</label>
-                            <input
-                              type="number"
+                            <SteelNumberInput
                               step="0.05"
                               min="0.5"
                               max="1"
@@ -1995,8 +2123,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   <div className="grid grid-cols-3 gap-2">
                     <div>
                       <label className={LABEL_CLS}>距離 a (mm)</label>
-                      <input
-                        type="number"
+                      <SteelNumberInput
                         value={model.rbs.rbsAMm}
                         onChange={(e) =>
                           setModel((p) => ({
@@ -2009,8 +2136,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </div>
                     <div>
                       <label className={LABEL_CLS}>削骨長 b (mm)</label>
-                      <input
-                        type="number"
+                      <SteelNumberInput
                         value={model.rbs.rbsBMm}
                         onChange={(e) =>
                           setModel((p) => ({
@@ -2023,8 +2149,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </div>
                     <div>
                       <label className={LABEL_CLS}>削骨深 c (mm)</label>
-                      <input
-                        type="number"
+                      <SteelNumberInput
                         value={model.rbs.rbsCMm}
                         onChange={(e) =>
                           setModel((p) => ({
@@ -2046,8 +2171,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className={LABEL_CLS}>梁淨跨 L_clear (m)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step="0.1"
                       value={model.rbs.beamClearSpanM}
                       onChange={(e) =>
@@ -2061,8 +2185,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>層高 H_story (m)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step="0.1"
                       value={model.rbs.storyHeightM}
                       onChange={(e) =>
@@ -2095,8 +2218,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>重力剪力 Vg ({forceUnit})</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step={model.unitSystem === 'tf-m' ? '1' : '5'}
                       value={toDispForce(model.rbs.vGravityKN)}
                       onChange={(e) =>
@@ -2110,8 +2232,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>柱軸壓 Pu_col ({forceUnit})</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step={model.unitSystem === 'tf-m' ? '5' : '50'}
                       value={toDispForce(model.rbs.colAxialPuKN)}
                       onChange={(e) =>
@@ -2125,8 +2246,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>內橫隔板/連續板厚 (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={model.rbs.continuityPlateThicknessMm}
                       onChange={(e) =>
                         setModel((p) => ({
@@ -2142,8 +2262,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>腹板補強板厚 (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       min="0"
                       value={model.rbs.doublerPlateThicknessMm}
                       onChange={(e) =>
@@ -2276,8 +2395,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className={LABEL_CLS}>設計剪力 Vu ({forceUnit})</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step={model.unitSystem === 'tf-m' ? '1' : '10'}
                       value={toDispForce(model.connection.vuKN)}
                       onChange={(e) =>
@@ -2291,8 +2409,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>軸拉力 Nu ({forceUnit})</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       min="0"
                       step={model.unitSystem === 'tf-m' ? '1' : '5'}
                       value={toDispForce(model.connection.nuKN)}
@@ -2307,8 +2424,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>偏心距 ex (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       min="0"
                       value={model.connection.eccentricityMm}
                       onChange={(e) =>
@@ -2441,8 +2557,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label className={LABEL_CLS}>垂直列數</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             min="1"
                             max="12"
                             value={model.connection.boltRows}
@@ -2460,8 +2575,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         </div>
                         <div>
                           <label className={LABEL_CLS}>水平行數</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             min="1"
                             max="6"
                             value={model.connection.boltCols}
@@ -2482,8 +2596,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label className={LABEL_CLS}>垂直孔距 p (mm)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             value={model.connection.pitchMm}
                             onChange={(e) =>
                               setModel((p) => ({
@@ -2499,8 +2612,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         </div>
                         <div>
                           <label className={LABEL_CLS}>水平行距 g (mm)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             value={model.connection.gageMm}
                             onChange={(e) =>
                               setModel((p) => ({
@@ -2519,8 +2631,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label className={LABEL_CLS}>垂直邊距 ev (mm)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             min="15"
                             value={model.connection.edgeDistVertMm}
                             onChange={(e) =>
@@ -2537,8 +2648,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         </div>
                         <div>
                           <label className={LABEL_CLS}>水平邊距 eh (mm)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             min="15"
                             value={model.connection.edgeDistHorizMm}
                             onChange={(e) =>
@@ -2560,8 +2670,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           <div className="grid grid-cols-2 items-end gap-2">
                             <div>
                               <label className={LABEL_CLS}>交錯偏移 (mm)</label>
-                              <input
-                                type="number"
+                              <SteelNumberInput
                                 value={
                                   model.connection.staggerOffsetMm ??
                                   Math.round(model.connection.pitchMm / 2)
@@ -2640,8 +2749,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-1.5">
                         <div>
                           <label className={LABEL_CLS}>板寬 W (mm)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             min="60"
                             step="5"
                             value={Math.round(
@@ -2661,8 +2769,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         </div>
                         <div>
                           <label className={LABEL_CLS}>板高 H (mm)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             min="60"
                             step="5"
                             value={Math.round(
@@ -2707,11 +2814,21 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         </div>
                         <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto dark:divide-[#1a2434]">
                           {connRes.boltForces.map((bf, idx) => {
-                            const isSel = bf.id === selectedBoltId;
+                            const isSel = selectedBoltIds.includes(bf.id) || bf.id === selectedBoltId;
                             return (
                               <div
                                 key={bf.id}
-                                onClick={() => setSelectedBoltId(bf.id)}
+                                onClick={(e) => {
+                                  if (e.shiftKey) {
+                                    handleSelectBolts(
+                                      isSel
+                                        ? selectedBoltIds.filter((id) => id !== bf.id)
+                                        : [...selectedBoltIds, bf.id]
+                                    );
+                                  } else {
+                                    handleSelectBolts([bf.id]);
+                                  }
+                                }}
                                 className={`grid cursor-pointer grid-cols-[26px_1fr_1fr_44px_22px] items-center gap-1 px-1.5 py-1 text-[11px] transition-colors ${
                                   isSel
                                     ? 'bg-blue-50/90 dark:bg-[#1a283f]'
@@ -2721,8 +2838,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                                 <span className="font-mono text-[10.5px] font-bold text-slate-500 dark:text-[#8494a7]">
                                   #{idx + 1}
                                 </span>
-                                <input
-                                  type="number"
+                                <SteelNumberInput
                                   step="5"
                                   aria-label={`螺栓 #${idx + 1} X 座標`}
                                   value={Math.round(bf.plateXMm)}
@@ -2741,8 +2857,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                                   }}
                                   className="h-6 w-full rounded-[3px] border border-slate-200 bg-white px-1.5 font-mono text-[11px] text-slate-900 focus:border-blue-500 focus:outline-none dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
                                 />
-                                <input
-                                  type="number"
+                                <SteelNumberInput
                                   step="5"
                                   aria-label={`螺栓 #${idx + 1} Y 座標`}
                                   value={Math.round(bf.plateYMm)}
@@ -2862,8 +2977,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>接合板厚 tp (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={model.connection.plateThicknessMm}
                       onChange={(e) =>
                         setModel((p) => ({
@@ -2936,8 +3050,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>角焊腳 w (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={model.connection.weldLegMm}
                       onChange={(e) =>
                         setModel((p) => ({
@@ -2950,8 +3063,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>焊道長 Lw (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={model.connection.weldLengthMm}
                       onChange={(e) =>
                         setModel((p) => ({
@@ -3035,7 +3147,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
               <div className="rounded-[6px] border border-slate-200 bg-white p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-1 pb-1.5 text-[11px] dark:border-[#1c2636]">
                   <span className="text-slate-500 dark:text-[#8494a7]">
-                    互動調整：直接拖曳圖上螺栓移動位置（按住 Shift 1mm 微調），雙擊接合板新增螺栓
+                    互動調整：拖曳空白處窗選多支螺栓（Shift 加選）、拖曳螺栓同步移動，雙擊接合板新增螺栓
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <label className="inline-flex items-center gap-1 text-[10.5px] text-slate-500 dark:text-[#8494a7]">
@@ -3052,20 +3164,27 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </label>
                     <button
                       type="button"
+                      onClick={() => handleSelectBolts(connRes.boltForces.map((b) => b.id))}
+                      className="h-6 rounded-[3px] border border-slate-300 bg-slate-50 px-2 text-[10.5px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                    >
+                      全選螺栓
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleAddBolt}
                       className="inline-flex h-6 items-center gap-0.5 rounded-[3px] border border-slate-300 bg-slate-50 px-2 text-[10.5px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
                     >
                       <Plus className="h-3 w-3" />
                       新增螺栓
                     </button>
-                    {selectedBoltId && connRes.totalBolts > 1 && (
+                    {selectedBoltIds.length > 0 && connRes.totalBolts - selectedBoltIds.length >= 1 && (
                       <button
                         type="button"
-                        onClick={() => handleDeleteBolt(selectedBoltId)}
+                        onClick={handleDeleteSelectedBolts}
                         className="inline-flex h-6 items-center gap-0.5 rounded-[3px] border border-red-300 bg-red-50 px-2 text-[10.5px] font-medium text-red-700 hover:bg-red-100 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300"
                       >
                         <Trash2 className="h-3 w-3" />
-                        刪除選取
+                        刪除選取{selectedBoltIds.length > 1 ? ` (${selectedBoltIds.length})` : ''}
                       </button>
                     )}
                     {connRes.layoutMode === 'custom' && (
@@ -3079,6 +3198,88 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* 窗選／選取螺栓群組 X/Y 平移距離控制列 */}
+                {selectedBoltIds.length > 0 && (
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-blue-200 bg-blue-50/70 px-2 py-1 text-[10.5px] dark:border-sky-500/30 dark:bg-[#101c2d]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-[3px] bg-blue-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white dark:bg-sky-500 dark:text-slate-950">
+                        已選取 {selectedBoltIds.length} 支螺栓
+                      </span>
+                      <div className="inline-flex items-center gap-1">
+                        <span className="font-mono font-semibold text-slate-600 dark:text-[#cbd5e1]">ΔX</span>
+                        <SteelNumberInput
+                          value={boltShiftXMm}
+                          onChange={(e) => setBoltShiftXMm(numChange(e.target.value, 0))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleTranslateSelectedBolts(boltShiftXMm, 0);
+                          }}
+                          className="h-6 w-14 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono text-[10.5px] text-slate-800 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
+                        />
+                        <span className="font-mono text-[10px] text-slate-400">mm</span>
+                        <button
+                          type="button"
+                          onClick={() => handleTranslateSelectedBolts(-Math.abs(boltShiftXMm), 0)}
+                          className="h-6 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                          title="向左平移 (-X)"
+                        >
+                          ← -X
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTranslateSelectedBolts(Math.abs(boltShiftXMm), 0)}
+                          className="h-6 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                          title="向右平移 (+X)"
+                        >
+                          +X →
+                        </button>
+                      </div>
+                      <div className="inline-flex items-center gap-1">
+                        <span className="font-mono font-semibold text-slate-600 dark:text-[#cbd5e1]">ΔY</span>
+                        <SteelNumberInput
+                          value={boltShiftYMm}
+                          onChange={(e) => setBoltShiftYMm(numChange(e.target.value, 0))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleTranslateSelectedBolts(0, boltShiftYMm);
+                          }}
+                          className="h-6 w-14 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono text-[10.5px] text-slate-800 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
+                        />
+                        <span className="font-mono text-[10px] text-slate-400">mm</span>
+                        <button
+                          type="button"
+                          onClick={() => handleTranslateSelectedBolts(0, -Math.abs(boltShiftYMm))}
+                          className="h-6 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                          title="向下平移 (-Y)"
+                        >
+                          ↓ -Y
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTranslateSelectedBolts(0, Math.abs(boltShiftYMm))}
+                          className="h-6 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                          title="向上平移 (+Y)"
+                        >
+                          +Y ↑
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleTranslateSelectedBolts(boltShiftXMm, boltShiftYMm)}
+                        className="h-6 rounded-[3px] bg-blue-600 px-2 font-medium text-white hover:bg-blue-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+                      >
+                        同時平移 (ΔX, ΔY)
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectBolts([])}
+                      className="h-6 rounded-[3px] border border-slate-300 bg-white px-2 text-slate-600 hover:text-slate-900 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#94a3b8] dark:hover:text-[#f1f5f9]"
+                    >
+                      清除選取
+                    </button>
+                  </div>
+                )}
+
                 <BoltConnectionSvg
                   input={model.connection}
                   result={connRes}
@@ -3087,7 +3288,9 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   interactive
                   snapMm={boltSnapMm}
                   selectedBoltId={selectedBoltId}
-                  onSelectBolt={setSelectedBoltId}
+                  selectedBoltIds={selectedBoltIds}
+                  onSelectBolt={(id) => handleSelectBolts(id ? [id] : [])}
+                  onSelectBolts={handleSelectBolts}
                   onChangeCustomBolts={handleChangeCustomBolts}
                 />
               </div>
@@ -3158,8 +3361,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
 
                   <div>
                     <label className={LABEL_CLS}>軸力 Pu ({forceUnit} · 壓正 / 拉負)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step={model.unitSystem === 'tf-m' ? '5' : '50'}
                       value={toDispForce(model.baseplate.puKN)}
                       onChange={(e) =>
@@ -3176,8 +3378,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className={LABEL_CLS}>繞 X 軸彎矩 Mux ({momentUnit})</label>
-                      <input
-                        type="number"
+                      <SteelNumberInput
                         step={model.unitSystem === 'tf-m' ? '2' : '20'}
                         value={toDispForce(model.baseplate.muKNm)}
                         onChange={(e) =>
@@ -3191,8 +3392,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </div>
                     <div>
                       <label className={LABEL_CLS}>繞 Y 軸彎矩 Muy ({momentUnit})</label>
-                      <input
-                        type="number"
+                      <SteelNumberInput
                         step={model.unitSystem === 'tf-m' ? '2' : '20'}
                         value={toDispForce(model.baseplate.muyKNm ?? 0)}
                         onChange={(e) =>
@@ -3210,8 +3410,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className={LABEL_CLS}>X 向剪力 Vux ({forceUnit} · +向右)</label>
-                      <input
-                        type="number"
+                      <SteelNumberInput
                         step={model.unitSystem === 'tf-m' ? '1' : '10'}
                         value={toDispForce(model.baseplate.vuKN)}
                         onChange={(e) =>
@@ -3225,8 +3424,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </div>
                     <div>
                       <label className={LABEL_CLS}>Y 向剪力 Vuy ({forceUnit} · +向上)</label>
-                      <input
-                        type="number"
+                      <SteelNumberInput
                         step={model.unitSystem === 'tf-m' ? '1' : '10'}
                         value={toDispForce(model.baseplate.vuyKN ?? 0)}
                         onChange={(e) =>
@@ -3253,8 +3451,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                 <div className="grid grid-cols-3 gap-2">
                   <div>
                     <label className={LABEL_CLS}>底板長 N (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={model.baseplate.plateNMm}
                       onChange={(e) =>
                         setModel((p) => ({
@@ -3267,8 +3464,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>底板寬 B (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={model.baseplate.plateBMm}
                       onChange={(e) =>
                         setModel((p) => ({
@@ -3281,8 +3477,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>底板厚 tp (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={model.baseplate.plateThicknessMm}
                       onChange={(e) =>
                         setModel((p) => ({
@@ -3301,8 +3496,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                 <div className="mt-2.5 grid grid-cols-3 gap-2">
                   <div>
                     <label className={LABEL_CLS}>基座長 N2 (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={model.baseplate.pedestalNMm}
                       onChange={(e) =>
                         setModel((p) => ({
@@ -3318,8 +3512,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>基座寬 B2 (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       value={model.baseplate.pedestalBMm}
                       onChange={(e) =>
                         setModel((p) => ({
@@ -3335,8 +3528,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>基座厚 ha (mm)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       min="150"
                       value={model.baseplate.pedestalHeightMm ?? 1000}
                       onChange={(e) =>
@@ -3375,8 +3567,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                   <div>
                     <label className={LABEL_CLS}>混凝土 fc' (kgf/cm²)</label>
-                    <input
-                      type="number"
+                    <SteelNumberInput
                       step="10"
                       value={toDispStress(model.baseplate.concreteFcMpa)}
                       onChange={(e) =>
@@ -3434,8 +3625,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     <div className="mt-2.5 grid grid-cols-12 items-end gap-2 rounded-lg border border-amber-200/80 bg-amber-50/55 px-2.5 py-2 dark:border-amber-500/25 dark:bg-amber-950/20">
                       <div className="col-span-5">
                         <label className={LABEL_CLS}>無收縮水泥層厚 tg (mm)</label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           min="0"
                           step="5"
                           value={activeGroutMm}
@@ -3552,8 +3742,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </div>
                     <div>
                       <label className={LABEL_CLS}>有效埋深 hef (mm)</label>
-                      <input
-                        type="number"
+                      <SteelNumberInput
                         value={model.baseplate.anchorEmbedmentMm}
                         onChange={(e) =>
                           setModel((p) => ({
@@ -3574,8 +3763,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     <div className="grid grid-cols-3 gap-2">
                       <div>
                         <label className={LABEL_CLS}>Y向每側支數</label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           min="1"
                           max="10"
                           value={
@@ -3598,8 +3786,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       </div>
                       <div>
                         <label className={LABEL_CLS}>X向邊距 eX</label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           value={model.baseplate.anchorEdgeXMm ?? model.baseplate.anchorEdgeDistMm}
                           onChange={(e) => {
                             const ex = Math.max(20, numChange(e.target.value, 75));
@@ -3617,8 +3804,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       </div>
                       <div>
                         <label className={LABEL_CLS}>Y向邊距 eY</label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           value={model.baseplate.anchorEdgeYMm ?? model.baseplate.anchorEdgeDistMm}
                           onChange={(e) => {
                             const ey = Math.max(20, numChange(e.target.value, 75));
@@ -3641,8 +3827,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label className={LABEL_CLS}>X向每邊支數 (上下排)</label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           min="2"
                           max="8"
                           value={model.baseplate.anchorColsX ?? 4}
@@ -3663,8 +3848,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       </div>
                       <div>
                         <label className={LABEL_CLS}>Y向每邊支數 (左右排)</label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           min="2"
                           max="8"
                           value={model.baseplate.anchorRowsY ?? 4}
@@ -3685,8 +3869,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       </div>
                       <div>
                         <label className={LABEL_CLS}>X向邊距 eX (mm)</label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           value={model.baseplate.anchorEdgeXMm ?? model.baseplate.anchorEdgeDistMm}
                           onChange={(e) => {
                             const ex = Math.max(20, numChange(e.target.value, 75));
@@ -3704,8 +3887,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       </div>
                       <div>
                         <label className={LABEL_CLS}>Y向邊距 eY (mm)</label>
-                        <input
-                          type="number"
+                        <SteelNumberInput
                           value={model.baseplate.anchorEdgeYMm ?? model.baseplate.anchorEdgeDistMm}
                           onChange={(e) => {
                             const ey = Math.max(20, numChange(e.target.value, 75));
@@ -3796,11 +3978,21 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
 
                       <div className="max-h-48 space-y-1 overflow-y-auto pr-0.5">
                         {bpRes.anchors.map((a, idx) => {
-                          const isSel = selectedAnchorId === a.id;
+                          const isSel = selectedAnchorIds.includes(a.id) || selectedAnchorId === a.id;
                           return (
                             <div
                               key={a.id}
-                              onClick={() => setSelectedAnchorId(a.id)}
+                              onClick={(e) => {
+                                if (e.shiftKey) {
+                                  handleSelectAnchors(
+                                    isSel
+                                      ? selectedAnchorIds.filter((id) => id !== a.id)
+                                      : [...selectedAnchorIds, a.id]
+                                  );
+                                } else {
+                                  handleSelectAnchors([a.id]);
+                                }
+                              }}
                               className={`grid grid-cols-[26px_1fr_1fr_24px] items-center gap-1 rounded-[4px] border px-1.5 py-1 text-[11px] ${
                                 isSel
                                   ? 'border-blue-400 bg-blue-50/70 dark:border-[#38bdf8] dark:bg-[#152236]'
@@ -3812,8 +4004,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                               </span>
                               <div className="flex items-center gap-1">
                                 <span className="font-mono text-[10px] text-slate-400">X</span>
-                                <input
-                                  type="number"
+                                <SteelNumberInput
                                   step={anchorSnapMm}
                                   value={a.xMm}
                                   onChange={(e) => {
@@ -3828,8 +4019,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                               </div>
                               <div className="flex items-center gap-1">
                                 <span className="font-mono text-[10px] text-slate-400">Y</span>
-                                <input
-                                  type="number"
+                                <SteelNumberInput
                                   step={anchorSnapMm}
                                   value={a.yMm}
                                   onChange={(e) => {
@@ -3890,7 +4080,13 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       </select>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
+                    <div
+                      className={
+                        !bpRes.concreteCh17.isCastIn || bpRes.concreteCh17.installType === 'cast_hook'
+                          ? 'grid grid-cols-2 gap-2'
+                          : 'grid grid-cols-1 gap-2'
+                      }
+                    >
                       <div>
                         <label className={LABEL_CLS}>輔助鋼筋 (表17.5.3b/7.2.5)</label>
                         <select
@@ -3935,8 +4131,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       ) : bpRes.concreteCh17.installType === 'cast_hook' ? (
                         <div>
                           <label className={LABEL_CLS}>彎鉤長 eh (mm, 3~4.5da)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             value={model.baseplate.anchorHookEhMm ?? model.baseplate.anchorDiaMm * 4}
                             onChange={(e) =>
                               setModel((p) => ({
@@ -3950,29 +4145,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                             className={INPUT_CLS}
                           />
                         </div>
-                      ) : (
-                        <div>
-                          <label className={LABEL_CLS}>無收縮水泥層厚 tg (mm)</label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={
-                              model.baseplate.groutThicknessMm ??
-                              (bpRes.contactSurfaceType === 'grout_above' ? 50 : 0)
-                            }
-                            onChange={(e) =>
-                              setModel((p) => ({
-                                ...p,
-                                baseplate: {
-                                  ...p.baseplate,
-                                  groutThicknessMm: Math.max(0, numChange(e.target.value, 50)),
-                                },
-                              }))
-                            }
-                            className={INPUT_CLS}
-                          />
-                        </div>
-                      )}
+                      ) : null}
                     </div>
 
                     {bpRes.concreteCh17.adhesiveApplicable && (
@@ -3998,8 +4171,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                         </div>
                         <div>
                           <label className={LABEL_CLS}>持續拉力比 (§17.5.2.2)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             step="0.05"
                             min="0"
                             max="1"
@@ -4098,8 +4270,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       {bpRes.shearTransferMode === 'shear_lug' ? (
                         <div>
                           <label className={LABEL_CLS}>剪力榫深 hsl (mm)</label>
-                          <input
-                            type="number"
+                          <SteelNumberInput
                             min="50"
                             value={model.baseplate.shearLugDepthMm ?? 150}
                             onChange={(e) =>
@@ -4137,43 +4308,22 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       )}
                     </div>
                     {bpRes.shearTransferMode === 'shear_lug' && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className={LABEL_CLS}>剪力榫寬 bsl (mm, §17.11.2)</label>
-                          <input
-                            type="number"
-                            min="80"
-                            value={model.baseplate.shearLugWidthMm ?? 300}
-                            onChange={(e) =>
-                              setModel((p) => ({
-                                ...p,
-                                baseplate: {
-                                  ...p.baseplate,
-                                  shearLugWidthMm: Math.max(80, numChange(e.target.value, 300)),
-                                },
-                              }))
-                            }
-                            className={INPUT_CLS}
-                          />
-                        </div>
-                        <div>
-                          <label className={LABEL_CLS}>無收縮水泥層厚 tg (mm)</label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={model.baseplate.groutThicknessMm ?? 50}
-                            onChange={(e) =>
-                              setModel((p) => ({
-                                ...p,
-                                baseplate: {
-                                  ...p.baseplate,
-                                  groutThicknessMm: Math.max(0, numChange(e.target.value, 50)),
-                                },
-                              }))
-                            }
-                            className={INPUT_CLS}
-                          />
-                        </div>
+                      <div>
+                        <label className={LABEL_CLS}>剪力榫寬 bsl (mm, §17.11.2)</label>
+                        <SteelNumberInput
+                          min="80"
+                          value={model.baseplate.shearLugWidthMm ?? 300}
+                          onChange={(e) =>
+                            setModel((p) => ({
+                              ...p,
+                              baseplate: {
+                                ...p.baseplate,
+                                shearLugWidthMm: Math.max(80, numChange(e.target.value, 300)),
+                              },
+                            }))
+                          }
+                          className={INPUT_CLS}
+                        />
                       </div>
                     )}
                   </div>
@@ -4185,7 +4335,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-sky-200 bg-sky-50/70 px-3.5 py-2 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">
                 <div className="flex items-center gap-2 font-semibold">
                   <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />
-                  midas Design+ 計算模式：剛性底板線性彈性接觸（僅受壓混凝土＋僅受拉錨栓）＋ 2D 板 FEM 彎矩分析
+                  計算模式：剛性底板線性彈性接觸（僅受壓混凝土＋僅受拉錨栓）＋ 2D 板 FEM 彎矩分析
                 </div>
                 <div className="font-mono text-[11px] text-sky-700 dark:text-sky-300">
                   網格 {bpRes.femMeshLabel} · Mxx={knToTonf(bpRes.femMxxKNmPerM).toFixed(2)} / Myy={knToTonf(bpRes.femMyyKNmPerM).toFixed(2)} tonf·m/m · δmax={bpRes.femMaxDeflectionMm.toFixed(2)} mm
@@ -4262,7 +4412,9 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
               <div className="rounded-[6px] border border-slate-200 bg-white p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-1 pb-1.5 text-[11px] dark:border-[#1c2636]">
                   <span className="text-slate-500 dark:text-[#8494a7]">
-                    互動調整：直接拖曳圖上錨栓調整 X/Y 位置（按住 Shift 1mm 微調），雙擊底板新增錨栓
+                    {bpSectionViewMode === '3d'
+                      ? '互動調整：左側拖曳空白處窗選錨栓（Shift 加選）、拖曳群組移動／雙擊新增 · 右側拖曳旋轉 3D 剖面'
+                      : '互動調整：左側拖曳空白處窗選多支錨栓（Shift 加選）、拖曳同步移動，雙擊底板新增錨栓'}
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <label className="inline-flex items-center gap-1 text-[10.5px] text-slate-500 dark:text-[#8494a7]">
@@ -4280,6 +4432,13 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     </label>
                     <button
                       type="button"
+                      onClick={() => handleSelectAnchors(bpRes.anchors.map((a) => a.id))}
+                      className="h-6 rounded-[3px] border border-slate-300 bg-slate-50 px-2 text-[10.5px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                    >
+                      全選錨栓
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleToggleColumnOrientation()}
                       className="inline-flex h-6 items-center gap-1 rounded-[3px] border border-slate-300 bg-slate-50 px-2 text-[10.5px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
                     >
@@ -4294,29 +4453,171 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       <Plus className="h-3 w-3" />
                       新增錨栓
                     </button>
-                    {selectedAnchorId && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleMirrorSelectedAnchor('quad')}
-                          className="h-6 rounded-[3px] border border-blue-300 bg-blue-50 px-2 text-[10.5px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-500/40 dark:bg-blue-950/40 dark:text-blue-300"
-                        >
-                          四象限鏡像
-                        </button>
-                        {bpRes.totalAnchorCount > 2 && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteAnchor(selectedAnchorId)}
-                            className="inline-flex h-6 items-center gap-0.5 rounded-[3px] border border-red-300 bg-red-50 px-2 text-[10.5px] font-medium text-red-700 hover:bg-red-100 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            刪除選取
-                          </button>
-                        )}
-                      </>
+                    {selectedAnchorIds.length === 1 && selectedAnchorId && (
+                      <button
+                        type="button"
+                        onClick={() => handleMirrorSelectedAnchor('quad')}
+                        className="h-6 rounded-[3px] border border-blue-300 bg-blue-50 px-2 text-[10.5px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-500/40 dark:bg-blue-950/40 dark:text-blue-300"
+                      >
+                        四象限鏡像
+                      </button>
+                    )}
+                    {selectedAnchorIds.length > 0 && bpRes.totalAnchorCount - selectedAnchorIds.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={handleDeleteSelectedAnchors}
+                        className="inline-flex h-6 items-center gap-0.5 rounded-[3px] border border-red-300 bg-red-50 px-2 text-[10.5px] font-medium text-red-700 hover:bg-red-100 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        刪除選取{selectedAnchorIds.length > 1 ? ` (${selectedAnchorIds.length})` : ''}
+                      </button>
                     )}
                   </div>
                 </div>
+
+                {/* 窗選／選取錨栓群組 X/Y 平移距離控制列 */}
+                {selectedAnchorIds.length > 0 && (
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-blue-200 bg-blue-50/70 px-2 py-1 text-[10.5px] dark:border-sky-500/30 dark:bg-[#101c2d]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-[3px] bg-blue-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white dark:bg-sky-500 dark:text-slate-950">
+                        已選取 {selectedAnchorIds.length} 支錨栓
+                      </span>
+                      <div className="inline-flex items-center gap-1">
+                        <span className="font-mono font-semibold text-slate-600 dark:text-[#cbd5e1]">ΔX</span>
+                        <SteelNumberInput
+                          value={anchorShiftXMm}
+                          onChange={(e) => setAnchorShiftXMm(numChange(e.target.value, 0))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleTranslateSelectedAnchors(anchorShiftXMm, 0);
+                          }}
+                          className="h-6 w-14 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono text-[10.5px] text-slate-800 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
+                        />
+                        <span className="font-mono text-[10px] text-slate-400">mm</span>
+                        <button
+                          type="button"
+                          onClick={() => handleTranslateSelectedAnchors(-Math.abs(anchorShiftXMm), 0)}
+                          className="h-6 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                          title="向左平移 (-X)"
+                        >
+                          ← -X
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTranslateSelectedAnchors(Math.abs(anchorShiftXMm), 0)}
+                          className="h-6 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                          title="向右平移 (+X)"
+                        >
+                          +X →
+                        </button>
+                      </div>
+                      <div className="inline-flex items-center gap-1">
+                        <span className="font-mono font-semibold text-slate-600 dark:text-[#cbd5e1]">ΔY</span>
+                        <SteelNumberInput
+                          value={anchorShiftYMm}
+                          onChange={(e) => setAnchorShiftYMm(numChange(e.target.value, 0))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleTranslateSelectedAnchors(0, anchorShiftYMm);
+                          }}
+                          className="h-6 w-14 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono text-[10.5px] text-slate-800 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#f1f5f9]"
+                        />
+                        <span className="font-mono text-[10px] text-slate-400">mm</span>
+                        <button
+                          type="button"
+                          onClick={() => handleTranslateSelectedAnchors(0, -Math.abs(anchorShiftYMm))}
+                          className="h-6 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                          title="向下平移 (-Y)"
+                        >
+                          ↓ -Y
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTranslateSelectedAnchors(0, Math.abs(anchorShiftYMm))}
+                          className="h-6 rounded-[3px] border border-slate-300 bg-white px-1.5 font-mono font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#cbd5e1] dark:hover:border-[#38bdf8] dark:hover:text-[#38bdf8]"
+                          title="向上平移 (+Y)"
+                        >
+                          +Y ↑
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleTranslateSelectedAnchors(anchorShiftXMm, anchorShiftYMm)}
+                        className="h-6 rounded-[3px] bg-blue-600 px-2 font-medium text-white hover:bg-blue-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+                      >
+                        同時平移 (ΔX, ΔY)
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectAnchors([])}
+                      className="h-6 rounded-[3px] border border-slate-300 bg-white px-2 text-slate-600 hover:text-slate-900 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#94a3b8] dark:hover:text-[#f1f5f9]"
+                    >
+                      清除選取
+                    </button>
+                  </div>
+                )}
+
+                {/* 右側剖面視角切換列：2D X-Z 剖面 / 3D 斜視角與快速視角預設 */}
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10.5px]">
+                  <div className="inline-flex items-center gap-1.5">
+                    <span className="font-medium text-slate-500 dark:text-[#8494a7]">剖面視角</span>
+                    <div className="inline-flex rounded-[4px] border border-slate-300 bg-slate-100 p-0.5 dark:border-[#212c3d] dark:bg-[#0a0d13]">
+                      <button
+                        type="button"
+                        onClick={() => setBpSectionViewMode('2d')}
+                        className={`inline-flex h-5.5 items-center gap-1 rounded-[3px] px-2 font-medium transition-colors ${
+                          bpSectionViewMode === '2d'
+                            ? 'bg-white text-blue-700 shadow-xs dark:bg-[#1e2c40] dark:text-[#38bdf8]'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
+                        }`}
+                      >
+                        <Layers className="h-3 w-3" />
+                        2D 剖面 (X-Z)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBpSectionViewMode('3d')}
+                        className={`inline-flex h-5.5 items-center gap-1 rounded-[3px] px-2 font-medium transition-colors ${
+                          bpSectionViewMode === '3d'
+                            ? 'bg-white text-blue-700 shadow-xs dark:bg-[#1e2c40] dark:text-[#38bdf8]'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
+                        }`}
+                      >
+                        <Box className="h-3 w-3" />
+                        3D 斜視角
+                      </button>
+                    </div>
+                  </div>
+
+                  {bpSectionViewMode === '3d' && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      {BASE_PLATE_3D_PRESETS.map((preset) => {
+                        const isActive =
+                          Math.abs(bpCamera3D.yawDeg - preset.yawDeg) <= 2 &&
+                          Math.abs(bpCamera3D.pitchDeg - preset.pitchDeg) <= 2;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() =>
+                              setBpCamera3D({
+                                yawDeg: preset.yawDeg,
+                                pitchDeg: preset.pitchDeg,
+                              })
+                            }
+                            className={`h-6 rounded-[3px] border px-2 text-[10.5px] font-medium transition-colors ${
+                              isActive
+                                ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-[#38bdf8] dark:bg-[#152538] dark:text-[#38bdf8]'
+                                : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-300 hover:text-blue-700 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#94a3b8] dark:hover:border-[#38bdf8]/60 dark:hover:text-[#e2e8f0]'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 <BasePlateSvg
                   input={model.baseplate}
                   result={bpRes}
@@ -4325,8 +4626,13 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   interactive
                   snapMm={anchorSnapMm}
                   selectedAnchorId={selectedAnchorId}
-                  onSelectAnchor={setSelectedAnchorId}
+                  selectedAnchorIds={selectedAnchorIds}
+                  onSelectAnchor={(id) => handleSelectAnchors(id ? [id] : [])}
+                  onSelectAnchors={handleSelectAnchors}
                   onChangeCustomAnchors={handleChangeCustomAnchors}
+                  sectionViewMode={bpSectionViewMode}
+                  camera3D={bpCamera3D}
+                  onChangeCamera3D={setBpCamera3D}
                 />
               </div>
 
@@ -4359,48 +4665,270 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-                  {bpRes.concreteCh17.modes.map((m) => (
-                    <div
-                      key={m.id}
-                      className={`rounded-[4px] border p-2.5 text-[11px] ${
-                        !m.applicable
-                          ? 'border-slate-100 bg-slate-50/50 opacity-65 dark:border-[#1c2636] dark:bg-[#0a0d13]/50'
-                          : m.pass
-                            ? 'border-slate-200 bg-slate-50/70 dark:border-[#212c3d] dark:bg-[#151c27]/70'
-                            : 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-950/25'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-1.5">
-                        <div className="font-semibold text-slate-900 dark:text-[#f1f5f9] leading-tight">
-                          {m.name}
-                        </div>
-                        <span
-                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                            !m.applicable
-                              ? 'bg-slate-200/70 text-slate-500 dark:bg-[#1e293b] dark:text-[#8494a7]'
+                  {bpRes.concreteCh17.modes.map((m) => {
+                    const isTensionBreakoutCard = m.id === 'ch17-conc-breakout-tens';
+                    return (
+                      <div
+                        key={m.id}
+                        className={`rounded-[4px] border p-2.5 text-[11px] transition-colors ${
+                          !m.applicable
+                            ? 'border-slate-100 bg-slate-50/50 opacity-65 dark:border-[#1c2636] dark:bg-[#0a0d13]/50'
+                            : isTensionBreakoutCard && showCh17BreakoutDetail
+                              ? m.pass
+                                ? 'border-sky-400 bg-sky-50/40 ring-1 ring-sky-200 dark:border-sky-500/60 dark:bg-sky-950/20 dark:ring-sky-500/20'
+                                : 'border-red-400 bg-red-50/70 ring-1 ring-red-200 dark:border-red-500/60 dark:bg-red-950/30 dark:ring-red-500/20'
                               : m.pass
-                                ? 'bg-emerald-100/80 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
-                                : 'bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-400'
-                          }`}
-                        >
-                          {!m.applicable ? '不適用' : `${m.pass ? 'OK' : 'NG'} ${m.ratio.toFixed(2)}`}
-                        </span>
-                      </div>
-                      <div className="mt-1 font-mono text-[10px] text-slate-500 dark:text-[#8494a7]">
-                        {m.codeRef}
-                      </div>
-                      <div className="mt-1.5 space-y-0.5 font-mono text-[10.5px]">
-                        <div className="text-slate-700 dark:text-[#cbd5e1]">需求：{m.demandLabel}</div>
-                        <div className="text-blue-700 dark:text-[#38bdf8]">容量：{m.capacityLabel}</div>
-                        {m.note && (
-                          <div className="pt-0.5 text-[10px] leading-snug text-slate-500 dark:text-[#8494a7]">
-                            {m.note}
+                                ? 'border-slate-200 bg-slate-50/70 dark:border-[#212c3d] dark:bg-[#151c27]/70'
+                                : 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-950/25'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="font-semibold text-slate-900 dark:text-[#f1f5f9] leading-tight">
+                            {m.name}
                           </div>
+                          <span
+                            className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                              !m.applicable
+                                ? 'bg-slate-200/70 text-slate-500 dark:bg-[#1e293b] dark:text-[#8494a7]'
+                                : m.pass
+                                  ? 'bg-emerald-100/80 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
+                                  : 'bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-400'
+                            }`}
+                          >
+                            {!m.applicable ? '不適用' : `${m.pass ? 'OK' : 'NG'} ${m.ratio.toFixed(2)}`}
+                          </span>
+                        </div>
+                        <div className="mt-1 font-mono text-[10px] text-slate-500 dark:text-[#8494a7]">
+                          {m.codeRef}
+                        </div>
+                        <div className="mt-1.5 space-y-0.5 font-mono text-[10.5px]">
+                          <div className="text-slate-700 dark:text-[#cbd5e1]">需求：{m.demandLabel}</div>
+                          <div className="text-blue-700 dark:text-[#38bdf8]">容量：{m.capacityLabel}</div>
+                          {m.note && (
+                            <div className="pt-0.5 text-[10px] leading-snug text-slate-500 dark:text-[#8494a7]">
+                              {m.note}
+                            </div>
+                          )}
+                        </div>
+                        {isTensionBreakoutCard && (
+                          <button
+                            type="button"
+                            onClick={() => setShowCh17BreakoutDetail((v) => !v)}
+                            className="mt-2 flex w-full items-center justify-between rounded border border-sky-200 bg-white/90 px-2 py-1 text-[10.5px] font-semibold text-sky-700 transition-colors hover:bg-sky-50 dark:border-sky-500/35 dark:bg-[#0f141c] dark:text-sky-300 dark:hover:bg-sky-950/40"
+                          >
+                            <span>
+                              {showCh17BreakoutDetail ? '收合 §17.6.2 詳細計算核對表' : '展開 §17.6.2 詳細計算核對表'}
+                            </span>
+                            {showCh17BreakoutDetail ? (
+                              <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                          </button>
                         )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
+
+                {/* §17.6.2 混凝土拉破強度 (φNcbg) 逐項規範核對明細 */}
+                {showCh17BreakoutDetail && (() => {
+                  const bd = bpRes.concreteCh17.tensionBreakoutDetail;
+                  const ch17 = bpRes.concreteCh17;
+                  const isCastIn = ch17.installType.startsWith('cast_');
+                  const hefInCm = bd.hefInputMm / 10;
+                  const hefEffCm = bd.hefEffectiveMm / 10;
+                  const critEdgeInCm = 1.5 * hefInCm;
+                  const critEdgeEffCm = 1.5 * hefEffCm;
+                  const aNcoCm2 = bd.aNcoMm2 / 100;
+                  const aNcRawCm2 = bd.aNcRawUnionMm2 / 100;
+                  const aNcCapCm2 = bd.aNcCapMm2 / 100;
+                  const aNcCm2 = bd.aNcMm2 / 100;
+                  const areaRatio = bd.aNcMm2 / Math.max(bd.aNcoMm2, 1);
+                  const fcInKgf = mpaToKgfCm2(bd.fcInputMpa);
+                  const fcLimKgf = mpaToKgfCm2(bd.fcLimitMpa);
+                  const fcEffKgf = mpaToKgfCm2(bd.fcEffMpa);
+                  const nbTonf = knToTonf(bd.nbKN);
+                  const nbKgf = nbTonf * 1000;
+                  const ncbgTonf = knToTonf(bd.ncbgKN);
+                  const phiNcbgTonf = knToTonf(bd.phiNcbgKN);
+                  const totalTensTonf = knToTonf(bd.totalTensionKN);
+                  const caMinCm = bd.caMinTensMm / 10;
+                  const eNxCm = bd.eNxMm / 10;
+                  const eNyCm = bd.eNyMm / 10;
+                  const cacCm = bd.cacMm / 10;
+                  const installLabel =
+                    ANCHOR_INSTALL_TYPE_OPTIONS.find((o) => o.id === ch17.installType)?.shortLabel ?? ch17.installType;
+                  const hasSuppReinf = (model.baseplate.supplementaryReinf ?? 'd13') !== 'none';
+
+                  const detailRows: Array<{
+                    idx: string;
+                    code: string;
+                    title: string;
+                    formula: string;
+                    calc: string;
+                    value: string;
+                  }> = [
+                    {
+                      idx: '1',
+                      code: '§17.6.2.1.2',
+                      title: '受拉錨栓群與有效埋深 hef 縮減檢核',
+                      formula: '若錨栓群有 ≥ 3 個基座邊距 ca < 1.5·hef，則 hef 須縮減為 max(ca,max/1.5, s_max/3)',
+                      calc: `${
+                        bd.isReferenceGroup
+                          ? `目前無淨拉力，以全組 n = ${bd.nTens} 支錨栓計算基準容量`
+                          : `受拉錨栓群共 n = ${bd.nTens} 支（總拉力 Nua,g = ${totalTensTonf.toFixed(2)} tonf）`
+                      }；原始 hef = ${hefInCm.toFixed(1)} cm（1.5·hef = ${critEdgeInCm.toFixed(1)} cm）；四向基座邊距：左 ${(bd.edgeLeftMm / 10).toFixed(1)} / 右 ${(bd.edgeRightMm / 10).toFixed(1)} / 下 ${(bd.edgeBottomMm / 10).toFixed(1)} / 上 ${(bd.edgeTopMm / 10).toFixed(1)} cm（共 ${bd.tightEdgeCount} 邊 < 1.5·hef）。${
+                        bd.hefReducedByEdges
+                          ? `達 ≥ 3 邊條件，縮減取 max(${(bd.caMaxTightMm / 10).toFixed(1)}/1.5 = ${(bd.caMaxTightMm / 15).toFixed(2)}, ${(bd.tensMaxSpacingMm / 10).toFixed(1)}/3 = ${(bd.tensMaxSpacingMm / 30).toFixed(2)}) ⇒ hef,eff = ${hefEffCm.toFixed(2)} cm（1.5·hef,eff = ${critEdgeEffCm.toFixed(2)} cm）`
+                          : `未達 3 邊小於 1.5·hef，免縮減 ⇒ hef,eff = ${hefEffCm.toFixed(1)} cm（1.5·hef = ${critEdgeEffCm.toFixed(1)} cm）`
+                      }`,
+                      value: `hef = ${hefEffCm.toFixed(2)} cm`,
+                    },
+                    {
+                      idx: '2',
+                      code: '§17.6.2.1.4',
+                      title: '單栓標準投影面積 ANco 與受拉群投影面積 ANc',
+                      formula: 'ANco = 9·hef²；ANc = 受拉群各栓 ±1.5·hef 投影聯集（受基座 N2×B2 裁切）≤ n·ANco',
+                      calc: `ANco = 9 × (${hefEffCm.toFixed(2)})² = ${aNcoCm2.toFixed(1)} cm²；基座尺寸 ${(ch17.pedestalNMm / 10).toFixed(1)}×${(ch17.pedestalBMm / 10).toFixed(1)} cm，受拉群外包投影範圍 ${(bd.projSpanXMm / 10).toFixed(1)}×${(bd.projSpanYMm / 10).toFixed(1)} cm，精確矩形聯集面積 ANc,raw = ${aNcRawCm2.toFixed(1)} cm²；群組上限 n·ANco = ${bd.nTens} × ${aNcoCm2.toFixed(1)} = ${aNcCapCm2.toFixed(1)} cm² ⇒ 取 ANc = ${aNcCm2.toFixed(1)} cm² ⇒ 比值 ANc/ANco = ${aNcCm2.toFixed(1)} / ${aNcoCm2.toFixed(1)} = ${areaRatio.toFixed(3)}`,
+                      value: `ANc/ANco = ${areaRatio.toFixed(3)}`,
+                    },
+                    {
+                      idx: '3',
+                      code: bd.useDeepCastFormula ? '§17.6.2.2 (式17.6.2.2.3)' : '§17.6.2.2 (式17.6.2.2.1)',
+                      title: '單支錨栓混凝土基本拉破強度 Nb（公制 kgf · cm）',
+                      formula: bd.useDeepCastFormula
+                        ? "預埋擴頭且 28 cm ≤ hef ≤ 63.5 cm：Nb = 5.8 · λa · √fc' · hef^(5/3) (kgf)"
+                        : "一般埋深：Nb = kc · λa · √fc' · hef^1.5 (kgf)（預埋式 kc=10，後置式 kc=7）",
+                      calc: `§17.3.1 混凝土強度上限：fc' = ${fcInKgf.toFixed(0)} kgf/cm² ≤ ${fcLimKgf.toFixed(0)} kgf/cm² ⇒ 採 fc',eff = ${fcEffKgf.toFixed(0)} kgf/cm²；輕質混凝土係數 λa = ${bd.lambdaA.toFixed(2)}（${installLabel}）。代入：Nb = ${
+                        bd.useDeepCastFormula
+                          ? `5.8 × ${bd.lambdaA.toFixed(2)} × √${fcEffKgf.toFixed(0)} × (${hefEffCm.toFixed(2)})^(5/3)`
+                          : `${bd.kc} × ${bd.lambdaA.toFixed(2)} × √${fcEffKgf.toFixed(0)} × (${hefEffCm.toFixed(2)})^1.5`
+                      } = ${nbKgf.toFixed(0)} kgf = ${nbTonf.toFixed(2)} tonf`,
+                      value: `Nb = ${nbTonf.toFixed(2)} tonf`,
+                    },
+                    {
+                      idx: '4',
+                      code: '§17.6.2.3',
+                      title: '拉力偏心修正因數 ψec,N（雙向分別計算相乘）',
+                      formula: "ψec,Nx = 1 / [1 + e'Nx / (1.5·hef)] ≤ 1.0；ψec,Ny = 1 / [1 + e'Ny / (1.5·hef)] ≤ 1.0；ψec,N = ψec,Nx · ψec,Ny",
+                      calc:
+                        bd.nTens <= 1
+                          ? '僅 1 支受拉錨栓（單栓無群組拉力合力偏心），直接取 ψec,N = 1.000'
+                          : `受拉群拉力合力中心相對幾何形心偏心：e'Nx = ${eNxCm.toFixed(2)} cm ⇒ ψec,Nx = 1 / [1 + ${eNxCm.toFixed(2)} / ${critEdgeEffCm.toFixed(2)}] = ${bd.psiEcNx.toFixed(3)}；e'Ny = ${eNyCm.toFixed(2)} cm ⇒ ψec,Ny = 1 / [1 + ${eNyCm.toFixed(2)} / ${critEdgeEffCm.toFixed(2)}] = ${bd.psiEcNy.toFixed(3)} ⇒ ψec,N = ${bd.psiEcNx.toFixed(3)} × ${bd.psiEcNy.toFixed(3)} = ${bd.psiEcN.toFixed(3)}`,
+                      value: `ψec,N = ${bd.psiEcN.toFixed(3)}`,
+                    },
+                    {
+                      idx: '5',
+                      code: '§17.6.2.4',
+                      title: '邊距效應修正因數 ψed,N',
+                      formula: '若 ca,min ≥ 1.5·hef，取 ψed,N = 1.0；若 ca,min < 1.5·hef，取 ψed,N = 0.7 + 0.3·(ca,min / 1.5·hef)',
+                      calc:
+                        bd.caMinTensMm >= 1.5 * bd.hefEffectiveMm
+                          ? `受拉群最小基座邊距 ca,min = ${caMinCm.toFixed(1)} cm ≥ 1.5·hef = ${critEdgeEffCm.toFixed(2)} cm ⇒ ψed,N = 1.000`
+                          : `受拉群最小基座邊距 ca,min = ${caMinCm.toFixed(1)} cm < 1.5·hef = ${critEdgeEffCm.toFixed(2)} cm ⇒ ψed,N = 0.7 + 0.3 × (${caMinCm.toFixed(1)} / ${critEdgeEffCm.toFixed(2)}) = ${bd.psiEdN.toFixed(3)}`,
+                      value: `ψed,N = ${bd.psiEdN.toFixed(3)}`,
+                    },
+                    {
+                      idx: '6',
+                      code: '§17.6.2.5 & §17.6.2.6',
+                      title: '混凝土開裂修正 ψc,N 與劈裂修正 ψcp,N',
+                      formula: 'ψc,N = 1.0(開裂) / 1.25(未開裂預埋) / 1.40(未開裂後置)；ψcp,N = 1.0(預埋或開裂或具輔助鋼筋) 或 max(ca,min/cac, 1.5·hef/cac) ≤ 1.0',
+                      calc: `混凝土狀態為「${ch17.concreteCracked ? '開裂混凝土' : '未開裂混凝土'}」且為${isCastIn ? '預埋式錨栓' : '後置式錨栓'} ⇒ ψc,N = ${bd.psiCN.toFixed(2)}；${
+                        isCastIn || ch17.concreteCracked || hasSuppReinf
+                          ? `因${isCastIn ? '預埋式錨栓' : ch17.concreteCracked ? '開裂混凝土' : '已配置輔助鋼筋'}，免計無輔助鋼筋劈裂折減 ⇒ ψcp,N = 1.000`
+                          : `臨界劈裂邊距 cac = ${cacCm.toFixed(1)} cm，ca,min = ${caMinCm.toFixed(1)} cm ⇒ ψcp,N = ${
+                              bd.caMinTensMm >= bd.cacMm
+                                ? '1.000 (ca,min ≥ cac)'
+                                : `max(${caMinCm.toFixed(1)}/${cacCm.toFixed(1)}, ${critEdgeEffCm.toFixed(2)}/${cacCm.toFixed(1)}) = ${bd.psiCpN.toFixed(3)}`
+                            }`
+                      }`,
+                      value: `ψc,N=${bd.psiCN.toFixed(2)} · ψcp,N=${bd.psiCpN.toFixed(3)}`,
+                    },
+                    {
+                      idx: '7',
+                      code: ch17.seismicDesign ? '§17.6.2.1 / 表17.5.3b / §17.10.5.4' : '§17.6.2.1 / 表17.5.3b',
+                      title: '標稱拉破強度 Ncbg、設計強度 φNcbg 與 D/C 判定',
+                      formula: ch17.seismicDesign
+                        ? 'Ncbg = (ANc/ANco)·ψec,N·ψed,N·ψc,N·ψcp,N·Nb；設計強度 φNcbg = 0.75(耐震 §17.10.5.4) × φ × Ncbg'
+                        : 'Ncbg = (ANc/ANco)·ψec,N·ψed,N·ψc,N·ψcp,N·Nb；設計強度 φNcbg = φ × Ncbg',
+                      calc: `Ncbg = ${areaRatio.toFixed(3)} × ${bd.psiEcN.toFixed(3)} × ${bd.psiEdN.toFixed(3)} × ${bd.psiCN.toFixed(2)} × ${bd.psiCpN.toFixed(3)} × ${nbTonf.toFixed(2)} = ${ncbgTonf.toFixed(2)} tonf；強度折減係數 φ = ${bd.phi.toFixed(2)}（表17.5.3b ${hasSuppReinf ? '條件 A：有輔助鋼筋' : '條件 B：無輔助鋼筋'}）${
+                        ch17.seismicDesign
+                          ? ` × 耐震係數 ${bd.seismicFactor.toFixed(2)} ⇒ φNcbg = ${bd.seismicFactor.toFixed(2)} × ${bd.phi.toFixed(2)} × ${ncbgTonf.toFixed(2)} = ${phiNcbgTonf.toFixed(2)} tonf`
+                          : ` ⇒ φNcbg = ${bd.phi.toFixed(2)} × ${ncbgTonf.toFixed(2)} = ${phiNcbgTonf.toFixed(2)} tonf`
+                      }；需求 Nua,g = ${totalTensTonf.toFixed(2)} tonf ⇒ D/C = ${totalTensTonf.toFixed(2)} / ${phiNcbgTonf.toFixed(2)} = ${bd.ratio.toFixed(3)}（${bd.ratio <= 1.0 ? 'OK' : 'NG'}）`,
+                      value: `φNcbg = ${phiNcbgTonf.toFixed(2)} tonf`,
+                    },
+                  ];
+
+                  return (
+                    <div className="mt-3 rounded-[5px] border border-sky-200/90 bg-sky-50/30 p-3 dark:border-sky-500/35 dark:bg-[#0b1220]">
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-sky-200/70 pb-2 dark:border-sky-500/25">
+                        <div>
+                          <div className="text-[11.5px] font-bold text-slate-900 dark:text-[#f1f5f9]">
+                            §17.6.2 混凝土拉破強度 (φNcbg) 逐項規範核對明細（台灣 112 年混凝土規範公制 kgf · cm · tonf）
+                          </div>
+                          <div className="mt-0.5 font-mono text-[10px] text-slate-600 dark:text-[#94a3b8]">
+                            {bd.isReferenceGroup
+                              ? `基準容量模式（目前無淨拉力，採全錨栓群 n=${bd.nTens} 檢核）`
+                              : `實際受拉錨栓群 n=${bd.nTens} 支 · 總拉力 Nua,g=${totalTensTonf.toFixed(2)} tonf`}
+                            {' · '}所有算式皆以 kgf / cm / kgf/cm² / tonf 直接代入，可直接以計算機逐項核對規範條文
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`rounded px-2 py-0.5 font-mono text-[10.5px] font-bold ${
+                              bd.ratio <= 1.0
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300'
+                            }`}
+                          >
+                            φNcbg = {phiNcbgTonf.toFixed(2)} tonf · D/C = {bd.ratio.toFixed(3)} ({bd.ratio <= 1.0 ? 'OK' : 'NG'})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowCh17BreakoutDetail(false)}
+                            className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50 dark:border-[#243247] dark:bg-[#111927] dark:text-[#94a3b8] dark:hover:bg-[#192336]"
+                          >
+                            收合
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {detailRows.map((row) => (
+                          <div
+                            key={row.idx}
+                            className="rounded-[4px] border border-slate-200/80 bg-white/95 px-2.5 py-2 dark:border-[#1f2d42] dark:bg-[#0f1623]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex h-4.5 w-4.5 items-center justify-center rounded bg-sky-600 font-mono text-[10px] font-bold text-white dark:bg-sky-500">
+                                  {row.idx}
+                                </span>
+                                <span className="text-[11px] font-bold text-slate-900 dark:text-[#f1f5f9]">
+                                  {row.title}
+                                </span>
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-slate-600 dark:bg-[#1b2638] dark:text-[#94a3b8]">
+                                  {row.code}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[11px] font-bold text-sky-700 dark:text-sky-300">
+                                {row.value}
+                              </span>
+                            </div>
+                            <div className="mt-1 font-mono text-[10px] text-slate-500 dark:text-[#8fa3bc]">
+                              規範式：{row.formula}
+                            </div>
+                            <div className="mt-0.5 font-mono text-[10.5px] leading-relaxed text-slate-800 dark:text-[#e2e8f0]">
+                              代入計算：{row.calc}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <CheckTable checks={bpRes.checks} />

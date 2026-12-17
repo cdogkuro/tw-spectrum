@@ -844,7 +844,7 @@ function getTabReportMeta(
       return {
         reportHeading: '鋼構造柱底板及錨栓（2D Plate FEM ＆ 混凝土第 17 章）設計計算書',
         englishBadge: 'COLUMN BASE PLATE (2D FEM) & CONCRETE CH. 17 ANCHOR DESIGN REPORT',
-        codeBasis: '台灣鋼構規範 §10.9–§10.10 ＆ 112 混凝土規範第 17 章 ＆ midas Design+ 2D Plate FEM',
+        codeBasis: '台灣鋼構規範 §10.9–§10.10 ＆ 112 混凝土規範第 17 章 ＆ 2D Plate FEM',
         subHeader: `鋼柱 ${bpRes.colSection.name} (${bpRes.columnOrientation}向) · 底板 ${model.baseplate.plateNMm}×${model.baseplate.plateBMm}×${model.baseplate.plateThicknessMm}mm · ${bpRes.totalAnchorCount}-M${model.baseplate.anchorDiaMm}`,
         overallPass: bpRes.overallPass,
         kpis: [
@@ -1460,7 +1460,7 @@ export async function exportSteelWordReport(
         chartAsset,
         '圖 1　柱底板及錨栓雙向線性接觸應力分佈、傾斜中性軸與配置圖（平面圖＋X-Z 剖面圖）'
       ),
-      makeDocxSubHeading('二、midas Design+ 2D Plate FEM 板有限元素抗彎分析摘要'),
+      makeDocxSubHeading('二、2D Plate FEM 板有限元素抗彎分析摘要'),
       makeDocxParamTable(buildBasePlateFemRows(model, bpRes)),
       makeDocxSubHeading('三、詳細計算步驟、規範公式與數值代入過程'),
       ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
@@ -1817,7 +1817,7 @@ export async function exportSteelPdfReport(
       );
     }
 
-    composer.drawSubTitle('二、midas Design+ 2D Plate FEM 板有限元素抗彎分析摘要');
+    composer.drawSubTitle('二、2D Plate FEM 板有限元素抗彎分析摘要');
     drawPdfParamTable(composer, buildBasePlateFemRows(model, bpRes));
 
     composer.drawSubTitle('三、詳細計算步驟、規範公式與數值代入過程');

@@ -9,6 +9,7 @@ import {
   formatUnitMoment,
   KN_PER_TF,
   knToTonf,
+  mpaToKgfCm2,
 } from '../engine/steelDesignEngine';
 import type {
   SteelBasePlateInput,
@@ -351,7 +352,7 @@ export function buildBasePlateCalcSteps(
     {
       step: 'Step 1',
       title: `混凝土線性彈性接觸與錨栓開裂斷面分析（${res.caseLabel}${res.isBiaxialMoment ? '·雙向壓彎' : ''}）`,
-      codeRef: 'midas Design+ 線性接觸 · 台灣 LRFD §10.9 (φc=0.60)',
+      codeRef: '線性接觸分析 · 台灣 LRFD §10.9 (φc=0.60)',
       formula:
         '剛性底板假設：線性應力面 s(x,y)=c0+cx·x+cy·y，混凝土僅受壓 q=max(s,0)、錨栓僅受拉 Ti=max(−s·n·At,0)，平衡 ΣRz=Pu, Σ(x·Rz)=+Muy, Σ(y·Rz)=−Mux；fp,allow=φc·0.85·fc\'·√(A2/A1)',
       substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 A1=${input.plateNMm}×${input.plateBMm}, 基座 A2=${input.pedestalNMm}×${input.pedestalBMm}×ha=${ch17.pedestalHeightMm} mm${groutNote}, √(A2/A1)=${res.sqrtA2A1.toFixed(2)} ⇒ fp,allow=${formatStress(res.fpMaxMpa, 1)}`,
@@ -361,7 +362,7 @@ export function buildBasePlateCalcSteps(
     {
       step: 'Step 2',
       title: `柱底板 2D Plate FEM 抗彎彎矩與需求厚度（網格 ${res.femMeshLabel} · 鋼柱 ${res.columnOrientation} 向）`,
-      codeRef: 'midas Design+ 2D 板 FEM · φb·Fy·tp²/4',
+      codeRef: '2D 板 FEM · φb·Fy·tp²/4',
       formula:
         'Mindlin-Reissner Q4 板有限元素法（鋼柱斷面邊界固端、向上線性承壓 q(x,y)＋向下錨栓拉力 −Ti）；M_FEM = max(|Mxx|, |Myy|)，φMn = φb·Fy·tp²/4（LRFD φb=0.90；ASD 0.75·Fy·tp²/6）',
       substitution: `底板鋼材 ${res.plateMaterial.id}（板厚 tp=${input.plateThicknessMm}mm 有效 Fy=${formatStress(res.plateMaterial.fyMpa, 0)}, Fu=${formatStress(res.plateMaterial.fuMpa, 0)}）；Mxx = ${knToTonf(res.femMxxKNmPerM).toFixed(2)}, Myy = ${knToTonf(res.femMyyKNmPerM).toFixed(2)}, Mxy = ${knToTonf(res.femMxyKNmPerM).toFixed(2)}, M_princ = ${knToTonf(res.femMPrincipalKNmPerM).toFixed(2)} tonf·m/m（最大撓度 ${res.femMaxDeflectionMm.toFixed(2)} mm）⇒ 壓側 tp=${res.tpCompReqMm.toFixed(1)} mm, 拉側 tp=${res.tpTensReqMm.toFixed(1)} mm`,
@@ -369,11 +370,41 @@ export function buildBasePlateCalcSteps(
       pass: res.plateThicknessRatio <= 1.0,
     },
     {
-      step: 'Step 3',
-      title: '混凝土規範 第十七章 §17.6 錨栓拉力強度（鋼材／拉破／拔出／脹破／握裹）',
-      codeRef: '混凝土結構設計規範 §17.6.1～§17.6.5 / 表17.5.2 & 表17.5.3',
-      formula: `Nsa=Ase,N·futa；Ncbg=(ANc/ANco)·ψec,N·ψed,N·ψc,N·ψcp,N·Nb；Np=8Abrg·fc' (或 0.9fc'·eh·da)；Nsb=13ca1√Abrg·λa√fc'${ch17.seismicDesign ? '（耐震混凝土拉力項 ×0.75 §17.10.5.4）' : ''}`,
-      substitution: `單栓鋼材 φNsa=${formatForce(ch17.phiNsaSingleKN, unit)} (φ=${ch17.phiSteelTens.toFixed(2)}, futa=${formatStress(ch17.futaMpa, 0)})；混凝土拉破 ANc/ANco=${(ch17.aNcMm2 / Math.max(ch17.aNcoMm2, 1)).toFixed(2)}, ψec=${ch17.psiEcN.toFixed(2)}, ψed=${ch17.psiEdN.toFixed(2)}, ψc=${ch17.psiCN.toFixed(2)}, Nb=${formatForce(ch17.nbKN, unit)} ⇒ φNcbg=${formatForce(ch17.phiNcbgKN, unit)}；拔出 φNpn=${Number.isFinite(ch17.phiNpnSingleKN) ? formatForce(ch17.phiNpnSingleKN, unit) : '改依握裹'}${ch17.sideFaceBlowoutApplicable ? `；邊緣脹破 φNsbg=${formatForce(ch17.phiNsbgKN, unit)}` : ''}${ch17.adhesiveApplicable ? `；黏結握裹 φNag=${formatForce(ch17.phiNagKN, unit)}` : ''}`,
+      step: 'Step 3A',
+      title: '混凝土規範 §17.6.2 混凝土拉破強度 (φNcbg) 逐項核對（公制 kgf · cm · tonf）',
+      codeRef: '混凝土結構設計規範 §17.6.2.1～§17.6.2.6 / §17.3.1 / 表17.5.3b',
+      formula: (() => {
+        const bd = ch17.tensionBreakoutDetail;
+        const nbEq = bd.useDeepCastFormula
+          ? "Nb = 5.8·λa·√fc'·hef^(5/3) (式17.6.2.2.3, 28≤hef≤63.5 cm)"
+          : `Nb = kc·λa·√fc'·hef^1.5 (式17.6.2.2.1, kc=${bd.kc})`;
+        return `ANco = 9·hef²；${nbEq}；ψec,N = 1/[1+e'N/(1.5hef)]；ψed,N = 0.7+0.3·ca,min/(1.5hef) ≤ 1.0；Ncbg = (ANc/ANco)·ψec,N·ψed,N·ψc,N·ψcp,N·Nb；φNcbg = ${ch17.seismicDesign ? '0.75·φ·Ncbg' : 'φ·Ncbg'}`;
+      })(),
+      substitution: (() => {
+        const bd = ch17.tensionBreakoutDetail;
+        const hefInCm = bd.hefInputMm / 10;
+        const hefEffCm = bd.hefEffectiveMm / 10;
+        const fcEffKgf = mpaToKgfCm2(bd.fcEffMpa);
+        const aNcoCm2 = bd.aNcoMm2 / 100;
+        const aNcCm2 = bd.aNcMm2 / 100;
+        const areaRatio = bd.aNcMm2 / Math.max(bd.aNcoMm2, 1);
+        const nbTonf = knToTonf(bd.nbKN);
+        const ncbgTonf = knToTonf(bd.ncbgKN);
+        const phiNcbgTonf = knToTonf(bd.phiNcbgKN);
+        const hefDetailStr = bd.hefReducedByEdges
+          ? `設定 hef=${hefInCm.toFixed(1)} cm（1.5hef=${(1.5 * hefInCm).toFixed(1)} cm），因受拉群有 ${bd.tightEdgeCount} 邊 < 1.5hef，依 §17.6.2.1.2 縮減為 hef,eff=max(ca,max/1.5=${(bd.caMaxTightMm / 10).toFixed(1)}/1.5=${(bd.caMaxTightMm / 15).toFixed(2)}, s_max/3=${(bd.tensMaxSpacingMm / 10).toFixed(1)}/3=${(bd.tensMaxSpacingMm / 30).toFixed(2)})=${hefEffCm.toFixed(2)} cm（1.5hef,eff=${(1.5 * hefEffCm).toFixed(2)} cm）`
+          : `hef=${hefEffCm.toFixed(1)} cm（1.5hef=${(1.5 * hefEffCm).toFixed(1)} cm，未達 3 邊 < 1.5hef 免縮減）`;
+        return `受拉群 n=${bd.nTens} 支（${bd.isReferenceGroup ? '無淨拉力基準容量' : `總拉力 Nua,g=${knToTonf(bd.totalTensionKN).toFixed(2)} tonf`}）；四向邊距 左${(bd.edgeLeftMm / 10).toFixed(1)}/右${(bd.edgeRightMm / 10).toFixed(1)}/下${(bd.edgeBottomMm / 10).toFixed(1)}/上${(bd.edgeTopMm / 10).toFixed(1)} cm；${hefDetailStr}；ANco=9×${hefEffCm.toFixed(2)}²=${aNcoCm2.toFixed(1)} cm²，ANc=${aNcCm2.toFixed(1)} cm²（比值 ${areaRatio.toFixed(3)}）；fc',eff=${fcEffKgf.toFixed(0)} kgf/cm², λa=${bd.lambdaA.toFixed(2)} ⇒ Nb=${nbTonf.toFixed(2)} tonf；e'Nx=${(bd.eNxMm / 10).toFixed(2)} cm, e'Ny=${(bd.eNyMm / 10).toFixed(2)} cm ⇒ ψec,N=${bd.psiEcNx.toFixed(3)}×${bd.psiEcNy.toFixed(3)}=${bd.psiEcN.toFixed(3)}；ca,min=${(bd.caMinTensMm / 10).toFixed(1)} cm ⇒ ψed,N=${bd.psiEdN.toFixed(3)}；ψc,N=${bd.psiCN.toFixed(2)}, ψcp,N=${bd.psiCpN.toFixed(3)} ⇒ Ncbg=${areaRatio.toFixed(3)}×${bd.psiEcN.toFixed(3)}×${bd.psiEdN.toFixed(3)}×${bd.psiCN.toFixed(2)}×${bd.psiCpN.toFixed(3)}×${nbTonf.toFixed(2)}=${ncbgTonf.toFixed(2)} tonf ⇒ φNcbg=${ch17.seismicDesign ? `${bd.seismicFactor.toFixed(2)}×` : ''}${bd.phi.toFixed(2)}×${ncbgTonf.toFixed(2)}=${phiNcbgTonf.toFixed(2)} tonf`;
+      })(),
+      result: `混凝土拉破設計強度 φNcbg = ${knToTonf(ch17.tensionBreakoutDetail.phiNcbgKN).toFixed(2)} tonf vs 需求 Nua,g = ${knToTonf(ch17.tensionBreakoutDetail.totalTensionKN).toFixed(2)} tonf · D/C = ${ch17.tensionBreakoutDetail.ratio.toFixed(3)} (${ch17.tensionBreakoutDetail.ratio <= 1.0 ? 'PASS' : 'NG'})`,
+      pass: ch17.tensionBreakoutDetail.ratio <= 1.0,
+    },
+    {
+      step: 'Step 3B',
+      title: '混凝土規範 第十七章 §17.6 其餘錨栓拉力強度總檢核（鋼材／拔出／脹破／握裹）',
+      codeRef: '混凝土結構設計規範 §17.6.1 / §17.6.3～§17.6.5 / 表17.5.2 & 表17.5.3',
+      formula: `Nsa=Ase,N·futa；Np=8Abrg·fc' (或 0.9fc'·eh·da)；Nsb=13ca1√Abrg·λa√fc'${ch17.seismicDesign ? '（耐震混凝土拉力項 ×0.75 §17.10.5.4）' : ''}`,
+      substitution: `單栓鋼材 φNsa=${formatForce(ch17.phiNsaSingleKN, unit)} (φ=${ch17.phiSteelTens.toFixed(2)}, futa=${formatStress(ch17.futaMpa, 0)})；混凝土拉破 φNcbg=${formatForce(ch17.phiNcbgKN, unit)}（詳 Step 3A）；拔出 φNpn=${Number.isFinite(ch17.phiNpnSingleKN) ? formatForce(ch17.phiNpnSingleKN, unit) : '改依握裹'}${ch17.sideFaceBlowoutApplicable ? `；邊緣脹破 φNsbg=${formatForce(ch17.phiNsbgKN, unit)}` : ''}${ch17.adhesiveApplicable ? `；黏結握裹 φNag=${formatForce(ch17.phiNagKN, unit)}` : ''}`,
       result: `拉力控制模式：${ch17.governingTensionMode} · RN = ${ch17.governingTensionRatio.toFixed(3)} ${ch17.governingTensionRatio <= 1.0 ? '≤ 1.00 (PASS)' : '> 1.00 (NG)'}`,
       pass: ch17.governingTensionRatio <= 1.0 && ch17.sustainedBondPass,
     },
