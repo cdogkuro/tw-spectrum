@@ -1,4 +1,12 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { escapeXml } from '../../../utils/hiresReportEngine';
+import {
+  BASE_PLATE_3D_PRESETS,
+  BasePlate3DObliqueGroup,
+  type BasePlate3DCamera,
+  type BasePlateViewMode,
+} from '../components/BasePlate3DObliqueGroup';
 import {
   formatForce,
   formatMoment,
@@ -15,6 +23,11 @@ import type {
   SteelMemberResult,
   SteelRbsResult,
 } from '../types/steel';
+
+export interface BasePlateReportViewOptions {
+  sectionViewMode?: BasePlateViewMode;
+  camera3D?: BasePlate3DCamera;
+}
 
 const FONT_SANS = "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif";
 const FONT_MONO = "'JetBrains Mono', 'Consolas', 'Courier New', monospace";
@@ -1029,13 +1042,19 @@ export function buildConnectionReportSvg(
 export function buildBasePlateReportSvg(
   model: SteelDesignModel,
   res: SteelBasePlateResult,
-  figLabel = '圖 1'
+  figLabel = '圖 1',
+  viewOptions?: BasePlateReportViewOptions
 ): { svg: string; width: number; height: number } {
   const W = 1040;
   const H = 505;
   const input = model.baseplate;
   const unit = model.unitSystem;
   const ch17 = res.concreteCh17;
+  const is3DView = viewOptions?.sectionViewMode === '3d';
+  const activeCamera3D: BasePlate3DCamera = viewOptions?.camera3D ?? {
+    yawDeg: BASE_PLATE_3D_PRESETS[0].yawDeg,
+    pitchDeg: BASE_PLATE_3D_PRESETS[0].pitchDeg,
+  };
 
   const plateN = Math.max(input.plateNMm, 1);
   const plateB = Math.max(input.plateBMm, 1);
@@ -1285,13 +1304,13 @@ export function buildBasePlateReportSvg(
 
   const planA1A2Svg = `
     ${
-      res.a2SpreadMm > 1 && (a2PlanMx > a1PlanMx + 1 || a2PlanMy > a1PlanMy + 1)
+      res.a2SpreadMm > 1 && (a2PlanMx > 1 || a2PlanMy > 1)
         ? `
           <rect x="${a2Left.toFixed(1)}" y="${a2Top.toFixed(1)}" width="${(a2Right - a2Left).toFixed(1)}" height="${(a2Bottom - a2Top).toFixed(1)}" fill="#D97706" fill-opacity="0.08" stroke="#92400E" stroke-width="1.0" stroke-dasharray="4 3"/>
-          <line x1="${a1Left.toFixed(1)}" y1="${a1Top.toFixed(1)}" x2="${a2Left.toFixed(1)}" y2="${a2Top.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
-          <line x1="${a1Right.toFixed(1)}" y1="${a1Top.toFixed(1)}" x2="${a2Right.toFixed(1)}" y2="${a2Top.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
-          <line x1="${a1Left.toFixed(1)}" y1="${a1Bottom.toFixed(1)}" x2="${a2Left.toFixed(1)}" y2="${a2Bottom.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
-          <line x1="${a1Right.toFixed(1)}" y1="${a1Bottom.toFixed(1)}" x2="${a2Right.toFixed(1)}" y2="${a2Bottom.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
+          <line x1="${plateLeft.toFixed(1)}" y1="${plateTop.toFixed(1)}" x2="${a2Left.toFixed(1)}" y2="${a2Top.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
+          <line x1="${plateRight.toFixed(1)}" y1="${plateTop.toFixed(1)}" x2="${a2Right.toFixed(1)}" y2="${a2Top.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
+          <line x1="${plateLeft.toFixed(1)}" y1="${plateBottom.toFixed(1)}" x2="${a2Left.toFixed(1)}" y2="${a2Bottom.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
+          <line x1="${plateRight.toFixed(1)}" y1="${plateBottom.toFixed(1)}" x2="${a2Right.toFixed(1)}" y2="${a2Bottom.toFixed(1)}" stroke="#92400E" stroke-width="0.9" stroke-dasharray="3 2"/>
         `
         : ''
     }
@@ -1409,7 +1428,7 @@ export function buildBasePlateReportSvg(
   <rect x="6" y="6" width="${W - 12}" height="36" rx="8" fill="${C.navy}"/>
   <rect x="6" y="34" width="${W - 12}" height="8" fill="${C.navy}"/>
   <text x="20" y="29" font-size="13" font-weight="700" fill="#FFFFFF" font-family="${FONT_SANS}">
-    ${escapeXml(`${figLabel}　柱底板及錨栓雙向線性接觸應力分佈、傾斜中性軸與配置圖（平面圖＋X-Z 剖面圖）`)}
+    ${escapeXml(`${figLabel}　柱底板及錨栓雙向線性接觸應力分佈、傾斜中性軸與配置圖（平面圖＋${is3DView ? '3D 斜視圖' : 'X-Z 剖面圖'}）`)}
   </text>
   <text x="${W - 20}" y="29" text-anchor="end" font-size="11" font-weight="700" fill="${res.overallPass ? '#6EE7B7' : '#FCA5A5'}" font-family="${FONT_MONO}">
     ${escapeXml(`${plateN}×${plateB}×${input.plateThicknessMm}mm · ${res.totalAnchorCount}-M${input.anchorDiaMm} · tp,req=${res.tpReqMm.toFixed(1)}mm | ${res.overallPass ? 'PASS' : 'NG'}`)}
@@ -1456,7 +1475,7 @@ export function buildBasePlateReportSvg(
   <!-- CAD Dimensions on Plan -->
   ${hPlanChain}
   ${drawCadHDim(plateLeft, plateRight, pedBottom + 38, `N=${plateN} mm`, plateBottom, C.navy, 9)}
-  ${drawCadHDim(pedLeft, pedRight, pedTop - 16, `RC 基座 N2=${pedN} × B2=${pedB} mm (A1=${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)})`, pedTop, C.muted, 8.4)}
+  ${drawCadHDim(pedLeft, pedRight, pedTop - 16, `RC 基座 N2=${pedN} × B2=${pedB} mm (A1=${plateN}×${plateB})`, pedTop, C.muted, 8.4)}
   ${vPlanChain}
   ${drawCadVDim(pedLeft - 38, plateTop, plateBottom, `B=${plateB} mm`, plateLeft, C.navy, 9)}
 
@@ -1465,15 +1484,53 @@ export function buildBasePlateReportSvg(
     ${escapeXml(`Pu=${formatForce(input.puKN, unit, 0)}  Mux=${formatMoment(res.muXKNm, unit, 0)}  Muy=${formatMoment(res.muYKNm, unit, 0)}  Vu=${formatForce(res.vuResultantKN, unit, 0)}`)}
   </text>
 
-  <!-- RIGHT PANEL: X-Z ELEVATION VIEW -->
+  <!-- RIGHT PANEL: X-Z ELEVATION OR 3D OBLIQUE VIEW (Synced with Active UI Mode) -->
   <rect x="${p2X}" y="${pTop}" width="${p2W}" height="${pH}" rx="6" fill="#FFFFFF" stroke="${C.border}" stroke-width="0.9"/>
   <text x="${p2X + 12}" y="${pTop + 20}" font-size="10.5" font-weight="700" fill="${C.navy}" font-family="${FONT_SANS}">
-    (b) 柱底板與混凝土基座 X-Z 剖面圖
+    ${is3DView ? '(b) 柱底板與混凝土基座 3D 斜視剖面圖' : '(b) 柱底板與混凝土基座 X-Z 剖面圖'}
   </text>
   <text x="${p2X + p2W - 10}" y="${pTop + 20}" text-anchor="end" font-size="9" font-weight="700" fill="${res.bearingRatio <= 1 ? C.ok : C.ng}" font-family="${FONT_MONO}">
     ${escapeXml(`fp=${formatStress(res.bearingStressMpa, 1)} / ${formatStress(res.fpMaxMpa, 1)} (√A2/A1=${res.sqrtA2A1.toFixed(2)})`)}
   </text>
 
+  ${
+    is3DView
+      ? (() => {
+          const anchorUtils = res.anchors.map((_, idx) => {
+            const af = res.anchorForces[idx];
+            const tKN = af?.tensionKN ?? 0;
+            const vKN = af?.shearResultantKN ?? 0;
+            const rN = tKN > 1e-4 ? tKN / Math.max(res.concreteCh17.phiNsaSingleKN, 0.1) : 0;
+            const rV = vKN > 1e-4 ? vKN / Math.max(res.concreteCh17.phiVsaSingleKN, 0.1) : 0;
+            const ch17Comb = rN <= 0.2 || rV <= 0.2 ? Math.max(rN, rV) : (rN + rV) / 1.2;
+            return Math.max(af?.steelInteractionRatio ?? 0, ch17Comb);
+          });
+          const wrappedSvg = renderToStaticMarkup(
+            createElement(
+              'svg',
+              null,
+              createElement(BasePlate3DObliqueGroup, {
+                input,
+                result: res,
+                unit,
+                isDark: false,
+                camera: activeCamera3D,
+                onChangeCamera: () => {},
+                anchorUtils,
+                selectedAnchorId: null,
+                interactive: false,
+                reportMode: true,
+                paneLeft: p2X + 4,
+                paneTop: pTop + 26,
+                paneWidth: p2W - 8,
+                paneHeight: pH - 76,
+                svgHeight: H,
+              })
+            )
+          );
+          return wrappedSvg.replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '');
+        })()
+      : `
   <!-- Column Stub -->
   <rect x="${(elevCx - eColW / 2).toFixed(1)}" y="${pTop + 42}" width="${eColW.toFixed(1)}" height="${(ePlateTop - (pTop + 42)).toFixed(1)}" fill="${C.steelFill}" stroke="${C.steelStroke}" stroke-width="1.6"/>
   <line x1="${(elevCx - eColW / 2 + 8).toFixed(1)}" y1="${pTop + 42}" x2="${(elevCx - eColW / 2 + 8).toFixed(1)}" y2="${ePlateTop}" stroke="${C.steelStroke}" stroke-width="0.9" stroke-opacity="0.55"/>
@@ -1501,8 +1558,8 @@ export function buildBasePlateReportSvg(
   ${
     res.a2SpreadMm > 1 && eA2DepthPx > 4
       ? (() => {
-          const x1L = ePlateLeft - eGroutBevel;
-          const x1R = ePlateRight + eGroutBevel;
+          const x1L = ePlateLeft;
+          const x1R = ePlateRight;
           const x2L = ePlateLeft - eA2Bevel;
           const x2R = ePlateRight + eA2Bevel;
           const y2 = ePedTop + eA2DepthPx;
@@ -1545,6 +1602,8 @@ export function buildBasePlateReportSvg(
   <text x="${elevCx}" y="${(stressBaseY + 14).toFixed(1)}" text-anchor="middle" font-size="8.6" font-weight="600" fill="${C.ng}" font-family="${FONT_SANS}">
     ${escapeXml(`混凝土線性承壓分佈 (q_max=${formatStress(res.bearingStressMpa, 1)} · 錨栓總拉力 Tu=${formatForce(res.tensionForceTuKN, unit, 1)})`)}
   </text>
+  `
+  }
 
   <!-- 2D FEM Summary Strip -->
   <rect x="${p2X + 12}" y="${pTop + pH - 46}" width="${p2W - 24}" height="36" rx="5" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="0.9"/>

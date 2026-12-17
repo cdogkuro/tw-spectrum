@@ -353,8 +353,8 @@ export function buildBasePlateCalcSteps(
   const fcKgfCm2 = mpaToKgfCm2(input.concreteFcMpa);
   const fpNomKgfCm2 = 0.85 * fcKgfCm2 * res.sqrtA2A1;
   const fpAllowKgfCm2 = mpaToKgfCm2(res.fpMaxMpa);
-  const a1Label = hasGroutLayer ? '無收縮水泥砂漿層與混凝土接觸面積 A1' : '柱底板承載面積 A1';
-  const a1DimNote = `${(res.groutNMm / 10).toFixed(1)} × ${(res.groutBMm / 10).toFixed(1)} = ${a1Cm2.toFixed(0)} cm²`;
+  const a1Label = '鋼底板接觸承壓面積 A1';
+  const a1DimNote = `${(input.plateNMm / 10).toFixed(1)} × ${(input.plateBMm / 10).toFixed(1)} = ${a1Cm2.toFixed(0)} cm²`;
   const a2DimNote = `${(res.a2NMm / 10).toFixed(1)} × ${(res.a2BMm / 10).toFixed(1)} = ${a2Cm2.toFixed(0)} cm²（1:2 截頭錐單邊擴展 Δ=${(res.a2SpreadMm / 10).toFixed(1)} cm，受限於基座 ${(ch17.pedestalNMm / 10).toFixed(1)}×${(ch17.pedestalBMm / 10).toFixed(1)}×h=${(ch17.pedestalHeightMm / 10).toFixed(1)} cm）`;
   const sqrtCapNote =
     rawSqrtA2A1 > 2.0
@@ -369,8 +369,8 @@ export function buildBasePlateCalcSteps(
         ? "台灣鋼構 ASD · 混凝土規範 圖 R22.8.3.2 (Fp=0.35fc')"
         : '台灣鋼構 LRFD §10.9 · 混凝土規範 圖 R22.8.3.2 (φc=0.60)',
       formula: isAsd
-        ? "A1 = Ng × Bg（無收縮水泥砂漿層與混凝土接觸面）；A2 = (Ng+2Δ)(Bg+2Δ)，Δ = min((N2−Ng)/2, (B2−Bg)/2, 2ha)（圖 R22.8.3.2 1:2 截頭錐、平面 45°）；√(A2/A1) ≤ 2.00；fp,allow = 0.35·fc'·√(A2/A1)"
-        : "A1 = Ng × Bg（無收縮水泥砂漿層與混凝土接觸面）；A2 = (Ng+2Δ)(Bg+2Δ)，Δ = min((N2−Ng)/2, (B2−Bg)/2, 2ha)（圖 R22.8.3.2 1:2 截頭錐、平面 45°）；√(A2/A1) ≤ 2.00；fp,nom = 0.85·fc'·√(A2/A1)；fp,allow = 0.60·fp,nom",
+        ? "A1 = N × B（鋼底板接觸面積）；A2 = (N+2Δ)(B+2Δ)，Δ = min((N2−N)/2, (B2−B)/2, 2ha)（圖 R22.8.3.2 1:2 截頭錐、平面 45°）；√(A2/A1) ≤ 2.00；fp,allow = 0.35·fc'·√(A2/A1)"
+        : "A1 = N × B（鋼底板接觸面積）；A2 = (N+2Δ)(B+2Δ)，Δ = min((N2−N)/2, (B2−B)/2, 2ha)（圖 R22.8.3.2 1:2 截頭錐、平面 45°）；√(A2/A1) ≤ 2.00；fp,nom = 0.85·fc'·√(A2/A1)；fp,allow = 0.60·fp,nom",
       substitution: isAsd
         ? `${a1Label} = ${a1DimNote}；截頭錐面積 A2 = ${a2DimNote}；面積放大係數 ${sqrtCapNote}；fc' = ${fcKgfCm2.toFixed(0)} kgf/cm² ⇒ fp,allow = 0.35 × ${fcKgfCm2.toFixed(0)} × ${res.sqrtA2A1.toFixed(3)} = ${fpAllowKgfCm2.toFixed(1)} kgf/cm²`
         : `${a1Label} = ${a1DimNote}；截頭錐面積 A2 = ${a2DimNote}；面積放大係數 ${sqrtCapNote}；fc' = ${fcKgfCm2.toFixed(0)} kgf/cm² ⇒ 標稱承壓 fp,nom = 0.85 × ${fcKgfCm2.toFixed(0)} × ${res.sqrtA2A1.toFixed(3)} = ${fpNomKgfCm2.toFixed(1)} kgf/cm² ⇒ 乘上強度折減係數 φc = 0.60 得 fp,allow = 0.60 × ${fpNomKgfCm2.toFixed(1)} = ${fpAllowKgfCm2.toFixed(1)} kgf/cm²`,
@@ -385,7 +385,7 @@ export function buildBasePlateCalcSteps(
         : '線性接觸分析 · 台灣 LRFD §10.9 (φc=0.60)',
       formula:
         '剛性底板假設：線性應力面 s(x,y)=c0+cx·x+cy·y，混凝土僅受壓 q=max(s,0)、錨栓僅受拉 Ti=max(−s·n·At,0)，平衡 ΣRz=Pu, Σ(x·Rz)=+Muy, Σ(y·Rz)=−Mux',
-      substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 ${input.plateNMm}×${input.plateBMm}, 砂漿接觸面 A1=${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)}, 截頭錐 A2=${res.a2NMm.toFixed(0)}×${res.a2BMm.toFixed(0)} mm${groutNote}；fp,allow=${formatStress(res.fpMaxMpa, 1)}（詳 Step 1A）`,
+      substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板承壓面 A1=${input.plateNMm}×${input.plateBMm}, 截頭錐 A2=${res.a2NMm.toFixed(0)}×${res.a2BMm.toFixed(0)} mm${groutNote}；fp,allow=${formatStress(res.fpMaxMpa, 1)}（詳 Step 1A）`,
       result: `fp,max = ${formatStress(res.bearingStressMpa, 1)} (D/C = ${res.bearingRatio.toFixed(3)}), 受壓面積比 ${(res.compressionAreaRatio * 100).toFixed(0)}%, 錨栓總拉力 Tu = ${formatForce(res.tensionForceTuKN, unit)}（單支最大 ${formatForce(res.maxSingleAnchorTensionKN, unit)}）`,
       pass: res.bearingRatio <= 1.0,
     },
@@ -403,12 +403,17 @@ export function buildBasePlateCalcSteps(
       step: 'Step 2B',
       title: '基礎錨栓鋼材拉應力 ft、剪應力 fv 與拉剪合應力檢核',
       codeRef: isAsd
-        ? '台灣鋼構規範 ASD · 表 10.3-2 / 表 10.3-3 (Ω=2.0)'
-        : '台灣鋼構規範 LRFD §10.3.3 / §10.3.4 · 表 10.3-2 / 表 10.3-3 (φ=0.75)',
+        ? '台灣鋼構規範 ASD 表 10.3-2 / 表 10.3-3 · AISC 360 §J3.7 (式 J3-3b, Ω=2.0)'
+        : '台灣鋼構規範 LRFD §10.3.4 表 10.3-2 / 表 10.3-3 · AISC 360 §J3.7 (式 J3-3a, φ=0.75)',
       formula: (() => {
         const threadsIn = input.anchorThreadsInShearPlane ?? true;
         const fnvStr = threadsIn ? '0.40Fu（螺紋在剪力面）' : '0.50Fu（螺紋不在剪力面）';
-        return `Ab=πd²/4, At=0.75Ab, n=Es/Ec；單栓 ft=Ti/Ab, fv=Vu,bolt/Ab；Fnt=0.75Fu, Fnv=${fnvStr}；合應力 Ft'=min(1.3Fnt−R·fv, Fnt)，D/C=max(ft/(φFt'), fv/(φFnv)) ≤ 1.0`;
+        const slopeR = isAsd ? (threadsIn ? '3.75' : '3.00') : threadsIn ? '2.50' : '2.00';
+        const rFormula = isAsd ? 'Ω·Fnt/Fnv' : 'Fnt/(φ·Fnv)';
+        const twTableNote = isAsd
+          ? `R=${rFormula}=${slopeR}`
+          : `R=${rFormula}=${slopeR}（台灣表 10.3-3 展開式：0.98Fu − ${slopeR}fv ≤ 0.75Fu）`;
+        return `Ab=πd²/4, At=0.75Ab, n=Es/Ec；單栓 ft=Ti/Ab, fv=Vu,bolt/Ab；Fnt=0.75Fu, Fnv=${fnvStr}；合應力（AISC J3-3 / 表10.3-3）Ft'=min(1.3Fnt−R·fv, Fnt)，${twTableNote}，D/C=max(ft/(${isAsd ? 'Ft\'/Ω' : 'φFt\''}), fv/(${isAsd ? 'Fnv/Ω' : 'φFnv'})) ≤ 1.0`;
       })(),
       substitution: (() => {
         const abMm2 = Math.max(res.anchorAreaMm2, 1);
@@ -418,9 +423,17 @@ export function buildBasePlateCalcSteps(
         const threadsIn = input.anchorThreadsInShearPlane ?? true;
         const fnvMpa = (threadsIn ? 0.4 : 0.5) * res.anchorGrade.fuMpa;
         const phiVal = isAsd ? 0.5 : 0.75;
+        const slopeR = fntMpa / Math.max(phiVal * fnvMpa, 1);
+        const ftPrimeMpa =
+          ftMaxMpa > 1e-4 && fvMpa > 1e-4
+            ? Math.max(Math.min(1.3 * fntMpa - slopeR * fvMpa, fntMpa), 0.01)
+            : fntMpa;
         const ecMpa = 4700 * Math.sqrt(Math.max(input.concreteFcMpa, 15));
         const nRatio = 200000 / Math.max(ecMpa, 10000);
-        return `M${input.anchorDiaMm} ${res.anchorGrade.id}：Ab=${abMm2.toFixed(0)} mm², At=${res.anchorTensionAreaAtMm2.toFixed(0)} mm², n=${nRatio.toFixed(2)}；最不利單栓 Ti,max=${formatForce(res.maxSingleAnchorTensionKN, unit, 1)} ⇒ ft=${formatStress(ftMaxMpa, 0)}（容許 φFnt=${formatStress(phiVal * fntMpa, 0)}）；單栓剪力 Vu,bolt=${formatForce(res.perAnchorShearKN, unit, 1)} ⇒ fv=${formatStress(fvMpa, 0)}（容許 φFnv=${formatStress(phiVal * fnvMpa, 0)}）`;
+        const allowLabel = isAsd ? 'Fnt/Ω' : 'φFnt';
+        const allowVLabel = isAsd ? 'Fnv/Ω' : 'φFnv';
+        const allowPrimeLabel = isAsd ? "Ft'/Ω" : "φFt'";
+        return `M${input.anchorDiaMm} ${res.anchorGrade.id}：Ab=${abMm2.toFixed(0)} mm², At=${res.anchorTensionAreaAtMm2.toFixed(0)} mm², n=${nRatio.toFixed(2)}；最不利單栓 Ti,max=${formatForce(res.maxSingleAnchorTensionKN, unit, 1)} ⇒ ft=${formatStress(ftMaxMpa, 0)}（${allowLabel}=${formatStress(phiVal * fntMpa, 0)}）；單栓剪力 Vu,bolt=${formatForce(res.perAnchorShearKN, unit, 1)} ⇒ fv=${formatStress(fvMpa, 0)}（${allowVLabel}=${formatStress(phiVal * fnvMpa, 0)}）；R=${slopeR.toFixed(2)} ⇒ Ft'=${formatStress(ftPrimeMpa, 0)}（${allowPrimeLabel}=${formatStress(phiVal * ftPrimeMpa, 0)}）`;
       })(),
       result: `錨栓鋼材合應力比 D/C = ${res.steelInteractionRatio.toFixed(3)} ${res.steelInteractionRatio <= 1.0 ? '≤ 1.00 (PASS)' : '> 1.00 (NG)'}`,
       pass: res.steelInteractionRatio <= 1.0,

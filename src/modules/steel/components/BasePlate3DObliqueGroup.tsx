@@ -46,6 +46,8 @@ export interface BasePlate3DObliqueProps {
   paneWidth?: number;
   paneHeight?: number;
   svgHeight?: number;
+  /** Compact print-ready layout when embedded inside calculation report SVG */
+  reportMode?: boolean;
 }
 
 interface Vec3 {
@@ -419,6 +421,7 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
   paneWidth = 388,
   paneHeight = 414,
   svgHeight = 456,
+  reportMode = false,
 }) => {
   const [isOrbiting, setIsOrbiting] = useState(false);
   const dragOriginRef = useRef<{
@@ -456,7 +459,7 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
             lugStroke: '#e2e8f0',
           }
         : {
-            bg: '#f8fafc',
+            bg: reportMode ? '#ffffff' : '#f8fafc',
             ink: '#0f172a',
             muted: '#64748b',
             accent: '#2563eb',
@@ -474,7 +477,7 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
             lugRgb: [148, 163, 184] as [number, number, number],
             lugStroke: '#334155',
           },
-    [isDark]
+    [isDark, reportMode]
   );
 
   // Physical dimensions & proportional visual heights so thin grout/plate layers read crisply in 3D
@@ -535,7 +538,10 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
   const zSpan = colTopZ + pedVisH;
   const diag3D = Math.hypot(pedN, pedB, zSpan);
   // Fit comfortably inside the right pane leaving room for title, triad, load arrows, and footer
-  const rawScale = (Math.min(paneWidth - 62, paneHeight - 96) * 0.92) / Math.max(diag3D, 1);
+  const rawScale =
+    (reportMode
+      ? Math.min(paneWidth - 44, paneHeight - 40) * 0.94
+      : Math.min(paneWidth - 62, paneHeight - 96) * 0.92) / Math.max(diag3D, 1);
 
   // Project a 3D world point (mm) into SVG coordinates
   const project = (p: Vec3): ProjectedPt => {
@@ -919,7 +925,10 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
   const frontAnchorTops = anchorTops.filter((item) => item.depth < colCenterDepth);
 
   // Live 3D Coordinate Triad (top-left of right pane)
-  const triadOrigin = { sx: paneLeft + 30, sy: paneTop + 42 };
+  const triadOrigin = {
+    sx: paneLeft + (reportMode ? 28 : 30),
+    sy: paneTop + (reportMode ? 30 : 42),
+  };
   const triadLen = 19;
   const projectUnitAxis = (v: Vec3) => {
     const x1 = v.x * cosY - v.y * sinY;
@@ -1158,9 +1167,11 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
       </defs>
 
       {/* Right-pane header */}
-      <text x={paneCx} y={42} fill={palette.muted} fontSize={9.4} textAnchor="middle">
-        3D 斜視剖面 · 基座 {pedN}×{pedB}×{pedHeightMm} mm{groutMm > 0 ? ` · 水泥層 ${groutMm}mm` : ''}
-      </text>
+      {!reportMode && (
+        <text x={paneCx} y={42} fill={palette.muted} fontSize={9.4} textAnchor="middle">
+          3D 斜視剖面 · 基座 {pedN}×{pedB}×{pedHeightMm} mm{groutMm > 0 ? ` · 水泥層 ${groutMm}mm` : ''}
+        </text>
+      )}
 
       {/* Interactive orbit capture layer covering the entire right pane */}
       <g
@@ -1185,16 +1196,28 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
 
         {/* Load summary readout top-right of 3D pane */}
         <g fontFamily="JetBrains Mono, monospace" pointerEvents="none" textAnchor="end">
-          <text x={paneLeft + paneWidth - 10} y={paneTop + 22} fill={palette.ink} fontSize={8.2} fontWeight={600}>
+          <text
+            x={paneLeft + paneWidth - 10}
+            y={paneTop + (reportMode ? 14 : 22)}
+            fill={palette.ink}
+            fontSize={8.2}
+            fontWeight={600}
+          >
             Pu={formatForce(input.puKN, unit, 0)} · Vu={formatForce(result.vuResultantKN, unit, 0)}
           </text>
-          <text x={paneLeft + paneWidth - 10} y={paneTop + 34} fill={palette.warn} fontSize={8.0} fontWeight={600}>
+          <text
+            x={paneLeft + paneWidth - 10}
+            y={paneTop + (reportMode ? 26 : 34)}
+            fill={palette.warn}
+            fontSize={8.0}
+            fontWeight={600}
+          >
             Mux={formatMoment(result.muXKNm, unit, 0)} · Muy={formatMoment(result.muYKNm, unit, 0)}
           </text>
           {result.compressionAreaRatio > 0.005 && (
             <text
               x={paneLeft + paneWidth - 10}
-              y={paneTop + 46}
+              y={paneTop + (reportMode ? 38 : 46)}
               fill={result.bearingRatio <= 1.0 ? palette.ok : palette.ng}
               fontSize={7.8}
               fontWeight={700}
@@ -1651,12 +1674,12 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
           })()}
         </g>
 
-        {/* Bottom-right live orbit angle badge */}
+        {/* Bottom-left live orbit angle badge */}
         <g pointerEvents="none" fontFamily="JetBrains Mono, monospace">
           <rect
             x={paneLeft + 8}
-            y={svgHeight - 36}
-            width={158}
+            y={reportMode ? paneTop + paneHeight - 18 : svgHeight - 36}
+            width={interactive ? 158 : 114}
             height={15}
             rx={3}
             fill={isDark ? '#151c27' : '#e2e8f0'}
@@ -1664,30 +1687,34 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
           />
           <text
             x={paneLeft + 14}
-            y={svgHeight - 25.5}
+            y={reportMode ? paneTop + paneHeight - 7.5 : svgHeight - 25.5}
             fill={palette.muted}
             fontSize={7.0}
             fontWeight={600}
           >
-            方位 {camera.yawDeg}° · 仰角 {camera.pitchDeg}° · 拖曳旋轉
+            {interactive
+              ? `方位 ${camera.yawDeg}° · 仰角 ${camera.pitchDeg}° · 拖曳旋轉`
+              : `方位 ${camera.yawDeg}° · 仰角 ${camera.pitchDeg}°`}
           </text>
         </g>
       </g>
 
       {/* Bottom engineering summary line matching 2D view */}
-      <text
-        x={paneCx}
-        y={svgHeight - 10}
-        fill={palette.muted}
-        fontSize={8.0}
-        fontFamily="JetBrains Mono, monospace"
-        textAnchor="middle"
-        pointerEvents="none"
-      >
-        fc&apos;={formatStress(input.concreteFcMpa, 0)} · tp={input.plateThicknessMm}mm
-        {groutMm > 0 ? ` · 無收縮水泥層 tg=${groutMm}mm` : ''} · ex={result.eccentricityMm.toFixed(0)} ey=
-        {result.eccentricityYMm.toFixed(0)} mm
-      </text>
+      {!reportMode && (
+        <text
+          x={paneCx}
+          y={svgHeight - 10}
+          fill={palette.muted}
+          fontSize={8.0}
+          fontFamily="JetBrains Mono, monospace"
+          textAnchor="middle"
+          pointerEvents="none"
+        >
+          fc&apos;={formatStress(input.concreteFcMpa, 0)} · tp={input.plateThicknessMm}mm
+          {groutMm > 0 ? ` · 無收縮水泥層 tg=${groutMm}mm` : ''} · ex={result.eccentricityMm.toFixed(0)} ey=
+          {result.eccentricityYMm.toFixed(0)} mm
+        </text>
+      )}
     </g>
   );
 };

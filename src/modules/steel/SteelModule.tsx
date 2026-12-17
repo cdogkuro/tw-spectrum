@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Database,
+  Eye,
   FileDown,
   FileText,
   FolderOpen,
@@ -52,6 +53,7 @@ import {
   buildMemberCalcSteps,
   buildRbsCalcSteps,
 } from './components/SteelCalcProcessPanel';
+import { SteelReportPreviewModal } from './components/SteelReportPreviewModal';
 import {
   TwCompositeTab,
   TwConcentratedForceTab,
@@ -118,6 +120,7 @@ import type {
   SteelSubTab,
 } from './types/steel';
 import {
+  buildSteelReportPreview,
   exportSteelPdfReport,
   exportSteelWordReport,
   getSteelReportTabLabel,
@@ -276,6 +279,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
   const [draftNotes, setDraftNotes] = useState('');
   const [exportingWord, setExportingWord] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [reportPreviewOpen, setReportPreviewOpen] = useState(false);
   const [selectedBoltId, setSelectedBoltId] = useState<string | null>(null);
   const [selectedBoltIds, setSelectedBoltIds] = useState<string[]>([]);
   const [boltSnapMm, setBoltSnapMm] = useState<number>(5);
@@ -905,6 +909,41 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
     activeTab === 'theory' || activeTab === 'saved' ? model.subTab : activeTab;
   const exportTabLabel = getSteelReportTabLabel(exportTargetTab);
 
+  const reportViewOptions = useMemo(
+    () => ({
+      baseplate: {
+        sectionViewMode: bpSectionViewMode,
+        camera3D: bpCamera3D,
+      },
+    }),
+    [bpSectionViewMode, bpCamera3D]
+  );
+
+  const reportPreviewDoc = useMemo(() => {
+    if (!reportPreviewOpen) return null;
+    return buildSteelReportPreview(
+      model,
+      memberRes,
+      rbsRes,
+      connRes,
+      bpRes,
+      activeRecordName || model.title,
+      exportTargetTab,
+      lrfdSpecialSnapshotRef.current,
+      reportViewOptions
+    );
+  }, [
+    reportPreviewOpen,
+    model,
+    memberRes,
+    rbsRes,
+    connRes,
+    bpRes,
+    activeRecordName,
+    exportTargetTab,
+    reportViewOptions,
+  ]);
+
   const handleExportWord = async () => {
     try {
       setExportingWord(true);
@@ -916,7 +955,8 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
         bpRes,
         activeRecordName || model.title,
         exportTargetTab,
-        lrfdSpecialSnapshotRef.current
+        lrfdSpecialSnapshotRef.current,
+        reportViewOptions
       );
       void logUsageEvent({
         action: 'export_word',
@@ -942,7 +982,8 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
         bpRes,
         activeRecordName || model.title,
         exportTargetTab,
-        lrfdSpecialSnapshotRef.current
+        lrfdSpecialSnapshotRef.current,
+        reportViewOptions
       );
       void logUsageEvent({
         action: 'export_pdf',
@@ -1236,6 +1277,15 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            title={`預覽目前分頁「${exportTabLabel}」完整設計計算書`}
+            onClick={() => setReportPreviewOpen(true)}
+            className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-blue-300 bg-blue-50 px-2.5 font-mono text-[11px] font-semibold text-blue-700 transition-colors hover:border-blue-500 hover:bg-blue-100 dark:border-sky-500/45 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:border-sky-400 dark:hover:bg-sky-900/60 whitespace-nowrap"
+          >
+            <Eye className="h-3 w-3" />
+            預覽計算書
+          </button>
           <button
             type="button"
             disabled={exportingWord}
@@ -3613,7 +3663,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </span>
                 </div>
 
-                {/* 無收縮水泥層 (柱底板與 RC 基座間灌漿層，其與混凝土接觸面作為 fp,allow 承載面積 A1) */}
+                {/* 無收縮水泥層（供抗剪折減 §17.7.1.2.1、剪力榫力臂與圖示使用；承壓面積 A1 採鋼底板 N × B） */}
                 {(() => {
                   const activeGroutMm = bpRes.groutThicknessMm;
                   return (
@@ -3640,7 +3690,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           />
                         </div>
                         <div>
-                          <label className={LABEL_CLS}>砂漿長 Ng (A1)</label>
+                          <label className={LABEL_CLS}>砂漿長 Ng (mm)</label>
                           <SteelNumberInput
                             min={model.baseplate.plateNMm}
                             max={model.baseplate.pedestalNMm}
@@ -3667,7 +3717,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           />
                         </div>
                         <div>
-                          <label className={LABEL_CLS}>砂漿寬 Bg (A1)</label>
+                          <label className={LABEL_CLS}>砂漿寬 Bg (mm)</label>
                           <SteelNumberInput
                             min={model.baseplate.plateBMm}
                             max={model.baseplate.pedestalBMm}
@@ -3696,9 +3746,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       </div>
                       <div className="text-[10.5px] leading-snug text-amber-900 dark:text-amber-200/90">
                         <div className="font-mono text-[10px]">
-                          {activeGroutMm > 0
-                            ? `承壓面積 A1 = ${bpRes.groutNMm.toFixed(0)}×${bpRes.groutBMm.toFixed(0)} mm（無收縮砂漿與混凝土接觸面）`
-                            : `未配置灌漿層：A1 = 底板 ${bpRes.groutNMm.toFixed(0)}×${bpRes.groutBMm.toFixed(0)} mm`}
+                          承壓面積 A1 = {model.baseplate.plateNMm}×{model.baseplate.plateBMm} mm（鋼板接觸面 N×B = {(bpRes.a1Mm2 / 100).toFixed(0)} cm²）
                         </div>
                         <div className="mt-0.5 font-mono text-[10px] text-amber-700/90 dark:text-amber-300/80">
                           圖 R22.8.3.2 截頭錐 A2 = {bpRes.a2NMm.toFixed(0)}×{bpRes.a2BMm.toFixed(0)} mm (Δ={bpRes.a2SpreadMm.toFixed(0)} mm) · √(A2/A1)={bpRes.sqrtA2A1.toFixed(2)}
@@ -5297,6 +5345,16 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
           </div>
         </div>
       )}
+
+      <SteelReportPreviewModal
+        open={reportPreviewOpen}
+        doc={reportPreviewDoc}
+        exportingWord={exportingWord}
+        exportingPdf={exportingPdf}
+        onExportWord={() => void handleExportWord()}
+        onExportPdf={() => void handleExportPdf()}
+        onClose={() => setReportPreviewOpen(false)}
+      />
     </div>
   );
 };

@@ -2484,15 +2484,15 @@ export function analyzeSteelBasePlate(
       ? Math.min(Math.max(input.groutBMm ?? B + 2 * groutThicknessMm, B), pedB)
       : B;
 
-  // 承載面積 A1 以無收縮水泥砂漿層與混凝土接觸之面起算；
+  // 承載面積 A1 採鋼柱底板接觸面面積 N × B；
   // 截頭錐面積 A2 依台灣混凝土規範 圖 R22.8.3.2（1 垂直 : 2 水平、平面四角 45°）完全包含於基座內之最大面積
-  const a1Mm2 = groutNMm * groutBMm;
+  const a1Mm2 = N * B;
   const a2SpreadMm = Math.max(
-    Math.min((pedN - groutNMm) / 2, (pedB - groutBMm) / 2, 2 * pedHeightMm),
+    Math.min((pedN - N) / 2, (pedB - B) / 2, 2 * pedHeightMm),
     0
   );
-  const a2NMm = groutNMm + 2 * a2SpreadMm;
-  const a2BMm = groutBMm + 2 * a2SpreadMm;
+  const a2NMm = N + 2 * a2SpreadMm;
+  const a2BMm = B + 2 * a2SpreadMm;
   const a2Mm2 = Math.max(a2NMm * a2BMm, a1Mm2);
   const sqrtA2A1 = Math.min(Math.sqrt(a2Mm2 / a1Mm2), 2.0);
 
