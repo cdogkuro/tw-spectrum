@@ -3613,45 +3613,96 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </span>
                 </div>
 
-                {/* 無收縮水泥層 (柱底板與 RC 基座間灌漿層) */}
+                {/* 無收縮水泥層 (柱底板與 RC 基座間灌漿層，其與混凝土接觸面作為 fp,allow 承載面積 A1) */}
                 {(() => {
-                  const activeGroutMm =
-                    model.baseplate.groutThicknessMm !== undefined
-                      ? Math.max(0, model.baseplate.groutThicknessMm)
-                      : bpRes.contactSurfaceType === 'grout_above'
-                        ? 50
-                        : 0;
+                  const activeGroutMm = bpRes.groutThicknessMm;
                   return (
-                    <div className="mt-2.5 grid grid-cols-12 items-end gap-2 rounded-lg border border-amber-200/80 bg-amber-50/55 px-2.5 py-2 dark:border-amber-500/25 dark:bg-amber-950/20">
-                      <div className="col-span-5">
-                        <label className={LABEL_CLS}>無收縮水泥層厚 tg (mm)</label>
-                        <SteelNumberInput
-                          min="0"
-                          step="5"
-                          value={activeGroutMm}
-                          onChange={(e) => {
-                            const val = Math.max(0, numChange(e.target.value, 50));
-                            setModel((p) => ({
-                              ...p,
-                              baseplate: {
-                                ...p.baseplate,
-                                groutThicknessMm: val,
-                              },
-                            }));
-                          }}
-                          className={INPUT_CLS}
-                        />
+                    <div className="mt-2.5 space-y-2 rounded-lg border border-amber-200/80 bg-amber-50/55 px-2.5 py-2 dark:border-amber-500/25 dark:bg-amber-950/20">
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className={LABEL_CLS}>砂漿層厚 tg (mm)</label>
+                          <SteelNumberInput
+                            min="0"
+                            step="5"
+                            value={activeGroutMm}
+                            onChange={(e) => {
+                              const val = Math.max(0, numChange(e.target.value, 50));
+                              setModel((p) => ({
+                                ...p,
+                                baseplate: {
+                                  ...p.baseplate,
+                                  groutThicknessMm: val,
+                                  ...(val === 0 ? { groutNMm: undefined, groutBMm: undefined } : {}),
+                                },
+                              }));
+                            }}
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL_CLS}>砂漿長 Ng (A1)</label>
+                          <SteelNumberInput
+                            min={model.baseplate.plateNMm}
+                            max={model.baseplate.pedestalNMm}
+                            step="10"
+                            disabled={activeGroutMm <= 0}
+                            value={Math.round(bpRes.groutNMm)}
+                            onChange={(e) => {
+                              const val = Math.max(
+                                model.baseplate.plateNMm,
+                                Math.min(
+                                  model.baseplate.pedestalNMm,
+                                  numChange(e.target.value, bpRes.groutNMm)
+                                )
+                              );
+                              setModel((p) => ({
+                                ...p,
+                                baseplate: {
+                                  ...p.baseplate,
+                                  groutNMm: val,
+                                },
+                              }));
+                            }}
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL_CLS}>砂漿寬 Bg (A1)</label>
+                          <SteelNumberInput
+                            min={model.baseplate.plateBMm}
+                            max={model.baseplate.pedestalBMm}
+                            step="10"
+                            disabled={activeGroutMm <= 0}
+                            value={Math.round(bpRes.groutBMm)}
+                            onChange={(e) => {
+                              const val = Math.max(
+                                model.baseplate.plateBMm,
+                                Math.min(
+                                  model.baseplate.pedestalBMm,
+                                  numChange(e.target.value, bpRes.groutBMm)
+                                )
+                              );
+                              setModel((p) => ({
+                                ...p,
+                                baseplate: {
+                                  ...p.baseplate,
+                                  groutBMm: val,
+                                },
+                              }));
+                            }}
+                            className={INPUT_CLS}
+                          />
+                        </div>
                       </div>
-                      <div className="col-span-7 pb-0.5 text-[10.5px] leading-snug text-amber-900 dark:text-amber-200/90">
-                        <div className="font-semibold">
+                      <div className="text-[10.5px] leading-snug text-amber-900 dark:text-amber-200/90">
+                        <div className="font-mono text-[10px]">
                           {activeGroutMm > 0
-                            ? `柱底板下無收縮水泥砂漿層 (${activeGroutMm} mm)`
-                            : '未配置無收縮水泥層（底板直貼基座）'}
+                            ? `承壓面積 A1 = ${bpRes.groutNMm.toFixed(0)}×${bpRes.groutBMm.toFixed(0)} mm（無收縮砂漿與混凝土接觸面）`
+                            : `未配置灌漿層：A1 = 底板 ${bpRes.groutNMm.toFixed(0)}×${bpRes.groutBMm.toFixed(0)} mm`}
                         </div>
                         <div className="mt-0.5 font-mono text-[10px] text-amber-700/90 dark:text-amber-300/80">
-                          {activeGroutMm > 0
-                            ? '§17.7.1.2.1 錨栓鋼材抗剪 ×0.80 · hef 自基座頂面起算'
-                            : '§17.7.1.2.1 錨栓抗剪折減 = 1.00'}
+                          圖 R22.8.3.2 截頭錐 A2 = {bpRes.a2NMm.toFixed(0)}×{bpRes.a2BMm.toFixed(0)} mm (Δ={bpRes.a2SpreadMm.toFixed(0)} mm) · √(A2/A1)={bpRes.sqrtA2A1.toFixed(2)}
+                          {activeGroutMm > 0 ? ' · §17.7.1.2.1 抗剪×0.80' : ''}
                         </div>
                       </div>
                     </div>

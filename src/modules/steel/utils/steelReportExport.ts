@@ -425,10 +425,10 @@ function buildBasePlateParamRows(model: SteelDesignModel, res: SteelBasePlateRes
       `${formatStress(b.concreteFcMpa, 0)} / λ=${ch17.lambda.toFixed(2)} / ${ch17.concreteCracked ? '開裂混凝土' : '未開裂混凝土'}`,
     ],
     [
-      '面積放大 √(A2/A1) / fp,allow',
-      `${res.sqrtA2A1.toFixed(2)} / ${formatStress(res.fpMaxMpa, 1)}`,
+      '承壓面積 A1 / 截頭錐 A2 / fp,allow',
+      `A1=${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)} · A2=${res.a2NMm.toFixed(0)}×${res.a2BMm.toFixed(0)} mm · √(A2/A1)=${res.sqrtA2A1.toFixed(2)} / ${formatStress(res.fpMaxMpa, 1)}`,
       '無收縮水泥層厚 tg ＆ 接觸面',
-      `tg=${b.groutThicknessMm ?? (res.contactSurfaceType === 'grout_above' ? 50 : 0)} mm · ${getContactTypeLabel(res.contactSurfaceType)}`,
+      `tg=${res.groutThicknessMm.toFixed(0)} mm (${res.groutNMm.toFixed(0)}×${res.groutBMm.toFixed(0)} mm) · ${getContactTypeLabel(res.contactSurfaceType)}`,
     ],
     [
       '剪力傳遞機制',

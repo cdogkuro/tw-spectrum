@@ -494,9 +494,13 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
 
   const groutVisH = groutMm > 0 ? Math.max(groutMm, baseRef * 0.055) : 0;
   const groutBevelX =
-    groutMm > 0 ? Math.min(Math.max(groutMm * 0.65, baseRef * 0.025), Math.max((pedN - plateN) / 2, 0)) : 0;
+    groutMm > 0
+      ? Math.min(Math.max((result.groutNMm - plateN) / 2, 0), Math.max((pedN - plateN) / 2, 0))
+      : 0;
   const groutBevelY =
-    groutMm > 0 ? Math.min(Math.max(groutMm * 0.65, baseRef * 0.025), Math.max((pedB - plateB) / 2, 0)) : 0;
+    groutMm > 0
+      ? Math.min(Math.max((result.groutBMm - plateB) / 2, 0), Math.max((pedB - plateB) / 2, 0))
+      : 0;
 
   const plateVisH = Math.max(input.plateThicknessMm, baseRef * 0.048);
   const plateBotZ = groutVisH;
