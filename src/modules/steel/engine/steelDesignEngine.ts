@@ -2704,6 +2704,8 @@ export function analyzeSteelBasePlate(
     bearingCy: bearingPlaneCy,
     anchors,
     anchorTensionsKN,
+    anchorDiaMm: input.anchorDiaMm,
+    targetMeshSize: input.femMeshSize ?? 64,
   });
 
   const femMxxKNmPerM = femResult.mxxMaxKNmPerM;
@@ -2961,7 +2963,10 @@ export function analyzeSteelBasePlate(
           ? '線性接觸分析 · 台灣 LRFD §10.9 (φc=0.60)'
           : '線性接觸分析 · 台灣 ASD (Fp=0.35fc\')',
       demand: `fp,max = ${formatStress(bearingStressMpa, 1)} (受壓面積 ${(compressionAreaRatio * 100).toFixed(0)}%, Y=${bearingLengthYMm.toFixed(0)} mm)`,
-      capacity: `fp,allow = ${formatStress(fpMaxMpa, 1)} (√A2/A1=${sqrtA2A1.toFixed(2)})`,
+      capacity:
+        method === 'LRFD'
+          ? `fp,allow = ${formatStress(fpMaxMpa, 1)} (0.60×0.85×${mpaToKgfCm2(input.concreteFcMpa).toFixed(0)}×${sqrtA2A1.toFixed(2)})`
+          : `fp,allow = ${formatStress(fpMaxMpa, 1)} (0.35×${mpaToKgfCm2(input.concreteFcMpa).toFixed(0)}×${sqrtA2A1.toFixed(2)})`,
       ratio: bearingRatio,
       pass: bearingRatio <= 1.0,
       note: `剛性底板線性開裂斷面（僅受壓混凝土＋僅受拉錨栓）；偏心距 ex=${eccentricityMm.toFixed(0)} mm${isBiaxialMoment ? `, ey=${eccentricityYMm.toFixed(0)} mm` : ''}（鋼柱 ${columnOrientation} 向${shearLugEccentricMomentKNm > 0 ? `；含剪力榫偏心彎矩 +${formatMoment(shearLugEccentricMomentKNm, unit, 1)}` : ''}）`,
@@ -2977,7 +2982,7 @@ export function analyzeSteelBasePlate(
       capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id}，${method === 'ASD' ? 'Ma' : 'φMn'} = ${formatUnitMoment(femPlateCapKNmPerM, 2)})`,
       ratio: plateThicknessRatio,
       pass: plateThicknessRatio <= 1.0,
-      note: `Mindlin-Reissner Q4 網格 ${femMeshLabel}：Mxx=${knToTonf(femMxxKNmPerM).toFixed(2)}, Myy=${knToTonf(femMyyKNmPerM).toFixed(2)}, Mxy=${knToTonf(femMxyKNmPerM).toFixed(2)}, M_princ=${knToTonf(femMPrincipalKNmPerM).toFixed(2)} tonf·m/m，最大撓度 ${femMaxDeflectionMm.toFixed(2)} mm`,
+      note: `Mindlin-Reissner Q4 網格 ${femMeshLabel}（2×2 高斯積分＋物理設計帶平滑平均）：Mxx=${knToTonf(femMxxKNmPerM).toFixed(2)}, Myy=${knToTonf(femMyyKNmPerM).toFixed(2)}, Mxy=${knToTonf(femMxyKNmPerM).toFixed(2)}, M_princ=${knToTonf(femMPrincipalKNmPerM).toFixed(2)} tonf·m/m，最大撓度 ${femMaxDeflectionMm.toFixed(2)} mm`,
     },
     {
       id: 'anchor-tension',
@@ -3322,6 +3327,7 @@ export function createDefaultSteelModel(): import('../types/steel').SteelDesignM
       shearLugDepthMm: 150,
       shearLugWidthMm: 300,
       groutThicknessMm: 50,
+      femMeshSize: 64,
     },
   };
 }

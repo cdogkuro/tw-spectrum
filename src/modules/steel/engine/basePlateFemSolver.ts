@@ -19,6 +19,10 @@ export interface BasePlateFemInput {
   /** Anchor coordinates (mm) and individual tension forces (kN, >= 0) */
   anchors: CustomAnchorCoord[];
   anchorTensionsKN: number[];
+  /** Nominal anchor bolt diameter da (mm), used for physical nut/washer bearing patch */
+  anchorDiaMm?: number;
+  /** Target element count per axis (16, 32, or 64; default 64) */
+  targetMeshSize?: 16 | 32 | 64;
 }
 
 export interface BasePlateFemResult {
@@ -43,8 +47,8 @@ export interface BasePlateFemResult {
   meshNy: number;
 }
 
-/** Build sorted non-uniform 1D grid coordinates including key structural lines */
-function buildAxisGrid(halfSpan: number, keyPoints: number[], minSubdiv = 3): number[] {
+/** Build sorted non-uniform 1D grid coordinates with exact target element count aligned to key structural lines */
+function buildAxisGrid(halfSpan: number, keyPoints: number[], targetElements = 64): number[] {
   const uniqueKeys: number[] = [-halfSpan, halfSpan];
   for (const kp of keyPoints) {
     if (kp > -halfSpan + 8 && kp < halfSpan - 8) {
@@ -64,21 +68,75 @@ function buildAxisGrid(halfSpan: number, keyPoints: number[], minSubdiv = 3): nu
     dedup[dedup.length - 1] = halfSpan;
   }
 
-  const coords: number[] = [dedup[0]];
+  const segCount = Math.max(dedup.length - 1, 1);
+  const segLens: number[] = [];
+  for (let i = 0; i < segCount; i++) {
+    segLens.push(dedup[i + 1] - dedup[i]);
+  }
   const totalSpan = 2 * halfSpan;
-  for (let i = 0; i < dedup.length - 1; i++) {
+  const target = Math.max(targetElements, segCount * 2);
+  const minPerSeg = Math.max(2, Math.floor(target / (segCount * 4)));
+
+  const counts = segLens.map((len) =>
+    Math.max(minPerSeg, Math.round((len / totalSpan) * target))
+  );
+
+  // Adjust segment element counts to match targetElements exactly while minimizing element-size disparity
+  let sum = counts.reduce((acc, c) => acc + c, 0);
+  while (sum < target) {
+    let bestIdx = 0;
+    let bestRatio = -1;
+    for (let i = 0; i < segCount; i++) {
+      const ratio = segLens[i] / counts[i];
+      if (ratio > bestRatio) {
+        bestRatio = ratio;
+        bestIdx = i;
+      }
+    }
+    counts[bestIdx]++;
+    sum++;
+  }
+  while (sum > target) {
+    let bestIdx = -1;
+    let smallestRatio = Infinity;
+    for (let i = 0; i < segCount; i++) {
+      if (counts[i] <= 2) continue;
+      const ratio = segLens[i] / counts[i];
+      if (ratio < smallestRatio) {
+        smallestRatio = ratio;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) break;
+    counts[bestIdx]--;
+    sum--;
+  }
+
+  const coords: number[] = [dedup[0]];
+  for (let i = 0; i < segCount; i++) {
     const a = dedup[i];
-    const b = dedup[i + 1];
-    const segLen = b - a;
-    const nSub = Math.max(
-      i === 0 || i === dedup.length - 2 ? minSubdiv : 2,
-      Math.min(5, Math.round((segLen / totalSpan) * 14))
-    );
+    const segLen = segLens[i];
+    const nSub = counts[i];
     for (let k = 1; k <= nSub; k++) {
       coords.push(a + (segLen * k) / nSub);
     }
   }
   return coords;
+}
+
+/** Binary search for element index containing coordinate v in sorted grid coords */
+function findGridCell(coords: number[], v: number): number {
+  let lo = 0;
+  let hi = coords.length - 2;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (v >= coords[mid + 1]) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
 }
 
 /**
@@ -103,6 +161,8 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
     bearingCy,
     anchors,
     anchorTensionsKN,
+    anchorDiaMm = 36,
+    targetMeshSize = 64,
   } = input;
 
   const E = 200000; // MPa (N/mm²)
@@ -123,8 +183,8 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
   const halfBf = Math.min(bAlongB / 2, halfB - 10);
 
   // Build non-uniform mesh explicitly aligned with column wall/flange lines
-  const xs = buildAxisGrid(halfN, [-halfD, 0, halfD], 3);
-  const ys = buildAxisGrid(halfB, [-halfBf, 0, halfBf], 3);
+  const xs = buildAxisGrid(halfN, [-halfD, 0, halfD], targetMeshSize);
+  const ys = buildAxisGrid(halfB, [-halfBf, 0, halfBf], targetMeshSize);
   const nx = xs.length - 1;
   const ny = ys.length - 1;
   const nNodesX = xs.length;
@@ -275,35 +335,43 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
     }
   }
 
-  // 3. Apply downward anchor bolt tension point loads (-Ti * 1000 N)
+  // 3. Apply downward anchor bolt tension over physical nut/washer bearing patch (-Ti * 1000 N)
+  // Distributing over the heavy-hex nut/washer footprint (≈ 1.8·da) avoids logarithmic point-load
+  // bending moment singularities on fine meshes (32×32, 64×64) while conserving 100% total force.
+  const patchHalfMm = Math.max(0.9 * Math.max(anchorDiaMm, 16), 20);
+  const patchSub = 4;
   for (let ai = 0; ai < anchors.length; ai++) {
     const tKN = anchorTensionsKN[ai] ?? 0;
     if (tKN <= 1e-6) continue;
     const ax = Math.max(-halfN, Math.min(halfN, anchors[ai].xMm));
     const ay = Math.max(-halfB, Math.min(halfB, anchors[ai].yMm));
-    let ex = 0;
-    for (let i = 0; i < nx - 1; i++) {
-      if (ax >= xs[i + 1]) ex = i + 1;
-    }
-    let ey = 0;
-    for (let j = 0; j < ny - 1; j++) {
-      if (ay >= ys[j + 1]) ey = j + 1;
-    }
-    const hx = xs[ex + 1] - xs[ex];
-    const hy = ys[ey + 1] - ys[ey];
-    const xi = ((ax - xs[ex]) / Math.max(hx, 1e-6)) * 2 - 1;
-    const eta = ((ay - ys[ey]) / Math.max(hy, 1e-6)) * 2 - 1;
-    evalShape(xi, eta, hx, hy);
+    const px1 = Math.max(-halfN, ax - patchHalfMm);
+    const px2 = Math.min(halfN, ax + patchHalfMm);
+    const py1 = Math.max(-halfB, ay - patchHalfMm);
+    const py2 = Math.min(halfB, ay + patchHalfMm);
+    const fSub = (-tKN * 1000) / (patchSub * patchSub);
 
-    const n0 = nodeIndex(ex, ey);
-    const n1 = nodeIndex(ex + 1, ey);
-    const n2 = nodeIndex(ex + 1, ey + 1);
-    const n3 = nodeIndex(ex, ey + 1);
-    const fDown = -tKN * 1000;
-    F[n0 * 3] += Nshape[0] * fDown;
-    F[n1 * 3] += Nshape[1] * fDown;
-    F[n2 * 3] += Nshape[2] * fDown;
-    F[n3 * 3] += Nshape[3] * fDown;
+    for (let sx = 0; sx < patchSub; sx++) {
+      const px = px1 + ((sx + 0.5) / patchSub) * (px2 - px1);
+      const ex = findGridCell(xs, px);
+      const hx = xs[ex + 1] - xs[ex];
+      const xi = ((px - xs[ex]) / Math.max(hx, 1e-6)) * 2 - 1;
+      for (let sy = 0; sy < patchSub; sy++) {
+        const py = py1 + ((sy + 0.5) / patchSub) * (py2 - py1);
+        const ey = findGridCell(ys, py);
+        const hy = ys[ey + 1] - ys[ey];
+        const eta = ((py - ys[ey]) / Math.max(hy, 1e-6)) * 2 - 1;
+
+        const n0 = nodeIndex(ex, ey);
+        const n1 = nodeIndex(ex + 1, ey);
+        const n2 = nodeIndex(ex + 1, ey + 1);
+        const n3 = nodeIndex(ex, ey + 1);
+        F[n0 * 3] += 0.25 * (1 - xi) * (1 - eta) * fSub;
+        F[n1 * 3] += 0.25 * (1 + xi) * (1 - eta) * fSub;
+        F[n2 * 3] += 0.25 * (1 + xi) * (1 + eta) * fSub;
+        F[n3 * 3] += 0.25 * (1 - xi) * (1 + eta) * fSub;
+      }
+    }
   }
 
   // 4. Identify clamped support nodes along column footprint
@@ -354,25 +422,32 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
     }
   }
 
-  // 5. Banded Cholesky Factorization: K = L^T L (upper-band storage)
+  // 5. Banded Cholesky Factorization: K = L^T L (upper-band storage with active-tail tracking)
   for (let i = 0; i < nDof; i++) {
-    let diag = Kband[i * bw];
+    const iBase = i * bw;
+    let diag = Kband[iBase];
     if (diag <= 1e-12) diag = 1e-12;
     const root = Math.sqrt(diag);
-    Kband[i * bw] = root;
+    Kband[iBase] = root;
     const invRoot = 1 / root;
     const maxOff = Math.min(bw, nDof - i);
+    let lastNz = 0;
     for (let off = 1; off < maxOff; off++) {
-      Kband[i * bw + off] *= invRoot;
+      const v = Kband[iBase + off];
+      if (v !== 0) {
+        Kband[iBase + off] = v * invRoot;
+        lastNz = off;
+      }
     }
-    for (let off = 1; off < maxOff; off++) {
-      const uik = Kband[i * bw + off];
+    for (let off = 1; off <= lastNz; off++) {
+      const uik = Kband[iBase + off];
       if (uik === 0) continue;
       const rowK = i + off;
-      const maxOffK = Math.min(bw, nDof - rowK);
-      const limit = Math.min(maxOff - off, maxOffK);
+      const rowKBase = rowK * bw;
+      const limit = Math.min(lastNz - off + 1, nDof - rowK);
+      const srcBase = iBase + off;
       for (let m = 0; m < limit; m++) {
-        Kband[rowK * bw + m] -= uik * Kband[i * bw + off + m];
+        Kband[rowKBase + m] -= uik * Kband[srcBase + m];
       }
     }
   }
@@ -380,23 +455,27 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
   // Forward substitution: L^T y = F (using upper-band U = L^T -> U^T y = F)
   const U = new Float64Array(F);
   for (let i = 0; i < nDof; i++) {
-    const yi = U[i] / Kband[i * bw];
+    const iBase = i * bw;
+    const yi = U[i] / Kband[iBase];
     U[i] = yi;
     if (yi === 0) continue;
     const maxOff = Math.min(bw, nDof - i);
     for (let off = 1; off < maxOff; off++) {
-      U[i + off] -= Kband[i * bw + off] * yi;
+      const uik = Kband[iBase + off];
+      if (uik !== 0) U[i + off] -= uik * yi;
     }
   }
 
   // Backward substitution: U u = y
   for (let i = nDof - 1; i >= 0; i--) {
+    const iBase = i * bw;
     let sum = U[i];
     const maxOff = Math.min(bw, nDof - i);
     for (let off = 1; off < maxOff; off++) {
-      sum -= Kband[i * bw + off] * U[i + off];
+      const uik = Kband[iBase + off];
+      if (uik !== 0) sum -= uik * U[i + off];
     }
-    U[i] = sum / Kband[i * bw];
+    U[i] = sum / Kband[iBase];
   }
 
   let maxDeflectionMm = 0;
@@ -405,25 +484,35 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
     if (wAbs > maxDeflectionMm) maxDeflectionMm = wAbs;
   }
 
-  // 6. Recover plate bending moments Mxx, Myy, Mxy (N·mm/mm = kN·m/m) at 2×2 Gauss points of all free elements
-  let mxxMax = 0;
-  let myyMax = 0;
-  let mxyMax = 0;
-  let mPrincMax = 0;
-  let mCompMax = 0;
-  let mTensMax = 0;
+  // 6. Recover plate bending moments Mxx, Myy, Mxy (kN·m/m) at 2×2 Gauss points of all free elements,
+  // then apply mesh-independent physical Design-Strip Averaging (directional yield-line redistribution
+  // width b_strip parallel to yield line × weld-toe through-thickness diffusion depth d_toe) to
+  // eliminate re-entrant clamped-corner singularities so 16×16 / 32×32 / 64×64 converge consistently.
+  const nx2 = nx * 2;
+  const ny2 = ny * 2;
+  const xs2 = new Float64Array(nx2 + 1);
+  const ys2 = new Float64Array(ny2 + 1);
+  for (let ex = 0; ex < nx; ex++) {
+    xs2[ex * 2] = xs[ex];
+    xs2[ex * 2 + 1] = 0.5 * (xs[ex] + xs[ex + 1]);
+  }
+  xs2[nx2] = xs[nx];
+  for (let ey = 0; ey < ny; ey++) {
+    ys2[ey * 2] = ys[ey];
+    ys2[ey * 2 + 1] = 0.5 * (ys[ey] + ys[ey + 1]);
+  }
+  ys2[ny2] = ys[ny];
+
+  const nSub = nx2 * ny2;
+  const mxxSub = new Float64Array(nSub);
+  const myySub = new Float64Array(nSub);
+  const mxySub = new Float64Array(nSub);
+  const freeSub = new Uint8Array(nSub);
 
   for (let ex = 0; ex < nx; ex++) {
-    const x0 = xs[ex];
-    const x1 = xs[ex + 1];
-    const hx = x1 - x0;
-    const xm = 0.5 * (x0 + x1);
+    const hx = xs[ex + 1] - xs[ex];
     for (let ey = 0; ey < ny; ey++) {
-      const y0 = ys[ey];
-      const y1 = ys[ey + 1];
-      const hy = y1 - y0;
-      const ym = 0.5 * (y0 + y1);
-
+      const hy = ys[ey + 1] - ys[ey];
       const n0 = nodeIndex(ex, ey);
       const n1 = nodeIndex(ex + 1, ey);
       const n2 = nodeIndex(ex + 1, ey + 1);
@@ -433,43 +522,219 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
         continue;
       }
 
-      // Evaluate centroidal plate moments at element center (xi=0, eta=0) to avoid corner-node singularities
-      evalShape(0, 0, hx, hy);
-      const nodes = [n0, n1, n2, n3];
-      let kxx = 0;
-      let kyy = 0;
-      let kxy = 0;
-      for (let a = 0; a < 4; a++) {
-        const bx = U[nodes[a] * 3 + 1];
-        const by = U[nodes[a] * 3 + 2];
-        kxx += dNdx[a] * bx;
-        kyy += dNdy[a] * by;
-        kxy += dNdy[a] * bx + dNdx[a] * by;
+      const bx0 = U[n0 * 3 + 1];
+      const by0 = U[n0 * 3 + 2];
+      const bx1 = U[n1 * 3 + 1];
+      const by1 = U[n1 * 3 + 2];
+      const bx2 = U[n2 * 3 + 1];
+      const by2 = U[n2 * 3 + 2];
+      const bx3 = U[n3 * 3 + 1];
+      const by3 = U[n3 * 3 + 2];
+
+      for (let gx = 0; gx < 2; gx++) {
+        const xi = g2[gx];
+        const sx = ex * 2 + gx;
+        for (let gy = 0; gy < 2; gy++) {
+          const eta = g2[gy];
+          const sy = ey * 2 + gy;
+          evalShape(xi, eta, hx, hy);
+          const kxx = dNdx[0] * bx0 + dNdx[1] * bx1 + dNdx[2] * bx2 + dNdx[3] * bx3;
+          const kyy = dNdy[0] * by0 + dNdy[1] * by1 + dNdy[2] * by2 + dNdy[3] * by3;
+          const kxy =
+            dNdy[0] * bx0 + dNdx[0] * by0 +
+            dNdy[1] * bx1 + dNdx[1] * by1 +
+            dNdy[2] * bx2 + dNdx[2] * by2 +
+            dNdy[3] * bx3 + dNdx[3] * by3;
+          const idx = sx * ny2 + sy;
+          mxxSub[idx] = (Db00 * kxx + Db01 * kyy) / 1000;
+          myySub[idx] = (Db01 * kxx + Db00 * kyy) / 1000;
+          mxySub[idx] = (Db22 * kxy) / 1000;
+          freeSub[idx] = 1;
+        }
       }
-      // 1 kN·m/m = 1000 N·mm/mm => divide N·mm/mm by 1000 to get kN·m/m
-      const mxx = (Db00 * kxx + Db01 * kyy) / 1000;
-      const myy = (Db01 * kxx + Db00 * kyy) / 1000;
-      const mxy = (Db22 * kxy) / 1000;
+    }
+  }
 
-      const absMxx = Math.abs(mxx);
-      const absMyy = Math.abs(myy);
-      const absMxy = Math.abs(mxy);
-      const avg = 0.5 * (mxx + myy);
-      const rad = Math.hypot(0.5 * (mxx - myy), mxy);
+  // Exact 2D continuous summed-area tables on the non-uniform sub-cell grid (O(1) exact rect integral)
+  const strideY = ny2 + 1;
+  const satSize = (nx2 + 1) * strideY;
+  const satArea = new Float64Array(satSize);
+  const satMxx = new Float64Array(satSize);
+  const satMyy = new Float64Array(satSize);
+  const satMxy = new Float64Array(satSize);
+
+  for (let sx = 0; sx < nx2; sx++) {
+    const dx = xs2[sx + 1] - xs2[sx];
+    const rowCur = (sx + 1) * strideY;
+    const rowPrev = sx * strideY;
+    let accA = 0;
+    let accX = 0;
+    let accY = 0;
+    let accXY = 0;
+    for (let sy = 0; sy < ny2; sy++) {
+      const idx = sx * ny2 + sy;
+      if (freeSub[idx]) {
+        const dA = dx * (ys2[sy + 1] - ys2[sy]);
+        accA += dA;
+        accX += mxxSub[idx] * dA;
+        accY += myySub[idx] * dA;
+        accXY += mxySub[idx] * dA;
+      }
+      satArea[rowCur + sy + 1] = satArea[rowPrev + sy + 1] + accA;
+      satMxx[rowCur + sy + 1] = satMxx[rowPrev + sy + 1] + accX;
+      satMyy[rowCur + sy + 1] = satMyy[rowPrev + sy + 1] + accY;
+      satMxy[rowCur + sy + 1] = satMxy[rowPrev + sy + 1] + accXY;
+    }
+  }
+
+  const findSubCell = (arr: Float64Array, n: number, v: number): number => {
+    if (v <= arr[0]) return 0;
+    if (v >= arr[n]) return n - 1;
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (v >= arr[mid + 1]) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  const evalSatAt = (sat: Float64Array, x: number, y: number): number => {
+    const ix = findSubCell(xs2, nx2, x);
+    const iy = findSubCell(ys2, ny2, y);
+    const tx = Math.max(0, Math.min(1, (x - xs2[ix]) / Math.max(xs2[ix + 1] - xs2[ix], 1e-9)));
+    const ty = Math.max(0, Math.min(1, (y - ys2[iy]) / Math.max(ys2[iy + 1] - ys2[iy], 1e-9)));
+    const r0 = ix * strideY;
+    const r1 = (ix + 1) * strideY;
+    const v00 = sat[r0 + iy];
+    const v10 = sat[r1 + iy];
+    const v01 = sat[r0 + iy + 1];
+    const v11 = sat[r1 + iy + 1];
+    return (1 - tx) * (1 - ty) * v00 + tx * (1 - ty) * v10 + (1 - tx) * ty * v01 + tx * ty * v11;
+  };
+
+  const rectIntegral = (sat: Float64Array, xA: number, xB: number, yA: number, yB: number): number =>
+    evalSatAt(sat, xB, yB) - evalSatAt(sat, xA, yB) - evalSatAt(sat, xB, yA) + evalSatAt(sat, xA, yA);
+
+  // Mesh-independent physical design-strip dimensions (mm):
+  // - bStrip: transverse plastic yield-line redistribution width (parallel to bending line)
+  // - dToe: longitudinal weld-toe / through-thickness 45° diffusion depth (perpendicular to bending line)
+  const minPlateDim = Math.min(N, B);
+  const bStrip = Math.min(Math.max(2.5 * t, 100), 0.3 * minPlateDim, 220);
+  const dToe = Math.min(Math.max(0.6 * t, 20), 45);
+  const minFreeFrac = 0.45;
+
+  const clampWindow = (center: number, width: number, halfSpan: number): [number, number] => {
+    const w = Math.min(width, 2 * halfSpan);
+    let a = center - 0.5 * w;
+    let b = center + 0.5 * w;
+    if (a < -halfSpan) {
+      a = -halfSpan;
+      b = a + w;
+    } else if (b > halfSpan) {
+      b = halfSpan;
+      a = b - w;
+    }
+    return [a, b];
+  };
+
+  let mxxMax = 0;
+  let myyMax = 0;
+  let mxyMax = 0;
+  let mPrincMax = 0;
+  let mCompMax = 0;
+  let mTensMax = 0;
+
+  // Evaluate smoothed strip moments over a mesh-independent physical scan grid (48×48)
+  // plus every free sub-cell center so peak detection is identical across 16×16 / 32×32 / 64×64.
+  const scanN = 48;
+  const evalPoint = (cx: number, cy: number) => {
+    const ix = findSubCell(xs2, nx2, cx);
+    const iy = findSubCell(ys2, ny2, cy);
+    if (!freeSub[ix * ny2 + iy]) return;
+
+    // 1) Mxx strip: narrow along X (dToe), wide along Y (bStrip)
+    const [xA1, xB1] = clampWindow(cx, dToe, halfN);
+    const [yA1, yB1] = clampWindow(cy, bStrip, halfB);
+    const area1 = rectIntegral(satArea, xA1, xB1, yA1, yB1);
+    const nomArea1 = (xB1 - xA1) * (yB1 - yA1);
+    let mxxVal = 0;
+    let hasMxx = false;
+    if (area1 >= minFreeFrac * nomArea1 && area1 > 1e-6) {
+      mxxVal = rectIntegral(satMxx, xA1, xB1, yA1, yB1) / area1;
+      hasMxx = true;
+    }
+
+    // 2) Myy strip: wide along X (bStrip), narrow along Y (dToe)
+    const [xA2, xB2] = clampWindow(cx, bStrip, halfN);
+    const [yA2, yB2] = clampWindow(cy, dToe, halfB);
+    const area2 = rectIntegral(satArea, xA2, xB2, yA2, yB2);
+    const nomArea2 = (xB2 - xA2) * (yB2 - yA2);
+    let myyVal = 0;
+    let hasMyy = false;
+    if (area2 >= minFreeFrac * nomArea2 && area2 > 1e-6) {
+      myyVal = rectIntegral(satMyy, xA2, xB2, yA2, yB2) / area2;
+      hasMyy = true;
+    }
+
+    // 3) Mxy patch: symmetric square (0.75 * bStrip)
+    const patchW = 0.75 * bStrip;
+    const [xA3, xB3] = clampWindow(cx, patchW, halfN);
+    const [yA3, yB3] = clampWindow(cy, patchW, halfB);
+    const area3 = rectIntegral(satArea, xA3, xB3, yA3, yB3);
+    const nomArea3 = (xB3 - xA3) * (yB3 - yA3);
+    let mxyVal = 0;
+    if (area3 >= minFreeFrac * nomArea3 && area3 > 1e-6) {
+      mxyVal = rectIntegral(satMxy, xA3, xB3, yA3, yB3) / area3;
+    }
+
+    const absMxx = hasMxx ? Math.abs(mxxVal) : 0;
+    const absMyy = hasMyy ? Math.abs(myyVal) : 0;
+    const absMxy = Math.abs(mxyVal);
+
+    if (absMxx > mxxMax) mxxMax = absMxx;
+    if (absMyy > myyMax) myyMax = absMyy;
+    if (absMxy > mxyMax) mxyMax = absMxy;
+
+    if (hasMxx || hasMyy) {
+      const avg = 0.5 * (mxxVal + myyVal);
+      const rad = Math.hypot(0.5 * (mxxVal - myyVal), mxyVal);
       const mP = Math.max(Math.abs(avg + rad), Math.abs(avg - rad));
-
-      if (absMxx > mxxMax) mxxMax = absMxx;
-      if (absMyy > myyMax) myyMax = absMyy;
-      if (absMxy > mxyMax) mxyMax = absMxy;
       if (mP > mPrincMax) mPrincMax = mP;
 
-      const sCenter = bearingC0 + bearingCx * xm + bearingCy * ym;
+      const sCenter = bearingC0 + bearingCx * cx + bearingCy * cy;
       const mLocal = Math.max(absMxx, absMyy);
       if (sCenter >= 0) {
         if (mLocal > mCompMax) mCompMax = mLocal;
       } else {
         if (mLocal > mTensMax) mTensMax = mLocal;
       }
+    }
+  };
+
+  for (let i = 0; i < scanN; i++) {
+    const cx = -halfN + ((i + 0.5) / scanN) * N;
+    for (let j = 0; j < scanN; j++) {
+      const cy = -halfB + ((j + 0.5) / scanN) * B;
+      evalPoint(cx, cy);
+    }
+  }
+  // Also sample directly along the 4 column-face strip centerlines (x = ±(halfD + dToe/2), y = ±(halfBf + dToe/2))
+  const faceXs = [-(halfD + 0.5 * dToe), halfD + 0.5 * dToe].filter(
+    (x) => x > -halfN && x < halfN
+  );
+  const faceYs = [-(halfBf + 0.5 * dToe), halfBf + 0.5 * dToe].filter(
+    (y) => y > -halfB && y < halfB
+  );
+  for (const fx of faceXs) {
+    for (let j = 0; j < scanN; j++) {
+      evalPoint(fx, -halfB + ((j + 0.5) / scanN) * B);
+    }
+  }
+  for (const fy of faceYs) {
+    for (let i = 0; i < scanN; i++) {
+      evalPoint(-halfN + ((i + 0.5) / scanN) * N, fy);
     }
   }
 

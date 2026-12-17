@@ -547,6 +547,8 @@ export interface SteelBasePlateInput {
   shearLugWidthMm?: number;
   /** Grout pad thickness tg (mm, default 50 when grout_above, else 0) */
   groutThicknessMm?: number;
+  /** 2D Plate FEM mesh density per side (16, 32, or 64; default 64) */
+  femMeshSize?: 16 | 32 | 64;
 }
 
 export interface SteelDesignModel {

@@ -4337,8 +4337,37 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />
                   計算模式：剛性底板線性彈性接觸（僅受壓混凝土＋僅受拉錨栓）＋ 2D 板 FEM 彎矩分析
                 </div>
-                <div className="font-mono text-[11px] text-sky-700 dark:text-sky-300">
-                  網格 {bpRes.femMeshLabel} · Mxx={knToTonf(bpRes.femMxxKNmPerM).toFixed(2)} / Myy={knToTonf(bpRes.femMyyKNmPerM).toFixed(2)} tonf·m/m · δmax={bpRes.femMaxDeflectionMm.toFixed(2)} mm
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-sky-700 dark:text-sky-300">
+                  <div className="inline-flex items-center overflow-hidden rounded border border-sky-300/80 bg-white/80 dark:border-sky-700/70 dark:bg-[#0f172a]">
+                    <span className="px-1.5 py-0.5 text-[10px] font-sans font-semibold text-sky-700 dark:text-sky-300">
+                      FEM 網格
+                    </span>
+                    {([16, 32, 64] as const).map((sz) => {
+                      const active = (model.baseplate.femMeshSize ?? 64) === sz;
+                      return (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() =>
+                            setModel((p) => ({
+                              ...p,
+                              baseplate: { ...p.baseplate, femMeshSize: sz },
+                            }))
+                          }
+                          className={`px-1.5 py-0.5 text-[10.5px] font-bold transition-colors ${
+                            active
+                              ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                              : 'text-sky-700 hover:bg-sky-100 dark:text-sky-300 dark:hover:bg-sky-900/60'
+                          }`}
+                        >
+                          {sz}×{sz}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span>
+                    Mxx={knToTonf(bpRes.femMxxKNmPerM).toFixed(2)} / Myy={knToTonf(bpRes.femMyyKNmPerM).toFixed(2)} tonf·m/m · δmax={bpRes.femMaxDeflectionMm.toFixed(2)} mm
+                  </span>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">

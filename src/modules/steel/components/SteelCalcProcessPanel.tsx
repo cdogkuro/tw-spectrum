@@ -348,14 +348,48 @@ export function buildBasePlateCalcSteps(
         ? 50
         : 0;
   const groutNote = groutMm > 0 ? `、無收縮水泥層 tg=${groutMm} mm` : '、無灌漿層 (tg=0 mm)';
+  const isAsd = res.checks[0]?.codeRef.includes('ASD') ?? false;
+  const a1Cm2 = res.a1Mm2 / 100;
+  const a2Cm2 = res.a2Mm2 / 100;
+  const rawSqrtA2A1 = Math.sqrt(res.a2Mm2 / Math.max(res.a1Mm2, 1));
+  const fcKgfCm2 = mpaToKgfCm2(input.concreteFcMpa);
+  const fpNomKgfCm2 = 0.85 * fcKgfCm2 * res.sqrtA2A1;
+  const fpAllowKgfCm2 = mpaToKgfCm2(res.fpMaxMpa);
+  const isPlateAreaClamped = Math.abs(res.a1Mm2 - input.plateNMm * input.plateBMm) > 10;
+  const a1DimNote = isPlateAreaClamped
+    ? `含鋼柱最小邊距補足，有效 A1 = ${a1Cm2.toFixed(0)} cm²`
+    : `${(input.plateNMm / 10).toFixed(1)} × ${(input.plateBMm / 10).toFixed(1)} = ${a1Cm2.toFixed(0)} cm²`;
+  const a2DimNote = `${(ch17.pedestalNMm / 10).toFixed(1)} × ${(ch17.pedestalBMm / 10).toFixed(1)} = ${a2Cm2.toFixed(0)} cm²`;
+  const sqrtCapNote =
+    rawSqrtA2A1 > 2.0
+      ? `√(${a2Cm2.toFixed(0)} / ${a1Cm2.toFixed(0)}) = ${rawSqrtA2A1.toFixed(3)} > 2.00 ⇒ 依規範上限取 2.00`
+      : `√(${a2Cm2.toFixed(0)} / ${a1Cm2.toFixed(0)}) = ${res.sqrtA2A1.toFixed(3)} ≤ 2.00`;
+
   const steps: CalcStepItem[] = [
     {
-      step: 'Step 1',
+      step: 'Step 1A',
+      title: '混凝土設計承壓強度 fp,allow 逐項計算（公制 kgf · cm）',
+      codeRef: isAsd
+        ? "台灣鋼構 ASD · 混凝土承壓 (Fp=0.35fc')"
+        : '台灣鋼構 LRFD §10.9 · 混凝土承壓 (φc=0.60)',
+      formula: isAsd
+        ? "A1 = N × B；A2 = N2 × B2（A2 ≥ A1）；√(A2/A1) ≤ 2.00；容許承壓應力 fp,allow = 0.35 · fc' · √(A2/A1)"
+        : "A1 = N × B；A2 = N2 × B2（A2 ≥ A1）；√(A2/A1) ≤ 2.00；標稱承壓強度 fp,nom = 0.85·fc'·√(A2/A1)；設計承壓強度 fp,allow = φc·fp,nom = 0.60 × 0.85 · fc' · √(A2/A1)",
+      substitution: isAsd
+        ? `底板面積 A1 = ${a1DimNote}；混凝土基座面積 A2 = ${a2DimNote}；面積放大係數 ${sqrtCapNote}；fc' = ${fcKgfCm2.toFixed(0)} kgf/cm² ⇒ fp,allow = 0.35 × ${fcKgfCm2.toFixed(0)} × ${res.sqrtA2A1.toFixed(3)} = ${fpAllowKgfCm2.toFixed(1)} kgf/cm²`
+        : `底板面積 A1 = ${a1DimNote}；混凝土基座面積 A2 = ${a2DimNote}；面積放大係數 ${sqrtCapNote}；fc' = ${fcKgfCm2.toFixed(0)} kgf/cm² ⇒ 標稱承壓 fp,nom = 0.85 × ${fcKgfCm2.toFixed(0)} × ${res.sqrtA2A1.toFixed(3)} = ${fpNomKgfCm2.toFixed(1)} kgf/cm² ⇒ 乘上強度折減係數 φc = 0.60 得 fp,allow = 0.60 × ${fpNomKgfCm2.toFixed(1)} = ${fpAllowKgfCm2.toFixed(1)} kgf/cm²`,
+      result: `fp,allow = ${formatStress(res.fpMaxMpa, 1)}（實際最大承壓 fp,max = ${formatStress(res.bearingStressMpa, 1)} · D/C = ${res.bearingRatio.toFixed(3)} ${res.bearingRatio <= 1.0 ? '≤ 1.00 PASS' : '> 1.00 NG'}）`,
+      pass: res.bearingRatio <= 1.0,
+    },
+    {
+      step: 'Step 1B',
       title: `混凝土線性彈性接觸與錨栓開裂斷面分析（${res.caseLabel}${res.isBiaxialMoment ? '·雙向壓彎' : ''}）`,
-      codeRef: '線性接觸分析 · 台灣 LRFD §10.9 (φc=0.60)',
+      codeRef: isAsd
+        ? "線性接觸分析 · 台灣 ASD (Fp=0.35fc')"
+        : '線性接觸分析 · 台灣 LRFD §10.9 (φc=0.60)',
       formula:
-        '剛性底板假設：線性應力面 s(x,y)=c0+cx·x+cy·y，混凝土僅受壓 q=max(s,0)、錨栓僅受拉 Ti=max(−s·n·At,0)，平衡 ΣRz=Pu, Σ(x·Rz)=+Muy, Σ(y·Rz)=−Mux；fp,allow=φc·0.85·fc\'·√(A2/A1)',
-      substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 A1=${input.plateNMm}×${input.plateBMm}, 基座 A2=${input.pedestalNMm}×${input.pedestalBMm}×ha=${ch17.pedestalHeightMm} mm${groutNote}, √(A2/A1)=${res.sqrtA2A1.toFixed(2)} ⇒ fp,allow=${formatStress(res.fpMaxMpa, 1)}`,
+        '剛性底板假設：線性應力面 s(x,y)=c0+cx·x+cy·y，混凝土僅受壓 q=max(s,0)、錨栓僅受拉 Ti=max(−s·n·At,0)，平衡 ΣRz=Pu, Σ(x·Rz)=+Muy, Σ(y·Rz)=−Mux',
+      substitution: `Pu=${formatForce(input.puKN, unit)}, Mux=${formatMoment(res.muXKNm, unit)}, Muy=${formatMoment(res.muYKNm, unit)}；底板 A1=${input.plateNMm}×${input.plateBMm}, 基座 A2=${input.pedestalNMm}×${input.pedestalBMm}×ha=${ch17.pedestalHeightMm} mm${groutNote}；fp,allow=${formatStress(res.fpMaxMpa, 1)}（詳 Step 1A）`,
       result: `fp,max = ${formatStress(res.bearingStressMpa, 1)} (D/C = ${res.bearingRatio.toFixed(3)}), 受壓面積比 ${(res.compressionAreaRatio * 100).toFixed(0)}%, 錨栓總拉力 Tu = ${formatForce(res.tensionForceTuKN, unit)}（單支最大 ${formatForce(res.maxSingleAnchorTensionKN, unit)}）`,
       pass: res.bearingRatio <= 1.0,
     },
@@ -364,7 +398,7 @@ export function buildBasePlateCalcSteps(
       title: `柱底板 2D Plate FEM 抗彎彎矩與需求厚度（網格 ${res.femMeshLabel} · 鋼柱 ${res.columnOrientation} 向）`,
       codeRef: '2D 板 FEM · φb·Fy·tp²/4',
       formula:
-        'Mindlin-Reissner Q4 板有限元素法（鋼柱斷面邊界固端、向上線性承壓 q(x,y)＋向下錨栓拉力 −Ti）；M_FEM = max(|Mxx|, |Myy|)，φMn = φb·Fy·tp²/4（LRFD φb=0.90；ASD 0.75·Fy·tp²/6）',
+        'Mindlin-Reissner Q4 板有限元素法（鋼柱斷面邊界固端、向上線性承壓 q(x,y)＋向下螺帽墊片均佈拉力 −Ti；採 2×2 高斯積分與物理設計帶平滑平均消除角隅奇異點）；M_FEM = max(|Mxx|, |Myy|)，φMn = φb·Fy·tp²/4（LRFD φb=0.90；ASD 0.75·Fy·tp²/6）',
       substitution: `底板鋼材 ${res.plateMaterial.id}（板厚 tp=${input.plateThicknessMm}mm 有效 Fy=${formatStress(res.plateMaterial.fyMpa, 0)}, Fu=${formatStress(res.plateMaterial.fuMpa, 0)}）；Mxx = ${knToTonf(res.femMxxKNmPerM).toFixed(2)}, Myy = ${knToTonf(res.femMyyKNmPerM).toFixed(2)}, Mxy = ${knToTonf(res.femMxyKNmPerM).toFixed(2)}, M_princ = ${knToTonf(res.femMPrincipalKNmPerM).toFixed(2)} tonf·m/m（最大撓度 ${res.femMaxDeflectionMm.toFixed(2)} mm）⇒ 壓側 tp=${res.tpCompReqMm.toFixed(1)} mm, 拉側 tp=${res.tpTensReqMm.toFixed(1)} mm`,
       result: `需求板厚 tp,req = ${res.tpReqMm.toFixed(1)} mm vs 配置 tp = ${input.plateThicknessMm} mm（M_FEM=${formatUnitMoment(res.femMDesignKNmPerM, 2)} vs 抗彎容量 ${formatUnitMoment(res.femPlateCapKNmPerM, 2)}, D/C = ${res.plateThicknessRatio.toFixed(3)}）`,
       pass: res.plateThicknessRatio <= 1.0,
