@@ -45,8 +45,8 @@ const TW_CODE_SUMMARY_ROWS: Array<{
 }> = [
   {
     item: '受壓構材強度公式（含銲接箱型柱）與長細比',
-    twRule: 'LRFD §6.2 φc = 0.85，一般柱 Fcr = exp(−0.419λc²)Fy / 0.877Fy/λc²；§6.6 銲接箱型柱採專屬迴歸式 (0.211λc³ − 0.57λc² − 0.06λc + 1)Fy / 0.764Fy/λc²；§4.4 受壓 KL/r ≤ 200、受拉 L/r ≤ 300；ASD 採 Cc 與變動 F.S. 計算 Fa',
-    chapter: '台灣 LRFD §4.4, §6.2, §6.6 / ASD §4.2',
+    twRule: 'LRFD §6.2 φc = 0.85，一般柱 Fcr = exp(−0.419λc²)Fy / 0.877Fy/λc²；§6.6 銲接箱型柱採專屬迴歸式 (0.211λc³ − 0.57λc² − 0.06λc + 1)Fy / 0.764Fy/λc²；§4.4 受壓 KL/r ≤ 200、受拉 L/r ≤ 300',
+    chapter: '台灣 LRFD §4.4, §6.2, §6.6',
   },
   {
     item: '殘餘應力 Fr、寬厚比表 4.5-1 與 LTB 界限',
@@ -55,8 +55,8 @@ const TW_CODE_SUMMARY_ROWS: Array<{
   },
   {
     item: '構件腹板剪力強度',
-    twRule: 'LRFD §7.3.2 統一 φv = 0.90、未加勁 kv = 5.0，依 h/tw 分三段：50√(kv/Fy) 與 62√(kv/Fy)（彈性挫屈式 7.3-3：1860kvAw/(h/tw)²）；ASD 容許剪應力 Fv = 0.40Fy',
-    chapter: '台灣 LRFD §7.3.2, §7.4 / ASD §5.2',
+    twRule: 'LRFD §7.3.2 統一 φv = 0.90、未加勁 kv = 5.0，依 h/tw 分三段：50√(kv/Fy) 與 62√(kv/Fy)（彈性挫屈式 7.3-3：1860kvAw/(h/tw)²）',
+    chapter: '台灣 LRFD §7.3.2, §7.4',
   },
   {
     item: '耐震高韌性 (SMF) 寬厚比限值',
@@ -80,7 +80,7 @@ const TW_CODE_SUMMARY_ROWS: Array<{
   },
   {
     item: '柱底板混凝土承壓、摩擦剪力與基礎錨栓專章',
-    twRule: '混凝土承壓 LRFD §10.9 φc = 0.60（ASD Fp = 0.35fc′√(A2/A1)）；基底摩擦 §10.10.2 式 (10.10-1) μ = 0.55/0.70/0.90；螺牙錨栓剪力表 10.3-2 採 0.40Fu（螺紋內）；並同步依 112 年混凝土結構設計規範第 17 章檢核全破壞模式',
+    twRule: '混凝土承壓 LRFD §10.9 φc = 0.60；基底摩擦 §10.10.2 式 (10.10-1) μ = 0.55/0.70/0.90；螺牙錨栓剪力表 10.3-2 採 0.40Fu（螺紋內）；並同步依 112 年混凝土結構設計規範第 17 章檢核全破壞模式',
     chapter: '台灣 LRFD §10.9, §10.10 / 混凝土 §17.1～§17.11',
   },
 ];
@@ -129,7 +129,7 @@ export const SteelTheoryGuideView: React.FC = () => {
           <span className="font-semibold text-slate-900 dark:text-[#f1f5f9]">
             《鋼構造建築物鋼結構設計技術規範》
           </span>
-          （含極限設計法 LRFD 第 2～11 章與第 10 章接合設計、容許應力設計法 ASD，及第 13 章耐震設計規定），並完整整合 112 年
+          （極限設計法 LRFD 第 2～11 章與第 10 章接合設計，及第 13 章耐震設計規定），並完整整合 112 年
           <span className="font-semibold text-slate-900 dark:text-[#f1f5f9]">
             《混凝土結構設計規範》第十七章〈混凝土結構用錨栓〉
           </span>
@@ -138,7 +138,7 @@ export const SteelTheoryGuideView: React.FC = () => {
         <div className="mt-3 grid grid-cols-1 gap-2.5 border-t border-slate-100 pt-3 text-xs sm:grid-cols-2 dark:border-[#212c3d]">
           <div className="rounded-[4px] border border-emerald-200/80 bg-emerald-50/60 px-3 py-2 dark:border-emerald-500/25 dark:bg-emerald-950/20">
             <div className="font-mono text-[11px] font-bold text-emerald-800 dark:text-emerald-400">
-              鋼構造建築物鋼結構設計技術規範（LRFD / ASD）
+              鋼構造建築物鋼結構設計技術規範（LRFD）
             </div>
             <p className="mt-0.5 leading-relaxed text-slate-700 dark:text-[#94a3b8]">
               涵蓋構件壓彎剪扭（第 4～8 章）、合成構材（第 9 章）、螺栓銲接與柱底板接合（第 10 章）、集中力與使用性（第 11 章）及耐震設計（第 13 章）。
@@ -164,7 +164,7 @@ export const SteelTheoryGuideView: React.FC = () => {
           formula="Pr/Pc ≥ 0.2 ⇒ Pr/Pc + (8/9)·(Mrx/Mcx + Mry/Mcy) ≤ 1.0  |  Pr/Pc < 0.2 ⇒ Pr/(2Pc) + (Mrx/Mcx + Mry/Mcy) ≤ 1.0"
           points={[
             '台灣 LRFD §8.2（式 8.2-1a / 8.2-1b）檢核雙軸壓彎互制並支援 B1*/B2 二階放大；受拉 §5.2 φt = 0.90（淨斷面斷裂 0.75），受壓 §6.2 / §6.6 φc = 0.85（銲接箱型柱採 §6.6 式 6.6-2/3 專屬公式），受彎 §7.2.1 φb = 0.90，受剪 §7.3.2 統一 φv = 0.90（kv = 5.0 三段式）。',
-            '台灣 LRFD §4.4 規定受壓構材長細比 KL/r 不宜超過 200、受拉構材 L/r 不宜超過 300；ASD 則依 §4.2 採 Cc 與變動 F.S. 計算容許軸壓應力 Fa。',
+            '台灣 LRFD §4.4 規定受壓構材長細比 KL/r 不宜超過 200、受拉構材 L/r 不宜超過 300。',
             '軸壓挫屈同步檢核強軸撓曲 (Fex)、弱軸撓曲 (Fey) 與扭轉挫屈 (Fez)，並對細長肢材自動折減有效面積 Ae。',
           ]}
         />
@@ -201,7 +201,7 @@ export const SteelTheoryGuideView: React.FC = () => {
           points={[
             '台灣 LRFD §10.3 規定 F10T/S10T 採表 10.3-2 標稱強度（拉力 7.5 / 螺紋外剪力 5.0 / 螺紋內 4.0 tonf/cm²）與表 10.3-1 最小預拉力 Tb；承壓拉剪採表 10.3-3 線性互制，摩阻型受拉依 §10.3.7 乘 (1 − Tu/1.13TbNb) 折減；標準孔 d+1.5 mm（表 10.3-5）、最小間距 3d（§10.3.11）、表 10.3-7 最小邊距與 §10.3.13 最大間距/邊距。',
             '接合板剪力降伏與斷裂依 §10.5.2 式 (10.5-3)/(10.5-4)（φ = 0.90/0.75），塊狀撕裂依 §10.4 式 (10.4-3)/(10.4-4) 雙分支判別；填角銲依表 10.2-4/10.2-5 採 0.6FEXX（φ = 0.75，無方向強度提升）並同步檢核母材剪力面。',
-            '柱底板依台灣 LRFD §10.9 檢核混凝土承壓（φc = 0.60，ASD Fp = 0.35fc′√(A2/A1)）、§10.10.2 式 (10.10-1) 基底摩擦（μ = 0.55 灌漿面 / 0.70 齊平 / 0.90 埋置）與表 10.3-2 螺牙錨栓抗拉 0.75Fu / 抗剪 0.40Fu，並結合 112 年混凝土結構設計規範第 17 章檢核全破壞模式。',
+            '柱底板依台灣 LRFD §10.9 檢核混凝土承壓（φc = 0.60）、§10.10.2 式 (10.10-1) 基底摩擦（μ = 0.55 灌漿面 / 0.70 齊平 / 0.90 埋置）與表 10.3-2 螺牙錨栓抗拉 0.75Fu / 抗剪 0.40Fu，並結合 112 年混凝土結構設計規範第 17 章檢核全破壞模式。',
           ]}
         />
       </div>

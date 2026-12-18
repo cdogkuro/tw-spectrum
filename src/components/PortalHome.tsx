@@ -356,6 +356,36 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     });
   };
 
+  const formatInlineSaveError = (err: unknown, fallback: string): string => {
+    if (!(err instanceof Error)) return fallback;
+    const raw = err.message;
+    try {
+      const parsed = JSON.parse(raw) as {
+        error?: string;
+        operationType?: string;
+        path?: string;
+        authInfo?: { email?: string | null; emailVerified?: boolean | null };
+      };
+      if (parsed && typeof parsed.error === 'string') {
+        const detail = [
+          parsed.operationType ? `op=${parsed.operationType}` : '',
+          parsed.path ? `path=${parsed.path}` : '',
+          parsed.authInfo?.email ? `email=${parsed.authInfo.email}` : '',
+          parsed.error,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        if (parsed.error.toLowerCase().includes('permission')) {
+          return `Firestore 權限或安全規則驗證未通過（${detail}）`;
+        }
+        return `${fallback}（${detail}）`;
+      }
+    } catch {
+      // Not a JSON-encoded FirestoreErrorInfo
+    }
+    return raw || fallback;
+  };
+
   const handleSaveInlineDescription = async (moduleId: ModuleId, moduleCode: string) => {
     if (!editDraft || savingDescription) return;
     const check = sanitizeModuleDescriptionEntry(editDraft, `模組 ${moduleCode}`);
@@ -371,7 +401,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
       setEditDraft(null);
       setConfirmResetSingle(false);
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : '儲存模組說明失敗，請稍後再試。');
+      setEditError(formatInlineSaveError(err, '儲存模組說明失敗，請稍後再試。'));
     } finally {
       setSavingDescription(false);
     }
@@ -387,7 +417,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
       setEditDraft(null);
       setConfirmResetSingle(false);
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : '還原模組說明失敗，請稍後再試。');
+      setEditError(formatInlineSaveError(err, '還原模組說明失敗，請稍後再試。'));
     } finally {
       setSavingDescription(false);
     }

@@ -54,6 +54,7 @@ import {
   buildRbsCalcSteps,
 } from './components/SteelCalcProcessPanel';
 import { SteelReportPreviewModal } from './components/SteelReportPreviewModal';
+import { BasePlateFemContourPanel } from './components/BasePlateFemContourPanel';
 import {
   TwCompositeTab,
   TwConcentratedForceTab,
@@ -253,7 +254,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
   const [model, setModel] = useState<SteelDesignModel>(() => {
     const draft = loadSteelDraft();
     return draft?.model
-      ? { ...draft.model, designCode: 'TW_STEEL' }
+      ? { ...draft.model, designCode: 'TW_STEEL', designMethod: 'LRFD' }
       : createDefaultSteelModel();
   });
 
@@ -802,7 +803,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
         if (initialRecordId) {
           const target = list.find((r) => r.id === initialRecordId);
           if (target) {
-            setModel({ ...target.model, designCode: 'TW_STEEL' });
+            setModel({ ...target.model, designCode: 'TW_STEEL', designMethod: 'LRFD' });
             setActiveRecordId(target.id);
             setActiveRecordName(target.name);
             setActiveTab(target.model.subTab);
@@ -1067,7 +1068,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
   };
 
   const handleLoadRecord = (rec: SavedSteelRecord) => {
-    setModel({ ...rec.model, designCode: 'TW_STEEL' });
+    setModel({ ...rec.model, designCode: 'TW_STEEL', designMethod: 'LRFD' });
     setActiveRecordId(rec.id);
     setActiveRecordName(rec.name);
     setActiveTab(rec.model.subTab);
@@ -1106,7 +1107,6 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
     return Number(kgfCm2ToMpa(n).toFixed(4));
   };
 
-  const isTwLrfdMode = model.designMethod === 'LRFD';
   const isLrfdSpecialTab =
     activeTab === 'composite' ||
     activeTab === 'concentrated' ||
@@ -1118,13 +1118,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
     { id: 'rbs', label: '梁柱剛接', shortLabel: 'RBS' },
     { id: 'connection', label: '螺栓焊道', shortLabel: '螺栓' },
     { id: 'baseplate', label: '柱底板及錨栓', shortLabel: '底板錨栓' },
-    ...(isTwLrfdMode
-      ? ([{ id: 'composite', label: 'LRFD 專項', shortLabel: 'LRFD 專項' }] as Array<{
-          id: SteelSubTab;
-          label: string;
-          shortLabel: string;
-        }>)
-      : []),
+    { id: 'composite', label: 'LRFD 專項', shortLabel: 'LRFD 專項' },
     { id: 'theory', label: '規範理論', shortLabel: '理論' },
     { id: 'saved', label: `專案 (${savedRecords.length})`, shortLabel: '專案' },
   ];
@@ -1243,23 +1237,10 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
             台灣規範
           </span>
 
-          {/* LRFD / ASD Segmented Switch */}
-          <div className="inline-flex rounded-[4px] border border-slate-200 bg-white p-0.5 dark:border-[#212c3d] dark:bg-[#0a0d13]">
-            {(['LRFD', 'ASD'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setModel((prev) => ({ ...prev, designMethod: m }))}
-                className={`rounded-[3px] px-2.5 py-0.5 text-[11px] font-bold transition-colors ${
-                  model.designMethod === m
-                    ? 'bg-[#2563eb] text-white'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-[#8494a7] dark:hover:text-[#f1f5f9]'
-                }`}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
+          {/* LRFD Design Method Badge */}
+          <span className="inline-flex items-center rounded-[4px] bg-[#2563eb] px-2.5 py-1 text-[11px] font-bold text-white">
+            LRFD
+          </span>
 
           {/* Unified Metric Unit System Badge */}
           <div className="inline-flex items-center rounded-[4px] border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700 dark:border-[#212c3d] dark:bg-[#0a0d13] dark:text-[#cbd5e1]">
@@ -1705,10 +1686,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                       min="1"
                       max="3"
                       value={model.member.cb}
-                      disabled={
-                        model.designMethod === 'LRFD' &&
-                        Boolean(model.member.autoCbFromM1M2)
-                      }
+                      disabled={Boolean(model.member.autoCbFromM1M2)}
                       onChange={(e) =>
                         setModel((p) => ({
                           ...p,
@@ -1721,8 +1699,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                 </div>
 
                 {/* 台灣 LRFD 第 4～8 章進階參數 */}
-                {model.designMethod === 'LRFD' && (
-                    <div className="mt-4 space-y-3 border-t border-slate-100 pt-3 dark:border-[#212c3d]">
+                <div className="mt-4 space-y-3 border-t border-slate-100 pt-3 dark:border-[#212c3d]">
                       <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                         台灣 LRFD 進階參數（第 4～8 章）
                       </div>
@@ -1904,8 +1881,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           </div>
                         </div>
                       )}
-                    </div>
-                  )}
+                </div>
               </div>
             </aside>
 
@@ -4291,7 +4267,10 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                     )}
 
                     <div className="flex flex-wrap items-center gap-3 pt-0.5">
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-700 dark:text-[#cbd5e1]">
+                      <label
+                        title="勾選＝開裂混凝土（ψc,N=1.00、ψc,P=1.00，設計較保守）；取消勾選＝未開裂混凝土（ψc,N=1.25/1.40、ψc,P=1.40）"
+                        className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-700 dark:text-[#cbd5e1]"
+                      >
                         <input
                           type="checkbox"
                           checked={bpRes.concreteCh17.concreteCracked}
@@ -4303,7 +4282,22 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                           }
                           className="rounded border-slate-300"
                         />
-                        混凝土開裂狀態 (§17.6.2.5)
+                        <span>
+                          假設混凝土開裂 (§17.6.2.5)
+                          <span
+                            className={`ml-1 font-mono text-[10px] font-semibold ${
+                              bpRes.concreteCh17.concreteCracked
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            [
+                            {bpRes.concreteCh17.concreteCracked
+                              ? '已開裂 · ψc,N=1.00'
+                              : `未開裂 · ψc,N=${bpRes.concreteCh17.psiCN.toFixed(2)}`}
+                            ]
+                          </span>
+                        </span>
                       </label>
                       <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">
                         <input
@@ -4431,41 +4425,163 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
             </aside>
 
             <section className="space-y-4 min-w-0">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-sky-200 bg-sky-50/70 px-3.5 py-2 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">
-                <div className="flex items-center gap-2 font-semibold">
-                  <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />
-                  計算模式：剛性底板線性彈性接觸（僅受壓混凝土＋僅受拉錨栓）＋ 2D 板 FEM 彎矩分析
-                </div>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-sky-700 dark:text-sky-300">
-                  <div className="inline-flex items-center overflow-hidden rounded border border-sky-300/80 bg-white/80 dark:border-sky-700/70 dark:bg-[#0f172a]">
-                    <span className="px-1.5 py-0.5 text-[10px] font-sans font-semibold text-sky-700 dark:text-sky-300">
-                      FEM 網格
-                    </span>
-                    {([16, 32, 64] as const).map((sz) => {
-                      const active = (model.baseplate.femMeshSize ?? 64) === sz;
-                      return (
-                        <button
-                          key={sz}
-                          type="button"
-                          onClick={() =>
+              <div className="space-y-1.5 rounded-[6px] border border-sky-200 bg-sky-50/70 px-3.5 py-2 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />
+                    {bpRes.femSupportMode === 'winkler'
+                      ? '計算模式：Winkler 僅受壓彈性基礎（僅受壓地基彈簧＋僅受拉錨栓）＋ 2D 板 FEM 分析'
+                      : '計算模式：剛性底板線性彈性接觸（僅受壓混凝土＋僅受拉錨栓）＋ 2D 板 FEM 彎矩分析'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-sky-700 dark:text-sky-300">
+                    {/* Support Mode Toggle: Rigid Contact vs Winkler Elastic Foundation */}
+                    <div className="inline-flex items-center overflow-hidden rounded border border-sky-300/80 bg-white/80 dark:border-sky-700/70 dark:bg-[#0f172a]">
+                      <span className="px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                        接觸模式
+                      </span>
+                      {(
+                        [
+                          ['rigid_contact', '剛性接觸'],
+                          ['winkler', 'Winkler 彈性基礎'],
+                        ] as const
+                      ).map(([modeId, label]) => {
+                        const active = (model.baseplate.femSupportMode ?? 'rigid_contact') === modeId;
+                        return (
+                          <button
+                            key={modeId}
+                            type="button"
+                            onClick={() =>
+                              setModel((p) => ({
+                                ...p,
+                                baseplate: { ...p.baseplate, femSupportMode: modeId },
+                              }))
+                            }
+                            className={`px-1.5 py-0.5 font-sans text-[10.5px] font-bold transition-colors ${
+                              active
+                                ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                                : 'text-sky-700 hover:bg-sky-100 dark:text-sky-300 dark:hover:bg-sky-900/60'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Winkler Subgrade Modulus ks Input */}
+                    {(model.baseplate.femSupportMode ?? 'rigid_contact') === 'winkler' && (
+                      <label className="inline-flex items-center gap-1 rounded border border-sky-300/80 bg-white/85 px-1.5 py-0.5 dark:border-sky-700/70 dark:bg-[#0f172a]">
+                        <span className="font-sans text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                          ks
+                        </span>
+                        <input
+                          type="number"
+                          min={50}
+                          max={50000}
+                          step={50}
+                          value={
+                            model.baseplate.femWinklerKsKgfCm3 !== undefined &&
+                            model.baseplate.femWinklerKsKgfCm3 > 0
+                              ? Math.round(model.baseplate.femWinklerKsKgfCm3)
+                              : ''
+                          }
+                          placeholder={`${Math.round(bpRes.femWinklerKsNPerMm3 * 101.97162)}`}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
                             setModel((p) => ({
                               ...p,
-                              baseplate: { ...p.baseplate, femMeshSize: sz },
-                            }))
-                          }
-                          className={`px-1.5 py-0.5 text-[10.5px] font-bold transition-colors ${
-                            active
-                              ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
-                              : 'text-sky-700 hover:bg-sky-100 dark:text-sky-300 dark:hover:bg-sky-900/60'
-                          }`}
-                        >
-                          {sz}×{sz}
-                        </button>
-                      );
-                    })}
+                              baseplate: {
+                                ...p.baseplate,
+                                femWinklerKsKgfCm3:
+                                  raw === '' ? undefined : Math.max(50, Number(raw) || 0),
+                              },
+                            }));
+                          }}
+                          title="混凝土基座反力模數 ks (kgf/cm³)，留空則自動採 Ec / max(ha, 300mm)"
+                          className="w-14 bg-transparent text-right font-mono text-[10.5px] font-bold text-slate-900 outline-none placeholder:text-slate-400 dark:text-sky-100 dark:placeholder:text-slate-500"
+                        />
+                        <span className="text-[9.5px] text-slate-500 dark:text-slate-400">kgf/cm³</span>
+                      </label>
+                    )}
+
+                    {/* Mesh Type Toggle: Anchor-Conforming Smoothed vs Structured Orthogonal */}
+                    <div className="inline-flex items-center overflow-hidden rounded border border-sky-300/80 bg-white/80 dark:border-sky-700/70 dark:bg-[#0f172a]">
+                      <span className="px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                        網格型式
+                      </span>
+                      {(
+                        [
+                          ['smoothed_anchor', '錨栓貼合平滑'],
+                          ['structured', '正交'],
+                        ] as const
+                      ).map(([mType, label]) => {
+                        const active = (model.baseplate.femMeshType ?? 'smoothed_anchor') === mType;
+                        return (
+                          <button
+                            key={mType}
+                            type="button"
+                            onClick={() =>
+                              setModel((p) => ({
+                                ...p,
+                                baseplate: { ...p.baseplate, femMeshType: mType },
+                              }))
+                            }
+                            className={`px-1.5 py-0.5 font-sans text-[10.5px] font-bold transition-colors ${
+                              active
+                                ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                                : 'text-sky-700 hover:bg-sky-100 dark:text-sky-300 dark:hover:bg-sky-900/60'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Mesh Density Toggle */}
+                    <div className="inline-flex items-center overflow-hidden rounded border border-sky-300/80 bg-white/80 dark:border-sky-700/70 dark:bg-[#0f172a]">
+                      <span className="px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                        密度
+                      </span>
+                      {([16, 24, 30] as const).map((sz) => {
+                        const normalizedMeshSize =
+                          model.baseplate.femMeshSize === 16 ||
+                          model.baseplate.femMeshSize === 24 ||
+                          model.baseplate.femMeshSize === 30
+                            ? model.baseplate.femMeshSize
+                            : 30;
+                        const active = normalizedMeshSize === sz;
+                        return (
+                          <button
+                            key={sz}
+                            type="button"
+                            onClick={() =>
+                              setModel((p) => ({
+                                ...p,
+                                baseplate: { ...p.baseplate, femMeshSize: sz },
+                              }))
+                            }
+                            className={`px-1.5 py-0.5 text-[10.5px] font-bold transition-colors ${
+                              active
+                                ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                                : 'text-sky-700 hover:bg-sky-100 dark:text-sky-300 dark:hover:bg-sky-900/60'
+                            }`}
+                          >
+                            {sz}×{sz}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sky-200/70 pt-1 font-mono text-[10.5px] text-sky-800 dark:border-sky-900/50 dark:text-sky-300">
                   <span>
-                    Mxx={knToTonf(bpRes.femMxxKNmPerM).toFixed(2)} / Myy={knToTonf(bpRes.femMyyKNmPerM).toFixed(2)} tonf·m/m · δmax={bpRes.femMaxDeflectionMm.toFixed(2)} mm
+                    Mxx={knToTonf(bpRes.femMxxKNmPerM).toFixed(2)} / Myy={knToTonf(bpRes.femMyyKNmPerM).toFixed(2)} tonf·m/m ({bpRes.femMxxKNmPerM.toFixed(1)} / {bpRes.femMyyKNmPerM.toFixed(1)} kN·m/m) · δmax={bpRes.femMaxDeflectionMm.toFixed(2)} mm
+                  </span>
+                  <span>
+                    {bpRes.femSupportMode === 'winkler'
+                      ? `Winkler 峰值承壓 q_max=${formatStress(bpRes.femWinklerQMaxMpa, 2)} · ks=${(bpRes.femWinklerKsNPerMm3 * 101.97162).toFixed(0)} kgf/cm³ · 迭代 ${bpRes.femWinklerIterations} 次`
+                      : `網格 ${bpRes.femMeshLabel}（${bpRes.femMeshType === 'smoothed_anchor' ? '等參 Q4 錨栓貼合平滑' : '正交 Q4'}）`}
                   </span>
                 </div>
               </div>
@@ -4490,19 +4606,30 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
 
                 <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
                   <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
-                    線性彈性支承應力 fp,max
+                    {bpRes.femSupportMode === 'winkler'
+                      ? 'Winkler 支承應力 q,max'
+                      : '線性彈性支承應力 fp,max'}
                   </div>
                   <div
                     className={`mt-1 font-mono text-xl font-bold tabular-nums ${
-                      bpRes.bearingRatio <= 1
+                      (bpRes.femSupportMode === 'winkler'
+                        ? bpRes.femWinklerQMaxMpa / Math.max(bpRes.fpMaxMpa, 1e-6)
+                        : bpRes.bearingRatio) <= 1
                         ? 'text-blue-700 dark:text-[#38bdf8]'
                         : 'text-red-600 dark:text-red-400'
                     }`}
                   >
-                    {formatStress(bpRes.bearingStressMpa, 1)}
+                    {formatStress(
+                      bpRes.femSupportMode === 'winkler'
+                        ? bpRes.femWinklerQMaxMpa
+                        : bpRes.bearingStressMpa,
+                      1
+                    )}
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-[#8494a7]">
-                    限值 {formatStress(bpRes.fpMaxMpa, 1)} · 受壓 {(bpRes.compressionAreaRatio * 100).toFixed(0)}% (Y={bpRes.bearingLengthYMm.toFixed(0)}mm)
+                    {bpRes.femSupportMode === 'winkler'
+                      ? `限值 ${formatStress(bpRes.fpMaxMpa, 1)} · 剛性對照 ${formatStress(bpRes.bearingStressMpa, 1)}`
+                      : `限值 ${formatStress(bpRes.fpMaxMpa, 1)} · 受壓 ${(bpRes.compressionAreaRatio * 100).toFixed(0)}% (Y=${bpRes.bearingLengthYMm.toFixed(0)}mm)`}
                   </div>
                 </div>
 
@@ -4763,6 +4890,13 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   onChangeCamera3D={setBpCamera3D}
                 />
               </div>
+
+              {/* 2D Plate FEM 底板彎矩圖 (Mxx / Myy) 與剪力圖 (Vxx / Vyy)（同 midas Design+ 風格） */}
+              <BasePlateFemContourPanel
+                input={model.baseplate}
+                result={bpRes}
+                isDark={isDark}
+              />
 
               {/* 混凝土結構設計規範 第十七章（錨栓專章）各破壞模式強度檢核總覽 */}
               <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#0f141c]">
@@ -5068,8 +5202,8 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
           </div>
         )}
 
-        {/* ================= TAB 5: THEORY GUIDE ================= */}
-        {isTwLrfdMode && isLrfdSpecialTab && (
+        {/* ================= TAB 5: LRFD SPECIAL & THEORY GUIDE ================= */}
+        {isLrfdSpecialTab && (
           <div className="mb-4 flex flex-wrap items-center gap-1.5 rounded-[6px] border border-emerald-200/80 bg-white p-1.5 shadow-xs dark:border-emerald-500/25 dark:bg-[#0f141c]">
             <span className="px-2 font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
               台灣 LRFD 專項：

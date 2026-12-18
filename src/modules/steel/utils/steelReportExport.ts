@@ -71,6 +71,7 @@ import type {
   SteelRbsResult,
 } from '../types/steel';
 import {
+  buildBasePlateFemContourReportSvg,
   buildBasePlateReportSvg,
   buildConnectionReportSvg,
   buildMemberReportSvg,
@@ -461,8 +462,8 @@ function buildBasePlateParamRows(model: SteelDesignModel, res: SteelBasePlateRes
     [
       '輔助鋼筋與耐震設計 (§17.10)',
       `${getSuppReinfLabel(ch17.supplementaryReinf)} · ${ch17.seismicDesign ? '啟用耐震設計 (×0.75)' : '一般設計'}`,
-      '2D Plate FEM 網格密度設定',
-      `${b.femMeshSize ?? 64}×${b.femMeshSize ?? 64} 網格（實際 ${res.femMeshLabel}）`,
+      '2D Plate FEM 模型與網格',
+      `Mindlin-Reissner 等參 Q4 (${res.femMeshLabel} · ${res.femMeshType === 'smoothed_anchor' ? '錨栓貼合平滑' : '正交'}) · ${res.femSupportMode === 'winkler' ? `Winkler 彈性基礎 ks=${(res.femWinklerKsNPerMm3 * 101.97162).toFixed(0)} kgf/cm³` : '剛性線性接觸'}`,
     ],
   ];
 
@@ -475,7 +476,7 @@ function buildBasePlateParamRows(model: SteelDesignModel, res: SteelBasePlateRes
       ch17.adhesiveApplicable ? '化學錨栓環境 ＆ 長期拉力比' : '混凝土與鋼材設計法',
       ch17.adhesiveApplicable
         ? `${b.adhesiveEnv ?? 'indoor_dry'} · Nua,s/Nua=${(b.sustainedTensionRatio ?? 0.3).toFixed(2)}`
-        : `${model.designMethod}（線性接觸 ＋ 2D Plate FEM ＋ Ch.17）`,
+        : `${model.designMethod}（${res.femSupportMode === 'winkler' ? 'Winkler 彈性接觸' : '剛性線性接觸'} ＋ 2D Plate FEM ＋ Ch.17）`,
     ]);
   }
 
@@ -484,10 +485,19 @@ function buildBasePlateParamRows(model: SteelDesignModel, res: SteelBasePlateRes
 
 function buildBasePlateFemRows(model: SteelDesignModel, res: SteelBasePlateResult): string[][] {
   const u = model.unitSystem;
+  const meshDesc = res.femMeshType === 'smoothed_anchor' ? '錨栓貼合平滑 Q4' : '正交 Q4';
+  const supportDesc =
+    res.femSupportMode === 'winkler'
+      ? `Winkler 僅受壓彈簧 (ks=${(res.femWinklerKsNPerMm3 * 101.97162).toFixed(0)} kgf/cm³, ${res.femWinklerIterations}次迭代)`
+      : '剛性底板線性接觸';
   return [
     [
-      '線性接觸最大承壓 fp,max / fp,allow',
-      `${formatStress(res.bearingStressMpa, 1)} / ${formatStress(res.fpMaxMpa, 1)} (D/C=${res.bearingRatio.toFixed(3)})`,
+      res.femSupportMode === 'winkler'
+        ? 'Winkler / 剛性承壓應力'
+        : '線性接觸最大承壓 fp,max / fp,allow',
+      res.femSupportMode === 'winkler'
+        ? `Winkler ${formatStress(res.femWinklerQMaxMpa, 2)} · 剛性 ${formatStress(res.bearingStressMpa, 1)} / 限值 ${formatStress(res.fpMaxMpa, 1)}`
+        : `${formatStress(res.bearingStressMpa, 1)} / ${formatStress(res.fpMaxMpa, 1)} (D/C=${res.bearingRatio.toFixed(3)})`,
       '受壓面積比 / 受壓區長 Y',
       `${(res.compressionAreaRatio * 100).toFixed(1)}% / Y=${res.bearingLengthYMm.toFixed(0)} mm`,
     ],
@@ -498,22 +508,22 @@ function buildBasePlateFemRows(model: SteelDesignModel, res: SteelBasePlateResul
       `${formatForce(res.frictionShearCapKN, u, 1)} / ${formatForce(res.residualShearKN, u, 1)}`,
     ],
     [
-      'FEM 分析元素與網格',
-      `Mindlin-Reissner Q4 板有限元素 (${res.femMeshLabel})`,
+      'FEM 元素網格與接觸模式',
+      `${meshDesc} (${res.femMeshLabel}) · ${supportDesc}`,
       '底板最大彈性撓度 δmax',
       `${res.femMaxDeflectionMm.toFixed(3)} mm`,
     ],
     [
       '板內最大彎矩 Mxx / Myy',
-      `${knToTonf(res.femMxxKNmPerM).toFixed(2)} / ${knToTonf(res.femMyyKNmPerM).toFixed(2)} tonf·m/m`,
+      `${knToTonf(res.femMxxKNmPerM).toFixed(2)} / ${knToTonf(res.femMyyKNmPerM).toFixed(2)} tonf·m/m (${res.femMxxKNmPerM.toFixed(1)} / ${res.femMyyKNmPerM.toFixed(1)} kN·m/m)`,
       '扭轉彎矩 Mxy / 最大主彎矩',
       `${knToTonf(res.femMxyKNmPerM).toFixed(2)} / ${knToTonf(res.femMPrincipalKNmPerM).toFixed(2)} tonf·m/m`,
     ],
     [
+      '板內最大剪力 Vxx / Vyy',
+      `${knToTonf(res.femVxxKNPerM).toFixed(1)} / ${knToTonf(res.femVyyKNPerM).toFixed(1)} tonf/m (${res.femVxxKNPerM.toFixed(0)} / ${res.femVyyKNPerM.toFixed(0)} kN/m)`,
       '設計控制彎矩 M_FEM',
-      formatUnitMoment(res.femMDesignKNmPerM, 2),
-      '單位寬度抗彎容量 φMn',
-      `${formatUnitMoment(res.femPlateCapKNmPerM, 2)} (${model.designMethod})`,
+      `${formatUnitMoment(res.femMDesignKNmPerM, 2)} (φMn=${formatUnitMoment(res.femPlateCapKNmPerM, 2)})`,
     ],
     [
       '壓側需求板厚 / 拉側需求板厚',
@@ -1353,6 +1363,20 @@ export async function exportSteelWordReport(
     bpRes,
     viewOptions
   );
+  const bpFemContourAsset =
+    targetTab === 'baseplate'
+      ? await (async () => {
+          const f2 = buildBasePlateFemContourReportSvg(model, bpRes, '圖 2');
+          return svgStringToHiResPng(f2.svg, {
+            title: '圖 2：2D Plate FEM 底板彎矩圖 (Mxx / Myy) 與剪力圖 (Vxx / Vyy)',
+            logicalWidth: f2.width,
+            logicalHeight: f2.height,
+            displayWidth: 556,
+            scale: HIRES_SCALE,
+            backgroundColor: '#FFFFFF',
+          });
+        })()
+      : null;
   const meta = getTabReportMeta(targetTab, model, memberRes, rbsRes, connRes, bpRes, lrfdSpecial);
 
   const children: Array<Paragraph | Table> = [
@@ -1522,6 +1546,10 @@ export async function exportSteelWordReport(
       ),
       makeDocxSubHeading('二、線性彈性接觸與 2D Plate FEM 板有限元素抗彎分析摘要'),
       makeDocxParamTable(buildBasePlateFemRows(model, bpRes)),
+      ...makeDocxFigureBlock(
+        bpFemContourAsset,
+        '圖 2　2D Plate FEM 底板彎矩圖 (Mxx / Myy) 與剪力圖 (Vxx / Vyy)（未提供依結點平均之單元內力值）'
+      ),
       makeDocxSubHeading('三、詳細計算步驟、規範公式與數值代入過程'),
       ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
       makeDocxSubHeading('四、混凝土結構設計規範 第十七章 (§17.6～§17.11) 修正係數與全模式強度明細'),
@@ -1758,6 +1786,20 @@ export async function exportSteelPdfReport(
     bpRes,
     viewOptions
   );
+  const bpFemContourAsset =
+    targetTab === 'baseplate'
+      ? await (async () => {
+          const f2 = buildBasePlateFemContourReportSvg(model, bpRes, '圖 2');
+          return svgStringToHiResPng(f2.svg, {
+            title: '圖 2：2D Plate FEM 底板彎矩圖 (Mxx / Myy) 與剪力圖 (Vxx / Vyy)',
+            logicalWidth: f2.width,
+            logicalHeight: f2.height,
+            displayWidth: 556,
+            scale: HIRES_SCALE,
+            backgroundColor: '#FFFFFF',
+          });
+        })()
+      : null;
   const meta = getTabReportMeta(targetTab, model, memberRes, rbsRes, connRes, bpRes, lrfdSpecial);
 
   const composer = new EngineeringPdfComposer({
@@ -1888,6 +1930,14 @@ export async function exportSteelPdfReport(
 
     composer.drawSubTitle('二、線性彈性接觸與 2D Plate FEM 板有限元素抗彎分析摘要');
     drawPdfParamTable(composer, buildBasePlateFemRows(model, bpRes));
+    if (bpFemContourAsset) {
+      await composer.drawChartImage(
+        bpFemContourAsset,
+        '圖 2：2D Plate FEM 底板彎矩圖 (Mxx / Myy) 與剪力圖 (Vxx / Vyy)',
+        '400 DPI 工程向量圖 · 同 midas Design+ 12 階離散彩虹色階、未依節點平均之單元內力值與極值標註',
+        420
+      );
+    }
 
     composer.drawSubTitle('三、詳細計算步驟、規範公式與數值代入過程');
     drawPdfCalcSteps(composer, steps);
@@ -2231,7 +2281,20 @@ export function buildSteelReportPreview(
       {
         id: 'sec-2',
         title: '二、線性彈性接觸與 2D Plate FEM 板有限元素抗彎分析摘要',
-        blocks: [{ kind: 'paramTable', rows: buildBasePlateFemRows(model, bpRes) }],
+        blocks: [
+          { kind: 'paramTable', rows: buildBasePlateFemRows(model, bpRes) },
+          (() => {
+            const fig2 = buildBasePlateFemContourReportSvg(model, bpRes, '圖 2');
+            return {
+              kind: 'svgChart' as const,
+              svg: fig2.svg,
+              width: fig2.width,
+              height: fig2.height,
+              caption: '圖 2：2D Plate FEM 底板彎矩圖 (Mxx / Myy) 與剪力圖 (Vxx / Vyy)',
+              subCaption: '工程向量圖 · 同 midas Design+ 12 階離散彩虹色階、未依節點平均之單元內力值與極值標註',
+            };
+          })(),
+        ],
       },
       {
         id: 'sec-3',

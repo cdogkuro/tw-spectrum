@@ -1,5 +1,5 @@
 export type SteelDesignCode = 'TW_STEEL';
-export type SteelDesignMethod = 'LRFD' | 'ASD';
+export type SteelDesignMethod = 'LRFD';
 export type SteelUnitSystem = 'kN-m' | 'tf-m';
 export type SteelSectionCategory = 'RH' | 'BH' | 'BOX' | 'PIPE' | 'C' | 'L' | 'WT';
 export type SteelSubTab =
@@ -551,8 +551,14 @@ export interface SteelBasePlateInput {
   groutNMm?: number;
   /** Non-shrink grout pad width along Y at concrete contact face Bg (mm, default min(B + 2*tg, pedB) when tg > 0) */
   groutBMm?: number;
-  /** 2D Plate FEM mesh density per side (16, 32, or 64; default 64) */
-  femMeshSize?: 16 | 32 | 64;
+  /** 2D Plate FEM mesh density per side (16, 24, or 30; default 30) */
+  femMeshSize?: 16 | 24 | 30;
+  /** 2D Plate FEM mesh topology: 'smoothed_anchor' (anchor-conforming Laplacian Q4, midas-style) or 'structured' */
+  femMeshType?: 'smoothed_anchor' | 'structured';
+  /** 2D Plate FEM concrete contact model: 'rigid_contact' (linear bearing) or 'winkler' (compression-only elastic springs) */
+  femSupportMode?: 'rigid_contact' | 'winkler';
+  /** Optional user concrete subgrade reaction modulus ks (kgf/cm³) for Winkler mode; 0/undefined = auto Ec/ha */
+  femWinklerKsKgfCm3?: number;
 }
 
 export interface SteelDesignModel {
@@ -603,7 +609,7 @@ export interface SteelMemberResult {
   fcrMpa: number;
   governingBucklingMode: string;
   pnKN: number;
-  pcKN: number; // Design (phi*Pn) or Allowable (Pn/Omega)
+  pcKN: number; // Design strength (phi*Pn)
   // Flexure Major X & LTB (Ch. F)
   mpXKNm: number;
   lpM: number;
@@ -628,7 +634,7 @@ export interface SteelMemberResult {
   flexYRatio: number;
   shearXRatio: number;
   shearYRatio: number;
-  pmmFormula: '式8.2-1a' | '式8.2-1b' | '式7.1-1a' | '式7.1-1b';
+  pmmFormula: '式8.2-1a' | '式8.2-1b';
   pmmRatio: number;
   governingRatio: number;
   overallPass: boolean;
@@ -771,6 +777,59 @@ export interface SteelConnectionResult {
   checks: SteelCheckItem[];
 }
 
+export interface BasePlateFemPeakPoint {
+  val: number;
+  xMm: number;
+  yMm: number;
+  minVal: number;
+  maxVal: number;
+}
+
+export interface BasePlateFemContourGrid {
+  nx: number;
+  ny: number;
+  xs: number[];
+  ys: number[];
+  /** True 2D mesh node X coordinates (mm), length (nx+1)*(ny+1), indexed by ix*(ny+1)+iy */
+  nodeX: Float32Array;
+  /** True 2D mesh node Y coordinates (mm), length (nx+1)*(ny+1), indexed by ix*(ny+1)+iy */
+  nodeY: Float32Array;
+  /** Element-level unaveraged moments (kN·m/m, matching midas 未提供依結點平均之單元內力值) */
+  mxxRaw: Float32Array;
+  myyRaw: Float32Array;
+  mxyRaw: Float32Array;
+  /** Element-level unaveraged transverse shear forces (kN/m, matching midas Vxx / Vyy) */
+  vxxRaw: Float32Array;
+  vyyRaw: Float32Array;
+  /** Standard FEM nodal-averaged moments projected back to elements (kN·m/m) */
+  mxxNodalAvg: Float32Array;
+  myyNodalAvg: Float32Array;
+  mxyNodalAvg: Float32Array;
+  /** Standard FEM nodal-averaged transverse shears projected back to elements (kN/m) */
+  vxxNodalAvg: Float32Array;
+  vyyNodalAvg: Float32Array;
+  /** Concrete bearing pressure q(x,y) >= 0 (MPa) */
+  qMpa: Float32Array;
+  /** Plate vertical deflection w(x,y) (mm) */
+  wMm: Float32Array;
+  /** 1 if element lies completely inside clamped column footprint, else 0 */
+  clampedElem: Uint8Array;
+  peaks: {
+    mxxRaw: BasePlateFemPeakPoint;
+    myyRaw: BasePlateFemPeakPoint;
+    mxyRaw: BasePlateFemPeakPoint;
+    vxxRaw: BasePlateFemPeakPoint;
+    vyyRaw: BasePlateFemPeakPoint;
+    mxxNodalAvg: BasePlateFemPeakPoint;
+    myyNodalAvg: BasePlateFemPeakPoint;
+    mxyNodalAvg: BasePlateFemPeakPoint;
+    vxxNodalAvg: BasePlateFemPeakPoint;
+    vyyNodalAvg: BasePlateFemPeakPoint;
+    qMpa: BasePlateFemPeakPoint;
+    wMm: BasePlateFemPeakPoint;
+  };
+}
+
 export interface SteelBasePlateResult {
   colSection: ComputedSectionProps;
   columnOrientation: BasePlateColumnOrientation;
@@ -830,9 +889,17 @@ export interface SteelBasePlateResult {
   femMxyKNmPerM: number;
   femMPrincipalKNmPerM: number;
   femMDesignKNmPerM: number;
+  femVxxKNPerM: number;
+  femVyyKNPerM: number;
   femPlateCapKNmPerM: number;
   femMaxDeflectionMm: number;
   femMeshLabel: string;
+  femMeshType: 'smoothed_anchor' | 'structured';
+  femSupportMode: 'rigid_contact' | 'winkler';
+  femWinklerKsNPerMm3: number;
+  femWinklerIterations: number;
+  femWinklerQMaxMpa: number;
+  femContour: BasePlateFemContourGrid;
   // Anchor rods & Taiwan LRFD §10.10 analysis
   tensionAnchorCount: number;
   anchorAreaMm2: number;

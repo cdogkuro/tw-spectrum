@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Timestamp,
   deleteDoc,
   doc,
   getDoc,
@@ -755,10 +756,22 @@ export function useAppDocs(): UseAppDocsResult {
       try {
         const existingSnap = await getDoc(ref);
         const docExists = existingSnap.exists();
-        opType = docExists ? OperationType.UPDATE : OperationType.CREATE;
-        if (docExists) {
+        const existingData = docExists ? existingSnap.data() : null;
+        const allowedKeys = ['publishedModules', 'updatedByUid', 'createdAt', 'updatedAt'];
+        const hasValidExistingShape =
+          Boolean(existingData) &&
+          existingData?.createdAt instanceof Timestamp &&
+          Object.keys(existingData).every((k) => allowedKeys.includes(k));
+
+        if (docExists && hasValidExistingShape) {
+          opType = OperationType.UPDATE;
           await updateDoc(ref, payload);
         } else {
+          if (docExists) {
+            opType = OperationType.DELETE;
+            await deleteDoc(ref);
+          }
+          opType = OperationType.CREATE;
           await setDoc(ref, {
             ...payload,
             createdAt: serverTimestamp(),
@@ -826,10 +839,22 @@ export function useAppDocs(): UseAppDocsResult {
       try {
         const existingSnap = await getDoc(ref);
         const docExists = existingSnap.exists();
-        opType = docExists ? OperationType.UPDATE : OperationType.CREATE;
-        if (docExists) {
+        const existingData = docExists ? existingSnap.data() : null;
+        const allowedKeys = ['modules', 'updatedByUid', 'createdAt', 'updatedAt'];
+        const hasValidExistingShape =
+          Boolean(existingData) &&
+          existingData?.createdAt instanceof Timestamp &&
+          Object.keys(existingData).every((k) => allowedKeys.includes(k));
+
+        if (docExists && hasValidExistingShape) {
+          opType = OperationType.UPDATE;
           await updateDoc(ref, payload);
         } else {
+          if (docExists) {
+            opType = OperationType.DELETE;
+            await deleteDoc(ref);
+          }
+          opType = OperationType.CREATE;
           await setDoc(ref, {
             ...payload,
             createdAt: serverTimestamp(),

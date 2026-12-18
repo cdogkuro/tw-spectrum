@@ -345,28 +345,22 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidModuleDescriptionEntry(entry) {
-      return entry is map
-        && entry.keys().hasAll(['name', 'codeStandard', 'description', 'capabilities'])
-        && entry.keys().hasOnly(['name', 'codeStandard', 'description', 'capabilities'])
-        && entry.name is string
-        && entry.name.size() >= 1
-        && entry.name.size() <= 120
-        && entry.codeStandard is string
-        && entry.codeStandard.size() >= 1
-        && entry.codeStandard.size() <= 160
-        && entry.description is string
-        && entry.description.size() >= 1
-        && entry.description.size() <= 1000
-        && entry.capabilities is list
-        && entry.capabilities.size() >= 1
-        && entry.capabilities.size() <= 12
-        && entry.capabilities[0] is string
-        && entry.capabilities[0].size() >= 1
-        && entry.capabilities[0].size() <= 200;
+    function isValidModuleDescriptionEntry(e, entryKeys) {
+      let n = e.name;
+      let c = e.codeStandard;
+      let d = e.description;
+      let caps = e.capabilities;
+      return e is map
+        && e.keys().toSet() == entryKeys
+        && n is string && n.size() <= 120
+        && c is string && c.size() <= 160
+        && d is string && d.size() <= 1000
+        && caps is list && caps.size() >= 1 && caps.size() <= 12;
     }
 
     function isValidModuleDescriptions(data) {
+      let m = data.modules;
+      let entryKeys = ['name', 'codeStandard', 'description', 'capabilities'].toSet();
       return data.keys().hasAll([
           'modules',
           'updatedByUid',
@@ -379,17 +373,16 @@ service cloud.firestore {
           'createdAt',
           'updatedAt'
         ])
-        && data.modules is map
-        && data.modules.keys().hasAll(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel', 'pipe'])
-        && data.modules.keys().hasOnly(['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel', 'pipe'])
-        && isValidModuleDescriptionEntry(data.modules.seismic)
-        && isValidModuleDescriptionEntry(data.modules.wind)
-        && isValidModuleDescriptionEntry(data.modules.frame)
-        && isValidModuleDescriptionEntry(data.modules.fem3d)
-        && isValidModuleDescriptionEntry(data.modules.dynamics)
-        && isValidModuleDescriptionEntry(data.modules.shearwall)
-        && isValidModuleDescriptionEntry(data.modules.steel)
-        && isValidModuleDescriptionEntry(data.modules.pipe)
+        && m is map
+        && m.keys().toSet() == ['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel', 'pipe'].toSet()
+        && isValidModuleDescriptionEntry(m.seismic, entryKeys)
+        && isValidModuleDescriptionEntry(m.wind, entryKeys)
+        && isValidModuleDescriptionEntry(m.frame, entryKeys)
+        && isValidModuleDescriptionEntry(m.fem3d, entryKeys)
+        && isValidModuleDescriptionEntry(m.dynamics, entryKeys)
+        && isValidModuleDescriptionEntry(m.shearwall, entryKeys)
+        && isValidModuleDescriptionEntry(m.steel, entryKeys)
+        && isValidModuleDescriptionEntry(m.pipe, entryKeys)
         && isValidId(data.updatedByUid)
         && data.updatedByUid == request.auth.uid
         && data.createdAt is timestamp
@@ -657,13 +650,12 @@ service cloud.firestore {
       allow get: if isVerifiedSignedIn() && isAuthorizedUser();
       allow list: if false;
 
-      allow create: if isVerifiedSignedIn()
+      allow create: if isAdmin()
         && isValidModuleDescriptions(incoming())
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && isAdmin();
+        && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedSignedIn()
+      allow update: if isAdmin()
         && isValidModuleDescriptions(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -671,10 +663,9 @@ service cloud.firestore {
           'modules',
           'updatedByUid',
           'updatedAt'
-        ])
-        && isAdmin();
+        ]);
 
-      allow delete: if isVerifiedSignedIn() && isAdmin();
+      allow delete: if isAdmin();
     }
 
     // --- Collection 5: /usage_logs/{logId} (Append-only User Activity Audit Log) ---

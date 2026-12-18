@@ -392,6 +392,36 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
     setErrorMsg(null);
   };
 
+  const formatModalSaveError = (err: unknown, fallback: string): string => {
+    if (!(err instanceof Error)) return fallback;
+    const raw = err.message;
+    try {
+      const parsed = JSON.parse(raw) as {
+        error?: string;
+        operationType?: string;
+        path?: string;
+        authInfo?: { email?: string | null; emailVerified?: boolean | null };
+      };
+      if (parsed && typeof parsed.error === 'string') {
+        const detail = [
+          parsed.operationType ? `op=${parsed.operationType}` : '',
+          parsed.path ? `path=${parsed.path}` : '',
+          parsed.authInfo?.email ? `email=${parsed.authInfo.email}` : '',
+          parsed.error,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        if (parsed.error.toLowerCase().includes('permission')) {
+          return `Firestore 權限或安全規則驗證未通過（${detail}）`;
+        }
+        return `${fallback}（${detail}）`;
+      }
+    } catch {
+      // Not a JSON-encoded FirestoreErrorInfo
+    }
+    return raw || fallback;
+  };
+
   const handleSaveDescriptions = async () => {
     setErrorMsg(null);
     const check = sanitizeModuleDescriptionsPayload(descriptionsDraft);
@@ -405,7 +435,7 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
       setDescriptionsDraft(cloneModuleDescriptions(check.sanitized));
       onToast('已儲存並同步各模組說明');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '儲存模組說明失敗，請稍後再試。');
+      setErrorMsg(formatModalSaveError(err, '儲存模組說明失敗，請稍後再試。'));
     } finally {
       setSaving(false);
     }
@@ -420,7 +450,7 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
       setConfirmReset(null);
       onToast('已還原全部模組說明為系統預設內容');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '還原失敗，請稍後再試。');
+      setErrorMsg(formatModalSaveError(err, '還原失敗，請稍後再試。'));
     } finally {
       setSaving(false);
     }

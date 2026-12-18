@@ -23,6 +23,16 @@ import type {
   SteelMemberResult,
   SteelRbsResult,
 } from '../types/steel';
+import {
+  CONTOUR_FIELD_META,
+  MIDAS_CONTOUR_COLORS,
+  computeMidasLegendScale,
+  formatMidasCalloutValue,
+  formatMidasTick,
+  getContourFieldArrayAndPeak,
+  mapValueToMidasBand,
+  type FemContourFieldId,
+} from './midasContourScale';
 
 export interface BasePlateReportViewOptions {
   sectionViewMode?: BasePlateViewMode;
@@ -1638,3 +1648,219 @@ export function buildBasePlateReportSvg(
 
   return { svg, width: W, height: H };
 }
+
+// ============================================================================
+// FIGURE 4B: Base Plate 2D Plate FEM 4-Up Midas-Style Contour Sheet (Mxx/Myy/Vxx/Vyy)
+// ============================================================================
+export function buildBasePlateFemContourReportSvg(
+  model: SteelDesignModel,
+  res: SteelBasePlateResult,
+  figLabel = '圖 2'
+): { svg: string; width: number; height: number } {
+  const W = 1040;
+  const H = 748;
+  const input = model.baseplate;
+  const contour = res.femContour;
+  const N = Math.max(input.plateNMm, 100);
+  const B = Math.max(input.plateBMm, 100);
+  const halfN = N / 2;
+  const halfB = B / 2;
+
+  const panels: Array<{
+    fieldId: FemContourFieldId;
+    title: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }> = [
+    { fieldId: 'mxx', title: '彎矩圖 (1) Mxx（未提供依結點平均之單元內力值）', x: 16, y: 50, w: 498, h: 338 },
+    { fieldId: 'myy', title: '彎矩圖 (2) Myy（未提供依結點平均之單元內力值）', x: 526, y: 50, w: 498, h: 338 },
+    { fieldId: 'vxx', title: '剪力圖 (1) Vxx（未提供依結點平均之單元內力值）', x: 16, y: 398, w: 498, h: 338 },
+    { fieldId: 'vyy', title: '剪力圖 (2) Vyy（未提供依結點平均之單元內力值）', x: 526, y: 398, w: 498, h: 338 },
+  ];
+
+  const panelsSvg = panels
+    .map((p) => {
+      const meta = CONTOUR_FIELD_META[p.fieldId];
+      const unitMode = 'kN' as const;
+      const scaleFactor = meta.scaleFactor(unitMode);
+      const unitLabel = meta.unitLabel(unitMode);
+      const { data, peak } = getContourFieldArrayAndPeak(contour, p.fieldId, 'raw');
+      const legendScale = computeMidasLegendScale(
+        data,
+        contour.clampedElem,
+        meta.skipClamped,
+        scaleFactor,
+        meta.isShearOrSignedSpike
+      );
+
+      const plateMaxW = 420;
+      const plateMaxH = 242;
+      const pxPerMm = Math.min(plateMaxW / N, plateMaxH / B);
+      const drawW = N * pxPerMm;
+      const drawH = B * pxPerMm;
+      const plateX = p.x + (p.w - drawW) / 2;
+      const plateY = p.y + 30 + (plateMaxH - drawH) / 2;
+      const toX = (xMm: number) => plateX + (xMm + halfN) * pxPerMm;
+      const toY = (yMm: number) => plateY + (halfB - yMm) * pxPerMm;
+
+      // Group deformed Q4 element polygons by color band (13 compact <path> layers)
+      const { nx, ny, nodeX, nodeY, clampedElem } = contour;
+      const ny1 = ny + 1;
+      const bandPaths: string[][] = Array.from({ length: 13 }, () => []);
+      for (let ex = 0; ex < nx; ex++) {
+        const col0 = ex * ny1;
+        const col1 = (ex + 1) * ny1;
+        for (let ey = 0; ey < ny; ey++) {
+          const n0 = col0 + ey;
+          const n1 = col1 + ey;
+          const n2 = col1 + ey + 1;
+          const n3 = col0 + ey + 1;
+          const eIdx = ex * ny + ey;
+          const band =
+            meta.skipClamped && clampedElem[eIdx]
+              ? 12
+              : mapValueToMidasBand(data[eIdx] * scaleFactor, legendScale);
+          bandPaths[band].push(
+            `M${toX(nodeX[n0]).toFixed(1)} ${toY(nodeY[n0]).toFixed(1)}L${toX(nodeX[n1]).toFixed(1)} ${toY(nodeY[n1]).toFixed(1)}L${toX(nodeX[n2]).toFixed(1)} ${toY(nodeY[n2]).toFixed(1)}L${toX(nodeX[n3]).toFixed(1)} ${toY(nodeY[n3]).toFixed(1)}Z`
+          );
+        }
+      }
+      const quadFillLayers = bandPaths
+        .map((segs, bIdx) => {
+          if (segs.length === 0) return '';
+          const fill = bIdx === 12 ? '#E2E8F0' : MIDAS_CONTOUR_COLORS[bIdx];
+          return `<path d="${segs.join('')}" fill="${fill}" stroke="${fill}" stroke-width="0.25"/>`;
+        })
+        .join('');
+
+      // Crisp curved white FEM mesh polylines
+      const gridPathParts: string[] = [];
+      for (let ix = 0; ix <= nx; ix++) {
+        const col = ix * ny1;
+        const pts: string[] = [];
+        for (let iy = 0; iy <= ny; iy++) {
+          const ni = col + iy;
+          pts.push(`${iy === 0 ? 'M' : 'L'}${toX(nodeX[ni]).toFixed(1)} ${toY(nodeY[ni]).toFixed(1)}`);
+        }
+        gridPathParts.push(pts.join(''));
+      }
+      for (let iy = 0; iy <= ny; iy++) {
+        const pts: string[] = [];
+        for (let ix = 0; ix <= nx; ix++) {
+          const ni = ix * ny1 + iy;
+          pts.push(`${ix === 0 ? 'M' : 'L'}${toX(nodeX[ni]).toFixed(1)} ${toY(nodeY[ni]).toFixed(1)}`);
+        }
+        gridPathParts.push(pts.join(''));
+      }
+
+      // Column outline
+      const sec = res.colSection;
+      const isRotY = res.columnOrientation === 'Y';
+      const dX = isRotY ? sec.bfMm : sec.dMm;
+      const bY = isRotY ? sec.dMm : sec.bfMm;
+      const colW = dX * pxPerMm;
+      const colH = bY * pxPerMm;
+      const colTf = Math.max(sec.tfMm * pxPerMm, 2.2);
+      const colTw = Math.max(sec.twMm * pxPerMm, 1.8);
+      const cx = toX(0);
+      const cy = toY(0);
+      const colX0 = cx - colW / 2;
+      const colY0 = cy - colH / 2;
+      let colSvg = '';
+      if (sec.category === 'BOX') {
+        colSvg = `<rect x="${colX0.toFixed(1)}" y="${colY0.toFixed(1)}" width="${colW.toFixed(1)}" height="${colH.toFixed(1)}" fill="none" stroke="#0F172A" stroke-width="1.2" stroke-dasharray="3.5 2"/>`;
+      } else if (sec.category === 'PIPE') {
+        colSvg = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${((dX / 2) * pxPerMm).toFixed(1)}" fill="none" stroke="#0F172A" stroke-width="1.2" stroke-dasharray="3.5 2"/>`;
+      } else if (isRotY) {
+        const dPath = `M${colX0.toFixed(1)} ${colY0.toFixed(1)}H${(colX0 + colW).toFixed(1)}V${(colY0 + colTf).toFixed(1)}H${(cx + colTw / 2).toFixed(1)}V${(colY0 + colH - colTf).toFixed(1)}H${(colX0 + colW).toFixed(1)}V${(colY0 + colH).toFixed(1)}H${colX0.toFixed(1)}V${(colY0 + colH - colTf).toFixed(1)}H${(cx - colTw / 2).toFixed(1)}V${(colY0 + colTf).toFixed(1)}H${colX0.toFixed(1)}Z`;
+        colSvg = `<path d="${dPath}" fill="none" stroke="#0F172A" stroke-width="1.15" stroke-dasharray="3.5 2" stroke-opacity="0.85"/>`;
+      } else {
+        const dPath = `M${colX0.toFixed(1)} ${colY0.toFixed(1)}H${(colX0 + colTf).toFixed(1)}V${(cy - colTw / 2).toFixed(1)}H${(colX0 + colW - colTf).toFixed(1)}V${colY0.toFixed(1)}H${(colX0 + colW).toFixed(1)}V${(colY0 + colH).toFixed(1)}H${(colX0 + colW - colTf).toFixed(1)}V${(cy + colTw / 2).toFixed(1)}H${(colX0 + colTf).toFixed(1)}V${(colY0 + colH).toFixed(1)}H${colX0.toFixed(1)}Z`;
+        colSvg = `<path d="${dPath}" fill="none" stroke="#0F172A" stroke-width="1.15" stroke-dasharray="3.5 2" stroke-opacity="0.85"/>`;
+      }
+
+      // Pink anchor bolt circles
+      const anchorR = Math.max(Math.min((input.anchorDiaMm / 2) * pxPerMm * 1.15, 5.2), 3.2);
+      const anchorsSvg = res.anchors
+        .map(
+          (a) =>
+            `<circle cx="${toX(a.xMm).toFixed(1)}" cy="${toY(a.yMm).toFixed(1)}" r="${anchorR.toFixed(1)}" fill="#F9C6D9" stroke="#9D174D" stroke-opacity="0.45" stroke-width="0.6"/>`
+        )
+        .join('');
+
+      // Blue × peak marker + white callout box
+      const peakVal = peak.val * scaleFactor;
+      const peakLabel = formatMidasCalloutValue(peakVal, unitLabel);
+      const pkX = toX(peak.xMm);
+      const pkY = toY(peak.yMm);
+      const boxW = Math.max(peakLabel.length * 5.8 + 10, 68);
+      const boxH = 16;
+      const flipLeft = pkX + 8 + boxW > plateX + drawW - 2;
+      const flipDown = pkY - boxH - 4 < plateY + 2;
+      const bx = flipLeft ? Math.max(plateX + 2, pkX - 7 - boxW) : pkX + 7;
+      const by = flipDown ? Math.min(plateY + drawH - boxH - 2, pkY + 5) : pkY - boxH - 4;
+
+      // 12-band discrete rainbow legend bar with staggered upper/lower ticks
+      const barW = 432;
+      const barH = 12;
+      const barX = p.x + (p.w - barW) / 2;
+      const barY = p.y + p.h - 32;
+      const segW = barW / 12;
+      const barRects = MIDAS_CONTOUR_COLORS.map(
+        (hex, i) =>
+          `<rect x="${(barX + i * segW).toFixed(1)}" y="${barY}" width="${(segW + 0.3).toFixed(1)}" height="${barH}" fill="${hex}"/>`
+      ).join('');
+      const barTicks = legendScale.ticks
+        .map((tv, j) => {
+          const tx = barX + j * segW;
+          const isUpper = j % 2 === 1;
+          const ty = isUpper ? barY - 3.5 : barY + barH + 10.5;
+          const anchor = j === 0 ? 'start' : j === 12 ? 'end' : 'middle';
+          const fw = j === 0 || j === 12 ? '700' : '500';
+          return `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}" font-size="8.2" font-weight="${fw}" fill="${C.ink}" font-family="${FONT_MONO}">${escapeXml(formatMidasTick(tv))}</text>`;
+        })
+        .join('');
+
+      return `
+        <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="6" fill="#FFFFFF" stroke="${C.border}" stroke-width="0.9"/>
+        <text x="${p.x + 12}" y="${p.y + 19}" font-size="10.2" font-weight="700" fill="${C.navy}" font-family="${FONT_SANS}">${escapeXml(p.title)}</text>
+        <text x="${p.x + p.w - 10}" y="${p.y + 19}" text-anchor="end" font-size="8.8" font-weight="700" fill="${C.blue}" font-family="${FONT_MONO}">${escapeXml(`極值 ${peakLabel}`)}</text>
+        ${quadFillLayers}
+        <path d="${gridPathParts.join('')}" fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="${nx > 40 ? 0.38 : 0.55}" stroke-linejoin="round"/>
+        <rect x="${plateX.toFixed(1)}" y="${plateY.toFixed(1)}" width="${drawW.toFixed(1)}" height="${drawH.toFixed(1)}" fill="none" stroke="#94A3B8" stroke-width="0.8"/>
+        ${colSvg}
+        ${anchorsSvg}
+        <line x1="${(pkX - 5).toFixed(1)}" y1="${(pkY - 5).toFixed(1)}" x2="${(pkX + 5).toFixed(1)}" y2="${(pkY + 5).toFixed(1)}" stroke="#0022FF" stroke-width="1.6"/>
+        <line x1="${(pkX - 5).toFixed(1)}" y1="${(pkY + 5).toFixed(1)}" x2="${(pkX + 5).toFixed(1)}" y2="${(pkY - 5).toFixed(1)}" stroke="#0022FF" stroke-width="1.6"/>
+        <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${boxW.toFixed(1)}" height="${boxH}" rx="1.5" fill="#FFFFFF" fill-opacity="0.96" stroke="#64748B" stroke-width="0.7"/>
+        <text x="${(bx + boxW / 2).toFixed(1)}" y="${(by + 11.2).toFixed(1)}" text-anchor="middle" font-size="8.8" font-weight="700" fill="${C.navy}" font-family="${FONT_MONO}">${escapeXml(peakLabel)}</text>
+        ${barRects}
+        <rect x="${barX.toFixed(1)}" y="${barY}" width="${barW}" height="${barH}" fill="none" stroke="#94A3B8" stroke-width="0.6"/>
+        ${barTicks}
+      `;
+    })
+    .join('');
+
+  const meshModeTag = res.femMeshType === 'smoothed_anchor' ? '錨栓貼合平滑' : '正交';
+  const supportModeTag = res.femSupportMode === 'winkler' ? 'Winkler彈性基礎' : '剛性線性接觸';
+
+  const svg = `
+<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <rect width="${W}" height="${H}" fill="${C.bg}"/>
+  <rect x="6" y="6" width="${W - 12}" height="${H - 12}" rx="8" fill="${C.cardBg}" stroke="${C.border}" stroke-width="1"/>
+  <rect x="6" y="6" width="${W - 12}" height="36" rx="8" fill="${C.navy}"/>
+  <rect x="6" y="34" width="${W - 12}" height="8" fill="${C.navy}"/>
+  <text x="20" y="29" font-size="12.8" font-weight="700" fill="#FFFFFF" font-family="${FONT_SANS}">
+    ${escapeXml(`${figLabel}　2D Plate FEM 底板彎矩圖 (Mxx / Myy) 與剪力圖 (Vxx / Vyy)`)}
+  </text>
+  <text x="${W - 20}" y="29" text-anchor="end" font-size="10.2" font-weight="700" fill="#7DD3FC" font-family="${FONT_MONO}">
+    ${escapeXml(`${res.femMeshLabel} ${meshModeTag} · ${supportModeTag} · Mxx=${res.femMxxKNmPerM.toFixed(1)} / Myy=${res.femMyyKNmPerM.toFixed(1)} kN·m/m`)}
+  </text>
+  ${panelsSvg}
+</svg>`.trim();
+
+  return { svg, width: W, height: H };
+}
+

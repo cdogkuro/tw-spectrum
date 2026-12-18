@@ -90,8 +90,8 @@ export function formatModulus(mpa: number, digits = 0): string {
   return `${(mpa / MPA_PER_TF_CM2).toFixed(digits)} tonf/cm²`;
 }
 
-function applyFactor(nominal: number, method: SteelDesignMethod, phi: number, omega: number): number {
-  return method === 'LRFD' ? nominal * phi : nominal / omega;
+function applyFactor(nominal: number, _method: SteelDesignMethod, phi: number): number {
+  return nominal * phi;
 }
 
 export function resolveMemberSection(input: SteelMemberInput): ComputedSectionProps {
@@ -116,14 +116,13 @@ export function resolveMemberSection(input: SteelMemberInput): ComputedSectionPr
 
 /**
  * 1. 鋼構構件壓彎雙軸互制 (PMM) 與側向扭轉挫屈 (LTB) 檢核
- * 依據：台灣鋼構造建築物鋼結構設計技術規範（LRFD 第 4～8 章、ASD 及第 13 章耐震設計）
+ * 依據：台灣鋼構造建築物鋼結構設計技術規範（LRFD 第 4～8 章及第 13 章耐震設計）
  */
 export function analyzeSteelMember(
   input: SteelMemberInput,
   method: SteelDesignMethod,
   unit: SteelUnitSystem
 ): SteelMemberResult {
-  const isTwLrfd = method === 'LRFD';
   const sec = resolveMemberSection(input);
   const mat = getSteelMaterial(input.materialId);
   const E = mat.eMpa;
@@ -137,71 +136,60 @@ export function analyzeSteelMember(
 
   // 殘餘應力 Fr（台灣 LRFD 表 4.5-1 註[b] & §7.2.2：熱軋 0.7 tf/cm²、銲接 1.16 tf/cm²）
   const frTf = sec.category === 'BH' ? 1.16 : 0.7;
-  const frMpa = isTwLrfd ? frTf * MPA_PER_TF_CM2 : sec.category === 'BH' ? 115 : 70;
+  const frMpa = frTf * MPA_PER_TF_CM2;
   const flTf = Math.max(fyTf - frTf, 0.5 * fyTf);
-  const fLMpa = isTwLrfd ? flTf * MPA_PER_TF_CM2 : Math.max(Fy - frMpa, 0.5 * Fy);
+  const fLMpa = flTf * MPA_PER_TF_CM2;
 
-  // --- Width-Thickness Ratios (台灣 LRFD 表 4.5-1 / 台灣 ASD 表 2.1) ---
-  let flangeLambdaP = 0.38 * sqrtEFy;
-  let flangeLambdaR = 0.83 * Math.sqrt(E / fLMpa);
-  let webLambdaP = 3.76 * sqrtEFy;
-  let webLambdaR = 5.7 * sqrtEFy;
+  // --- Width-Thickness Ratios (台灣 LRFD 表 4.5-1) ---
+  const sqrtFyTf = Math.sqrt(fyTf);
+  let flangeLambdaP = 17 / sqrtFyTf;
+  let flangeLambdaR = 37 / Math.sqrt(flTf);
+  let webLambdaP = 170 / sqrtFyTf;
+  let webLambdaR = 260 / sqrtFyTf;
 
-  if (isTwLrfd) {
-    const sqrtFyTf = Math.sqrt(fyTf);
-    if (sec.category === 'PIPE') {
-      // 表 4.5-1：圓形中空斷面 (D/t)
-      flangeLambdaP = 145 / fyTf;
-      flangeLambdaR = input.puKN > 0 ? 232 / fyTf : 630 / fyTf;
-      webLambdaP = flangeLambdaP;
-      webLambdaR = flangeLambdaR;
-    } else if (sec.category === 'L') {
-      // 表 4.5-1：單角鋼支撐突肢 (b/t)
-      flangeLambdaP = 16 / sqrtFyTf;
-      flangeLambdaR = 20 / sqrtFyTf;
-      webLambdaP = flangeLambdaP;
-      webLambdaR = flangeLambdaR;
-    } else if (sec.category === 'WT') {
-      // 表 4.5-1：T 型鋼翼板 (b/t) 與腹板 (d/t)
-      flangeLambdaP = 17 / sqrtFyTf;
-      flangeLambdaR = 37 / Math.sqrt(flTf);
-      webLambdaP = 16 / sqrtFyTf;
-      webLambdaR = 34 / sqrtFyTf;
-    } else if (sec.category === 'BOX') {
-      // 表 4.5-1：全滲透銲組合箱型柱等厚度之翼板受撓曲或壓力
-      flangeLambdaP = 50 / sqrtFyTf;
-      flangeLambdaR = 63 / sqrtFyTf;
-    } else if (sec.category === 'BH') {
-      // 表 4.5-1：受撓曲之 I 型銲接梁翼板
-      flangeLambdaP = 17 / sqrtFyTf;
-      flangeLambdaR = 28 / Math.sqrt(flTf);
-    } else {
-      // 表 4.5-1：受撓曲之熱軋 I 型梁與槽鋼翼板
-      flangeLambdaP = 17 / sqrtFyTf;
-      flangeLambdaR = 37 / Math.sqrt(flTf);
-    }
-    if (sec.category !== 'PIPE' && sec.category !== 'L' && sec.category !== 'WT') {
-      // 表 4.5-1：受撓曲及壓力之腹板
-      webLambdaR = 260 / sqrtFyTf;
-      if (input.puKN > 0) {
-        const caWeb = Math.min((input.puKN * 1000) / (0.9 * Fy * sec.areaMm2), 1.0);
-        webLambdaP =
-          caWeb <= 0.125
-            ? (170 / sqrtFyTf) * (1 - 2.75 * caWeb)
-            : Math.max((51 / sqrtFyTf) * (2.33 - caWeb), 68 / sqrtFyTf);
-      } else {
-        webLambdaP = 170 / sqrtFyTf;
-      }
-    }
+  if (sec.category === 'PIPE') {
+    // 表 4.5-1：圓形中空斷面 (D/t)
+    flangeLambdaP = 145 / fyTf;
+    flangeLambdaR = input.puKN > 0 ? 232 / fyTf : 630 / fyTf;
+    webLambdaP = flangeLambdaP;
+    webLambdaR = flangeLambdaR;
+  } else if (sec.category === 'L') {
+    // 表 4.5-1：單角鋼支撐突肢 (b/t)
+    flangeLambdaP = 16 / sqrtFyTf;
+    flangeLambdaR = 20 / sqrtFyTf;
+    webLambdaP = flangeLambdaP;
+    webLambdaR = flangeLambdaR;
+  } else if (sec.category === 'WT') {
+    // 表 4.5-1：T 型鋼翼板 (b/t) 與腹板 (d/t)
+    flangeLambdaP = 17 / sqrtFyTf;
+    flangeLambdaR = 37 / Math.sqrt(flTf);
+    webLambdaP = 16 / sqrtFyTf;
+    webLambdaR = 34 / sqrtFyTf;
   } else if (sec.category === 'BOX') {
-    flangeLambdaP = 1.12 * sqrtEFy;
-    flangeLambdaR = 1.4 * sqrtEFy;
-    webLambdaP = 2.42 * sqrtEFy;
-    webLambdaR = 5.7 * sqrtEFy;
+    // 表 4.5-1：全滲透銲組合箱型柱等厚度之翼板受撓曲或壓力
+    flangeLambdaP = 50 / sqrtFyTf;
+    flangeLambdaR = 63 / sqrtFyTf;
   } else if (sec.category === 'BH') {
-    const kc = Math.min(Math.max(4 / Math.sqrt(sec.webSlenderness), 0.35), 0.76);
-    flangeLambdaP = 0.38 * sqrtEFy;
-    flangeLambdaR = 0.95 * Math.sqrt((kc * E) / fLMpa);
+    // 表 4.5-1：受撓曲之 I 型銲接梁翼板
+    flangeLambdaP = 17 / sqrtFyTf;
+    flangeLambdaR = 28 / Math.sqrt(flTf);
+  } else {
+    // 表 4.5-1：受撓曲之熱軋 I 型梁與槽鋼翼板
+    flangeLambdaP = 17 / sqrtFyTf;
+    flangeLambdaR = 37 / Math.sqrt(flTf);
+  }
+  if (sec.category !== 'PIPE' && sec.category !== 'L' && sec.category !== 'WT') {
+    // 表 4.5-1：受撓曲及壓力之腹板
+    webLambdaR = 260 / sqrtFyTf;
+    if (input.puKN > 0) {
+      const caWeb = Math.min((input.puKN * 1000) / (0.9 * Fy * sec.areaMm2), 1.0);
+      webLambdaP =
+        caWeb <= 0.125
+          ? (170 / sqrtFyTf) * (1 - 2.75 * caWeb)
+          : Math.max((51 / sqrtFyTf) * (2.33 - caWeb), 68 / sqrtFyTf);
+    } else {
+      webLambdaP = 170 / sqrtFyTf;
+    }
   }
 
   const flangeClass: 'Compact' | 'Noncompact' | 'Slender' =
@@ -246,7 +234,7 @@ export function analyzeSteelMember(
       sec.flangeSlenderness <= seismicLimitFlange && sec.webSlenderness <= seismicLimitWeb;
   }
 
-  // --- Compression / Tension Strength (台灣規範 LRFD §5.2 / §6.2 / §6.6；ASD §3.1 / §4.2) ---
+  // --- Compression / Tension Strength (台灣規範 LRFD §5.2 / §6.2 / §6.6) ---
   const klxMm = Math.max(input.kx * input.lxM * 1000, 1);
   const klyMm = Math.max(input.ky * input.lyM * 1000, 1);
   const klzMm = Math.max(input.lzM * 1000, 1);
@@ -257,7 +245,7 @@ export function analyzeSteelMember(
   const feX = (Math.PI * Math.PI * E) / (klRx * klRx);
   const feY = (Math.PI * Math.PI * E) / (klRy * klRy);
 
-  // Elastic torsional buckling stress Fez (台灣規範 §6.3 / ASD §4.2)
+  // Elastic torsional buckling stress Fez (台灣規範 LRFD §6.3)
   let feZ = Infinity;
   if (sec.category !== 'BOX') {
     feZ =
@@ -279,7 +267,7 @@ export function analyzeSteelMember(
   // Critical compression stress Fcr (台灣 LRFD §6.2 / §6.6 銲接箱型柱)
   const lambdaC = Math.sqrt(Fy / Math.max(feMin, 1e-6));
   let fcrMpa: number;
-  if (isTwLrfd && sec.category === 'BOX') {
+  if (sec.category === 'BOX') {
     // 台灣 LRFD §6.6 銲接箱型受壓構材：式 (6.6-2) 與 式 (6.6-3)
     if (lambdaC <= 1.5) {
       fcrMpa =
@@ -318,43 +306,25 @@ export function analyzeSteelMember(
   let tensionRuptureGoverns = false;
   let tensionAeMm2 = sec.areaMm2;
   if (isTension) {
-    const phiPnYieldKN = applyFactor(pnKN, method, 0.9, 1.67);
-    if (isTwLrfd) {
-      // 台灣 LRFD §4.2～§4.3 & §5.2 式 (5.2-1) 全斷面降伏 vs 式 (5.2-2) 淨斷面斷裂 (φt = 0.75)
-      const anRatio = Math.min(Math.max(input.netAreaRatio ?? 1.0, 0.5), 1.0);
-      const uFactor = Math.min(Math.max(input.shearLagU ?? 1.0, 0.5), 1.0);
-      tensionAeMm2 = sec.areaMm2 * anRatio * uFactor;
-      const phiPnRuptureKN = (0.75 * mat.fuMpa * tensionAeMm2) / 1000;
-      tensionRuptureGoverns = phiPnRuptureKN < phiPnYieldKN;
-      pcKN = Math.min(phiPnYieldKN, phiPnRuptureKN);
-    } else {
-      pcKN = phiPnYieldKN;
-    }
-  } else if (method === 'ASD') {
-    // 台灣規範 ASD §4.2：依細長比 KL/r 與 Cc = sqrt(2π²E/Fy) 計算容許軸壓應力 Fa
-    const klrEff = Math.sqrt((Math.PI * Math.PI * E) / Math.max(feMin, 1e-6));
-    const cc = Math.sqrt((2 * Math.PI * Math.PI * E) / Fy);
-    let faMpa: number;
-    if (klrEff <= cc) {
-      const rCc = klrEff / cc;
-      const fs = 5 / 3 + (3 * rCc) / 8 - (rCc * rCc * rCc) / 8;
-      faMpa = ((1 - (rCc * rCc) / 2) * Fy) / fs;
-    } else {
-      faMpa = (12 * Math.PI * Math.PI * E) / (23 * klrEff * klrEff);
-    }
-    pcKN = (faMpa * aeMm2) / 1000;
+    // 台灣 LRFD §4.2～§4.3 & §5.2 式 (5.2-1) 全斷面降伏 vs 式 (5.2-2) 淨斷面斷裂 (φt = 0.75)
+    const phiPnYieldKN = applyFactor(pnKN, method, 0.9);
+    const anRatio = Math.min(Math.max(input.netAreaRatio ?? 1.0, 0.5), 1.0);
+    const uFactor = Math.min(Math.max(input.shearLagU ?? 1.0, 0.5), 1.0);
+    tensionAeMm2 = sec.areaMm2 * anRatio * uFactor;
+    const phiPnRuptureKN = (0.75 * mat.fuMpa * tensionAeMm2) / 1000;
+    tensionRuptureGoverns = phiPnRuptureKN < phiPnYieldKN;
+    pcKN = Math.min(phiPnYieldKN, phiPnRuptureKN);
   } else {
     // 台灣規範 LRFD §6.2 / §6.6：φc = 0.85
-    pcKN = applyFactor(pnKN, method, 0.85, 1.67);
+    pcKN = applyFactor(pnKN, method, 0.85);
   }
 
-  // --- Major-Axis Flexure & LTB (台灣 LRFD §7.2.1～§7.2.3 / 台灣 ASD §5.1) ---
+  // --- Major-Axis Flexure & LTB (台灣 LRFD §7.2.1～§7.2.3) ---
   const mpXKNm = (Fy * sec.zxMm3) / 1e6;
   const m1m2 = Math.min(Math.max(input.momentRatioM1M2 ?? 0, -1), 1);
-  const cb =
-    isTwLrfd && input.autoCbFromM1M2
-      ? Math.min(Math.max(1.75 + 1.05 * m1m2 + 0.3 * m1m2 * m1m2, 1.0), 2.3)
-      : Math.max(input.cb, 1.0);
+  const cb = input.autoCbFromM1M2
+    ? Math.min(Math.max(1.75 + 1.05 * m1m2 + 0.3 * m1m2 * m1m2, 1.0), 2.3)
+    : Math.max(input.cb, 1.0);
   const lbMm = Math.max(input.lbM * 1000, 0);
 
   let lpMm = 0;
@@ -369,46 +339,27 @@ export function analyzeSteelMember(
   const mpXTfCm = (fyTf * sec.zxMm3) / 1e3;
   const mrXTfCm = flTf * sxCm3;
 
-  if (isTwLrfd) {
-    if (sec.category === 'BOX') {
-      // 台灣 LRFD §7.2.2 式 (7.2-3) & 式 (7.2-8)
-      const jaSqrtCm = Math.sqrt(jCm4 * aCm2);
-      lpMm = ((260 * ryCm * jaSqrtCm) / Math.max(mpXTfCm, 1e-6)) * 10;
-      lrMm = ((4000 * ryCm * jaSqrtCm) / Math.max(mrXTfCm, 1e-6)) * 10;
-    } else {
-      // 台灣 LRFD §7.2.2 式 (7.2-2), (7.2-4), (7.2-6), (7.2-7)
-      lpMm = ((80 * ryCm) / Math.sqrt(fyTf)) * 10;
-      const x1 = (Math.PI / sxCm3) * Math.sqrt((eTf * gTf * jCm4 * aCm2) / 2);
-      const x2 = 4 * (cwCm6 / iyCm4) * Math.pow(sxCm3 / Math.max(gTf * jCm4, 1e-6), 2);
-      lrMm = ((ryCm * x1) / flTf) * Math.sqrt(1 + Math.sqrt(1 + x2 * flTf * flTf)) * 10;
-      if (!Number.isFinite(lrMm) || lrMm <= lpMm) {
-        lrMm = lpMm * 2.5;
-      }
-    }
-  } else if (sec.category === 'BOX') {
-    // Closed rectangular HSS / BOX
-    const jaSqrt = Math.sqrt(sec.jMm4 * sec.areaMm2);
-    lpMm = (0.13 * E * sec.ryMm * jaSqrt) / (Fy * sec.zxMm3);
-    lrMm = (2.0 * E * sec.ryMm * jaSqrt) / (fLMpa * sec.sxMm3);
+  if (sec.category === 'BOX') {
+    // 台灣 LRFD §7.2.2 式 (7.2-3) & 式 (7.2-8)
+    const jaSqrtCm = Math.sqrt(jCm4 * aCm2);
+    lpMm = ((260 * ryCm * jaSqrtCm) / Math.max(mpXTfCm, 1e-6)) * 10;
+    lrMm = ((4000 * ryCm * jaSqrtCm) / Math.max(mrXTfCm, 1e-6)) * 10;
   } else {
-    // Doubly symmetric I-shape
-    lpMm = 1.76 * sec.ryMm * sqrtEFy;
-    const jcSxh = (sec.jMm4 * 1.0) / (sec.sxMm3 * sec.hoMm);
-    const term1 = (E / fLMpa) * jcSxh;
-    const term2 = Math.sqrt(
-      jcSxh * jcSxh + 6.76 * Math.pow(fLMpa / E, 2)
-    );
-    lrMm = 1.95 * sec.rtsMm * (E / fLMpa) * Math.sqrt(jcSxh + term2);
+    // 台灣 LRFD §7.2.2 式 (7.2-2), (7.2-4), (7.2-6), (7.2-7)
+    lpMm = ((80 * ryCm) / Math.sqrt(fyTf)) * 10;
+    const x1 = (Math.PI / sxCm3) * Math.sqrt((eTf * gTf * jCm4 * aCm2) / 2);
+    const x2 = 4 * (cwCm6 / iyCm4) * Math.pow(sxCm3 / Math.max(gTf * jCm4, 1e-6), 2);
+    lrMm = ((ryCm * x1) / flTf) * Math.sqrt(1 + Math.sqrt(1 + x2 * flTf * flTf)) * 10;
     if (!Number.isFinite(lrMm) || lrMm <= lpMm) {
-      lrMm = Math.max(lpMm * 2.5, 1.95 * sec.rtsMm * Math.sqrt(term1));
+      lrMm = lpMm * 2.5;
     }
   }
 
   const evalLtbMnKNm = (lbTestMm: number): { mn: number; zone: 'Plastic' | 'Inelastic LTB' | 'Elastic LTB' } => {
-    if (isTwLrfd && sec.category === 'PIPE') {
+    if (sec.category === 'PIPE') {
       return { mn: mpXKNm, zone: 'Plastic' };
     }
-    if (isTwLrfd && sec.category === 'WT' && lbTestMm > 1) {
+    if (sec.category === 'WT' && lbTestMm > 1) {
       // 台灣 LRFD §7.2.5 式 (7.2-15) & (7.2-16) T 型鋼梁撓曲強度
       const lbCm = lbTestMm / 10;
       const dCm = sec.dMm / 10;
@@ -430,15 +381,10 @@ export function analyzeSteelMember(
       if (lbTestMm <= lrMm) {
         return { mn: Math.min(mInel, mpXKNm), zone: 'Inelastic LTB' };
       }
-      if (isTwLrfd) {
-        // 台灣 LRFD §7.2.3 式 (7.2-12)
-        const mElasTfCm = (4000 * cb * Math.sqrt(jCm4 * aCm2)) / ((lbTestMm / 10) / ryCm);
-        const mElasKNm = (mElasTfCm * KN_PER_TF) / 100;
-        return { mn: Math.min(mElasKNm, mpXKNm), zone: 'Elastic LTB' };
-      }
-      const mElas =
-        (2 * E * cb * Math.sqrt(sec.jMm4 * sec.areaMm2)) / (lbTestMm / sec.ryMm) / 1e6;
-      return { mn: Math.min(mElas, mpXKNm), zone: 'Elastic LTB' };
+      // 台灣 LRFD §7.2.3 式 (7.2-12)
+      const mElasTfCm = (4000 * cb * Math.sqrt(jCm4 * aCm2)) / ((lbTestMm / 10) / ryCm);
+      const mElasKNm = (mElasTfCm * KN_PER_TF) / 100;
+      return { mn: Math.min(mElasKNm, mpXKNm), zone: 'Elastic LTB' };
     }
     if (lbTestMm <= lrMm) {
       const mn =
@@ -448,24 +394,14 @@ export function analyzeSteelMember(
             ((lbTestMm - lpMm) / Math.max(lrMm - lpMm, 1)));
       return { mn: Math.min(mn, mpXKNm), zone: 'Inelastic LTB' };
     }
-    // Elastic LTB
-    if (isTwLrfd) {
-      // 台灣 LRFD §7.2.3 式 (7.2-11)
-      const lbCm = lbTestMm / 10;
-      const mCrTfCm =
-        cb *
-        (Math.PI / lbCm) *
-        Math.sqrt(eTf * iyCm4 * gTf * jCm4 + Math.pow((Math.PI * eTf) / lbCm, 2) * iyCm4 * cwCm6);
-      const mCrKNm = (mCrTfCm * KN_PER_TF) / 100;
-      return { mn: Math.min(mCrKNm, mpXKNm), zone: 'Elastic LTB' };
-    }
-    const lbRts = lbTestMm / sec.rtsMm;
-    const jcSxh = sec.jMm4 / (sec.sxMm3 * sec.hoMm);
-    const fcrLtb =
-      ((cb * Math.PI * Math.PI * E) / (lbRts * lbRts)) *
-      Math.sqrt(1 + 0.078 * jcSxh * lbRts * lbRts);
-    const mn = Math.min((fcrLtb * sec.sxMm3) / 1e6, mpXKNm);
-    return { mn, zone: 'Elastic LTB' };
+    // Elastic LTB: 台灣 LRFD §7.2.3 式 (7.2-11)
+    const lbCm = lbTestMm / 10;
+    const mCrTfCm =
+      cb *
+      (Math.PI / lbCm) *
+      Math.sqrt(eTf * iyCm4 * gTf * jCm4 + Math.pow((Math.PI * eTf) / lbCm, 2) * iyCm4 * cwCm6);
+    const mCrKNm = (mCrTfCm * KN_PER_TF) / 100;
+    return { mn: Math.min(mCrKNm, mpXKNm), zone: 'Elastic LTB' };
   };
 
   const ltbEval = evalLtbMnKNm(lbMm);
@@ -489,7 +425,7 @@ export function analyzeSteelMember(
   }
 
   const mnxKNm = Math.min(mpXKNm, mnLtbKNm, mnFlbKNm);
-  const mcxKNm = applyFactor(mnxKNm, method, 0.9, 1.67);
+  const mcxKNm = applyFactor(mnxKNm, method, 0.9);
 
   // --- Minor-Axis Flexure (台灣 LRFD §7.2.6 上限 1.5My) ---
   const minorAxisCapFactor = 1.5;
@@ -504,63 +440,55 @@ export function analyzeSteelMember(
     const fcrY = (0.69 * E) / (sec.flangeSlenderness * sec.flangeSlenderness);
     mnyKNm = Math.min((fcrY * sec.syMm3) / 1e6, mpYKNm);
   }
-  const mcyKNm = applyFactor(mnyKNm, method, 0.9, 1.67);
+  const mcyKNm = applyFactor(mnyKNm, method, 0.9);
 
-  // --- Shear Strength (台灣 LRFD §7.3.2 式 7.3-1～3, kv=5.0, φv=0.90；台灣 ASD §5.2 Fv=0.40Fy) ---
+  // --- Shear Strength (台灣 LRFD §7.3.2 式 7.3-1～3, kv=5.0, φv=0.90) ---
   const hTw = sec.webSlenderness;
   const awXMm2 = sec.category === 'BOX' ? 2 * (sec.dMm - 2 * sec.tfMm) * sec.twMm : sec.dMm * sec.twMm;
   const awYMm2 = sec.category === 'BOX' ? 2 * (sec.bfMm - 2 * sec.twMm) * sec.tfMm : 2 * sec.bfMm * sec.tfMm * (5 / 6);
 
   let cv1: number;
   let vnxKN: number;
-  let webKv: number | undefined;
   let stiffenerReqIcm4: number | undefined;
-  if (isTwLrfd) {
-    const stiffSpacingM = Math.max(input.stiffenerSpacingM ?? 0, 0);
-    const hClearMm = Math.max(sec.dMm - 2 * sec.tfMm, 1);
-    const aOverH = stiffSpacingM > 0 ? (stiffSpacingM * 1000) / hClearMm : Infinity;
-    const kvTw =
-      stiffSpacingM > 0 && aOverH <= 3.0 && aOverH <= Math.pow(260 / Math.max(hTw, 1), 2)
-        ? 5 + 5 / (aOverH * aOverH)
-        : 5.0;
-    webKv = kvTw;
-    if (stiffSpacingM > 0) {
-      const jStiff = Math.max(2.5 / (aOverH * aOverH) - 2, 0.5);
-      stiffenerReqIcm4 = stiffSpacingM * 100 * Math.pow(sec.twMm / 10, 3) * jStiff;
-    }
-    const twLim1 = 50 * Math.sqrt(kvTw / fyTf);
-    const twLim2 = 62 * Math.sqrt(kvTw / fyTf);
-    const vpXKN = (0.6 * Fy * awXMm2) / 1000;
-    if (hTw <= twLim1) {
-      cv1 = 1.0;
-      vnxKN = vpXKN;
-    } else if (hTw <= twLim2) {
-      cv1 = twLim1 / hTw;
-      vnxKN = vpXKN * cv1;
-    } else {
-      // 式 (7.3-3)：Vn = (1860 * kv / (h/tw)^2) * Aw (tf, Aw in cm²)
-      const vnTf = ((1860 * kvTw) / (hTw * hTw)) * (awXMm2 / 100);
-      vnxKN = vnTf * KN_PER_TF;
-      cv1 = vpXKN > 0 ? Math.min(1.0, vnxKN / vpXKN) : 1.0;
-    }
+  const stiffSpacingM = Math.max(input.stiffenerSpacingM ?? 0, 0);
+  const hClearMm = Math.max(sec.dMm - 2 * sec.tfMm, 1);
+  const aOverH = stiffSpacingM > 0 ? (stiffSpacingM * 1000) / hClearMm : Infinity;
+  const kvTw =
+    stiffSpacingM > 0 && aOverH <= 3.0 && aOverH <= Math.pow(260 / Math.max(hTw, 1), 2)
+      ? 5 + 5 / (aOverH * aOverH)
+      : 5.0;
+  const webKv: number = kvTw;
+  if (stiffSpacingM > 0) {
+    const jStiff = Math.max(2.5 / (aOverH * aOverH) - 2, 0.5);
+    stiffenerReqIcm4 = stiffSpacingM * 100 * Math.pow(sec.twMm / 10, 3) * jStiff;
+  }
+  const twLim1 = 50 * Math.sqrt(kvTw / fyTf);
+  const twLim2 = 62 * Math.sqrt(kvTw / fyTf);
+  const vpXKN = (0.6 * Fy * awXMm2) / 1000;
+  if (hTw <= twLim1) {
+    cv1 = 1.0;
+    vnxKN = vpXKN;
+  } else if (hTw <= twLim2) {
+    cv1 = twLim1 / hTw;
+    vnxKN = vpXKN * cv1;
   } else {
-    const kv = 5.0;
-    const lim1 = 1.1 * Math.sqrt((kv * E) / Fy);
-    cv1 = hTw <= lim1 ? 1.0 : Math.min(1.0, lim1 / hTw);
-    vnxKN = (0.6 * Fy * awXMm2 * cv1) / 1000;
+    // 式 (7.3-3)：Vn = (1860 * kv / (h/tw)^2) * Aw (tf, Aw in cm²)
+    const vnTf = ((1860 * kvTw) / (hTw * hTw)) * (awXMm2 / 100);
+    vnxKN = vnTf * KN_PER_TF;
+    cv1 = vpXKN > 0 ? Math.min(1.0, vnxKN / vpXKN) : 1.0;
   }
 
-  const vcxKN = applyFactor(vnxKN, method, 0.9, 1.5);
+  const vcxKN = applyFactor(vnxKN, method, 0.9);
   const vnyKN = (0.6 * Fy * awYMm2 * 1.0) / 1000;
-  const vcyKN = applyFactor(vnyKN, method, 0.9, 1.5);
+  const vcyKN = applyFactor(vnyKN, method, 0.9);
 
-  // --- PMM Interaction (台灣 LRFD §8.2 含二階效應 B1*/B2；台灣 ASD §7.1) ---
+  // --- PMM Interaction (台灣 LRFD §8.2 含二階效應 B1*/B2) ---
   const prKN = Math.abs(input.puKN);
   let b1x: number | undefined;
   let b1y: number | undefined;
   let mrxKNm = Math.abs(input.muxKNm);
   let mryKNm = Math.abs(input.muyKNm);
-  if (isTwLrfd && input.enableSecondOrder && !isTension && prKN > 0) {
+  if (input.enableSecondOrder && !isTension && prKN > 0) {
     const klx1Mm = Math.max(Math.min(input.kx, 1.0) * input.lxM * 1000, 1);
     const kly1Mm = Math.max(Math.min(input.ky, 1.0) * input.lyM * 1000, 1);
     const pe1xKN = ((Math.PI * Math.PI * E * sec.ixMm4) / (klx1Mm * klx1Mm)) / 1000;
@@ -582,10 +510,10 @@ export function analyzeSteelMember(
   const vryKN = Math.abs(input.vuyKN);
 
   // --- Torsion Check (台灣 LRFD §8.3) ---
-  const tuKNm = isTwLrfd ? Math.abs(input.tuKNm ?? 0) : 0;
+  const tuKNm = Math.abs(input.tuKNm ?? 0);
   let torsionCapKNm: number | undefined;
   let torsionRatio: number | undefined;
-  if (isTwLrfd && tuKNm > 0) {
+  if (tuKNm > 0) {
     const tnKNm =
       sec.category === 'BOX'
         ? (0.6 * Fy * 2 * Math.max((sec.dMm - sec.tfMm) * (sec.bfMm - sec.twMm), 1) * Math.min(sec.twMm, sec.tfMm)) / 1e6
@@ -595,14 +523,12 @@ export function analyzeSteelMember(
   }
 
   // Inelastic analysis unbraced length limit Lpd (台灣 LRFD §7.2.4 式 7.2-13 / 7.2-14)
-  const lpdM = isTwLrfd
-    ? Math.max(
-        sec.category === 'BOX'
-          ? Math.max(((350 + 210 * m1m2) / fyTf) * ryCm, (210 * ryCm) / fyTf) / 100
-          : (((250 + 150 * m1m2) / fyTf) * ryCm) / 100,
-        0
-      )
-    : undefined;
+  const lpdM = Math.max(
+    sec.category === 'BOX'
+      ? Math.max(((350 + 210 * m1m2) / fyTf) * ryCm, (210 * ryCm) / fyTf) / 100
+      : (((250 + 150 * m1m2) / fyTf) * ryCm) / 100,
+    0
+  );
 
   const axialRatio = pcKN > 0 ? prKN / pcKN : 99;
   const flexXRatio = mcxKNm > 0 ? mrxKNm / mcxKNm : 99;
@@ -611,13 +537,7 @@ export function analyzeSteelMember(
   const shearYRatio = vcyKN > 0 ? vryKN / vcyKN : 99;
 
   const pmmHighAxial = axialRatio >= 0.2;
-  const pmmFormula: '式8.2-1a' | '式8.2-1b' | '式7.1-1a' | '式7.1-1b' = isTwLrfd
-    ? pmmHighAxial
-      ? '式8.2-1a'
-      : '式8.2-1b'
-    : pmmHighAxial
-      ? '式7.1-1a'
-      : '式7.1-1b';
+  const pmmFormula: '式8.2-1a' | '式8.2-1b' = pmmHighAxial ? '式8.2-1a' : '式8.2-1b';
   const pmmRatio = pmmHighAxial
     ? axialRatio + (8 / 9) * (flexXRatio + flexYRatio)
     : axialRatio / 2 + (flexXRatio + flexYRatio);
@@ -634,7 +554,7 @@ export function analyzeSteelMember(
     const mnVal = Math.min(evalLtbMnKNm(lbValM * 1000).mn, mnFlbKNm);
     ltbCurve.push({
       lbM: lbValM,
-      mcKNm: applyFactor(mnVal, method, 0.9, 1.67),
+      mcKNm: applyFactor(mnVal, method, 0.9),
     });
   }
 
@@ -655,10 +575,7 @@ export function analyzeSteelMember(
     });
   }
 
-  const methodPrefix = method === 'LRFD' ? 'φ' : '1/Ω·';
-  const pmmCodeRef = isTwLrfd
-    ? `台灣 LRFD §8.2 (${pmmFormula})`
-    : `台灣鋼構規範 ASD §7.1 (${pmmFormula})`;
+  const pmmCodeRef = `台灣 LRFD §8.2 (${pmmFormula})`;
   const checks: SteelCheckItem[] = [
     {
       id: 'pmm',
@@ -677,82 +594,69 @@ export function analyzeSteelMember(
     {
       id: 'axial',
       title: isTension
-        ? isTwLrfd && tensionRuptureGoverns
+        ? tensionRuptureGoverns
           ? '軸向抗拉強度檢核（淨斷面斷裂控制）'
           : '軸向抗拉強度檢核'
         : `軸向抗壓挫屈檢核 (${governingBucklingMode})`,
-      codeRef: isTwLrfd
-        ? isTension
-          ? tensionRuptureGoverns
-            ? '台灣 LRFD §5.2 (式5.2-2, φt=0.75)'
-            : '台灣 LRFD §5.2 (式5.2-1, φt=0.90)'
-          : sec.category === 'BOX'
-            ? '台灣 LRFD §6.6 銲接箱型柱 (式6.6-1～3, φc=0.85)'
-            : '台灣 LRFD §6.2 (式6.2-1～4, φc=0.85)'
-        : isTension
-          ? '台灣鋼構規範 ASD §3.1'
-          : '台灣鋼構規範 ASD §4.2 (Fa)',
+      codeRef: isTension
+        ? tensionRuptureGoverns
+          ? '台灣 LRFD §5.2 (式5.2-2, φt=0.75)'
+          : '台灣 LRFD §5.2 (式5.2-1, φt=0.90)'
+        : sec.category === 'BOX'
+          ? '台灣 LRFD §6.6 銲接箱型柱 (式6.6-1～3, φc=0.85)'
+          : '台灣 LRFD §6.2 (式6.2-1～4, φc=0.85)',
       demand: formatForce(prKN, unit),
-      capacity: `${method === 'ASD' && !isTension ? 'Fa·Ae' : `${methodPrefix}Pn`} = ${formatForce(pcKN, unit)}`,
+      capacity: `φPn = ${formatForce(pcKN, unit)}`,
       ratio: axialRatio,
       pass: axialRatio <= 1.0,
       note: isTension
-        ? isTwLrfd
-          ? `Ag=${(sec.areaMm2 / 100).toFixed(1)} cm², Ae=${(tensionAeMm2 / 100).toFixed(1)} cm²（An/Ag=${(input.netAreaRatio ?? 1).toFixed(2)}, U=${(input.shearLagU ?? 1).toFixed(2)}）`
-          : `Ag=${(sec.areaMm2 / 100).toFixed(1)} cm²`
+        ? `Ag=${(sec.areaMm2 / 100).toFixed(1)} cm², Ae=${(tensionAeMm2 / 100).toFixed(1)} cm²（An/Ag=${(input.netAreaRatio ?? 1).toFixed(2)}, U=${(input.shearLagU ?? 1).toFixed(2)}）`
         : `KL/rx=${klRx.toFixed(1)}, KL/ry=${klRy.toFixed(1)}, λc=${lambdaC.toFixed(2)}, Fcr=${formatStress(fcrMpa, 0)}`,
     },
     {
       id: 'flex-x',
       title: `強軸抗彎與側向扭轉挫屈 (LTB · ${ltbZone})`,
-      codeRef: isTwLrfd
-        ? '台灣 LRFD §7.2.2～§7.2.4 (φb=0.90)'
-        : '台灣鋼構規範 ASD §5.1',
+      codeRef: '台灣 LRFD §7.2.2～§7.2.4 (φb=0.90)',
       demand: formatMoment(mrxKNm, unit),
-      capacity: `${methodPrefix}Mnx = ${formatMoment(mcxKNm, unit)}`,
+      capacity: `φMnx = ${formatMoment(mcxKNm, unit)}`,
       ratio: flexXRatio,
       pass: flexXRatio <= 1.0,
-      note: `Lp=${(lpMm / 1000).toFixed(2)}m, Lr=${(lrMm / 1000).toFixed(2)}m${lpdM !== undefined ? `, Lpd=${lpdM.toFixed(2)}m` : ''}, Lb=${input.lbM.toFixed(2)}m, Cb=${cb.toFixed(2)}, Fr=${formatStress(frMpa, 0)}`,
+      note: `Lp=${(lpMm / 1000).toFixed(2)}m, Lr=${(lrMm / 1000).toFixed(2)}m, Lpd=${lpdM.toFixed(2)}m, Lb=${input.lbM.toFixed(2)}m, Cb=${cb.toFixed(2)}, Fr=${formatStress(frMpa, 0)}`,
     },
     {
       id: 'flex-y',
       title: '弱軸抗彎強度檢核',
-      codeRef: isTwLrfd
-        ? '台灣 LRFD §7.2.6 (Mn≤1.5My)'
-        : '台灣鋼構規範 ASD §5.1',
+      codeRef: '台灣 LRFD §7.2.6 (Mn≤1.5My)',
       demand: formatMoment(mryKNm, unit),
-      capacity: `${methodPrefix}Mny = ${formatMoment(mcyKNm, unit)}`,
+      capacity: `φMny = ${formatMoment(mcyKNm, unit)}`,
       ratio: flexYRatio,
       pass: flexYRatio <= 1.0,
     },
     {
       id: 'shear-x',
       title: '腹板強軸抗剪檢核',
-      codeRef: isTwLrfd
-        ? stiffenerReqIcm4 !== undefined
+      codeRef:
+        stiffenerReqIcm4 !== undefined
           ? '台灣 LRFD §7.3.2 / §7.4 (含橫向加勁板)'
-          : '台灣 LRFD §7.3.2 (式7.3-1～3, φv=0.90)'
-        : '台灣鋼構規範 ASD §5.2',
+          : '台灣 LRFD §7.3.2 (式7.3-1～3, φv=0.90)',
       demand: formatForce(vrxKN, unit),
-      capacity: `${methodPrefix}Vnx = ${formatForce(vcxKN, unit)}`,
+      capacity: `φVnx = ${formatForce(vcxKN, unit)}`,
       ratio: shearXRatio,
       pass: shearXRatio <= 1.0,
-      note: `h/tw=${sec.webSlenderness.toFixed(1)}, Cv1=${cv1.toFixed(2)}${webKv !== undefined ? `, kv=${webKv.toFixed(2)}` : ''}${stiffenerReqIcm4 !== undefined ? `, 加勁板 Ist≥${stiffenerReqIcm4.toFixed(1)} cm⁴` : ''}`,
+      note: `h/tw=${sec.webSlenderness.toFixed(1)}, Cv1=${cv1.toFixed(2)}, kv=${webKv.toFixed(2)}${stiffenerReqIcm4 !== undefined ? `, 加勁板 Ist≥${stiffenerReqIcm4.toFixed(1)} cm⁴` : ''}`,
     },
     {
       id: 'shear-y',
       title: '弱軸抗剪檢核',
-      codeRef: isTwLrfd
-        ? '台灣 LRFD §7.3.2 (φv=0.90)'
-        : '台灣鋼構規範 ASD §5.2',
+      codeRef: '台灣 LRFD §7.3.2 (φv=0.90)',
       demand: formatForce(vryKN, unit),
-      capacity: `${methodPrefix}Vny = ${formatForce(vcyKN, unit)}`,
+      capacity: `φVny = ${formatForce(vcyKN, unit)}`,
       ratio: shearYRatio,
       pass: shearYRatio <= 1.0,
     },
   ];
 
-  if (isTwLrfd && torsionCapKNm !== undefined && torsionRatio !== undefined) {
+  if (torsionCapKNm !== undefined && torsionRatio !== undefined) {
     checks.push({
       id: 'torsion',
       title: `構件抗扭強度檢核 (${sec.category === 'BOX' ? '閉合斷面' : '開放斷面'})`,
@@ -765,22 +669,20 @@ export function analyzeSteelMember(
     });
   }
 
-  if (isTwLrfd) {
-    const slendernessMax = isTension
-      ? Math.max((input.lxM * 1000) / sec.rxMm, (input.lyM * 1000) / sec.ryMm)
-      : Math.max(klRx, klRy);
-    const slendernessLimit = isTension ? 300 : 200;
-    const slendernessRatio = slendernessMax / slendernessLimit;
-    checks.push({
-      id: 'slenderness',
-      title: isTension ? '受拉構材長細比檢核 (L/r ≤ 300)' : '受壓構材長細比檢核 (KL/r ≤ 200)',
-      codeRef: '台灣 LRFD §4.4',
-      demand: `${isTension ? 'L/r' : 'KL/r'} = ${slendernessMax.toFixed(1)}`,
-      capacity: `不宜超過 ${slendernessLimit}`,
-      ratio: slendernessRatio,
-      pass: slendernessMax <= slendernessLimit,
-    });
-  }
+  const slendernessMax = isTension
+    ? Math.max((input.lxM * 1000) / sec.rxMm, (input.lyM * 1000) / sec.ryMm)
+    : Math.max(klRx, klRy);
+  const slendernessLimit = isTension ? 300 : 200;
+  const slendernessRatio = slendernessMax / slendernessLimit;
+  checks.push({
+    id: 'slenderness',
+    title: isTension ? '受拉構材長細比檢核 (L/r ≤ 300)' : '受壓構材長細比檢核 (KL/r ≤ 200)',
+    codeRef: '台灣 LRFD §4.4',
+    demand: `${isTension ? 'L/r' : 'KL/r'} = ${slendernessMax.toFixed(1)}`,
+    capacity: `不宜超過 ${slendernessLimit}`,
+    ratio: slendernessRatio,
+    pass: slendernessMax <= slendernessLimit,
+  });
 
   if (input.seismicDuctility !== 'none' && seismicLimitFlange && seismicLimitWeb) {
     const flgR = sec.flangeSlenderness / seismicLimitFlange;
@@ -1463,7 +1365,7 @@ export function analyzeSteelConnection(
     ? boltStrength.fnvThreadsInMpa
     : boltStrength.fnvMpa;
   const rnShearKN = (fnv * abMm2 * input.shearPlanes) / 1000;
-  const phiRnShearKN = applyFactor(rnShearKN, method, 0.75, 2.0);
+  const phiRnShearKN = applyFactor(rnShearKN, method, 0.75);
 
   // Bolt hole bearing & tearout on shear tab plate (台灣 LRFD §10.3.9 式 10.3-2)
   const lcEdge = Math.max(minActualEdgeMm - dh / 2, 1);
@@ -1475,7 +1377,7 @@ export function analyzeSteelConnection(
       1.2 * lcMin * input.plateThicknessMm * plateMat.fuMpa,
       2.4 * db * input.plateThicknessMm * plateMat.fuMpa
     ) / 1000;
-  const phiRnBearingKN = applyFactor(rnBearingKN, method, 0.75, 2.0);
+  const phiRnBearingKN = applyFactor(rnBearingKN, method, 0.75);
 
   // Slip-critical capacity (台灣 LRFD §10.3.6 式 10.3-1 & §10.3.7 拉剪折減)
   const mu = input.fayingSurfaceClass === 'B' ? 0.5 : 0.33;
@@ -1483,13 +1385,9 @@ export function analyzeSteelConnection(
   const hf = 1.0;
   const tbKN = getBoltMinPretensionKN(input.boltGradeId, db);
   const slipTensionFactor =
-    nu > 0.01
-      ? method === 'LRFD'
-        ? Math.max(1 - nu / (du * tbKN * totalBolts), 0)
-        : Math.max(1 - nu / (0.8 * tbKN * totalBolts), 0)
-      : 1.0;
+    nu > 0.01 ? Math.max(1 - nu / (du * tbKN * totalBolts), 0) : 1.0;
   const rnSlipKN = mu * du * hf * tbKN * input.shearPlanes * slipTensionFactor;
-  const phiRnSlipKN = applyFactor(rnSlipKN, method, 1.0, 1.5);
+  const phiRnSlipKN = applyFactor(rnSlipKN, method, 1.0);
 
   const phiRnBoltEffKN = input.checkSlipCritical
     ? Math.min(phiRnShearKN, phiRnBearingKN, phiRnSlipKN)
@@ -1497,7 +1395,7 @@ export function analyzeSteelConnection(
 
   // Bolt nominal tension capacity (台灣 LRFD §10.3.1 表 10.3-2)
   const rnTensionKN = (boltStrength.fntMpa * abMm2) / 1000;
-  const phiRnTensionKN = applyFactor(rnTensionKN, method, 0.75, 2.0);
+  const phiRnTensionKN = applyFactor(rnTensionKN, method, 0.75);
 
   // Eccentric bolt group forces (Exact elastic vector superposition about true centroid)
   const relCoords = rawBolts.map((b) => ({
@@ -1533,34 +1431,26 @@ export function analyzeSteelConnection(
     };
   });
 
-  // Combined Tension + Shear Interaction (台灣 LRFD §10.3.4 表 10.3-3 / C10.3-3；ASD 採橢圓互制)
+  // Combined Tension + Shear Interaction (台灣 LRFD §10.3.4 表 10.3-3 / C10.3-3)
   const shearUtil = phiRnBoltEffKN > 0 ? maxBoltShearKN / phiRnBoltEffKN : 99;
   const tensUtil = phiRnTensionKN > 0 ? perBoltTensionKN / phiRnTensionKN : 0;
   let boltInteractionRatio = shearUtil;
   if (perBoltTensionKN > 0.01) {
-    if (method === 'LRFD') {
-      // 表 10.3-3 / 表 C10.3-3 線性互制式：ft <= φFt (φ=0.75, 單位 tf/cm²)
-      const abCm2 = abMm2 / 100;
-      const fvTfCm2 = maxBoltShearKN / Math.max(input.shearPlanes, 1) / KN_PER_TF / abCm2;
-      const ftTfCm2 = perBoltTensionKN / KN_PER_TF / abCm2;
-      const slope = input.boltThreadsInShearPlane ? 2.5 : 2.0;
-      const [cInt, fCap] =
-        boltGrade.id === 'F10T'
-          ? [9.8, 7.5]
-          : boltGrade.id === 'A325'
-            ? [8.19, 6.3]
-            : [10.29, 7.9];
-      const ftLimitTfCm2 = Math.min(cInt - slope * fvTfCm2, fCap);
-      const phiFtTfCm2 = 0.75 * Math.max(ftLimitTfCm2, 0);
-      const twTensShearRatio = phiFtTfCm2 > 1e-6 ? ftTfCm2 / phiFtTfCm2 : 99;
-      boltInteractionRatio = Math.max(shearUtil, tensUtil, twTensShearRatio);
-    } else {
-      boltInteractionRatio = Math.max(
-        shearUtil,
-        tensUtil,
-        Math.hypot(shearUtil, tensUtil)
-      );
-    }
+    // 表 10.3-3 / 表 C10.3-3 線性互制式：ft <= φFt (φ=0.75, 單位 tf/cm²)
+    const abCm2 = abMm2 / 100;
+    const fvTfCm2 = maxBoltShearKN / Math.max(input.shearPlanes, 1) / KN_PER_TF / abCm2;
+    const ftTfCm2 = perBoltTensionKN / KN_PER_TF / abCm2;
+    const slope = input.boltThreadsInShearPlane ? 2.5 : 2.0;
+    const [cInt, fCap] =
+      boltGrade.id === 'F10T'
+        ? [9.8, 7.5]
+        : boltGrade.id === 'A325'
+          ? [8.19, 6.3]
+          : [10.29, 7.9];
+    const ftLimitTfCm2 = Math.min(cInt - slope * fvTfCm2, fCap);
+    const phiFtTfCm2 = 0.75 * Math.max(ftLimitTfCm2, 0);
+    const twTensShearRatio = phiFtTfCm2 > 1e-6 ? ftTfCm2 / phiFtTfCm2 : 99;
+    boltInteractionRatio = Math.max(shearUtil, tensUtil, twTensShearRatio);
   }
 
   // Minimum & maximum spacing / edge distance (台灣 LRFD §10.3.11, §10.3.12 表 10.3-7, §10.3.13)
@@ -1634,14 +1524,12 @@ export function analyzeSteelConnection(
   const plateGrossShearCapKN = applyFactor(
     (0.6 * plateMat.fyMpa * agvMm2) / 1000,
     method,
-    0.9,
-    1.5
+    0.9
   );
   const plateNetShearCapKN = applyFactor(
     (0.6 * plateMat.fuMpa * anvMm2) / 1000,
     method,
-    0.75,
-    2.0
+    0.75
   );
 
   // Block Shear Rupture (台灣 LRFD §10.4 (3) 式 10.4-3 / 10.4-4)
@@ -1671,7 +1559,7 @@ export function analyzeSteelConnection(
     rnBlockKN = Math.min(shearRupt + plateMat.fyMpa * agtBlock, upperBound) / 1000;
     blockEqNote = '0.6Fu·Anv ≥ Fu·Ant，採式 (10.4-4) 剪力斷裂＋張力降伏';
   }
-  const blockShearCapKN = applyFactor(rnBlockKN, method, 0.75, 2.0);
+  const blockShearCapKN = applyFactor(rnBlockKN, method, 0.75);
 
   // Fillet Weld Checks (台灣 LRFD §10.2.2 表 10.2-4 & §10.2.4 表 10.2-5)
   const minWeldLegMm =
@@ -1693,10 +1581,10 @@ export function analyzeSteelConnection(
   const fnwMpa = 0.6 * electrode.fexxMpa;
   const rnWeldMetalKN =
     (fnwMpa * weldEffectiveThroatMm * input.weldLengthMm * input.weldSides) / 1000;
-  const weldMetalCapKN = applyFactor(rnWeldMetalKN, method, 0.75, 2.0);
+  const weldMetalCapKN = applyFactor(rnWeldMetalKN, method, 0.75);
   // 表 10.2-5 註[f] & §10.5.2：同時檢核接合母材剪力面強度 φF_BM = 0.90 × 0.6Fy (LRFD)
   const rnBaseMetalShearKN = (0.6 * plateMat.fyMpa * input.plateThicknessMm * input.weldLengthMm) / 1000;
-  const baseMetalShearCapKN = applyFactor(rnBaseMetalShearKN, method, 0.9, 1.5);
+  const baseMetalShearCapKN = applyFactor(rnBaseMetalShearKN, method, 0.9);
   const weldCapKN = Math.min(weldMetalCapKN, baseMetalShearCapKN);
   const baseMetalGovernsWeld = baseMetalShearCapKN < weldMetalCapKN;
 
@@ -1737,7 +1625,7 @@ export function analyzeSteelConnection(
       pass: boltInteractionRatio <= 1.0,
       note: input.checkSlipCritical
         ? `含摩阻型防滑 (Class ${input.fayingSurfaceClass}, μ=${mu}, Tb=${formatForce(tbKN, unit)}${slipTensionFactor < 0.999 ? `, 拉力折減 ${slipTensionFactor.toFixed(2)}` : ''})：剪力 ${formatForce(phiRnShearKN, unit)} / 承壓 ${formatForce(phiRnBearingKN, unit)} / 防滑 ${formatForce(phiRnSlipKN, unit)}`
-        : `承壓型：單栓剪力 ${formatForce(phiRnShearKN, unit)} / 孔壁承壓 ${formatForce(phiRnBearingKN, unit)}${perBoltTensionKN > 0.01 && method === 'LRFD' ? '（含表10.3-3拉剪互制）' : ''}`,
+        : `承壓型：單栓剪力 ${formatForce(phiRnShearKN, unit)} / 孔壁承壓 ${formatForce(phiRnBearingKN, unit)}${perBoltTensionKN > 0.01 ? '（含表10.3-3拉剪互制）' : ''}`,
     },
     {
       id: 'bolt-geom',
@@ -2050,8 +1938,8 @@ function computeConcreteConeProjectedAreaMm2(
 
 /**
  * 雙向壓彎（Pu + Mux + Muy）剛性底板平衡求解器（混凝土僅受壓纖維 + 錨栓僅受拉彈簧）
- * - ASD（未傳入 lrfdFpMaxMpa）：線性三角形彈性開裂斷面分佈
- * - LRFD（傳入 lrfdFpMaxMpa）：均勻矩形承壓應力塊（達 fpMaxMpa 塑性平台）
+ * - 未傳入 lrfdFpMaxMpa：線性三角形彈性開裂斷面分佈
+ * - 傳入 lrfdFpMaxMpa：均勻矩形承壓應力塊（達 fpMaxMpa 塑性平台）
  * 求解應力平面 σ(x,y) = c0 + cx*x + cy*y 滿足 ΣRz = Pu, Σ(x·Rz) = +Muy, Σ(y·Rz) = -Mux
  */
 function solveBiaxialBasePlate(params: {
@@ -2530,12 +2418,9 @@ export function analyzeSteelBasePlate(
   const anchorAreaMm2 = (Math.PI * input.anchorDiaMm * input.anchorDiaMm) / 4;
   const anchorTensionAreaAtMm2 = 0.75 * anchorAreaMm2;
 
-  // Concrete bearing strength fp_max (台灣 §10.9: LRFD φc=0.60, ASD Fp=0.35fc'√(A2/A1))
+  // Concrete bearing strength fp_max (台灣 LRFD §10.9: φc = 0.60)
   const fpNominalMpa = 0.85 * input.concreteFcMpa * sqrtA2A1;
-  const fpMaxMpa =
-    method === 'LRFD'
-      ? 0.6 * fpNominalMpa
-      : 0.35 * input.concreteFcMpa * sqrtA2A1;
+  const fpMaxMpa = 0.6 * fpNominalMpa;
 
   const puSignedN = input.puKN * 1000; // 壓正 (+)、拉負 (-)
   const puAbsN = Math.max(Math.abs(puSignedN), 1);
@@ -2619,7 +2504,7 @@ export function analyzeSteelBasePlate(
     bearingPlaneCy = 0;
   } else {
     // 計算模式：剛性底板假設＋混凝土僅受壓線性彈性支承＋錨栓僅受拉彈性開裂斷面
-    // 採 2D 纖維斷面 Newton-Raphson 求解線性應力平面 s(x,y) = c0 + cx·x + cy·y（統一適用單向／雙向／LRFD／ASD）
+    // 採 2D 纖維斷面 Newton-Raphson 求解線性應力平面 s(x,y) = c0 + cx·x + cy·y（統一適用單向／雙向壓彎）
     const biax = solveBiaxialBasePlate({
       N,
       B,
@@ -2714,7 +2599,17 @@ export function analyzeSteelBasePlate(
         : dAlongN / 2 - colSec.tfMm / 2;
   const xAnchorLeverMm = Math.max(fMm - flangeHalfAlongN, 10);
 
-  // 2D 板有限元素法 (2D Plate FEM) 求解底板單位寬度彎矩 Mxx, Myy, Mxy, M_principal (kN·m/m)
+  // 2D 板有限元素法 (2D Plate FEM) 求解底板單位寬度彎矩 Mxx, Myy, Mxy 與剪力 Vxx, Vyy
+  const femMeshType = input.femMeshType ?? 'smoothed_anchor';
+  const femSupportMode = input.femSupportMode ?? 'rigid_contact';
+  const ecMpa = 4700 * Math.sqrt(Math.max(input.concreteFcMpa, 14));
+  const pedHForKs = Math.max(input.pedestalHeightMm ?? 800, 300);
+  const autoKsNPerMm3 = ecMpa / pedHForKs; // Ec / ha (N/mm³)
+  const winklerKsNPerMm3 =
+    input.femWinklerKsKgfCm3 && input.femWinklerKsKgfCm3 > 0
+      ? input.femWinklerKsKgfCm3 / 101.97162
+      : autoKsNPerMm3;
+
   const femResult = solveBasePlateFem2D({
     N,
     B,
@@ -2729,7 +2624,19 @@ export function analyzeSteelBasePlate(
     anchors,
     anchorTensionsKN,
     anchorDiaMm: input.anchorDiaMm,
-    targetMeshSize: input.femMeshSize ?? 64,
+    targetMeshSize:
+      input.femMeshSize === 16 || input.femMeshSize === 24 || input.femMeshSize === 30
+        ? input.femMeshSize
+        : 30,
+    meshType: femMeshType,
+    supportMode: femSupportMode,
+    winklerKsNPerMm3,
+    puN: puSignedN,
+    muxNmm: muXSignedNmm,
+    muyNmm: muYSignedNmm,
+    anchorAtMm2: anchorTensionAreaAtMm2,
+    anchorEmbedmentMm: input.anchorEmbedmentMm,
+    groutThicknessMm,
   });
 
   const femMxxKNmPerM = femResult.mxxMaxKNmPerM;
@@ -2737,25 +2644,26 @@ export function analyzeSteelBasePlate(
   const femMxyKNmPerM = femResult.mxyMaxKNmPerM;
   const femMPrincipalKNmPerM = femResult.mPrincipalMaxKNmPerM;
   const femMDesignKNmPerM = femResult.mDesignKNmPerM;
+  const femVxxKNPerM = femResult.vxxMaxKNPerM;
+  const femVyyKNPerM = femResult.vyyMaxKNPerM;
   const femMaxDeflectionMm = femResult.maxDeflectionMm;
   const femMeshLabel = `${femResult.meshNx}×${femResult.meshNy}`;
+  const femWinklerKsNPerMm3 = femResult.winklerKsNPerMm3;
+  const femWinklerIterations = femResult.winklerIterations;
+  const femWinklerQMaxMpa = femResult.winklerQMaxMpa;
+  const femContour = femResult.contour;
 
-  // 單位寬度底板抗彎設計強度（LRFD: φb·Fy·tp²/4, φb=0.90；ASD: 0.75·Fy·tp²/6），單位 kN·m/m
+  // 單位寬度底板抗彎設計強度（台灣 LRFD: φb·Fy·tp²/4, φb=0.90），單位 kN·m/m
   const tpAct = Math.max(input.plateThicknessMm, 1);
-  const femPlateCapKNmPerM =
-    method === 'ASD'
-      ? (0.75 * plateMat.fyMpa * tpAct * tpAct) / 6000
-      : (0.9 * plateMat.fyMpa * tpAct * tpAct) / 4000;
+  const femPlateCapKNmPerM = (0.9 * plateMat.fyMpa * tpAct * tpAct) / 4000;
 
   // 由 2D FEM 壓側／拉側最大彎矩反算需求板厚 tp,req (mm)
-  const tpCompReqMm =
-    method === 'ASD'
-      ? Math.sqrt((6 * Math.max(femResult.mCompMaxKNmPerM, 0) * 1000) / (0.75 * plateMat.fyMpa))
-      : Math.sqrt((4 * Math.max(femResult.mCompMaxKNmPerM, 0) * 1000) / (0.9 * plateMat.fyMpa));
-  const tpTensReqMm =
-    method === 'ASD'
-      ? Math.sqrt((6 * Math.max(femResult.mTensMaxKNmPerM, 0) * 1000) / (0.75 * plateMat.fyMpa))
-      : Math.sqrt((4 * Math.max(femResult.mTensMaxKNmPerM, 0) * 1000) / (0.9 * plateMat.fyMpa));
+  const tpCompReqMm = Math.sqrt(
+    (4 * Math.max(femResult.mCompMaxKNmPerM, 0) * 1000) / (0.9 * plateMat.fyMpa)
+  );
+  const tpTensReqMm = Math.sqrt(
+    (4 * Math.max(femResult.mTensMaxKNmPerM, 0) * 1000) / (0.9 * plateMat.fyMpa)
+  );
 
   const tpReqMm = Math.max(tpCompReqMm, tpTensReqMm, 12);
   const plateThicknessRatio = tpReqMm / tpAct;
@@ -2766,8 +2674,7 @@ export function analyzeSteelBasePlate(
   const perAnchorTensCapKN = applyFactor(
     (fntMpa * anchorAreaMm2) / 1000,
     method,
-    0.75,
-    2.0
+    0.75
   );
   const anchorTensCapTotalKN = perAnchorTensCapKN * effectiveTensionAnchorCount;
 
@@ -2782,7 +2689,7 @@ export function analyzeSteelBasePlate(
     pedB
   );
   const concreteConeNominalKN = (concreteConeStrengthMpa * concreteConeProjAreaMm2) / 1000;
-  const concreteBreakoutCapKN = applyFactor(concreteConeNominalKN, method, 0.75, 2.0);
+  const concreteBreakoutCapKN = applyFactor(concreteConeNominalKN, method, 0.75);
 
   // 3. 台灣 LRFD §10.10.2 解說(1) 韌性設計檢核：φRn,cone ≥ Fu · At（群組以有效受拉支數比較）
   const anchorSteelFuAtTotalKN =
@@ -2800,10 +2707,9 @@ export function analyzeSteelBasePlate(
 
   // 4. 台灣 LRFD §10.10.2 剪力傳遞（式 10.10-1 底板摩擦 + 解說(3) 錨栓剪力摩擦 + 表 10.3-2 直接抗剪 + 解說(4) 基座邊緣半圓錐）
   const frictionShearCapKN = applyFactor(
-    (effectiveMu * Math.max(input.puKN, 0)),
+    effectiveMu * Math.max(input.puKN, 0),
     method,
-    0.75,
-    2.0
+    0.75
   );
   const residualShearKN =
     shearTransferMode === 'shear_lug'
@@ -2816,8 +2722,7 @@ export function analyzeSteelBasePlate(
   const perAnchorShearFrictionKN = applyFactor(
     (anchorTensionAreaAtMm2 * effectiveMu * anchorGrade.fyMpa) / 1000,
     method,
-    0.75,
-    2.0
+    0.75
   );
   const anchorShearFrictionCapKN = perAnchorShearFrictionKN * totalAnchorCount;
 
@@ -2827,8 +2732,7 @@ export function analyzeSteelBasePlate(
   const perAnchorDirectShearKN = applyFactor(
     (fnvMpa * anchorAreaMm2) / 1000,
     method,
-    0.75,
-    2.0
+    0.75
   );
   const anchorDirectShearCapKN = perAnchorDirectShearKN * totalAnchorCount;
 
@@ -2860,8 +2764,7 @@ export function analyzeSteelBasePlate(
   const concreteEdgeShearCapKN = applyFactor(
     (concreteConeStrengthMpa * singleEdgeHalfConeAreaMm2 * groupEdgeWidthFactor) / 1000,
     method,
-    0.75,
-    2.0
+    0.75
   );
 
   // Governing anchor group shear capacity
@@ -2884,8 +2787,7 @@ export function analyzeSteelBasePlate(
   const blowoutCapKN = applyFactor(
     (13 * minPedestalEdgeDistMm * Math.sqrt(abrgMm2) * Math.sqrt(input.concreteFcMpa)) / 1000,
     method,
-    0.75,
-    2.0
+    0.75
   );
   const sideFaceBlowoutTriggered = minPedestalEdgeDistMm < blowoutEdgeReqMm && maxSingleAnchorTensionKN > 0;
   const sideFaceBlowoutRatio = sideFaceBlowoutTriggered
@@ -2899,7 +2801,7 @@ export function analyzeSteelBasePlate(
   const perAnchorShearYKN = (vuYKN * resFrac) / totalAnchorCount;
   const perAnchorShearKN = Math.hypot(perAnchorShearXKN, perAnchorShearYKN);
 
-  const phiVal = method === 'LRFD' ? 0.75 : 1 / 2.0;
+  const phiVal = 0.75;
   const tableSlopeR = fntMpa / Math.max(phiVal * fnvMpa, 1); // TW LRFD: 2.50 (threads-in) / 2.00 (threads-out)
 
   const anchorForces: AnchorForceDetail[] = anchors.map((a, idx) => {
@@ -2982,15 +2884,9 @@ export function analyzeSteelBasePlate(
     {
       id: 'bp-bearing',
       title: `混凝土線性彈性承壓檢核 (${caseLabel}${isBiaxialMoment ? '·雙向' : ''})`,
-      codeRef:
-        method === 'LRFD'
-          ? '線性接觸分析 · 台灣 LRFD §10.9 (φc=0.60)'
-          : '線性接觸分析 · 台灣 ASD (Fp=0.35fc\')',
+      codeRef: '線性接觸分析 · 台灣 LRFD §10.9 (φc=0.60)',
       demand: `fp,max = ${formatStress(bearingStressMpa, 1)} (受壓面積 ${(compressionAreaRatio * 100).toFixed(0)}%, Y=${bearingLengthYMm.toFixed(0)} mm)`,
-      capacity:
-        method === 'LRFD'
-          ? `fp,allow = ${formatStress(fpMaxMpa, 1)} (0.60×0.85×${mpaToKgfCm2(input.concreteFcMpa).toFixed(0)}×${sqrtA2A1.toFixed(2)})`
-          : `fp,allow = ${formatStress(fpMaxMpa, 1)} (0.35×${mpaToKgfCm2(input.concreteFcMpa).toFixed(0)}×${sqrtA2A1.toFixed(2)})`,
+      capacity: `fp,allow = ${formatStress(fpMaxMpa, 1)} (0.60×0.85×${mpaToKgfCm2(input.concreteFcMpa).toFixed(0)}×${sqrtA2A1.toFixed(2)})`,
       ratio: bearingRatio,
       pass: bearingRatio <= 1.0,
       note: `剛性底板線性開裂斷面（僅受壓混凝土＋僅受拉錨栓）；偏心距 ex=${eccentricityMm.toFixed(0)} mm${isBiaxialMoment ? `, ey=${eccentricityYMm.toFixed(0)} mm` : ''}（鋼柱 ${columnOrientation} 向${shearLugEccentricMomentKNm > 0 ? `；含剪力榫偏心彎矩 +${formatMoment(shearLugEccentricMomentKNm, unit, 1)}` : ''}）`,
@@ -2998,15 +2894,12 @@ export function analyzeSteelBasePlate(
     {
       id: 'bp-thickness',
       title: '柱底板 2D Plate FEM 抗彎厚度檢核',
-      codeRef:
-        method === 'LRFD'
-          ? '2D 板 FEM · φb·Fy·tp²/4 (φb=0.90)'
-          : '2D 板 FEM · 0.75·Fy·tp²/6 (ASD)',
+      codeRef: '2D 板 FEM · φb·Fy·tp²/4 (φb=0.90)',
       demand: `FEM M_max = ${formatUnitMoment(femMDesignKNmPerM, 2)} → tp,req = ${tpReqMm.toFixed(1)} mm (壓側 ${tpCompReqMm.toFixed(1)} / 拉側 ${tpTensReqMm.toFixed(1)})`,
-      capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id}，${method === 'ASD' ? 'Ma' : 'φMn'} = ${formatUnitMoment(femPlateCapKNmPerM, 2)})`,
+      capacity: `配置 tp = ${input.plateThicknessMm.toFixed(1)} mm (${plateMat.id}，φMn = ${formatUnitMoment(femPlateCapKNmPerM, 2)})`,
       ratio: plateThicknessRatio,
       pass: plateThicknessRatio <= 1.0,
-      note: `Mindlin-Reissner Q4 網格 ${femMeshLabel}（2×2 高斯積分＋物理設計帶平滑平均）：Mxx=${knToTonf(femMxxKNmPerM).toFixed(2)}, Myy=${knToTonf(femMyyKNmPerM).toFixed(2)}, Mxy=${knToTonf(femMxyKNmPerM).toFixed(2)}, M_princ=${knToTonf(femMPrincipalKNmPerM).toFixed(2)} tonf·m/m，最大撓度 ${femMaxDeflectionMm.toFixed(2)} mm`,
+      note: `Mindlin-Reissner Q4 ${femMeshLabel}（${femMeshType === 'smoothed_anchor' ? '錨栓貼合平滑網格' : '正交網格'} · ${femSupportMode === 'winkler' ? `Winkler 彈性基礎 ks=${(femWinklerKsNPerMm3 * 101.97162).toFixed(0)} kgf/cm³, ${femWinklerIterations} iter` : '剛性線性接觸'} · 節點平均）：Mxx=${knToTonf(femMxxKNmPerM).toFixed(2)}, Myy=${knToTonf(femMyyKNmPerM).toFixed(2)}, Mxy=${knToTonf(femMxyKNmPerM).toFixed(2)} tonf·m/m，最大相對撓度 ${femMaxDeflectionMm.toFixed(2)} mm`,
     },
     {
       id: 'anchor-tension',
@@ -3135,9 +3028,17 @@ export function analyzeSteelBasePlate(
     femMxyKNmPerM,
     femMPrincipalKNmPerM,
     femMDesignKNmPerM,
+    femVxxKNPerM,
+    femVyyKNPerM,
     femPlateCapKNmPerM,
     femMaxDeflectionMm,
     femMeshLabel,
+    femMeshType,
+    femSupportMode,
+    femWinklerKsNPerMm3,
+    femWinklerIterations,
+    femWinklerQMaxMpa,
+    femContour,
     tensionAnchorCount,
     anchorAreaMm2,
     anchorTensionAreaAtMm2,
@@ -3357,7 +3258,7 @@ export function createDefaultSteelModel(): import('../types/steel').SteelDesignM
       shearLugDepthMm: 150,
       shearLugWidthMm: 300,
       groutThicknessMm: 50,
-      femMeshSize: 64,
+      femMeshSize: 30,
     },
   };
 }

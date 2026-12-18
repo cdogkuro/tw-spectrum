@@ -49,6 +49,7 @@ export function loadSteelDraft(): SteelDraft | null {
       parsed.schemaVersion = CURRENT_DRAFT_SCHEMA_VERSION;
     }
     parsed.model.unitSystem = 'tf-m';
+    parsed.model.designMethod = 'LRFD';
     return parsed;
   } catch {
     return null;
@@ -72,7 +73,13 @@ export async function listSteelRecords(): Promise<SavedSteelRecord[]> {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as SavedSteelRecord[];
     return Array.isArray(parsed)
-      ? parsed.sort((a, b) => b.updatedAt - a.updatedAt)
+      ? parsed
+          .map((rec) => ({
+            ...rec,
+            model: { ...rec.model, designMethod: 'LRFD' as const },
+            summary: { ...rec.summary, designMethod: 'LRFD' as const },
+          }))
+          .sort((a, b) => b.updatedAt - a.updatedAt)
       : [];
   } catch {
     return [];
