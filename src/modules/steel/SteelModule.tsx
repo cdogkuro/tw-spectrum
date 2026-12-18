@@ -120,6 +120,7 @@ import type {
   SteelSectionCategory,
   SteelSubTab,
 } from './types/steel';
+import { BasePlateAutoDesignPanel } from './components/BasePlateAutoDesignPanel';
 import {
   buildSteelReportPreview,
   exportSteelPdfReport,
@@ -4585,6 +4586,15 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </span>
                 </div>
               </div>
+              <BasePlateAutoDesignPanel
+                input={model.baseplate}
+                method={model.designMethod}
+                unit={model.unitSystem}
+                onApply={(nextInput, label) => {
+                  setModel((p) => ({ ...p, baseplate: nextInput }));
+                  showToast(`已套用自動設計：${label}`);
+                }}
+              />
               <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
                 <div className="rounded-[6px] border border-slate-200 bg-white p-3.5 dark:border-[#212c3d] dark:bg-[#151c27]">
                   <div className="text-[11px] font-medium text-slate-500 dark:text-[#8494a7]">
