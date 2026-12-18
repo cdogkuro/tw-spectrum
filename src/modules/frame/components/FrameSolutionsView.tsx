@@ -470,7 +470,7 @@ const UnitDisplacementDiagramSvg: React.FC<{
             y1={toY(ni.y)}
             x2={toX(nj.x)}
             y2={toY(nj.y)}
-            className="stroke-slate-400/75 dark:stroke-slate-600"
+            className="stroke-slate-400/75 dark:stroke-slate-400/70"
             strokeWidth={1.25}
             strokeDasharray="4 3"
           />

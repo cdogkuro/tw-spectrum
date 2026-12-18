@@ -357,7 +357,8 @@ const TaiwanDynamicsSpectrumSvg: React.FC<{
             x2={W - padR}
             y2={sy(val)}
             stroke="currentColor"
-            className="text-slate-200 dark:text-slate-800"
+            strokeWidth={i === 0 ? 1.2 : 1}
+            className={i === 0 ? 'text-slate-400 dark:text-slate-500' : 'text-slate-200 dark:text-slate-700'}
             strokeDasharray={i === 0 ? undefined : '3 3'}
           />
           <text
@@ -365,7 +366,7 @@ const TaiwanDynamicsSpectrumSvg: React.FC<{
             y={sy(val) + 3.5}
             textAnchor="end"
             fontSize={10}
-            className="fill-slate-500 dark:fill-slate-400 font-mono"
+            className="fill-slate-600 dark:fill-slate-200 font-mono"
           >
             {val.toFixed(2)}
           </text>
@@ -381,7 +382,8 @@ const TaiwanDynamicsSpectrumSvg: React.FC<{
             x2={sx(t)}
             y2={padT + plotH}
             stroke="currentColor"
-            className="text-slate-200 dark:text-slate-800"
+            strokeWidth={i === 0 ? 1.2 : 1}
+            className={i === 0 ? 'text-slate-400 dark:text-slate-500' : 'text-slate-200 dark:text-slate-700'}
             strokeDasharray={i === 0 ? undefined : '3 3'}
           />
           <text
@@ -389,7 +391,7 @@ const TaiwanDynamicsSpectrumSvg: React.FC<{
             y={H - 12}
             textAnchor="middle"
             fontSize={10}
-            className="fill-slate-500 dark:fill-slate-400 font-mono"
+            className="fill-slate-600 dark:fill-slate-200 font-mono"
           >
             {t.toFixed(1)}s
           </text>
@@ -397,8 +399,8 @@ const TaiwanDynamicsSpectrumSvg: React.FC<{
       ))}
 
       {/* Curves */}
-      <path d={elasticPath} fill="none" stroke="#94a3b8" strokeWidth={1.8} strokeDasharray="5 3" />
-      <path d={designPath} fill="none" stroke="#2563eb" strokeWidth={2.5} />
+      <path d={elasticPath} fill="none" className="stroke-slate-400 dark:stroke-slate-300" strokeWidth={1.8} strokeDasharray="5 3" />
+      <path d={designPath} fill="none" className="stroke-blue-600 dark:stroke-sky-400" strokeWidth={2.5} />
 
       {/* Modal Period Markers */}
       {result.modes.slice(0, 6).map((m, idx) => {
@@ -420,7 +422,7 @@ const TaiwanDynamicsSpectrumSvg: React.FC<{
               stroke={color}
               strokeWidth={isActive ? 2 : 1.2}
               strokeDasharray="3 2"
-              opacity={isActive ? 1 : 0.65}
+              opacity={isActive ? 1 : 0.72}
             />
             <circle
               cx={px}
@@ -447,12 +449,12 @@ const TaiwanDynamicsSpectrumSvg: React.FC<{
 
       {/* Legend */}
       <g fontSize={10}>
-        <line x1={W - 235} y1={24} x2={W - 211} y2={24} stroke="#94a3b8" strokeWidth={2} strokeDasharray="4 2" />
-        <text x={W - 205} y={27} className="fill-slate-500 dark:fill-slate-400">
+        <line x1={W - 235} y1={24} x2={W - 211} y2={24} className="stroke-slate-400 dark:stroke-slate-300" strokeWidth={2} strokeDasharray="4 2" />
+        <text x={W - 205} y={27} className="fill-slate-600 dark:fill-slate-200">
           彈性譜 {result.spectrum.activeSpectrumSymbol}(T)
         </text>
-        <line x1={W - 115} y1={24} x2={W - 91} y2={24} stroke="#2563eb" strokeWidth={2.5} />
-        <text x={W - 85} y={27} className="fill-slate-700 dark:fill-slate-200 font-semibold">
+        <line x1={W - 115} y1={24} x2={W - 91} y2={24} className="stroke-blue-600 dark:stroke-sky-400" strokeWidth={2.5} />
+        <text x={W - 85} y={27} className="fill-slate-700 dark:fill-slate-100 font-semibold">
           設計譜 Sa_design(T)
         </text>
       </g>
@@ -464,7 +466,7 @@ const TaiwanDynamicsSpectrumSvg: React.FC<{
         textAnchor="middle"
         fontSize={10}
         transform={`rotate(-90 12 ${padT + plotH / 2})`}
-        className="fill-slate-500 dark:fill-slate-400"
+        className="fill-slate-600 dark:fill-slate-200 font-medium"
       >
         譜加速度 (g)
       </text>

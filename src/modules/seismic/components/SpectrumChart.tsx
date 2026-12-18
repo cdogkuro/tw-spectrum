@@ -192,20 +192,20 @@ export const SpectrumChart: React.FC<SpectrumChartProps> = ({
   const useDarkColors = isDark && !compactForPrint;
   const colors = useDarkColors
     ? {
-        bg: '#111827',
-        grid: '#1E293B',
-        axis: '#64748B',
-        text: '#CBD5E1',
-        muted: '#94A3B8',
+        bg: '#0B111E',
+        grid: '#2D3F59',
+        axis: '#94A3B8',
+        text: '#F1F5F9',
+        muted: '#CBD5E1',
         dbe: '#38BDF8',
-        dbeFill: 'rgba(56, 189, 248, 0.10)',
+        dbeFill: 'rgba(56, 189, 248, 0.12)',
         mce: '#FBBF24',
-        baseDbe: '#94A3B8',
-        baseMce: '#78716C',
-        compare: '#A78BFA',
-        structMarker: '#F43F5E',
+        baseDbe: '#CBD5E1',
+        baseMce: '#A8A29E',
+        compare: '#C4B5FD',
+        structMarker: '#FB7185',
         probeMarker: '#22D3EE',
-        corner: '#475569',
+        corner: '#7C93B2',
       }
     : {
         bg: '#FFFFFF',

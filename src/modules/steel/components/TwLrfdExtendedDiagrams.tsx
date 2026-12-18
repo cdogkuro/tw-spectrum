@@ -31,14 +31,14 @@ function getPalette(isDark: boolean): Palette {
   if (isDark) {
     return {
       bg: '#090c10',
-      grid: '#1e293b',
+      grid: '#2d4059',
       steelFill: '#1e3a5f',
       steelStroke: '#38bdf8',
       concreteFill: '#1c2430',
-      concreteStroke: '#64748b',
+      concreteStroke: '#8fa3bd',
       accent: '#10b981',
-      ink: '#f1f5f9',
-      muted: '#94a3b8',
+      ink: '#f8fafc',
+      muted: '#cbd5e1',
       ok: '#10b981',
       warn: '#f59e0b',
       ng: '#ef4444',

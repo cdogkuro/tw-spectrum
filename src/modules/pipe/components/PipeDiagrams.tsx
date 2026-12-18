@@ -18,14 +18,14 @@ function renderSingleCrossSection(
   const H = 330;
 
   const bg = isDark ? '#0b1018' : '#f8fafc';
-  const gridColor = isDark ? '#162032' : '#e2e8f0';
+  const gridColor = isDark ? '#2a3c54' : '#e2e8f0';
   const soilFill = isDark ? '#182130' : '#f1ede4';
-  const soilStroke = isDark ? '#2a384e' : '#cbd5e1';
+  const soilStroke = isDark ? '#4a6180' : '#cbd5e1';
   const pavementFill = isDark ? '#273449' : '#64748b';
   const beddingFill = isDark ? '#1e2c3f' : '#e5dfd1';
-  const dimColor = isDark ? '#94a3b8' : '#475569';
-  const textMain = isDark ? '#e2e8f0' : '#0f172a';
-  const textSub = isDark ? '#94a3b8' : '#64748b';
+  const dimColor = isDark ? '#cbd5e1' : '#475569';
+  const textMain = isDark ? '#f1f5f9' : '#0f172a';
+  const textSub = isDark ? '#cbd5e1' : '#64748b';
 
   const isCase1 = mode === 'case1';
   const coverM = isCase1 ? result.case1.coverDepthM : result.case2.coverDepthM;
@@ -716,9 +716,9 @@ export const PipeCoverCurveSvg: React.FC<CoverCurveProps> = ({
   const hovered = hoverIdx !== null ? pts[hoverIdx] : null;
 
   const bg = isDark ? '#0b1018' : '#ffffff';
-  const grid = isDark ? '#1e293b' : '#e2e8f0';
-  const axis = isDark ? '#64748b' : '#475569';
-  const label = isDark ? '#cbd5e1' : '#334155';
+  const grid = isDark ? '#334660' : '#e2e8f0';
+  const axis = isDark ? '#94a3b8' : '#475569';
+  const label = isDark ? '#e2e8f0' : '#334155';
   const c1Color = isDark ? '#fbbf24' : '#d97706';
   const c2Color = isDark ? '#38bdf8' : '#2563eb';
   const limitColor = isDark ? '#f87171' : '#dc2626';

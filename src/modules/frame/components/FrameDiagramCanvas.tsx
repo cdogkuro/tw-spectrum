@@ -1207,22 +1207,22 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
   };
 
   const colors = {
-    bg: isDark ? '#0F172A' : '#FFFFFF',
-    grid: isDark ? '#1E293B' : '#F1F5F9',
-    member: isDark ? '#CBD5E1' : '#1E293B',
-    memberDim: isDark ? '#475569' : '#94A3B8',
-    supportStroke: isDark ? '#94A3B8' : '#334155',
+    bg: isDark ? '#0B111E' : '#FFFFFF',
+    grid: isDark ? '#253449' : '#E8EEF5',
+    member: isDark ? '#E2E8F0' : '#1E293B',
+    memberDim: isDark ? '#7A90AD' : '#94A3B8',
+    supportStroke: isDark ? '#CBD5E1' : '#334155',
     supportFill: isDark ? '#1E293B' : '#E2E8F0',
     nodeFill: isDark ? '#0F172A' : '#FFFFFF',
     nodeStroke: isDark ? '#38BDF8' : '#0284C7',
-    text: isDark ? '#E2E8F0' : '#0F172A',
-    mutedText: isDark ? '#94A3B8' : '#64748B',
+    text: isDark ? '#F1F5F9' : '#0F172A',
+    mutedText: isDark ? '#CBD5E1' : '#475569',
     load: isDark ? '#FB7185' : '#DC2626',
     pointLoad: isDark ? '#FBBF24' : '#D97706',
     reaction: isDark ? '#34D399' : '#059669',
     bmdPos: isDark ? '#38BDF8' : '#0284C7',
-    bmdNeg: isDark ? '#F59E0B' : '#D97706',
-    sfd: isDark ? '#A78BFA' : '#7C3AED',
+    bmdNeg: isDark ? '#FBBF24' : '#D97706',
+    sfd: isDark ? '#C4B5FD' : '#7C3AED',
     afdTension: isDark ? '#38BDF8' : '#0284C7',
     afdComp: isDark ? '#FB7185' : '#E11D48',
     deformed: isDark ? '#38BDF8' : '#2563EB',
@@ -1874,14 +1874,17 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
           : `v=${fmtNum(peakDef.v * 1000, 2)} mm`;
         peakAnnot = (
           <g>
-            <circle cx={pkX} cy={pkY} r={3.2} fill={colors.deformed} />
+            <circle cx={pkX} cy={pkY} r={3.4} fill={colors.deformed} stroke={colors.bg} strokeWidth={1.2} />
             <text
               x={lx}
               y={ly + 3}
               textAnchor="middle"
-              fill={colors.deformed}
-              fontSize={10}
+              fill={isDark ? '#7DD3FC' : colors.deformed}
+              fontSize={10.5}
               fontWeight={700}
+              stroke={colors.bg}
+              strokeWidth={3}
+              paintOrder="stroke"
               className="font-mono"
             >
               {vText}
@@ -1896,11 +1899,11 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
             <polyline
               points={pts.join(' ')}
               fill="none"
-              stroke={isDark ? '#64748B' : '#94A3B8'}
+              stroke={isDark ? '#94A3B8' : '#94A3B8'}
               strokeWidth={compact ? 1.5 : 1.8}
               strokeDasharray="4 4"
               strokeLinecap="round"
-              opacity={0.75}
+              opacity={isDark ? 0.85 : 0.75}
             />
           </g>
         );
@@ -2185,9 +2188,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                   y1={0}
                   x2={sx}
                   y2={height}
-                  stroke={isDark ? '#334155' : '#CBD5E1'}
-                  strokeOpacity={isMajor ? 0.45 : 0.2}
-                  strokeWidth={isMajor ? 0.9 : 0.6}
+                  stroke={isDark ? '#4B6384' : '#CBD5E1'}
+                  strokeOpacity={isMajor ? (isDark ? 0.62 : 0.55) : isDark ? 0.3 : 0.25}
+                  strokeWidth={isMajor ? 1.0 : 0.65}
                   pointerEvents="none"
                 />
               );
@@ -2204,9 +2207,9 @@ const SingleFrameSvg: React.FC<SingleDiagramProps> = ({
                   y1={sy}
                   x2={width}
                   y2={sy}
-                  stroke={isDark ? '#334155' : '#CBD5E1'}
-                  strokeOpacity={isMajor ? 0.45 : 0.2}
-                  strokeWidth={isMajor ? 0.9 : 0.6}
+                  stroke={isDark ? '#4B6384' : '#CBD5E1'}
+                  strokeOpacity={isMajor ? (isDark ? 0.62 : 0.55) : isDark ? 0.3 : 0.25}
+                  strokeWidth={isMajor ? 1.0 : 0.65}
                   pointerEvents="none"
                 />
               );

@@ -441,14 +441,14 @@ export const BasePlate3DObliqueGroup: React.FC<BasePlate3DObliqueProps> = ({
       isDark
         ? {
             bg: '#090c10',
-            ink: '#f1f5f9',
-            muted: '#8494a7',
+            ink: '#f8fafc',
+            muted: '#cbd5e1',
             accent: '#38bdf8',
             ok: '#10b981',
             warn: '#f59e0b',
             ng: '#ef4444',
             pedRgb: [51, 65, 85] as [number, number, number],
-            pedStroke: '#64748b',
+            pedStroke: '#94a3b8',
             groutRgb: [217, 152, 54] as [number, number, number],
             groutStroke: '#fbbf24',
             plateRgb: [45, 76, 114] as [number, number, number],

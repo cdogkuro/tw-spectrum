@@ -661,14 +661,21 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       gridHelper = new THREE.GridHelper(
         60,
         30,
-        dark ? 0x212c3d : 0x94a3b8,
-        dark ? 0x151c27 : 0xcbd5e1
+        dark ? 0x4b6587 : 0x94a3b8,
+        dark ? 0x263549 : 0xcbd5e1
       );
       gridHelper.position.y = 0.0;
       const b = boundsRef.current;
       gridHelper.position.x = b.cx;
       gridHelper.position.z = -b.cy;
       groundGroup.add(gridHelper);
+      ghostGroup.children.forEach((child) => {
+        if (child instanceof THREE.LineSegments && child.material instanceof THREE.LineBasicMaterial) {
+          child.material.color.setHex(dark ? 0xcbd5e1 : 0x64748b);
+          child.material.opacity = dark ? 0.52 : 0.42;
+          child.material.needsUpdate = true;
+        }
+      });
       requestRender();
     };
 
@@ -795,9 +802,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           new THREE.Float32BufferAttribute(ghostPositions, 3)
         );
         const ghostMat = new THREE.LineBasicMaterial({
-          color: 0x94a3b8,
+          color: stateRef.current.isDark ? 0xcbd5e1 : 0x64748b,
           transparent: true,
-          opacity: 0.35,
+          opacity: stateRef.current.isDark ? 0.52 : 0.42,
         });
         const ghostLines = new THREE.LineSegments(ghostGeo, ghostMat);
         ghostGroup.add(ghostLines);

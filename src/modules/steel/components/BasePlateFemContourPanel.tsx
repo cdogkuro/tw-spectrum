@@ -223,8 +223,8 @@ const SingleContourMap: React.FC<SingleContourCanvasProps> = ({
 
     // 2. Crisp curved white FEM element mesh polylines (signature midas Design+ look)
     if (showMesh) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.80)';
-      ctx.lineWidth = nx > 40 ? 0.48 : 0.68;
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.86)' : 'rgba(255,255,255,0.80)';
+      ctx.lineWidth = nx > 40 ? 0.52 : 0.72;
       ctx.lineJoin = 'round';
       ctx.beginPath();
       for (let ix = 0; ix <= nx; ix++) {
@@ -516,8 +516,8 @@ const SingleContourMap: React.FC<SingleContourCanvasProps> = ({
               width={drawW}
               height={drawH}
               fill="none"
-              stroke={isDark ? '#64748b' : '#94a3b8'}
-              strokeWidth={0.9}
+              stroke={isDark ? '#94a3b8' : '#94a3b8'}
+              strokeWidth={1.0}
             />
 
             {/* Column section outline */}
@@ -629,8 +629,8 @@ const SingleContourMap: React.FC<SingleContourCanvasProps> = ({
                 width={legendBarW}
                 height={legendBarH}
                 fill="none"
-                stroke={isDark ? '#475569' : '#94a3b8'}
-                strokeWidth={0.6}
+                stroke={isDark ? '#94a3b8' : '#94a3b8'}
+                strokeWidth={0.75}
               />
 
               {/* Staggered 13 boundary tick labels (even below, odd above — exact midas layout) */}
@@ -645,9 +645,9 @@ const SingleContourMap: React.FC<SingleContourCanvasProps> = ({
                     x={tx}
                     y={ty}
                     textAnchor={anchor}
-                    fontSize={compact ? 8.3 : 9.4}
-                    fontWeight={j === 0 || j === 12 ? 700 : 500}
-                    fill={isDark ? '#cbd5e1' : '#1e293b'}
+                    fontSize={compact ? 8.4 : 9.5}
+                    fontWeight={j === 0 || j === 12 ? 700 : 600}
+                    fill={isDark ? '#f1f5f9' : '#1e293b'}
                     fontFamily="JetBrains Mono, Consolas, monospace"
                   >
                     {formatMidasTick(tVal)}
@@ -659,10 +659,10 @@ const SingleContourMap: React.FC<SingleContourCanvasProps> = ({
         </div>
 
         {/* Live Element Probe Strip */}
-        <div className="mt-1 flex min-h-[22px] flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-slate-100 pt-1.5 font-mono text-[10px] text-slate-600 dark:border-[#1c2636] dark:text-[#94a3b8]">
+        <div className="mt-1 flex min-h-[22px] flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-slate-100 pt-1.5 font-mono text-[10px] text-slate-600 dark:border-[#1c2636] dark:text-[#cbd5e1]">
           {hoverInfo ? (
             <>
-              <span className="font-semibold text-slate-800 dark:text-[#e2e8f0]">
+              <span className="font-semibold text-slate-800 dark:text-[#f8fafc]">
                 ({hoverInfo.xMm.toFixed(0)}, {hoverInfo.yMm.toFixed(0)}) mm
                 {hoverInfo.clamped ? ' · 柱斷面剛域' : ''}
               </span>
@@ -676,7 +676,7 @@ const SingleContourMap: React.FC<SingleContourCanvasProps> = ({
               <span>
                 範圍：{formatMidasTick(legendScale.trueMin)} ～ {formatMidasTick(legendScale.trueMax)} {unitLabel}
               </span>
-              <span className="text-slate-400 dark:text-[#64748b]">移至網格檢視單元內力</span>
+              <span className="text-slate-500 dark:text-[#94a3b8]">移至網格檢視單元內力</span>
             </>
           )}
         </div>

@@ -37,6 +37,7 @@ import {
   type TruckAxleInput,
 } from '../engine/influenceLineSolver';
 import { MathBlock } from './MathFormula';
+import { useIsDarkMode } from '../../../hooks/useIsDarkMode';
 
 interface FrameInfluenceLineViewProps {
   result: FrameAnalysisResult;
@@ -55,7 +56,18 @@ export const FrameInfluenceLineView: React.FC<FrameInfluenceLineViewProps> = ({
   result,
   onSelectionChange,
 }) => {
+  const isDark = useIsDarkMode();
   const fUnit = result.model.unitSystem === 'tf-m' ? 'tf' : 'kN';
+  const chartColors = {
+    grid: isDark ? '#334660' : '#cbd5e1',
+    gridOpacity: isDark ? 0.65 : 0.55,
+    axis: isDark ? '#7c93b2' : '#94a3b8',
+    tick: isDark ? '#cbd5e1' : '#475569',
+    zeroLine: isDark ? '#94a3b8' : '#475569',
+    nodeLine: isDark ? '#64748b' : '#94a3b8',
+    nodeLabel: isDark ? '#e2e8f0' : '#475569',
+    sectionLine: isDark ? '#38bdf8' : '#2563eb',
+  };
 
   const paths = useMemo(() => detectInfluencePaths(result), [result]);
   const targetOptions = useMemo(() => getAvailableInfluenceTargets(result), [result]);
@@ -466,36 +478,42 @@ export const FrameInfluenceLineView: React.FC<FrameInfluenceLineViewProps> = ({
                   <stop offset="95%" stopColor="#e11d48" stopOpacity={0.32} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.22} />
+              <CartesianGrid
+                strokeDasharray="3 3"
+                stroke={chartColors.grid}
+                strokeOpacity={chartColors.gridOpacity}
+              />
               <XAxis
                 dataKey="x"
                 type="number"
                 domain={[activePath.xMin, activePath.xMax]}
-                tick={{ fontSize: 11, fill: '#64748b' }}
+                tick={{ fontSize: 11, fill: chartColors.tick, fontWeight: isDark ? 500 : 400 }}
                 tickFormatter={(v: number) => `${fmtNum(v, 1)}m`}
-                axisLine={{ stroke: '#94a3b8' }}
+                axisLine={{ stroke: chartColors.axis }}
+                tickLine={{ stroke: chartColors.axis }}
               />
               <YAxis
-                tick={{ fontSize: 11, fill: '#64748b' }}
+                tick={{ fontSize: 11, fill: chartColors.tick, fontWeight: isDark ? 500 : 400 }}
                 tickFormatter={(v: number) => fmtNum(v, 2)}
-                axisLine={{ stroke: '#94a3b8' }}
+                axisLine={{ stroke: chartColors.axis }}
+                tickLine={{ stroke: chartColors.axis }}
                 width={56}
               />
-              <ReferenceLine y={0} stroke="#475569" strokeWidth={1.6} />
+              <ReferenceLine y={0} stroke={chartColors.zeroLine} strokeWidth={1.6} />
 
               {/* Structural Node / Support Reference Lines */}
               {activePath.nodes.map((nd) => (
                 <ReferenceLine
                   key={`il-node-${nd.nodeId}`}
                   x={nd.x}
-                  stroke="#94a3b8"
+                  stroke={chartColors.nodeLine}
                   strokeDasharray="3 3"
                   strokeWidth={1.2}
                   label={{
                     value: nd.label,
                     position: 'top',
-                    fill: '#475569',
-                    fontSize: 10,
+                    fill: chartColors.nodeLabel,
+                    fontSize: 10.5,
                     fontWeight: 600,
                   }}
                 />
@@ -505,13 +523,13 @@ export const FrameInfluenceLineView: React.FC<FrameInfluenceLineViewProps> = ({
               {il.sectionGlobalX !== undefined && (
                 <ReferenceLine
                   x={il.sectionGlobalX}
-                  stroke="#2563eb"
+                  stroke={chartColors.sectionLine}
                   strokeDasharray="5 3"
                   strokeWidth={1.8}
                   label={{
                     value: `斷面 x₀`,
                     position: 'insideTopRight',
-                    fill: '#2563eb',
+                    fill: chartColors.sectionLine,
                     fontSize: 10.5,
                     fontWeight: 700,
                   }}

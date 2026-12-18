@@ -1628,7 +1628,7 @@ const ShearWallPlanSvg: React.FC<ShearWallPlanSvgProps> = ({
           y={toSy(input.planDepthY)}
           width={input.planWidthX * scale}
           height={input.planDepthY * scale}
-          className="fill-white dark:fill-slate-900 stroke-slate-300 dark:stroke-slate-700"
+          className="fill-white dark:fill-slate-900 stroke-slate-300 dark:stroke-slate-600"
           strokeWidth={1.5}
           strokeDasharray="5 3"
         />
@@ -1637,7 +1637,7 @@ const ShearWallPlanSvg: React.FC<ShearWallPlanSvgProps> = ({
         <text
           x={toSx(0)}
           y={toSy(0) + 16}
-          className="fill-slate-400 text-[10px] font-mono"
+          className="fill-slate-500 dark:fill-slate-300 text-[10px] font-mono"
         >
           (0, 0)
         </text>
@@ -1645,7 +1645,7 @@ const ShearWallPlanSvg: React.FC<ShearWallPlanSvgProps> = ({
           x={toSx(input.planWidthX / 2)}
           y={toSy(0) + 18}
           textAnchor="middle"
-          className="fill-slate-500 dark:fill-slate-400 text-[10px] font-mono"
+          className="fill-slate-600 dark:fill-slate-200 text-[10px] font-mono"
         >
           Bx = {input.planWidthX.toFixed(1)} m
         </text>
@@ -1653,7 +1653,7 @@ const ShearWallPlanSvg: React.FC<ShearWallPlanSvgProps> = ({
           x={toSx(0) - 10}
           y={toSy(input.planDepthY / 2)}
           textAnchor="end"
-          className="fill-slate-500 dark:fill-slate-400 text-[10px] font-mono"
+          className="fill-slate-600 dark:fill-slate-200 text-[10px] font-mono"
         >
           By = {input.planDepthY.toFixed(1)} m
         </text>
@@ -1914,7 +1914,7 @@ const DeepBeamStmSvg: React.FC<DeepBeamStmSvgProps> = ({
           y={y0}
           width={beamW}
           height={beamH}
-          className="fill-white dark:fill-slate-900 stroke-slate-400 dark:stroke-slate-600"
+          className="fill-white dark:fill-slate-900 stroke-slate-400 dark:stroke-slate-500"
           strokeWidth={1.75}
         />
 
@@ -2302,14 +2302,15 @@ const DeepBeamDeflectionSvg: React.FC<DeepBeamDeflectionSvgProps> = ({
                 y1={gy}
                 x2={W - padR}
                 y2={gy}
-                className="stroke-slate-200 dark:stroke-slate-800"
-                strokeWidth={1}
+                className={frac === 0 ? 'stroke-slate-300 dark:stroke-slate-500' : 'stroke-slate-200 dark:stroke-slate-700'}
+                strokeWidth={frac === 0 ? 1.2 : 1}
+                strokeDasharray={frac === 0 ? undefined : '3 3'}
               />
               <text
                 x={padL - 6}
                 y={gy + 3}
                 textAnchor="end"
-                className="fill-slate-400 text-[9px] font-mono"
+                className="fill-slate-600 dark:fill-slate-200 text-[9px] font-mono"
               >
                 {val.toFixed(2)}
               </text>
@@ -2324,7 +2325,7 @@ const DeepBeamDeflectionSvg: React.FC<DeepBeamDeflectionSvgProps> = ({
         <path
           d={bendingPath}
           fill="none"
-          stroke="#0891b2"
+          className="stroke-cyan-600 dark:stroke-cyan-400"
           strokeWidth={1.8}
           strokeDasharray="5 3"
         />
@@ -2333,7 +2334,7 @@ const DeepBeamDeflectionSvg: React.FC<DeepBeamDeflectionSvgProps> = ({
         <path
           d={totalPath}
           fill="none"
-          stroke="#2563eb"
+          className="stroke-blue-600 dark:stroke-sky-400"
           strokeWidth={2.4}
         />
 
@@ -2341,7 +2342,7 @@ const DeepBeamDeflectionSvg: React.FC<DeepBeamDeflectionSvgProps> = ({
         <text
           x={padL}
           y={13}
-          className="fill-slate-500 dark:fill-slate-400 text-[9px] font-mono"
+          className="fill-slate-600 dark:fill-slate-200 text-[9px] font-mono font-medium"
         >
           向下撓度 (mm)
         </text>
@@ -2349,26 +2350,26 @@ const DeepBeamDeflectionSvg: React.FC<DeepBeamDeflectionSvgProps> = ({
           x={W - padR}
           y={H - 8}
           textAnchor="end"
-          className="fill-slate-400 text-[9px] font-mono"
+          className="fill-slate-600 dark:fill-slate-200 text-[9px] font-mono"
         >
           x = {spanL.toFixed(1)} m
         </text>
         <text
           x={padL}
           y={H - 8}
-          className="fill-slate-400 text-[9px] font-mono"
+          className="fill-slate-600 dark:fill-slate-200 text-[9px] font-mono"
         >
           0 m
         </text>
 
         {/* Compact Legend */}
         <g transform={`translate(${W - 225}, 8)`} className="text-[9px] font-sans">
-          <line x1={0} y1={4} x2={16} y2={4} stroke="#0891b2" strokeWidth={1.8} strokeDasharray="4 2" />
-          <text x={20} y={7} className="fill-slate-600 dark:fill-slate-300">
+          <line x1={0} y1={4} x2={16} y2={4} className="stroke-cyan-600 dark:stroke-cyan-400" strokeWidth={1.8} strokeDasharray="4 2" />
+          <text x={20} y={7} className="fill-slate-600 dark:fill-slate-200">
             純彎 (Euler)
           </text>
-          <line x1={82} y1={4} x2={98} y2={4} stroke="#2563eb" strokeWidth={2.4} />
-          <text x={102} y={7} className="fill-slate-600 dark:fill-slate-300">
+          <line x1={82} y1={4} x2={98} y2={4} className="stroke-blue-600 dark:stroke-sky-400" strokeWidth={2.4} />
+          <text x={102} y={7} className="fill-slate-700 dark:fill-slate-100 font-medium">
             含剪力 (Timoshenko)
           </text>
         </g>

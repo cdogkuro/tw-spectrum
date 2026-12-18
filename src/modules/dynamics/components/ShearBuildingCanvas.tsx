@@ -93,13 +93,13 @@ export const ShearBuildingCanvas: React.FC<ShearBuildingCanvasProps> = ({
   const palette = useMemo(
     () => ({
       bg: isDark ? '#0b1220' : '#f8fafc',
-      grid: isDark ? '#1e293b' : '#e2e8f0',
-      ground: isDark ? '#334155' : '#94a3b8',
-      ghost: isDark ? '#475569' : '#cbd5e1',
+      grid: isDark ? '#2d4059' : '#e2e8f0',
+      ground: isDark ? '#64748b' : '#94a3b8',
+      ghost: isDark ? '#7a90ad' : '#cbd5e1',
       slabFill: isDark ? '#1e293b' : '#ffffff',
-      slabStroke: isDark ? '#64748b' : '#334155',
-      textPrimary: isDark ? '#f1f5f9' : '#0f172a',
-      textMuted: isDark ? '#94a3b8' : '#64748b',
+      slabStroke: isDark ? '#94a3b8' : '#334155',
+      textPrimary: isDark ? '#f8fafc' : '#0f172a',
+      textMuted: isDark ? '#cbd5e1' : '#64748b',
       accent: MODE_COLORS[safeModeIdx % MODE_COLORS.length],
     }),
     [isDark, safeModeIdx]

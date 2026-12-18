@@ -20,6 +20,7 @@ import type {
   TensionOnlyMemberIterStatus,
 } from '../types/frame';
 import { cleanZero, fmtNum } from '../engine/matrixMath';
+import { useIsDarkMode } from '../../../hooks/useIsDarkMode';
 
 interface TensionOnlyConvergenceChartProps {
   summary: TensionOnlyAnalysisSummary;
@@ -133,6 +134,17 @@ export const TensionOnlyConvergenceChart: React.FC<TensionOnlyConvergenceChartPr
   summary,
   fUnit,
 }) => {
+  const isDark = useIsDarkMode();
+  const chartColors = {
+    grid: isDark ? '#334660' : '#cbd5e1',
+    gridOpacity: isDark ? 0.65 : 0.55,
+    axis: isDark ? '#7c93b2' : '#cbd5e1',
+    tick: isDark ? '#cbd5e1' : '#475569',
+    zeroLine: isDark ? '#fb7185' : '#e11d48',
+    stiffTick: isDark ? '#38bdf8' : '#0891b2',
+    dispTick: isDark ? '#fbbf24' : '#d97706',
+    legendColor: isDark ? '#e2e8f0' : '#334155',
+  };
   const [memberMetric, setMemberMetric] = useState<'axial' | 'elongation'>('axial');
 
   const steps = summary.steps;
@@ -307,30 +319,35 @@ export const TensionOnlyConvergenceChart: React.FC<TensionOnlyConvergenceChartPr
                   data={forceData}
                   margin={{ top: 12, right: 16, left: 4, bottom: 4 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} />
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke={chartColors.grid}
+                    strokeOpacity={chartColors.gridOpacity}
+                  />
                   <XAxis
                     dataKey="stepLabel"
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                    axisLine={{ stroke: '#cbd5e1' }}
-                    tickLine={false}
+                    tick={{ fontSize: 11, fill: chartColors.tick, fontWeight: isDark ? 500 : 400 }}
+                    axisLine={{ stroke: chartColors.axis }}
+                    tickLine={{ stroke: chartColors.axis }}
                   />
                   <YAxis
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                    axisLine={{ stroke: '#cbd5e1' }}
-                    tickLine={false}
+                    tick={{ fontSize: 11, fill: chartColors.tick, fontWeight: isDark ? 500 : 400 }}
+                    axisLine={{ stroke: chartColors.axis }}
+                    tickLine={{ stroke: chartColors.axis }}
                     unit={memberMetric === 'axial' ? ` ${fUnit}` : ' mm'}
                     width={62}
                   />
                   <ReferenceLine
                     y={0}
-                    stroke="#e11d48"
+                    stroke={chartColors.zeroLine}
                     strokeDasharray="4 4"
                     strokeWidth={1.5}
                     label={{
                       value: memberMetric === 'axial' ? 'N = 0 拉壓界線' : 'ΔL = 0 鬆弛界線',
                       position: 'insideTopRight',
-                      fill: '#e11d48',
-                      fontSize: 10,
+                      fill: chartColors.zeroLine,
+                      fontSize: 10.5,
+                      fontWeight: 600,
                     }}
                   />
                   <Tooltip
@@ -377,7 +394,7 @@ export const TensionOnlyConvergenceChart: React.FC<TensionOnlyConvergenceChartPr
                       );
                     }}
                   />
-                  <Legend wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />
+                  <Legend wrapperStyle={{ fontSize: 11, paddingTop: 4, color: chartColors.legendColor }} />
                   {memberIds.map((mid, idx) => (
                     <Bar
                       key={mid}
@@ -391,31 +408,36 @@ export const TensionOnlyConvergenceChart: React.FC<TensionOnlyConvergenceChartPr
                 </ComposedChart>
               ) : (
                 <LineChart data={forceData} margin={{ top: 12, right: 16, left: 4, bottom: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} />
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke={chartColors.grid}
+                    strokeOpacity={chartColors.gridOpacity}
+                  />
                   <XAxis
                     dataKey="stepLabel"
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                    axisLine={{ stroke: '#cbd5e1' }}
-                    tickLine={false}
+                    tick={{ fontSize: 11, fill: chartColors.tick, fontWeight: isDark ? 500 : 400 }}
+                    axisLine={{ stroke: chartColors.axis }}
+                    tickLine={{ stroke: chartColors.axis }}
                     padding={{ left: 20, right: 20 }}
                   />
                   <YAxis
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                    axisLine={{ stroke: '#cbd5e1' }}
-                    tickLine={false}
+                    tick={{ fontSize: 11, fill: chartColors.tick, fontWeight: isDark ? 500 : 400 }}
+                    axisLine={{ stroke: chartColors.axis }}
+                    tickLine={{ stroke: chartColors.axis }}
                     unit={memberMetric === 'axial' ? ` ${fUnit}` : ' mm'}
                     width={64}
                   />
                   <ReferenceLine
                     y={0}
-                    stroke="#e11d48"
+                    stroke={chartColors.zeroLine}
                     strokeDasharray="4 4"
                     strokeWidth={1.5}
                     label={{
                       value: memberMetric === 'axial' ? 'N = 0 拉壓臨界線' : 'ΔL = 0 鬆弛界線',
                       position: 'insideTopRight',
-                      fill: '#e11d48',
-                      fontSize: 10,
+                      fill: chartColors.zeroLine,
+                      fontSize: 10.5,
+                      fontWeight: 600,
                     }}
                   />
                   <Tooltip
@@ -462,7 +484,7 @@ export const TensionOnlyConvergenceChart: React.FC<TensionOnlyConvergenceChartPr
                       );
                     }}
                   />
-                  <Legend wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />
+                  <Legend wrapperStyle={{ fontSize: 11, paddingTop: 4, color: chartColors.legendColor }} />
                   {memberIds.map((mid, idx) => {
                     const color = MEMBER_PALETTE[idx % MEMBER_PALETTE.length];
                     return (
@@ -524,29 +546,33 @@ export const TensionOnlyConvergenceChart: React.FC<TensionOnlyConvergenceChartPr
                     <stop offset="95%" stopColor="#0891b2" stopOpacity={0.04} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} />
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  stroke={chartColors.grid}
+                  strokeOpacity={chartColors.gridOpacity}
+                />
                 <XAxis
                   dataKey="stepLabel"
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                  axisLine={{ stroke: '#cbd5e1' }}
-                  tickLine={false}
+                  tick={{ fontSize: 11, fill: chartColors.tick, fontWeight: isDark ? 500 : 400 }}
+                  axisLine={{ stroke: chartColors.axis }}
+                  tickLine={{ stroke: chartColors.axis }}
                   padding={{ left: 20, right: 20 }}
                 />
                 <YAxis
                   yAxisId="stiff"
                   domain={[0, 110]}
-                  tick={{ fontSize: 11, fill: '#0891b2' }}
-                  axisLine={{ stroke: '#cbd5e1' }}
-                  tickLine={false}
+                  tick={{ fontSize: 11, fill: chartColors.stiffTick, fontWeight: isDark ? 500 : 400 }}
+                  axisLine={{ stroke: chartColors.axis }}
+                  tickLine={{ stroke: chartColors.axis }}
                   unit="%"
                   width={46}
                 />
                 <YAxis
                   yAxisId="disp"
                   orientation="right"
-                  tick={{ fontSize: 11, fill: '#d97706' }}
-                  axisLine={{ stroke: '#cbd5e1' }}
-                  tickLine={false}
+                  tick={{ fontSize: 11, fill: chartColors.dispTick, fontWeight: isDark ? 500 : 400 }}
+                  axisLine={{ stroke: chartColors.axis }}
+                  tickLine={{ stroke: chartColors.axis }}
                   unit={` ${queryMeta.unit}`}
                   width={60}
                 />

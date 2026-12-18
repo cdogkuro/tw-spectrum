@@ -62,9 +62,14 @@ const PressureProfileSvg: React.FC<{
   const xOf = (p: number) => pad.left + ((p - minP) / spanP) * plotW;
   const yOf = (z: number) => pad.top + plotH - (z / maxZ) * plotH;
 
-  const gridColor = isDark ? '#1e293b' : '#e2e8f0';
+  const gridColor = isDark ? '#334660' : '#e2e8f0';
   const axisColor = isDark ? '#94a3b8' : '#64748b';
-  const textColor = isDark ? '#cbd5e1' : '#334155';
+  const tickColor = isDark ? '#cbd5e1' : '#475569';
+  const textColor = isDark ? '#f1f5f9' : '#334155';
+  const windwardColor = isDark ? '#38bdf8' : '#2563eb';
+  const windwardNegColor = isDark ? '#7dd3fc' : '#60a5fa';
+  const leewardColor = isDark ? '#34d399' : '#10b981';
+  const netColor = isDark ? '#fb7185' : '#e11d48';
 
   const makePath = (pts: Array<[number, number]>) =>
     pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
@@ -101,7 +106,7 @@ const PressureProfileSvg: React.FC<{
         {xTicks.map((v, i) => (
           <g key={`x-${i}`}>
             <line x1={xOf(v)} y1={pad.top} x2={xOf(v)} y2={pad.top + plotH} stroke={gridColor} strokeDasharray="3 3" />
-            <text x={xOf(v)} y={pad.top + plotH + 15} textAnchor="middle" fontSize="10" fill={axisColor}>
+            <text x={xOf(v)} y={pad.top + plotH + 15} textAnchor="middle" fontSize="10" fill={tickColor}>
               {v.toFixed(0)}
             </text>
           </g>
@@ -109,7 +114,7 @@ const PressureProfileSvg: React.FC<{
         {yTicks.map((v, i) => (
           <g key={`y-${i}`}>
             <line x1={pad.left} y1={yOf(v)} x2={pad.left + plotW} y2={yOf(v)} stroke={gridColor} strokeDasharray="3 3" />
-            <text x={pad.left - 8} y={yOf(v) + 3} textAnchor="end" fontSize="10" fill={axisColor}>
+            <text x={pad.left - 8} y={yOf(v) + 3} textAnchor="end" fontSize="10" fill={tickColor}>
               {v.toFixed(0)}
             </text>
           </g>
@@ -121,8 +126,8 @@ const PressureProfileSvg: React.FC<{
         )}
 
         {/* Axes */}
-        <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + plotH} stroke={axisColor} />
-        <line x1={pad.left} y1={pad.top + plotH} x2={pad.left + plotW} y2={pad.top + plotH} stroke={axisColor} />
+        <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + plotH} stroke={axisColor} strokeWidth="1.15" />
+        <line x1={pad.left} y1={pad.top + plotH} x2={pad.left + plotW} y2={pad.top + plotH} stroke={axisColor} strokeWidth="1.15" />
 
         {/* Series */}
         {!isSurface && (
@@ -130,21 +135,21 @@ const PressureProfileSvg: React.FC<{
             <path
               d={makePath(levels.map((l) => [xOf(l.p_windward_neg ?? l.p_windward), yOf(l.z_top)]))}
               fill="none"
-              stroke="#60a5fa"
+              stroke={windwardNegColor}
               strokeWidth="1.5"
               strokeDasharray="4 3"
             />
             <path
               d={makePath(levels.map((l) => [xOf(l.p_leeward_neg ?? l.p_leeward), yOf(l.z_top)]))}
               fill="none"
-              stroke="#34d399"
+              stroke={leewardColor}
               strokeWidth="1.5"
               strokeDasharray="4 3"
             />
             <path
               d={makePath(levels.map((l) => [xOf(l.p_windward_pos ?? l.p_windward), yOf(l.z_top)]))}
               fill="none"
-              stroke="#2563eb"
+              stroke={windwardColor}
               strokeWidth="2"
             />
             {levels.map((l, idx) => (
@@ -153,13 +158,13 @@ const PressureProfileSvg: React.FC<{
                 cx={xOf(l.p_windward_pos ?? l.p_windward)}
                 cy={yOf(l.z_top)}
                 r="3"
-                fill="#2563eb"
+                fill={windwardColor}
               />
             ))}
             <path
               d={makePath(levels.map((l) => [xOf(l.p_leeward_pos ?? l.p_leeward), yOf(l.z_top)]))}
               fill="none"
-              stroke="#10b981"
+              stroke={leewardColor}
               strokeWidth="2"
             />
             {levels.map((l, idx) => (
@@ -169,7 +174,7 @@ const PressureProfileSvg: React.FC<{
                 y={yOf(l.z_top) - 2.5}
                 width="5"
                 height="5"
-                fill="#10b981"
+                fill={leewardColor}
               />
             ))}
           </>
@@ -177,11 +182,11 @@ const PressureProfileSvg: React.FC<{
         <path
           d={makePath(levels.map((l) => [xOf(l.p_net), yOf(l.z_top)]))}
           fill="none"
-          stroke="#e11d48"
+          stroke={netColor}
           strokeWidth="2.2"
         />
         {levels.map((l, idx) => (
-          <circle key={`pn-${idx}`} cx={xOf(l.p_net)} cy={yOf(l.z_top)} r="3.2" fill="#e11d48" />
+          <circle key={`pn-${idx}`} cx={xOf(l.p_net)} cy={yOf(l.z_top)} r="3.2" fill={netColor} />
         ))}
 
         {/* Labels */}
@@ -246,9 +251,11 @@ const LevelForceSvg: React.FC<{
   const xTor = (m: number) => pad.left + (Math.max(0, m) / maxTor) * plotW;
   const yOf = (z: number) => pad.top + plotH - (z / maxZ) * plotH;
 
-  const gridColor = isDark ? '#1e293b' : '#e2e8f0';
+  const gridColor = isDark ? '#334660' : '#e2e8f0';
   const axisColor = isDark ? '#94a3b8' : '#64748b';
-  const textColor = isDark ? '#cbd5e1' : '#334155';
+  const tickColor = isDark ? '#cbd5e1' : '#475569';
+  const textColor = isDark ? '#f1f5f9' : '#334155';
+  const torsionColor = isDark ? '#c4b5fd' : '#7c3aed';
   const barH = Math.max(3, Math.min(10, plotH / Math.max(rows.length * 2.8, 8)));
 
   const forceTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => t * maxForce);
@@ -292,13 +299,13 @@ const LevelForceSvg: React.FC<{
               y={pad.top - 8}
               textAnchor="middle"
               fontSize="9.5"
-              fill="#8b5cf6"
+              fill={torsionColor}
             >
               {v.toFixed(0)}
             </text>
           ))}
         {torVals.length > 0 && (
-          <text x={pad.left + plotW / 2} y={11} textAnchor="middle" fontSize="10" fill="#8b5cf6">
+          <text x={pad.left + plotW / 2} y={11} textAnchor="middle" fontSize="10" fill={torsionColor}>
             逐層扭矩 (tf-m)
           </text>
         )}
@@ -314,7 +321,7 @@ const LevelForceSvg: React.FC<{
               stroke={gridColor}
               strokeDasharray="3 3"
             />
-            <text x={xForce(v)} y={pad.top + plotH + 15} textAnchor="middle" fontSize="10" fill={axisColor}>
+            <text x={xForce(v)} y={pad.top + plotH + 15} textAnchor="middle" fontSize="10" fill={tickColor}>
               {v.toFixed(1)}
             </text>
           </g>
@@ -322,15 +329,24 @@ const LevelForceSvg: React.FC<{
 
         {yTicks.map((v, i) => (
           <g key={`fy-${i}`}>
-            <text x={pad.left - 8} y={yOf(v) + 3} textAnchor="end" fontSize="10" fill={axisColor}>
+            <line
+              x1={pad.left}
+              y1={yOf(v)}
+              x2={pad.left + plotW}
+              y2={yOf(v)}
+              stroke={gridColor}
+              strokeDasharray="3 3"
+              strokeOpacity="0.65"
+            />
+            <text x={pad.left - 8} y={yOf(v) + 3} textAnchor="end" fontSize="10" fill={tickColor}>
               {v.toFixed(0)}
             </text>
           </g>
         ))}
 
-        <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + plotH} stroke={axisColor} />
-        <line x1={pad.left} y1={pad.top + plotH} x2={pad.left + plotW} y2={pad.top + plotH} stroke={axisColor} />
-        <line x1={pad.left} y1={pad.top} x2={pad.left + plotW} y2={pad.top} stroke="#8b5cf6" strokeOpacity="0.45" />
+        <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + plotH} stroke={axisColor} strokeWidth="1.15" />
+        <line x1={pad.left} y1={pad.top + plotH} x2={pad.left + plotW} y2={pad.top + plotH} stroke={axisColor} strokeWidth="1.15" />
+        <line x1={pad.left} y1={pad.top} x2={pad.left + plotW} y2={pad.top} stroke={torsionColor} strokeOpacity="0.6" />
 
         {/* Horizontal bars */}
         {rows.map((r, idx) => (
@@ -357,12 +373,12 @@ const LevelForceSvg: React.FC<{
         {/* Torsion overlay */}
         {torPts.length > 0 && (
           <>
-            <path d={torPath} fill="none" stroke="#8b5cf6" strokeWidth="1.8" />
+            <path d={torPath} fill="none" stroke={torsionColor} strokeWidth="1.8" />
             {torPts.map(([x, y], i) => (
               <polygon
                 key={`td-${i}`}
                 points={`${x},${y - 3.5} ${x + 3.5},${y} ${x},${y + 3.5} ${x - 3.5},${y}`}
-                fill="#8b5cf6"
+                fill={torsionColor}
               />
             ))}
           </>
@@ -412,9 +428,11 @@ const BaseComparisonSvg: React.FC<{
   const yShear = (v: number) => pad.top + plotH - (Math.max(0, v) / maxShear) * plotH;
   const yTor = (v: number) => pad.top + plotH - (Math.max(0, v) / maxTor) * plotH;
 
-  const gridColor = isDark ? '#1e293b' : '#e2e8f0';
+  const gridColor = isDark ? '#334660' : '#e2e8f0';
   const axisColor = isDark ? '#94a3b8' : '#64748b';
-  const textColor = isDark ? '#cbd5e1' : '#334155';
+  const tickColor = isDark ? '#cbd5e1' : '#475569';
+  const textColor = isDark ? '#f1f5f9' : '#334155';
+  const torsionColor = isDark ? '#c4b5fd' : '#7c3aed';
 
   const barW = 54;
   const xD = pad.left + plotW * 0.22 - barW / 2;
@@ -430,19 +448,19 @@ const BaseComparisonSvg: React.FC<{
           return (
             <g key={i}>
               <line x1={pad.left} y1={y} x2={pad.left + plotW} y2={y} stroke={gridColor} strokeDasharray="3 3" />
-              <text x={pad.left - 8} y={y + 3} textAnchor="end" fontSize="10" fill={axisColor}>
+              <text x={pad.left - 8} y={y + 3} textAnchor="end" fontSize="10" fill={tickColor}>
                 {(t * maxShear).toFixed(0)}
               </text>
-              <text x={pad.left + plotW + 8} y={y + 3} textAnchor="start" fontSize="10" fill="#8b5cf6">
+              <text x={pad.left + plotW + 8} y={y + 3} textAnchor="start" fontSize="10" fill={torsionColor}>
                 {(t * maxTor).toFixed(0)}
               </text>
             </g>
           );
         })}
 
-        <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + plotH} stroke={axisColor} />
-        <line x1={pad.left} y1={pad.top + plotH} x2={pad.left + plotW} y2={pad.top + plotH} stroke={axisColor} />
-        <line x1={pad.left + plotW} y1={pad.top} x2={pad.left + plotW} y2={pad.top + plotH} stroke="#8b5cf6" />
+        <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + plotH} stroke={axisColor} strokeWidth="1.15" />
+        <line x1={pad.left} y1={pad.top + plotH} x2={pad.left + plotW} y2={pad.top + plotH} stroke={axisColor} strokeWidth="1.15" />
+        <line x1={pad.left + plotW} y1={pad.top} x2={pad.left + plotW} y2={pad.top + plotH} stroke={torsionColor} strokeWidth="1.15" />
 
         {/* VD bar */}
         <rect
@@ -477,15 +495,15 @@ const BaseComparisonSvg: React.FC<{
         </text>
 
         {/* Torsion marker */}
-        <line x1={xT} y1={pad.top + plotH} x2={xT} y2={yTor(mt ?? 0)} stroke="#8b5cf6" strokeWidth="2.5" strokeDasharray="3 2" />
+        <line x1={xT} y1={pad.top + plotH} x2={xT} y2={yTor(mt ?? 0)} stroke={torsionColor} strokeWidth="2.5" strokeDasharray="3 2" />
         <polygon
           points={`${xT},${yTor(mt ?? 0) - 6} ${xT + 6},${yTor(mt ?? 0)} ${xT},${yTor(mt ?? 0) + 6} ${xT - 6},${yTor(mt ?? 0)}`}
-          fill="#8b5cf6"
+          fill={torsionColor}
         />
-        <text x={xT} y={yTor(mt ?? 0) - 10} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#8b5cf6">
+        <text x={xT} y={yTor(mt ?? 0) - 10} textAnchor="middle" fontSize="10.5" fontWeight="600" fill={torsionColor}>
           {mt !== null ? `${mt.toFixed(1)}` : '不適用'}
         </text>
-        <text x={xT} y={pad.top + plotH + 16} textAnchor="middle" fontSize="10.5" fill="#8b5cf6">
+        <text x={xT} y={pad.top + plotH + 16} textAnchor="middle" fontSize="10.5" fill={torsionColor}>
           扭矩 T
         </text>
 
@@ -504,7 +522,7 @@ const BaseComparisonSvg: React.FC<{
           y={pad.top + plotH / 2}
           textAnchor="middle"
           fontSize="10"
-          fill="#8b5cf6"
+          fill={torsionColor}
           transform={`rotate(90 ${W - 10} ${pad.top + plotH / 2})`}
         >
           基底扭矩 (tf-m)

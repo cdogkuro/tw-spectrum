@@ -530,14 +530,15 @@ const TaiwanSpectrumOverlaySvg: React.FC<{
                 y1={y}
                 x2={W - padR}
                 y2={y}
-                className="stroke-slate-200 dark:stroke-slate-800"
-                strokeWidth={1}
+                className={frac === 0 ? 'stroke-slate-300 dark:stroke-slate-500' : 'stroke-slate-200 dark:stroke-slate-700'}
+                strokeWidth={frac === 0 ? 1.2 : 1}
+                strokeDasharray={frac === 0 ? undefined : '3 3'}
               />
               <text
                 x={padL - 6}
                 y={y + 3}
                 textAnchor="end"
-                className="fill-slate-400 text-[9px] font-mono"
+                className="fill-slate-600 dark:fill-slate-200 text-[9px] font-mono"
               >
                 {val.toFixed(2)}
               </text>
@@ -556,14 +557,15 @@ const TaiwanSpectrumOverlaySvg: React.FC<{
                   y1={padT}
                   x2={x}
                   y2={H - padB}
-                  className="stroke-slate-200/70 dark:stroke-slate-800/70"
-                  strokeWidth={1}
+                  className={t === 0 ? 'stroke-slate-300 dark:stroke-slate-500' : 'stroke-slate-200/80 dark:stroke-slate-700/90'}
+                  strokeWidth={t === 0 ? 1.2 : 1}
+                  strokeDasharray={t === 0 ? undefined : '3 3'}
                 />
                 <text
                   x={x}
                   y={H - padB + 14}
                   textAnchor="middle"
-                  className="fill-slate-400 text-[9px] font-mono"
+                  className="fill-slate-600 dark:fill-slate-200 text-[9px] font-mono"
                 >
                   {t.toFixed(1)}s
                 </text>
@@ -575,13 +577,13 @@ const TaiwanSpectrumOverlaySvg: React.FC<{
         <path
           d={elasticPath}
           fill="none"
-          stroke="#0891b2"
+          className="stroke-cyan-600 dark:stroke-cyan-400"
           strokeWidth={1.8}
           strokeDasharray="5 3"
         />
 
         {/* Design Spectrum (Reduced by Fu & I/1.4αy) */}
-        <path d={designPath} fill="none" stroke="#2563eb" strokeWidth={2.4} />
+        <path d={designPath} fill="none" className="stroke-blue-600 dark:stroke-sky-400" strokeWidth={2.4} />
 
         {/* Modal Period Pins (Top 6 Modes) */}
         {result.modes.slice(0, 6).map((m, idx) => {
@@ -616,7 +618,7 @@ const TaiwanSpectrumOverlaySvg: React.FC<{
                   x={mx}
                   y={my - 9}
                   textAnchor="middle"
-                  className="fill-rose-600 dark:fill-amber-400 text-[9px] font-mono font-bold"
+                  className="fill-rose-600 dark:fill-amber-300 text-[9px] font-mono font-bold"
                 >
                   T{m.modeNumber}={m.periodSec.toFixed(2)}s
                 </text>
@@ -626,25 +628,25 @@ const TaiwanSpectrumOverlaySvg: React.FC<{
         })}
 
         {/* Labels & Legend */}
-        <text x={padL} y={13} className="fill-slate-500 dark:fill-slate-400 text-[9px] font-mono">
+        <text x={padL} y={13} className="fill-slate-600 dark:fill-slate-200 text-[9px] font-mono font-medium">
           譜加速度 Sa (g)
         </text>
         <text
           x={W - padR}
           y={H - 5}
           textAnchor="end"
-          className="fill-slate-500 dark:fill-slate-400 text-[9px] font-mono"
+          className="fill-slate-600 dark:fill-slate-200 text-[9px] font-mono font-medium"
         >
           自然週期 T (sec)
         </text>
 
         <g transform={`translate(${W - 250}, 8)`} className="text-[9px] font-sans">
-          <line x1={0} y1={4} x2={16} y2={4} stroke="#0891b2" strokeWidth={1.8} strokeDasharray="4 2" />
-          <text x={20} y={7} className="fill-slate-600 dark:fill-slate-300">
+          <line x1={0} y1={4} x2={16} y2={4} className="stroke-cyan-600 dark:stroke-cyan-400" strokeWidth={1.8} strokeDasharray="4 2" />
+          <text x={20} y={7} className="fill-slate-600 dark:fill-slate-200">
             彈性譜 SaD
           </text>
-          <line x1={82} y1={4} x2={98} y2={4} stroke="#2563eb" strokeWidth={2.4} />
-          <text x={102} y={7} className="fill-slate-600 dark:fill-slate-300">
+          <line x1={82} y1={4} x2={98} y2={4} className="stroke-blue-600 dark:stroke-sky-400" strokeWidth={2.4} />
+          <text x={102} y={7} className="fill-slate-700 dark:fill-slate-100 font-medium">
             設計反應譜 Sa,design
           </text>
         </g>

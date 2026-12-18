@@ -44,18 +44,18 @@ function getPalette(isDark: boolean): ThemePalette {
   if (isDark) {
     return {
       bg: '#090c10',
-      grid: '#182231',
+      grid: '#2a3c54',
       steelFill: '#1e2c40',
       steelStroke: '#38bdf8',
       accent: '#38bdf8',
       accentFill: 'rgba(56, 189, 248, 0.14)',
-      ink: '#f1f5f9',
-      muted: '#8494a7',
+      ink: '#f8fafc',
+      muted: '#cbd5e1',
       ok: '#10b981',
       warn: '#f59e0b',
       ng: '#ef4444',
       concreteFill: '#151c27',
-      concreteStroke: '#4c5d73',
+      concreteStroke: '#7a90ad',
     };
   }
   return {
