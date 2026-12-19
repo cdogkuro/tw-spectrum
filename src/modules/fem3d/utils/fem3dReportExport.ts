@@ -2,8 +2,6 @@ import {
   AlignmentType,
   BorderStyle,
   Document,
-  HeadingLevel,
-  ImageRun,
   Packer,
   Paragraph,
   ShadingType,
@@ -14,6 +12,16 @@ import {
   WidthType,
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
+import {
+  buildChapterHeading,
+  buildEngineeringCoverPage,
+  buildEngineeringFigureFrame,
+  buildEngineeringFooter,
+  buildEngineeringHeader,
+  buildEngineeringSectionProps,
+  buildFormulaDerivationCard,
+  buildSpacerParagraph,
+} from '../../../utils/engineeringDocxEngine';
 import {
   EngineeringPdfComposer,
   escapeXml,
@@ -499,30 +507,8 @@ function docxTable(
   });
 }
 
-function docxImageBlock(asset: HiResImageAsset | null, caption: string): Paragraph[] {
-  if (!asset) return [];
-  const imgW = Math.min(560, asset.width);
-  const imgH = Math.round((imgW * asset.height) / Math.max(asset.width, 1));
-  return [
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { before: 120, after: 40 },
-      children: [
-        new ImageRun({
-          data: asset.bytes,
-          transformation: { width: imgW, height: imgH },
-          type: 'png',
-        }),
-      ],
-    }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 140 },
-      children: [
-        new TextRun({ text: caption, italics: true, size: 17, font: FONT, color: '475569' }),
-      ],
-    }),
-  ];
+function docxImageBlock(asset: HiResImageAsset | null, caption: string): Array<Paragraph | Table> {
+  return buildEngineeringFigureFrame(asset, caption, '300 DPI 3D FEM 高解析工程向量圖', 560);
 }
 
 function buildFem3DTableData(model: Model3D, result: Fem3DAnalysisResult) {
@@ -584,36 +570,69 @@ export async function exportFem3DWordReport(
     buildFem3DTableData(model, result);
 
   const nowStr = new Date().toLocaleString('zh-TW', { hour12: false });
+  const driftOk = result.maxDriftRatio <= 0.005;
+  const overallOk = result.passes90PctMassRule && driftOk;
+  const mode1 = result.modes[0];
 
   const children: (Paragraph | Table)[] = [
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 80 },
-      children: [
-        new TextRun({ text: title, bold: true, size: 32, font: FONT, color: '0F172A' }),
+    ...buildEngineeringCoverPage({
+      classificationBadge: '3D FEM RESPONSE SPECTRUM REPORT · 3D 空間構架動力計算書',
+      documentCode: `FEM3D-${result.totalNodes}N-${result.totalElements}E`,
+      projectName: title,
+      title,
+      subtitle: '3D Finite Element Modal Eigenvalue & Seismic Response Spectrum Analysis Calculation Book',
+      designCode: '內政部《建築物耐震設計規範及解說》第三章動力反應譜分析 (§3.3 基底剪力標定 / 90% 有效質量 / 5‰ 變位角)',
+      overallStatus: overallOk ? 'PASS' : 'NG',
+      dateStr: nowStr,
+      kpis: [
+        {
+          label: '第一基本週期 T1',
+          value: mode1 ? `${fmt(mode1.periodSec, 4)} s` : '—',
+          subtext: mode1 ? `${mode1.dominantType} · f1 = ${fmt(mode1.freqHz, 2)} Hz` : '',
+          tone: 'navy',
+        },
+        {
+          label: '設計動力基底剪力 VX / VY',
+          value: `${fmt(spec.VdynScaledX_KN * fScale, 1)} / ${fmt(spec.VdynScaledY_KN * fScale, 1)} ${fUnit}`,
+          subtext: `§3.3 標定 γX=${fmt(spec.scaleFactorX, 2)} · γY=${fmt(spec.scaleFactorY, 2)}`,
+          tone: 'sky',
+        },
+        {
+          label: '累計有效質量參與比',
+          value: `X:${fmt(result.totalCumMassRatioX, 1)}% / Y:${fmt(result.totalCumMassRatioY, 1)}%`,
+          subtext: result.passes90PctMassRule ? '✓ 符合規範 ≥ 90%' : '✗ 未達 90% 門檻',
+          tone: result.passes90PctMassRule ? 'pass' : 'fail',
+        },
+        {
+          label: '最大層間變位角',
+          value: `${fmt(result.maxDriftRatio * 1000, 2)} ‰`,
+          subtext: driftOk ? '✓ 符合 ≤ 5.0‰ 限值' : '✗ 超過 5.0‰ 限值',
+          tone: driftOk ? 'pass' : 'fail',
+        },
       ],
-    }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 200 },
-      children: [
-        new TextRun({
-          text: `3D 有限元素動力反應譜分析計算書（v${APP_VERSION}）· 產出時間：${nowStr}`,
-          size: 18,
-          font: FONT,
-          color: '475569',
-        }),
+      metadata: [
+        { label: '模型規模', value: `${result.totalNodes} 節點 / ${result.totalElements} 桿件（${result.freeDofs} 自由度）` },
+        { label: '建築總高／地震總重', value: `${fmt(result.buildingHeightM, 2)} m / ${fmt(result.totalSeismicWeightKN * fScale, 1)} ${fUnit}` },
+        { label: '工址與地盤', value: `${spec.locationLabel} · ${spec.soilLabel}` },
+        { label: '反應譜參數', value: `SDS = ${fmt(spec.Sds, 3)}, SD1 = ${fmt(spec.Sd1, 3)}, T0 = ${fmt(spec.T0, 3)} s` },
+        { label: '模態與方向組合', value: `${model.spectrumConfig.modalCombination} / ${model.spectrumConfig.directionalCombo === '100_30' ? '100% + 30%' : 'SRSS XY'}` },
+        { label: '單位制與版本', value: `${model.unitSystem} ｜ v${APP_VERSION}` },
+      ],
+      chapters: [
+        { no: 'CH 01', title: '模型基本參數、耐震條件與 3D 幾何構架圖', detail: '自由度、剛性橫隔版、工址譜參數與第一振態 3D 視圖' },
+        { no: 'CH 02', title: '廣義特徵值模態分析與反應譜理論推導', detail: '特徵值方程式、有效質量比與耐震反應譜落點圖' },
+        { no: 'CH 03', title: '動力剪力標定、樓層剪力與層間變位角檢核', detail: 'CQC/SRSS 疊加、§3.3 基底剪力標定與 5‰ 變位角圖' },
+        { no: 'CH 04', title: '控制桿件設計內力包絡表', detail: '組合工況 (100%X + 30%Y) 軸力、剪力與彎矩極值' },
+      ],
+      figures: [
+        '圖 1：3D 空間構架等角投影與第一主振態變形示意圖',
+        '圖 2：台灣耐震設計反應譜與各階模態週期落點圖',
+        '圖 3：各樓層設計動力剪力與層間變位角 5‰ 檢核圖',
       ],
     }),
 
     // Chapter 1
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      spacing: { before: 160, after: 100 },
-      children: [
-        new TextRun({ text: '一、模型基本參數與耐震設計條件摘要', bold: true, size: 24, font: FONT, color: '1E3A8A' }),
-      ],
-    }),
+    buildChapterHeading('一、模型基本參數與耐震設計條件摘要'),
     docxTable(
       ['參數項目', '數值 / 設定', '參數項目', '數值 / 設定'],
       [
@@ -625,55 +644,75 @@ export async function exportFem3DWordReport(
         ['設計動力基底剪力', `VX = ${fmt(spec.VdynScaledX_KN * fScale, 2)} / VY = ${fmt(spec.VdynScaledY_KN * fScale, 2)} ${fUnit}`, '最大層間變位角', `${fmt(result.maxDriftRatio * 1000, 2)}‰（限值 5.0‰）`],
       ]
     ),
+    buildSpacerParagraph(100),
     ...docxImageBlock(
       charts.isoModeChart,
       '圖 1：3D 空間構架等角投影與第一主振態變形示意圖（300 DPI）'
     ),
 
     // Chapter 2
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      spacing: { before: 180, after: 100 },
-      children: [
-        new TextRun({ text: '二、模態特徵值分析與耐震設計反應譜', bold: true, size: 24, font: FONT, color: '1E3A8A' }),
-      ],
+    buildChapterHeading('二、模態特徵值分析、理論公式與耐震設計反應譜', true),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 2.1',
+      title: '空間構架廣義特徵值問題與有效模態質量參與比',
+      codeRef: '耐震規範 §3.2 (≥ 90% 有效質量)',
+      eqNo: '(2-1)',
+      formula: '\\mathbf{K}\\boldsymbol{\\phi}_{n} = \\omega_{n}^{2}\\mathbf{M}\\boldsymbol{\\phi}_{n}, \\quad T_{n} = \\frac{2\\pi}{\\omega_{n}}, \\quad M_{n}^{*} = \\frac{(\\boldsymbol{\\phi}_{n}^{T}\\mathbf{M}\\boldsymbol{\\iota})^{2}}{\\boldsymbol{\\phi}_{n}^{T}\\mathbf{M}\\boldsymbol{\\phi}_{n}}',
+      substitution: `T_{1} = ${mode1 ? fmt(mode1.periodSec, 4) : '0.0000'}\\text{ s}, \\quad \\sum M_{x}^{*} = ${fmt(result.totalCumMassRatioX, 1)}\\%, \\quad \\sum M_{y}^{*} = ${fmt(result.totalCumMassRatioY, 1)}\\%`,
+      result: result.passes90PctMassRule
+        ? `X 向 (${fmt(result.totalCumMassRatioX, 1)}%) 與 Y 向 (${fmt(result.totalCumMassRatioY, 1)}%) 累計有效質量比均達 90% 規範門檻`
+        : `累計有效質量比尚未全數達 90%，建議增加計入振態數`,
+      pass: result.passes90PctMassRule,
     }),
+    buildSpacerParagraph(90),
     docxTable(
       ['振態', '週期 T (s)', '頻率 f (Hz)', 'Mx%', 'My%', 'ΣMx%', 'ΣMy%', 'Sa,d (g)', '主導行為'],
       modalRows,
       [1, 2, 3, 4, 5, 6, 7]
     ),
+    buildSpacerParagraph(100),
     ...docxImageBlock(
       charts.spectrumChart,
       '圖 2：台灣耐震設計反應譜與各階模態週期落點圖（300 DPI）'
     ),
 
     // Chapter 3
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      spacing: { before: 180, after: 100 },
-      children: [
-        new TextRun({ text: '三、各樓層動力剪力、位移與層間變位角檢核', bold: true, size: 24, font: FONT, color: '1E3A8A' }),
-      ],
+    buildChapterHeading('三、動力基底剪力標定、樓層剪力與層間變位角檢核', true),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 3.1',
+      title: 'CQC 模態組合與耐震規範 §3.3 基底剪力標定係數',
+      codeRef: '耐震規範 §3.3 & §2.16 (≤ 5.0‰)',
+      eqNo: '(3-1)',
+      formula: 'R = \\sqrt{\\sum_{i}\\sum_{j} \\rho_{ij} R_{i} R_{j}}, \\quad \\gamma_{X} = \\max\\!\\left(1.0,\\; \\frac{0.80 V_{d}}{V_{dyn,X}}\\right), \\quad \\theta_{max} = \\frac{\\Delta_{story}}{h_{story}} \\le 0.005',
+      substitution: `\\gamma_{X} = ${fmt(spec.scaleFactorX, 3)}, \\quad \\gamma_{Y} = ${fmt(spec.scaleFactorY, 3)}, \\quad V_{X,des} = ${fmt(spec.VdynScaledX_KN * fScale, 2)}\\text{ ${fUnit}}, \\quad V_{Y,des} = ${fmt(spec.VdynScaledY_KN * fScale, 2)}\\text{ ${fUnit}}`,
+      result: `最大層間變位角 θ_max = ${fmt(result.maxDriftRatio * 1000, 2)}‰ ${driftOk ? '≤' : '>'} 5.00‰ 規範限值`,
+      pass: driftOk,
     }),
+    buildSpacerParagraph(90),
     docxTable(
       ['樓層', '高程 (m)', `重量 (${fUnit})`, `剪力 VX (${fUnit})`, `剪力 VY (${fUnit})`, '位移 UX (mm)', '位移 UY (mm)', '變位角 X', '變位角 Y'],
       storyRows,
       [1, 2, 3, 4, 5, 6]
     ),
+    buildSpacerParagraph(100),
     ...docxImageBlock(
       charts.storyEnvelopeChart,
       '圖 3：各樓層設計動力剪力（X / Y 向）與層間變位角 5‰ 限值檢核圖（300 DPI）'
     ),
 
     // Chapter 4
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      spacing: { before: 180, after: 100 },
-      children: [
-        new TextRun({ text: '四、控制桿件設計內力包絡表（組合工況 100%X + 30%Y）', bold: true, size: 24, font: FONT, color: '1E3A8A' }),
-      ],
+    buildChapterHeading('四、控制桿件設計內力包絡表（組合工況 100%X + 30%Y）', true),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 4.1',
+      title: '雙向地震力正交組合規則',
+      codeRef: '耐震規範 §2.17',
+      eqNo: '(4-1)',
+      formula: model.spectrumConfig.directionalCombo === '100_30'
+        ? 'E_{combo} = \\max\\!\\left(|E_{X}| + 0.3|E_{Y}|,\\; 0.3|E_{X}| + |E_{Y}|\\right)'
+        : 'E_{combo} = \\sqrt{E_{X}^{2} + E_{Y}^{2}}',
+      result: `下方表列依最大彎矩排序之前 ${forceRows.length} 支控制桿件設計內力包絡`,
     }),
+    buildSpacerParagraph(80),
     docxTable(
       ['桿件編號', '構件類型', '起訖節點', '長度 (m)', `最大軸力 (${fUnit})`, `最大剪力 (${fUnit})`, `最大彎矩 (${mUnit})`],
       forceRows,
@@ -684,7 +723,16 @@ export async function exportFem3DWordReport(
   const doc = new Document({
     sections: [
       {
-        properties: { page: { margin: { top: 850, right: 850, bottom: 850, left: 850 } } },
+        properties: buildEngineeringSectionProps({ marginTwip: 960, titlePage: true }),
+        headers: {
+          default: buildEngineeringHeader(
+            `3D FEM 空間構架計算書 — ${title}`,
+            `${spec.locationLabel} ｜ T1 = ${mode1 ? fmt(mode1.periodSec, 3) : '—'} s`,
+          ),
+        },
+        footers: {
+          default: buildEngineeringFooter(`模組 04 3D 有限元素空間構架分析系統 ｜ v${APP_VERSION}`),
+        },
         children,
       },
     ],

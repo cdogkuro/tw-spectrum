@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MaterialApplyPayload } from '../../data/engineeringMaterialsCatalog';
 import {
   Anchor,
   ArrowLeft,
@@ -136,6 +137,8 @@ export interface SteelModuleProps {
   onBackHome: () => void;
   initialRecordId?: string | null;
   onConsumeInitialRecord?: () => void;
+  pendingMaterialPreset?: MaterialApplyPayload | null;
+  onConsumeMaterialPreset?: () => void;
   versionInfo: VersionInfoContent;
   onOpenVersionModal: () => void;
   onOpenAllowlistModal: () => void;
@@ -243,6 +246,8 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
   onBackHome,
   initialRecordId,
   onConsumeInitialRecord,
+  pendingMaterialPreset,
+  onConsumeMaterialPreset,
   versionInfo,
   onOpenVersionModal,
   onOpenAllowlistModal,
@@ -818,6 +823,47 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
       cancelled = true;
     };
   }, [initialRecordId, onConsumeInitialRecord, onRecordsChanged, showToast]);
+
+  // Apply material / section / concrete preset chosen from the global MaterialLookupModal
+  useEffect(() => {
+    if (!pendingMaterialPreset) return;
+    if (pendingMaterialPreset.kind === 'steel-grade' && pendingMaterialPreset.steelMaterialId) {
+      setModel((prev) => ({
+        ...prev,
+        subTab: 'member',
+        member: {
+          ...prev.member,
+          materialId: pendingMaterialPreset.steelMaterialId!,
+        },
+      }));
+      setActiveTab('member');
+      showToast(`已帶入結構鋼材：${pendingMaterialPreset.label}`);
+    } else if (pendingMaterialPreset.kind === 'steel-section' && pendingMaterialPreset.steelSectionId) {
+      setModel((prev) => ({
+        ...prev,
+        subTab: 'member',
+        member: {
+          ...prev.member,
+          sectionId: pendingMaterialPreset.steelSectionId!,
+          useCustomSection: false,
+        },
+      }));
+      setActiveTab('member');
+      showToast(`已帶入型鋼斷面：${pendingMaterialPreset.label}`);
+    } else if (pendingMaterialPreset.kind === 'concrete' && pendingMaterialPreset.fcMpa !== undefined) {
+      setModel((prev) => ({
+        ...prev,
+        subTab: 'baseplate',
+        baseplate: {
+          ...prev.baseplate,
+          concreteFcMpa: pendingMaterialPreset.fcMpa!,
+        },
+      }));
+      setActiveTab('baseplate');
+      showToast(`已帶入柱底板混凝土強度：${pendingMaterialPreset.label}`);
+    }
+    onConsumeMaterialPreset?.();
+  }, [pendingMaterialPreset, onConsumeMaterialPreset, showToast]);
 
   // Live computations for all 4 design sub-engines
   const memberRes = useMemo(

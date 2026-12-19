@@ -1,42 +1,54 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { FileEdit, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookMarked, FileEdit, X } from 'lucide-react';
 import { useAuth } from './auth/AuthContext';
 import { AllowlistManagerModal } from './components/AllowlistManagerModal';
+import { CloudSyncModal } from './components/CloudSyncModal';
 import {
   ContentAdminModal,
   type ContentAdminTab,
 } from './components/ContentAdminModal';
+import { MaterialLookupModal } from './components/MaterialLookupModal';
 import { PortalHome } from './components/PortalHome';
+import type { MaterialApplyPayload } from './data/engineeringMaterialsCatalog';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { useAppDocs } from './hooks/useAppDocs';
 import type { ModuleDescriptionEntry } from './config/moduleDescriptions';
-import { getModuleById, type ModuleId } from './modules/registry';
+import { PLATFORM_MODULES, getModuleById, type ModuleId } from './modules/registry';
 import { SeismicModule } from './modules/seismic/SeismicModule';
-import { listSpectrumRecords } from './modules/seismic/storage/spectrumStorage';
 import type { SavedSpectrumRecord } from './modules/seismic/types/spectrum';
 import { WindModule } from './modules/wind/WindModule';
-import { listWindRecords } from './modules/wind/storage/windStorage';
 import type { SavedWindRecord } from './modules/wind/types/wind';
 import { FrameModule } from './modules/frame/FrameModule';
-import { listFrameRecords } from './modules/frame/storage/frameStorage';
 import type { SavedFrameRecord } from './modules/frame/types/frame';
 import { Fem3DModule } from './modules/fem3d/Fem3DModule';
-import { listFem3DRecords } from './modules/fem3d/storage/fem3dStorage';
 import type { SavedFem3DRecord } from './modules/fem3d/types/fem3d';
 import { DynamicsModule } from './modules/dynamics/DynamicsModule';
-import { listDynamicsRecords } from './modules/dynamics/storage/dynamicsStorage';
 import type { SavedDynamicsRecord } from './modules/dynamics/types/dynamics';
 import { ShearWallModule } from './modules/shearwall/ShearWallModule';
-import { listShearWallRecords } from './modules/shearwall/storage/shearwallStorage';
 import type { SavedShearWallRecord } from './modules/shearwall/types/shearwall';
 import { SteelModule } from './modules/steel/SteelModule';
-import { listSteelRecords } from './modules/steel/storage/steelStorage';
 import type { SavedSteelRecord } from './modules/steel/types/steel';
 import { PipeModule } from './modules/pipe/PipeModule';
-import { listPipeRecords } from './modules/pipe/storage/pipeStorage';
 import type { SavedPipeRecord } from './modules/pipe/types/pipe';
 import { exportUserManualDocx } from './utils/userManualDocx';
 import { logSessionLoginOnce, logUsageEvent } from './utils/usageLogger';
+import {
+  deleteCloudProject,
+  exportUnifiedBackupFile,
+  importUnifiedBackupFile,
+  listCloudProjects,
+  loadAllLocalRecords,
+  loadAutoSyncPreference,
+  loadLastSyncTime,
+  restoreCloudProjectToLocal,
+  saveAutoSyncPreference,
+  saveLastSyncTime,
+  syncAllProjects,
+  upsertCloudProject,
+  type AnySavedRecord,
+  type CloudProjectDoc,
+  type LocalRecordsByModule,
+} from './services/cloudProjectSync';
 
 type PlatformRoute = 'home' | ModuleId;
 
@@ -105,6 +117,50 @@ export default function App() {
   const [exportingManual, setExportingManual] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  const [cloudSyncModalOpen, setCloudSyncModalOpen] = useState(false);
+  const [materialLookupOpen, setMaterialLookupOpen] = useState(false);
+  const [pendingShearWallMaterialPreset, setPendingShearWallMaterialPreset] =
+    useState<MaterialApplyPayload | null>(null);
+  const [pendingSteelMaterialPreset, setPendingSteelMaterialPreset] =
+    useState<MaterialApplyPayload | null>(null);
+  const [cloudDocs, setCloudDocs] = useState<CloudProjectDoc[]>([]);
+  const [loadingCloud, setLoadingCloud] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(() => loadLastSyncTime());
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(() => loadAutoSyncPreference());
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const cloudProjectIdsRef = useRef<Set<string>>(new Set());
+  const prevLocalRecordsRef = useRef<LocalRecordsByModule>({
+    seismic: [],
+    wind: [],
+    frame: [],
+    fem3d: [],
+    dynamics: [],
+    shearwall: [],
+    steel: [],
+    pipe: [],
+  });
+  const localHydratedRef = useRef(false);
+
+  // Sync browser online/offline state
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Keep cloudProjectIdsRef synchronized with cloudDocs
+  useEffect(() => {
+    cloudProjectIdsRef.current = new Set(cloudDocs.map((d) => d.projectId));
+  }, [cloudDocs]);
+
   // Sync browser Back/Forward hash navigation
   useEffect(() => {
     const handleHashChange = () => {
@@ -114,17 +170,25 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
+  const refreshLocalRecords = useCallback(async () => {
+    const all = await loadAllLocalRecords();
+    prevLocalRecordsRef.current = all;
+    localHydratedRef.current = true;
+    setSavedSeismicRecords(all.seismic);
+    setSavedWindRecords(all.wind);
+    setSavedFrameRecords(all.frame);
+    setSavedFem3DRecords(all.fem3d);
+    setSavedDynamicsRecords(all.dynamics);
+    setSavedShearWallRecords(all.shearwall);
+    setSavedSteelRecords(all.steel);
+    setSavedPipeRecords(all.pipe);
+    return all;
+  }, []);
+
   // Load saved records for Portal Home quick access
   useEffect(() => {
-    listSpectrumRecords().then(setSavedSeismicRecords).catch(() => {});
-    listWindRecords().then(setSavedWindRecords).catch(() => {});
-    listFrameRecords().then(setSavedFrameRecords).catch(() => {});
-    listFem3DRecords().then(setSavedFem3DRecords).catch(() => {});
-    listDynamicsRecords().then(setSavedDynamicsRecords).catch(() => {});
-    listShearWallRecords().then(setSavedShearWallRecords).catch(() => {});
-    listSteelRecords().then(setSavedSteelRecords).catch(() => {});
-    setSavedPipeRecords(listPipeRecords());
-  }, []);
+    void refreshLocalRecords();
+  }, [refreshLocalRecords]);
 
   useEffect(() => {
     if (!versionModalOpen) return;
@@ -136,6 +200,18 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [versionModalOpen]);
+
+  // Global Alt+M shortcut to open Material & Section Quick Lookup
+  useEffect(() => {
+    const handleShortcut = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === 'm' || e.key === 'M')) {
+        e.preventDefault();
+        setMaterialLookupOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -175,6 +251,338 @@ export default function App() {
       logSessionLoginOnce(user.uid);
     }
   }, [isAuthorized, user?.uid]);
+
+  const refreshCloudDocs = useCallback(
+    async (silent = false) => {
+      if (!isAuthorized || !user?.uid) {
+        setCloudDocs([]);
+        return;
+      }
+      if (!isOnline) {
+        if (!silent) showToast('目前處於離線狀態，無法讀取雲端清單');
+        return;
+      }
+      setLoadingCloud(true);
+      try {
+        const docs = await listCloudProjects(user.uid);
+        setCloudDocs(docs);
+        const now = Date.now();
+        setLastSyncedAt(now);
+        saveLastSyncTime(now);
+      } catch {
+        if (!silent) showToast('讀取雲端專案清單失敗，請稍後再試');
+      } finally {
+        setLoadingCloud(false);
+      }
+    },
+    [isAuthorized, user?.uid, isOnline, showToast]
+  );
+
+  // Load cloud backup index once per authorized user session
+  useEffect(() => {
+    if (isAuthorized && user?.uid && isOnline) {
+      void refreshCloudDocs(true);
+    } else if (!isAuthorized) {
+      setCloudDocs([]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthorized, user?.uid]);
+
+  const localByModule = useMemo<LocalRecordsByModule>(
+    () => ({
+      seismic: savedSeismicRecords,
+      wind: savedWindRecords,
+      frame: savedFrameRecords,
+      fem3d: savedFem3DRecords,
+      dynamics: savedDynamicsRecords,
+      shearwall: savedShearWallRecords,
+      steel: savedSteelRecords,
+      pipe: savedPipeRecords,
+    }),
+    [
+      savedSeismicRecords,
+      savedWindRecords,
+      savedFrameRecords,
+      savedFem3DRecords,
+      savedDynamicsRecords,
+      savedShearWallRecords,
+      savedSteelRecords,
+      savedPipeRecords,
+    ]
+  );
+
+  const cloudSyncKeySet = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const d of cloudDocs) {
+      map.set(`${d.moduleId}:${d.recordId}`, d.clientUpdatedAt);
+    }
+    return map;
+  }, [cloudDocs]);
+
+  const visibleModuleIdsForSync = useMemo(() => {
+    if (isAdmin) return new Set<ModuleId>(PLATFORM_MODULES.map((m) => m.id));
+    return new Set<ModuleId>(
+      PLATFORM_MODULES.filter((m) => publishedModules[m.id]).map((m) => m.id)
+    );
+  }, [isAdmin, publishedModules]);
+
+  const handleToggleAutoSync = useCallback(
+    (enabled: boolean) => {
+      setAutoSyncEnabled(enabled);
+      saveAutoSyncPreference(enabled);
+      showToast(enabled ? '已開啟儲存時自動雲端備份' : '已切換為手動雲端同步模式');
+    },
+    [showToast]
+  );
+
+  const handleAutoBackupChangedRecords = useCallback(
+    (moduleId: ModuleId, nextRecords: AnySavedRecord[]) => {
+      const prevList = prevLocalRecordsRef.current[moduleId] as AnySavedRecord[];
+      prevLocalRecordsRef.current = {
+        ...prevLocalRecordsRef.current,
+        [moduleId]: nextRecords,
+      } as LocalRecordsByModule;
+
+      if (!localHydratedRef.current || !isAuthorized || !user?.uid || !autoSyncEnabled || !isOnline) {
+        return;
+      }
+
+      const prevTimeMap = new Map<string, number>();
+      for (const r of prevList) {
+        prevTimeMap.set(r.id, typeof r.updatedAt === 'number' ? r.updatedAt : 0);
+      }
+
+      const changed = nextRecords.filter((rec) => {
+        const prevTime = prevTimeMap.get(rec.id);
+        const nextTime = typeof rec.updatedAt === 'number' ? rec.updatedAt : 0;
+        return prevTime === undefined || nextTime > prevTime;
+      });
+
+      if (changed.length === 0) return;
+
+      void (async () => {
+        const uploadedDocs: CloudProjectDoc[] = [];
+        for (const rec of changed) {
+          try {
+            const res = await upsertCloudProject(
+              user.uid,
+              moduleId,
+              rec,
+              cloudProjectIdsRef.current
+            );
+            if (res.doc) uploadedDocs.push(res.doc);
+          } catch {
+            // Keep local save intact; user can manually retry in CloudSyncModal
+          }
+        }
+        if (uploadedDocs.length > 0) {
+          setCloudDocs((prev) => {
+            const map = new Map<string, CloudProjectDoc>();
+            for (const d of prev) map.set(d.projectId, d);
+            for (const d of uploadedDocs) map.set(d.projectId, d);
+            return Array.from(map.values()).sort(
+              (a, b) => b.clientUpdatedAt - a.clientUpdatedAt
+            );
+          });
+          const now = Date.now();
+          setLastSyncedAt(now);
+          saveLastSyncTime(now);
+        }
+      })();
+    },
+    [isAuthorized, user?.uid, autoSyncEnabled, isOnline]
+  );
+
+  const handleSeismicRecordsChanged = useCallback(
+    (next: SavedSpectrumRecord[]) => {
+      setSavedSeismicRecords(next);
+      handleAutoBackupChangedRecords('seismic', next);
+    },
+    [handleAutoBackupChangedRecords]
+  );
+  const handleWindRecordsChanged = useCallback(
+    (next: SavedWindRecord[]) => {
+      setSavedWindRecords(next);
+      handleAutoBackupChangedRecords('wind', next);
+    },
+    [handleAutoBackupChangedRecords]
+  );
+  const handleFrameRecordsChanged = useCallback(
+    (next: SavedFrameRecord[]) => {
+      setSavedFrameRecords(next);
+      handleAutoBackupChangedRecords('frame', next);
+    },
+    [handleAutoBackupChangedRecords]
+  );
+  const handleFem3DRecordsChanged = useCallback(
+    (next: SavedFem3DRecord[]) => {
+      setSavedFem3DRecords(next);
+      handleAutoBackupChangedRecords('fem3d', next);
+    },
+    [handleAutoBackupChangedRecords]
+  );
+  const handleDynamicsRecordsChanged = useCallback(
+    (next: SavedDynamicsRecord[]) => {
+      setSavedDynamicsRecords(next);
+      handleAutoBackupChangedRecords('dynamics', next);
+    },
+    [handleAutoBackupChangedRecords]
+  );
+  const handleShearWallRecordsChanged = useCallback(
+    (next: SavedShearWallRecord[]) => {
+      setSavedShearWallRecords(next);
+      handleAutoBackupChangedRecords('shearwall', next);
+    },
+    [handleAutoBackupChangedRecords]
+  );
+  const handleSteelRecordsChanged = useCallback(
+    (next: SavedSteelRecord[]) => {
+      setSavedSteelRecords(next);
+      handleAutoBackupChangedRecords('steel', next);
+    },
+    [handleAutoBackupChangedRecords]
+  );
+  const handlePipeRecordsChanged = useCallback(
+    (next: SavedPipeRecord[]) => {
+      setSavedPipeRecords(next);
+      handleAutoBackupChangedRecords('pipe', next);
+    },
+    [handleAutoBackupChangedRecords]
+  );
+
+  const handleSyncAll = useCallback(
+    async (mode: 'merge' | 'push-all' | 'pull-all') => {
+      if (!isAuthorized || !user?.uid) {
+        showToast('請先登入授權帳號再執行雲端同步');
+        return;
+      }
+      if (!isOnline) {
+        showToast('目前處於離線狀態，無法連線雲端資料庫');
+        return;
+      }
+      setSyncBusy(true);
+      try {
+        const latestCloud = await listCloudProjects(user.uid);
+        const latestLocal = await loadAllLocalRecords();
+        const { summary, cloudDocs: nextDocs } = await syncAllProjects(
+          user.uid,
+          latestLocal,
+          latestCloud,
+          mode
+        );
+        setCloudDocs(nextDocs);
+        await refreshLocalRecords();
+        const now = Date.now();
+        setLastSyncedAt(now);
+        saveLastSyncTime(now);
+
+        if (summary.errors.length > 0 && summary.uploaded === 0 && summary.downloaded === 0) {
+          showToast(summary.errors[0]);
+        } else {
+          const parts: string[] = [];
+          if (summary.uploaded > 0) parts.push(`上傳 ${summary.uploaded} 筆`);
+          if (summary.downloaded > 0) parts.push(`還原 ${summary.downloaded} 筆`);
+          if (summary.skipped > 0) parts.push(`略過 ${summary.skipped} 筆`);
+          showToast(parts.length > 0 ? `雲端同步完成（${parts.join('，')}）` : '本機與雲端資料皆已一致');
+        }
+      } catch {
+        showToast('雲端同步失敗，請檢查網路或權限後重試');
+      } finally {
+        setSyncBusy(false);
+      }
+    },
+    [isAuthorized, user?.uid, isOnline, refreshLocalRecords, showToast]
+  );
+
+  const handleUploadSingle = useCallback(
+    async (moduleId: ModuleId, record: AnySavedRecord) => {
+      if (!isAuthorized || !user?.uid || !isOnline) {
+        showToast('目前無法連線雲端資料庫');
+        return;
+      }
+      try {
+        const res = await upsertCloudProject(
+          user.uid,
+          moduleId,
+          record,
+          cloudProjectIdsRef.current
+        );
+        if (res.skippedReason) {
+          showToast(res.skippedReason);
+          return;
+        }
+        if (res.doc) {
+          setCloudDocs((prev) => {
+            const map = new Map<string, CloudProjectDoc>();
+            for (const d of prev) map.set(d.projectId, d);
+            map.set(res.doc!.projectId, res.doc!);
+            return Array.from(map.values()).sort(
+              (a, b) => b.clientUpdatedAt - a.clientUpdatedAt
+            );
+          });
+          const now = Date.now();
+          setLastSyncedAt(now);
+          saveLastSyncTime(now);
+          showToast(`已備份「${record.name}」至雲端`);
+        }
+      } catch {
+        showToast(`備份「${record.name}」失敗`);
+      }
+    },
+    [isAuthorized, user?.uid, isOnline, showToast]
+  );
+
+  const handleDownloadSingle = useCallback(
+    async (cloudDoc: CloudProjectDoc) => {
+      try {
+        await restoreCloudProjectToLocal(cloudDoc);
+        await refreshLocalRecords();
+        showToast(`已將「${cloudDoc.name}」還原至本機`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : `還原「${cloudDoc.name}」失敗`);
+      }
+    },
+    [refreshLocalRecords, showToast]
+  );
+
+  const handleDeleteCloudSingle = useCallback(
+    async (cloudDoc: CloudProjectDoc) => {
+      if (!isAuthorized || !user?.uid || !isOnline) {
+        showToast('目前無法連線雲端資料庫');
+        return;
+      }
+      try {
+        await deleteCloudProject(user.uid, cloudDoc.projectId);
+        setCloudDocs((prev) => prev.filter((d) => d.projectId !== cloudDoc.projectId));
+        showToast(`已刪除「${cloudDoc.name}」的雲端備份`);
+      } catch {
+        showToast(`刪除雲端備份失敗`);
+      }
+    },
+    [isAuthorized, user?.uid, isOnline, showToast]
+  );
+
+  const handleExportBackupJson = useCallback(() => {
+    try {
+      const count = exportUnifiedBackupFile(localByModule);
+      showToast(`已匯出總備份 JSON（共 ${count} 筆案件）`);
+    } catch {
+      showToast('匯出總備份失敗');
+    }
+  }, [localByModule, showToast]);
+
+  const handleImportBackupJson = useCallback(
+    async (file: File) => {
+      try {
+        const result = await importUnifiedBackupFile(file);
+        await refreshLocalRecords();
+        showToast(`已從備份檔匯入 ${result.importedCount} 筆案件至本機`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '匯入備份檔失敗');
+      }
+    },
+    [refreshLocalRecords, showToast]
+  );
 
   const handleSelectModule = useCallback(
     (moduleId: ModuleId, recordId?: string) => {
@@ -358,6 +766,17 @@ export default function App() {
           savedShearWallRecords={savedShearWallRecords}
           savedSteelRecords={savedSteelRecords}
           savedPipeRecords={savedPipeRecords}
+          cloudDocsCount={cloudDocs.filter((d) => visibleModuleIdsForSync.has(d.moduleId)).length}
+          cloudSyncTimeMap={cloudSyncKeySet}
+          cloudSyncBusy={syncBusy || loadingCloud}
+          isOnline={isOnline}
+          onOpenCloudSyncModal={() => {
+            setCloudSyncModalOpen(true);
+            if (isAuthorized && user?.uid && isOnline) {
+              void refreshCloudDocs(true);
+            }
+          }}
+          onOpenMaterialLookup={() => setMaterialLookupOpen(true)}
           versionInfo={versionInfo}
           onOpenVersionModal={() => setVersionModalOpen(true)}
           onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
@@ -379,7 +798,7 @@ export default function App() {
           onExportManual={() => void handleExportUserManual()}
           exportingManual={exportingManual}
           showToast={showToast}
-          onRecordsChanged={setSavedWindRecords}
+          onRecordsChanged={handleWindRecordsChanged}
         />
       ) : effectiveRoute === 'frame' ? (
         <FrameModule
@@ -395,7 +814,7 @@ export default function App() {
           onExportManual={() => void handleExportUserManual()}
           exportingManual={exportingManual}
           showToast={showToast}
-          onRecordsChanged={setSavedFrameRecords}
+          onRecordsChanged={handleFrameRecordsChanged}
         />
       ) : effectiveRoute === 'fem3d' ? (
         <Fem3DModule
@@ -411,7 +830,7 @@ export default function App() {
           onExportManual={() => void handleExportUserManual()}
           exportingManual={exportingManual}
           showToast={showToast}
-          onRecordsChanged={setSavedFem3DRecords}
+          onRecordsChanged={handleFem3DRecordsChanged}
         />
       ) : effectiveRoute === 'dynamics' ? (
         <DynamicsModule
@@ -427,7 +846,7 @@ export default function App() {
           onExportManual={() => void handleExportUserManual()}
           exportingManual={exportingManual}
           showToast={showToast}
-          onRecordsChanged={setSavedDynamicsRecords}
+          onRecordsChanged={handleDynamicsRecordsChanged}
         />
       ) : effectiveRoute === 'shearwall' ? (
         <ShearWallModule
@@ -436,6 +855,8 @@ export default function App() {
           onBackHome={handleBackHome}
           initialRecordId={pendingShearWallRecordId}
           onConsumeInitialRecord={handleConsumeInitialShearWallRecord}
+          pendingMaterialPreset={pendingShearWallMaterialPreset}
+          onConsumeMaterialPreset={() => setPendingShearWallMaterialPreset(null)}
           versionInfo={versionInfo}
           onOpenVersionModal={() => setVersionModalOpen(true)}
           onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
@@ -443,7 +864,7 @@ export default function App() {
           onExportManual={() => void handleExportUserManual()}
           exportingManual={exportingManual}
           showToast={showToast}
-          onRecordsChanged={setSavedShearWallRecords}
+          onRecordsChanged={handleShearWallRecordsChanged}
         />
       ) : effectiveRoute === 'steel' ? (
         <SteelModule
@@ -452,6 +873,8 @@ export default function App() {
           onBackHome={handleBackHome}
           initialRecordId={pendingSteelRecordId}
           onConsumeInitialRecord={handleConsumeInitialSteelRecord}
+          pendingMaterialPreset={pendingSteelMaterialPreset}
+          onConsumeMaterialPreset={() => setPendingSteelMaterialPreset(null)}
           versionInfo={versionInfo}
           onOpenVersionModal={() => setVersionModalOpen(true)}
           onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
@@ -459,7 +882,7 @@ export default function App() {
           onExportManual={() => void handleExportUserManual()}
           exportingManual={exportingManual}
           showToast={showToast}
-          onRecordsChanged={setSavedSteelRecords}
+          onRecordsChanged={handleSteelRecordsChanged}
         />
       ) : effectiveRoute === 'pipe' ? (
         <PipeModule
@@ -475,7 +898,7 @@ export default function App() {
           onExportManual={() => void handleExportUserManual()}
           exportingManual={exportingManual}
           showToast={showToast}
-          onRecordsChanged={setSavedPipeRecords}
+          onRecordsChanged={handlePipeRecordsChanged}
         />
       ) : (
         <SeismicModule
@@ -491,7 +914,7 @@ export default function App() {
           onExportManual={() => void handleExportUserManual()}
           exportingManual={exportingManual}
           showToast={showToast}
-          onRecordsChanged={setSavedSeismicRecords}
+          onRecordsChanged={handleSeismicRecordsChanged}
         />
       )}
 
@@ -618,7 +1041,9 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="no-print fixed right-4 bottom-20 z-40 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg md:bottom-5 dark:bg-slate-100 dark:text-slate-900"
+          className={`no-print fixed right-4 z-40 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg dark:bg-slate-100 dark:text-slate-900 ${
+            effectiveRoute !== 'home' ? 'bottom-32 md:bottom-16' : 'bottom-20 md:bottom-5'
+          }`}
         >
           {toast}
         </div>
@@ -650,6 +1075,61 @@ export default function App() {
           onClose={() => setContentAdminModalOpen(false)}
           onToast={showToast}
         />
+      )}
+
+      <CloudSyncModal
+        open={cloudSyncModalOpen}
+        onClose={() => setCloudSyncModalOpen(false)}
+        userEmail={user?.email}
+        isAuthorized={isAuthorized}
+        isOnline={isOnline}
+        autoSyncEnabled={autoSyncEnabled}
+        onToggleAutoSync={handleToggleAutoSync}
+        syncBusy={syncBusy}
+        loadingCloud={loadingCloud}
+        lastSyncedAt={lastSyncedAt}
+        localByModule={localByModule}
+        cloudDocs={cloudDocs}
+        visibleModuleIds={visibleModuleIdsForSync}
+        onRefreshCloud={() => refreshCloudDocs(false)}
+        onSyncAll={handleSyncAll}
+        onUploadSingle={handleUploadSingle}
+        onDownloadSingle={handleDownloadSingle}
+        onDeleteCloudSingle={handleDeleteCloudSingle}
+        onOpenRecord={handleSelectModule}
+        onExportJson={handleExportBackupJson}
+        onImportJson={handleImportBackupJson}
+      />
+
+      <MaterialLookupModal
+        open={materialLookupOpen}
+        onClose={() => setMaterialLookupOpen(false)}
+        onNotify={showToast}
+        onApplyToModule={(target, payload) => {
+          if (!isAdmin && !publishedModules[target]) {
+            showToast('目標模組目前尚未上架開放使用');
+            return;
+          }
+          if (target === 'shearwall') {
+            setPendingShearWallMaterialPreset(payload);
+            navigateTo('shearwall');
+          } else {
+            setPendingSteelMaterialPreset(payload);
+            navigateTo('steel');
+          }
+        }}
+      />
+
+      {effectiveRoute !== 'home' && (
+        <button
+          type="button"
+          onClick={() => setMaterialLookupOpen(true)}
+          title="開啟工程材料與斷面性質速查表（Alt+M）"
+          className="no-print fixed right-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full border border-blue-300 bg-white/95 px-3.5 py-2 text-xs font-semibold text-blue-700 shadow-lg backdrop-blur-xs transition-colors hover:bg-blue-50 md:bottom-5 dark:border-[#3b82f6]/50 dark:bg-[#0f141c]/95 dark:text-[#38bdf8] dark:hover:bg-[#151c27]"
+        >
+          <BookMarked className="h-3.5 w-3.5" />
+          <span>材料速查</span>
+        </button>
       )}
 
       <OfflineIndicator />

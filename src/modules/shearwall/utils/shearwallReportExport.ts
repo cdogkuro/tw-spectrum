@@ -2,8 +2,6 @@ import {
   AlignmentType,
   BorderStyle,
   Document,
-  HeadingLevel,
-  ImageRun,
   Packer,
   Paragraph,
   ShadingType,
@@ -14,6 +12,16 @@ import {
   WidthType,
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
+import {
+  buildChapterHeading,
+  buildEngineeringCoverPage,
+  buildEngineeringFigureFrame,
+  buildEngineeringFooter,
+  buildEngineeringHeader,
+  buildEngineeringSectionProps,
+  buildFormulaDerivationCard,
+  buildSpacerParagraph,
+} from '../../../utils/engineeringDocxEngine';
 import {
   EngineeringPdfComposer,
   escapeXml,
@@ -582,30 +590,8 @@ function docxTable(
   });
 }
 
-function docxImageBlock(asset: HiResImageAsset | null, caption: string): Paragraph[] {
-  if (!asset) return [];
-  const imgW = Math.min(560, asset.width);
-  const imgH = Math.round((imgW * asset.height) / Math.max(asset.width, 1));
-  return [
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { before: 120, after: 40 },
-      children: [
-        new ImageRun({
-          data: asset.bytes,
-          transformation: { width: imgW, height: imgH },
-          type: 'png',
-        }),
-      ],
-    }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 140 },
-      children: [
-        new TextRun({ text: caption, italics: true, size: 17, font: FONT, color: '475569' }),
-      ],
-    }),
-  ];
+function docxImageBlock(asset: HiResImageAsset | null, caption: string): Array<Paragraph | Table> {
+  return buildEngineeringFigureFrame(asset, caption, '300 DPI 剪力牆與深樑高解析工程向量圖', 560);
 }
 
 function buildShearWallTableRows(wallResult: ShearWallSystemResult, beamResult: DeepBeamResult) {
@@ -644,34 +630,78 @@ export async function exportShearWallWordReport(
   const charts = await buildShearWallReportCharts(model, wallResult, beamResult);
   const { wallRows, stmRows } = buildShearWallTableRows(wallResult, beamResult);
   const nowStr = new Date().toLocaleString('zh-TW', { hour12: false });
+  const stm = beamResult.stm;
+  const stmAllPass = stm.angleOk && stm.strutOk && stm.bearingOk && stm.shearLimitOk;
 
   const children: (Paragraph | Table)[] = [
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 80 },
-      children: [new TextRun({ text: title, bold: true, size: 32, font: FONT, color: '0F172A' })],
-    }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 180 },
-      children: [
-        new TextRun({
-          text: `剪力牆受力分析與深樑（Timoshenko / STM）專業計算書（v${APP_VERSION}）· 產出時間：${nowStr}`,
-          size: 18,
-          font: FONT,
-          color: '475569',
-        }),
+    ...buildEngineeringCoverPage({
+      classificationBadge: 'SHEAR WALL & DEEP BEAM STM REPORT · 剪力牆與深樑計算書',
+      documentCode: `SWDB-${wallResult.walls.length}W-STM`,
+      projectName: title,
+      title,
+      subtitle: 'Rigid Diaphragm Shear Wall Torsion Distribution & Timoshenko / ACI 318 STM Deep Beam Calculation Book',
+      designCode: 'ACI 318-19 Chapter 9 & Chapter 23 (Strut-and-Tie Method) · Timoshenko Shear-Deformable Beam Theory',
+      overallStatus: stmAllPass ? 'PASS' : 'NG',
+      dateStr: nowStr,
+      kpis: [
+        {
+          label: '剛心座標 CR (xR, yR)',
+          value: `(${fmt(wallResult.xR, 2)}, ${fmt(wallResult.yR, 2)}) m`,
+          subtext: `偏心距 ex=${fmtSigned(wallResult.ex, 2)}m, ey=${fmtSigned(wallResult.ey, 2)}m`,
+          tone: 'navy',
+        },
+        {
+          label: '設計總扭矩 T_total',
+          value: `${fmtSigned(wallResult.T_total, 1)} ${wallResult.momentUnit}`,
+          subtext: `樓板轉角 θz = ${fmtSigned(wallResult.thetaZ_mrad, 3)} mrad`,
+          tone: 'warn',
+        },
+        {
+          label: '深樑 Timoshenko 撓度',
+          value: `${fmt(beamResult.deltaTotalMm, 3)} mm`,
+          subtext: `剪力貢獻 ${fmt(beamResult.shearDeflectionPct, 1)}%（放大 ${fmt(beamResult.timoshenkoAmplification, 2)}×）`,
+          tone: 'sky',
+        },
+        {
+          label: 'ACI 318 STM 綜合檢核',
+          value: stmAllPass ? 'ALL PASS' : 'NG 需檢討',
+          subtext: `需求主筋 ${fmt(stm.AsReqCm2, 1)} cm²（${stm.suggestedD25Count}-D25）`,
+          tone: stmAllPass ? 'pass' : 'fail',
+        },
+      ],
+      metadata: [
+        { label: '剪力牆樓層尺寸', value: `${fmt(model.wallState.planWidthX, 2)} × ${fmt(model.wallState.planDepthY, 2)} m（共 ${wallResult.walls.length} 片牆）` },
+        { label: '極慣性抗扭剛度 JR', value: `${fmt(wallResult.JR, 1)} ${wallResult.momentUnit}/rad` },
+        { label: '深樑幾何尺寸', value: `L = ${fmt(model.beamState.spanL, 2)} m, ln = ${fmt(beamResult.clearSpanLn, 2)} m, h = ${fmt(model.beamState.depthH, 2)} m` },
+        { label: '跨深比與分類', value: `ln/h = ${fmt(beamResult.clearSpanToDepthRatio, 2)}（${beamResult.isDeepBeam ? '深樑 Deep Beam' : '一般樑'}）` },
+        { label: '採用單位制', value: model.unitSystem },
+        { label: '版本與時間', value: `v${APP_VERSION} ｜ ${nowStr}` },
+      ],
+      chapters: [
+        { no: 'CH 01', title: '剛性樓板剪力牆勁度、剛心與偏心扭轉分配', detail: '彎剪複合勁度公式、剛心 (xR, yR)、極慣性抗扭剛度 JR 與剪力圖' },
+        { no: 'CH 02', title: '深樑 Timoshenko 剪力變形理論與撓度比較', detail: '彎曲撓度與剪力撓度疊加公式及比較曲線圖' },
+        { no: 'CH 03', title: 'ACI 318 深樑壓拉桿模式 (STM) 強度與配筋檢核', detail: '斜壓桿、CCT 節點承壓、斷面剪力上限與主拉桿配筋推導' },
+      ],
+      figures: [
+        '圖 1：剪力牆平面配置、剛心 CR 與偏心扭矩分佈圖',
+        '圖 2：各剪力牆直接／扭轉剪力分配與平均剪應力檢核圖',
+        '圖 3：深樑 Timoshenko vs Euler-Bernoulli 撓度比較曲線',
+        '圖 4：ACI 318 深樑壓拉桿模式 (STM) 幾何桁架與檢核圖',
       ],
     }),
 
     // Part A: Shear Wall
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      spacing: { before: 160, after: 100 },
-      children: [
-        new TextRun({ text: '一、剛性樓板剪力牆側向載重與扭轉分配分析', bold: true, size: 24, font: FONT, color: '1E3A8A' }),
-      ],
+    buildChapterHeading('一、剛性樓板剪力牆側向載重與扭轉分配分析'),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 1.1',
+      title: '剪力牆彎剪複合勁度、剛心座標與剛性樓板扭轉分配公式',
+      codeRef: 'Rigid Diaphragm Torsion Theory',
+      eqNo: '(1-1)',
+      formula: 'k_{i} = \\frac{1}{\\frac{H^{3}}{3 E I_{w}} + \\frac{1.2 H}{G A_{w}}}, \\quad x_{R} = \\frac{\\sum k_{yi} x_{i}}{\\sum k_{yi}}, \\quad J_{R} = \\sum k_{xi} d_{yi}^{2} + \\sum k_{yi} d_{xi}^{2}',
+      substitution: `CR = (${fmt(wallResult.xR, 3)},\\; ${fmt(wallResult.yR, 3)})\\text{ m}, \\quad e_{x} = ${fmtSigned(wallResult.ex, 3)}\\text{ m}, \\quad e_{y} = ${fmtSigned(wallResult.ey, 3)}\\text{ m}, \\quad J_{R} = ${fmt(wallResult.JR, 1)}`,
+      result: `設計總扭矩 T_total = ${fmtSigned(wallResult.T_total, 1)} ${wallResult.momentUnit}（自然 ${fmtSigned(wallResult.T_natural, 1)} + 意外 ${fmtSigned(wallResult.T_accidental, 1)}）；樓板轉角 θz = ${fmtSigned(wallResult.thetaZ_mrad, 3)} mrad`,
     }),
+    buildSpacerParagraph(90),
     docxTable(
       ['參數項目', '數值', '參數項目', '數值'],
       [
@@ -681,6 +711,7 @@ export async function exportShearWallWordReport(
         ['自然 / 意外 / 總扭矩', `${fmtSigned(wallResult.T_natural, 1)} / ${fmtSigned(wallResult.T_accidental, 1)} / ${fmtSigned(wallResult.T_total, 1)} ${wallResult.momentUnit}`, '剛心平移與轉角', `uR=${fmtSigned(wallResult.uR_mm, 2)}mm, vR=${fmtSigned(wallResult.vR_mm, 2)}mm, θz=${fmtSigned(wallResult.thetaZ_mrad, 3)}mrad`],
       ]
     ),
+    buildSpacerParagraph(100),
     ...docxImageBlock(
       charts.wallPlanChart,
       '圖 1：剪力牆平面配置、剛心 CR、質心 CM 與偏心扭矩分布圖（300 DPI）'
@@ -690,19 +721,24 @@ export async function exportShearWallWordReport(
       wallRows,
       [3, 4, 5, 6, 7, 8, 9]
     ),
+    buildSpacerParagraph(100),
     ...docxImageBlock(
       charts.wallForceChart,
       '圖 2：各剪力牆直接／扭轉剪力分配與平均剪應力檢核圖（300 DPI）'
     ),
 
     // Part B: Deep Beam
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      spacing: { before: 180, after: 100 },
-      children: [
-        new TextRun({ text: '二、深樑 Timoshenko 剪力變形與 ACI 318 壓拉桿（STM）設計檢核', bold: true, size: 24, font: FONT, color: '1E3A8A' }),
-      ],
+    buildChapterHeading('二、深樑 Timoshenko 剪力變形與 ACI 318 壓拉桿（STM）設計檢核', true),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 2.1',
+      title: 'Timoshenko 深樑彎曲與剪力複合撓度公式',
+      codeRef: 'Timoshenko Beam Theory (κ = 5/6)',
+      eqNo: '(2-1)',
+      formula: '\\delta_{tot} = \\delta_{b} + \\delta_{v} = \\int_{0}^{L} \\frac{M(x)\\bar{M}(x)}{E I}\\,dx + \\int_{0}^{L} \\frac{V(x)\\bar{V}(x)}{\\kappa G A}\\,dx',
+      substitution: `\\delta_{tot} = ${fmt(beamResult.deltaTotalMm, 3)}\\text{ mm}, \\quad \\frac{\\delta_{v}}{\\delta_{tot}} = ${fmt(beamResult.shearDeflectionPct, 1)}\\%, \\quad \\frac{\\delta_{tot}}{\\delta_{b}} = ${fmt(beamResult.timoshenkoAmplification, 2)}\\times`,
+      result: `跨深比 ln/h = ${fmt(beamResult.clearSpanToDepthRatio, 2)}（${beamResult.isDeepBeam ? '深樑：剪力變形效應顯著' : '一般樑'}）；最大剪力 Vmax = ${fmt(beamResult.Vmax, 2)} ${beamResult.forceUnit}`,
     }),
+    buildSpacerParagraph(90),
     docxTable(
       ['參數項目', '數值', '參數項目', '數值'],
       [
@@ -711,15 +747,28 @@ export async function exportShearWallWordReport(
         ['Timoshenko 總撓度 δ_tot', `${fmt(beamResult.deltaTotalMm, 3)} mm`, '剪力變形佔比 / 放大倍率', `${fmt(beamResult.shearDeflectionPct, 1)}% / ${fmt(beamResult.timoshenkoAmplification, 2)}×`],
       ]
     ),
+    buildSpacerParagraph(100),
     ...docxImageBlock(
       charts.beamDeflectionChart,
       '圖 3：深樑 Timoshenko（含剪力變形）vs Euler-Bernoulli 撓度比較曲線（300 DPI）'
     ),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 2.2',
+      title: 'ACI 318 壓拉桿模式 (STM) 斜壓桿、節點承壓與底部主拉桿配筋',
+      codeRef: 'ACI 318-19 §9.9 & Ch. 23',
+      eqNo: '(2-2)',
+      formula: '\\phi F_{ns} = \\phi (0.85 \\beta_{s} f^{\\prime}_{c}) A_{cs}, \\quad \\phi F_{nn} = \\phi (0.85 \\beta_{n} f^{\\prime}_{c}) A_{nz}, \\quad A_{s,req} = \\frac{F_{t}}{\\phi f_{y}}',
+      substitution: `\\theta_{min} = ${fmt(stm.minThetaDeg, 2)}^{\\circ} \\ge 25^{\\circ}, \\quad DCR_{strut} = ${fmt(stm.strutDCR, 3)}, \\quad DCR_{bearing} = ${fmt(stm.bearingDCR, 3)}, \\quad A_{s,req} = ${fmt(stm.AsReqCm2, 2)}\\text{ cm}^{2}`,
+      result: `主拉桿拉力 Ft = ${fmt(stm.Ft, 2)} ${beamResult.forceUnit}，需求主筋 ${fmt(stm.AsReqCm2, 2)} cm²（建議配置 ${stm.suggestedD25Count} 支 D25）`,
+      pass: stmAllPass,
+    }),
+    buildSpacerParagraph(90),
     docxTable(
       ['STM 檢核項目', '計算值', '規範準則 / DCR', '檢核結果'],
       stmRows,
       []
     ),
+    buildSpacerParagraph(100),
     ...docxImageBlock(
       charts.beamStmChart,
       '圖 4：ACI 318 深樑壓拉桿模式（STM）幾何桁架與檢核圖（300 DPI）'
@@ -729,7 +778,16 @@ export async function exportShearWallWordReport(
   const doc = new Document({
     sections: [
       {
-        properties: { page: { margin: { top: 850, right: 850, bottom: 850, left: 850 } } },
+        properties: buildEngineeringSectionProps({ marginTwip: 960, titlePage: true }),
+        headers: {
+          default: buildEngineeringHeader(
+            `剪力牆與深樑計算書 — ${title}`,
+            `${wallResult.walls.length} 片剪力牆 ｜ ACI 318 STM`,
+          ),
+        },
+        footers: {
+          default: buildEngineeringFooter(`模組 06 剪力牆與深樑分析系統 ｜ v${APP_VERSION}`),
+        },
         children,
       },
     ],

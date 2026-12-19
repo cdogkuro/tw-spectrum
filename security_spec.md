@@ -28,8 +28,13 @@
    - Only verified administrators (`isAdmin()`) may `create`, `update`, or `delete` these documents.
    - Zero PII (no emails) is stored in `/app_settings/*`; only `updatedByUid` (matching `request.auth.uid`) is recorded.
    - Native Maps and bounded Lists (`changelog` max 30 entries, `chapters` max 25 entries, `publishedModules` strict boolean map with exact 6 module keys, `modules` strict description map with exact 6 module keys and bounded `capabilities` list max 12 items) are validated via standalone `isValidVersionInfo` / `isValidUserManual` / `isValidModuleVisibility` / `isValidModuleDescriptions` helpers on both create and update, with strict string `.size()` limits, `createdAt` immutability, and `request.time` timestamp enforcement.
+9. **Private Cloud Project Backups (`/cloud_projects/{projectId}`)**:
+   - Strict owner-only isolation: ONLY the verified, allowlisted owner (`ownerId == request.auth.uid`) may `get`, `list`, `create`, `update`, or `delete` their own project backup documents (even other authorized users and admins are denied cross-user reads/writes).
+   - `list` queries MUST be constrained to `ownerId == request.auth.uid` and bounded with `limit(200)` on the client.
+   - `recordData` must be a native Firestore `map` (no `JSON.stringify` blobs) with `recordData.id == recordId`, bounded top-level keys (1..30), and immutable `ownerId`, `recordId`, `moduleId`, and `createdAt`.
+   - `clientUpdatedAt` must be a bounded finite number (`>= 0 && <= 4102444800000`), and `createdAt`/`updatedAt` strictly enforce `request.time`.
 
-## 2. The "Dirty Dozen" (+ App Settings) Adversarial Payloads
+## 2. The "Dirty Dozen" (+ App Settings & Cloud Projects) Adversarial Payloads
 
 | # | Attack Vector | Target Path | Adversarial Action / Payload | Expected Result |
 |---|---|---|---|---|
@@ -53,3 +58,9 @@
 | 18 | Module Map Shadow Key / Type Poisoning | `/app_settings/module_visibility` | Admin attempts `create`/`update` with extra unknown module key or non-boolean value in `publishedModules` | `PERMISSION_DENIED` |
 | 19 | Non-Admin Module Description Tampering | `/app_settings/module_descriptions` | Authorized regular user attempts `create`/`update`/`delete` on module descriptions | `PERMISSION_DENIED` |
 | 20 | Module Description Oversized / Shadow Key Poisoning | `/app_settings/module_descriptions` | Admin attempts `create`/`update` with unknown module key, extra entry key, >1000-char description, or >12 capabilities | `PERMISSION_DENIED` |
+| 21 | Cross-User Cloud Project Read | `/cloud_projects/seismic__other` | Authorized user attempts `get` on another user's cloud project | `PERMISSION_DENIED` |
+| 22 | Unbounded / Cross-User Cloud Project List | `/cloud_projects` | Authorized user runs `list` without `ownerId == request.auth.uid` filter | `PERMISSION_DENIED` |
+| 23 | Cloud Project Owner Spoofing | `/cloud_projects/seismic__r1` | Authorized user attempts `create` with `ownerId: "victim-uid"` | `PERMISSION_DENIED` |
+| 24 | Cloud Project Shadow Field / Stringified Blob | `/cloud_projects/seismic__r1` | User writes ghost field or `recordData` as a JSON string instead of native map | `PERMISSION_DENIED` |
+| 25 | Cloud Project Immutable Field / Timestamp Forgery | `/cloud_projects/seismic__r1` | User attempts `update` changing `moduleId`, `recordId`, `ownerId`, or `createdAt` | `PERMISSION_DENIED` |
+

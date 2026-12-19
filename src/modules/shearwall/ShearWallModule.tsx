@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import type { MaterialApplyPayload } from '../../data/engineeringMaterialsCatalog';
 import {
   ArrowLeft,
   BookOpen,
@@ -57,6 +58,8 @@ export interface ShearWallModuleProps {
   onBackHome: () => void;
   initialRecordId?: string | null;
   onConsumeInitialRecord?: () => void;
+  pendingMaterialPreset?: MaterialApplyPayload | null;
+  onConsumeMaterialPreset?: () => void;
   versionInfo: VersionInfoContent;
   onOpenVersionModal: () => void;
   onOpenAllowlistModal: () => void;
@@ -91,6 +94,8 @@ export const ShearWallModule: React.FC<ShearWallModuleProps> = ({
   onBackHome,
   initialRecordId,
   onConsumeInitialRecord,
+  pendingMaterialPreset,
+  onConsumeMaterialPreset,
   versionInfo,
   onOpenVersionModal,
   onOpenAllowlistModal,
@@ -170,6 +175,35 @@ export const ShearWallModule: React.FC<ShearWallModuleProps> = ({
       cancelled = true;
     };
   }, [initialRecordId, onConsumeInitialRecord, onRecordsChanged, showToast]);
+
+  // Apply material preset chosen from the global MaterialLookupModal
+  useEffect(() => {
+    if (!pendingMaterialPreset) return;
+    if (pendingMaterialPreset.kind === 'concrete' && pendingMaterialPreset.fcMpa !== undefined) {
+      setModel((prev) => ({
+        ...prev,
+        subMode: 'deep_beam',
+        beamState: {
+          ...prev.beamState,
+          fcMPa: pendingMaterialPreset.fcMpa!,
+        },
+      }));
+      setActiveTab('deep_beam');
+      showToast(`已帶入混凝土強度：${pendingMaterialPreset.label}`);
+    } else if (pendingMaterialPreset.kind === 'rebar-grade' && pendingMaterialPreset.fyMpa !== undefined) {
+      setModel((prev) => ({
+        ...prev,
+        subMode: 'deep_beam',
+        beamState: {
+          ...prev.beamState,
+          fyMPa: pendingMaterialPreset.fyMpa!,
+        },
+      }));
+      setActiveTab('deep_beam');
+      showToast(`已帶入鋼筋降伏強度：${pendingMaterialPreset.label}`);
+    }
+    onConsumeMaterialPreset?.();
+  }, [pendingMaterialPreset, onConsumeMaterialPreset, showToast]);
 
   const wallResult = useMemo(
     () => analyzeShearWallSystem({ ...model.wallState, unitSystem: model.unitSystem }),

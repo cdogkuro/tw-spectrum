@@ -2,8 +2,6 @@ import {
   AlignmentType,
   BorderStyle,
   Document,
-  HeadingLevel,
-  ImageRun,
   Packer,
   Paragraph,
   ShadingType,
@@ -15,6 +13,16 @@ import {
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
 import {
+  buildChapterHeading,
+  buildEngineeringCoverPage,
+  buildEngineeringFigureFrame,
+  buildEngineeringFooter,
+  buildEngineeringHeader,
+  buildEngineeringSectionProps,
+  buildFormulaDerivationCard,
+  buildSpacerParagraph,
+} from '../../../utils/engineeringDocxEngine';
+import {
   EngineeringPdfComposer,
   sanitizeFileName,
 } from '../../../utils/hiresReportEngine';
@@ -25,20 +33,8 @@ import type { WindCalculationResult, WindTableModel } from '../types/wind';
 import { buildWindReportCharts } from './windChartSvg';
 import { buildWindResultTables } from './windResultTables';
 
-function makeHeading(text: string): Paragraph {
-  return new Paragraph({
-    heading: HeadingLevel.HEADING_2,
-    spacing: { before: 240, after: 100 },
-    children: [
-      new TextRun({
-        text,
-        bold: true,
-        size: 24,
-        color: '1D4ED8',
-        font: 'Microsoft JhengHei',
-      }),
-    ],
-  });
+function makeHeading(text: string, pageBreakBefore = false): Paragraph {
+  return buildChapterHeading(text, pageBreakBefore);
 }
 
 function makeBody(text: string, options?: { bold?: boolean; color?: string }): Paragraph {
@@ -154,43 +150,69 @@ export async function exportWindWordReport(
     day: '2-digit',
   });
 
+  const inp = result.input;
+  const xShearTf = result.base_shear_D / 1000;
+  const xMomTfM = result.overturning_moment_D / 1000;
+  const yShearTf =
+    result.method === 'general'
+      ? (result.directions?.orthogonal.base_shear_D ?? 0) / 1000
+      : result.directions.orthogonal.base_shear_D / 1000;
+  const charts = await buildWindReportCharts(result);
+
   const children: Array<Paragraph | Table> = [
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 100 },
-      children: [
-        new TextRun({
-          text: '建築物耐風設計 — 結構設計風力計算報告',
-          bold: true,
-          size: 32,
-          color: '0F172A',
-          font: 'Microsoft JhengHei',
-        }),
+    ...buildEngineeringCoverPage({
+      classificationBadge: 'WIND LOAD CALCULATION BOOK · 建築物耐風設計計算書',
+      documentCode: `WIND-${inp.terrain}-${result.method === 'general' ? 'GEN' : 'LOW'}`,
+      projectName: titleName,
+      title: '建築物耐風設計 — 結構設計風力計算報告書',
+      subtitle: 'Taiwan Building Wind Code Structural Design Wind Force & Load Combination Calculation Book',
+      designCode: `內政部《建築物耐風設計規範及解說》｜ ${methodName}`,
+      overallStatus: result.applicable ? 'PASS' : 'INFO',
+      overallStatusText: result.applicable
+        ? '✓ 符合建築物耐風設計規範適用條件 (OK)'
+        : '⚠ 含規範適用性注意事項（詳內文警示說明）',
+      dateStr: today,
+      kpis: [
+        {
+          label: '基本設計風速 V10(C)',
+          value: `${inp.v10c.toFixed(1)} m/s`,
+          subtext: `地況 ${inp.terrain} ｜ 用途係數 I = ${inp.I.toFixed(2)}`,
+          tone: 'navy',
+        },
+        {
+          label: 'X 向順風基底剪力 V_Dx',
+          value: `${xShearTf.toFixed(2)} tf`,
+          subtext: `${fmt(result.base_shear_D, 1)} kgf ｜ M_D = ${xMomTfM.toFixed(1)} tf·m`,
+          tone: 'sky',
+        },
+        {
+          label: 'Y 向順風基底剪力 V_Dy',
+          value: `${yShearTf.toFixed(2)} tf`,
+          subtext: `地形係數 Kzt(h) = ${result.Kzt_h.toFixed(3)}`,
+          tone: 'pass',
+        },
+        {
+          label: '規範適用性檢核',
+          value: result.applicable ? '符合規範' : '含警示項',
+          subtext: `尺寸 h×B×L = ${inp.h}×${inp.B}×${inp.L} m`,
+          tone: result.applicable ? 'pass' : 'warn',
+        },
       ],
-    }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 60 },
-      children: [
-        new TextRun({
-          text: `計算方法：${methodName}`,
-          size: 21,
-          color: '334155',
-          font: 'Microsoft JhengHei',
-        }),
+      metadata: [
+        { label: '工程名稱／地點', value: `${titleName} (${inp.location})` },
+        { label: '設計分析方法', value: methodName },
+        { label: '地況與密閉型式', value: `${TERRAIN_NAMES[inp.terrain]} / ${ENCLOSURE_NAMES[inp.enclosure]}` },
+        { label: '建築物幾何尺寸', value: `h = ${inp.h} m, B = ${inp.B} m, L = ${inp.L} m (${inp.n_levels} 層)` },
+        { label: '基本風速與用途', value: `V10(C) = ${inp.v10c.toFixed(1)} m/s, I = ${inp.I.toFixed(2)}` },
+        { label: '軟體版本與日期', value: `${APP_VERSION} ｜ ${today}` },
       ],
-    }),
-    new Paragraph({
-      alignment: AlignmentType.RIGHT,
-      spacing: { after: 160 },
-      children: [
-        new TextRun({
-          text: `專案：${titleName} ｜ 計算日期：${today} ｜ 平台版本：${APP_VERSION}`,
-          size: 18,
-          color: '64748B',
-          font: 'Microsoft JhengHei',
-        }),
+      chapters: [
+        { no: 'CH 01', title: '基本設計參數與地形加速係數 Kzt 推導', detail: '風速、地況、密閉性與地形係數公式推演' },
+        { no: 'CH 02', title: '設計風速壓 q(z) 與陣風反應因子推導', detail: '垂直風速剖面 K(z)、紊流強度與陣風因子 G / Gf' },
+        { no: 'CH 03', title: '順風、橫風、扭轉設計風力與載重組合', detail: '基底剪力、傾倒彎矩、屋頂女兒牆與 §2.12 組合式' },
+        { no: 'CH 04', title: '高解析度耐風分析圖表與逐層數據附表', detail: '300 DPI 風力／剪力／傾倒力矩圖與逐層附表' },
       ],
+      figures: charts.length > 0 ? charts.map((c, idx) => `圖 ${idx + 1}：${c.title}`) : ['結構設計風力分析附表'],
     }),
   ];
 
@@ -204,8 +226,6 @@ export async function exportWindWordReport(
       )
     );
   }
-
-  const inp = result.input;
   children.push(makeHeading('一、基本設計參數'));
   const baseRows: string[][] = [
     ['基本設計風速 V₁₀(C)', `${inp.v10c.toFixed(1)} m/s（2.4 節）`],
@@ -253,10 +273,17 @@ export async function exportWindWordReport(
   if (result.method === 'general') {
     const kzH = KzCoefficient(inp.h, inp.terrain);
     children.push(
-      makeHeading('三、風速壓 q(z) 與陣風反應因子（2.6～2.7 節）'),
-      makeBody(
-        `q(z) = 0.06·K(z)·Kzt·(I·V₁₀(C))²；頂部 K(h=${inp.h} m) = ${kzH.toFixed(4)}，q(h) = ${result.q_h.toFixed(2)} kgf/m²。`
-      )
+      makeHeading('三、風速壓 q(z) 與陣風反應因子推導（2.6～2.7 節）'),
+      buildFormulaDerivationCard({
+        stepBadge: 'STEP 3.1',
+        title: '屋頂高度設計風速壓 q(h) 與地形加速係數 Kzt(h)',
+        codeRef: '耐風規範 式 (2.6) & 式 (2.8)',
+        eqNo: '(3-1)',
+        formula: 'q(z) = 0.06 \\cdot K(z) \\cdot K_{zt}(z) \\cdot \\left[I \\cdot V_{10}(C)\\right]^{2}, \\quad K_{zt} = (1 + K_{1} K_{2} K_{3})^{2}',
+        substitution: `q(h=${inp.h}\\text{ m}) = 0.06 \\times ${kzH.toFixed(4)} \\times ${result.Kzt_h.toFixed(3)} \\times (${inp.I.toFixed(2)} \\times ${inp.v10c.toFixed(1)})^{2} = ${result.q_h.toFixed(2)}\\text{ kgf/m}^{2}`,
+        result: `設計屋頂風速壓 q(h) = ${result.q_h.toFixed(2)} kgf/m²（採用陣風反應因子 X向 ${result.G_type} = ${result.G.toFixed(3)} / Y向 ${result.G_type_orth} = ${result.G_orth.toFixed(3)}）`,
+      }),
+      buildSpacerParagraph(90)
     );
     const grX = result.gust_rigid;
     const grY = result.gust_rigid_orth;
@@ -393,10 +420,17 @@ export async function exportWindWordReport(
 
   // 載重組合與說明／警告
   children.push(
-    makeHeading('第 2.12 節載重組合與注意事項'),
-    makeBody('• 精確式：W = W̄_D + √[(Ŵ_D − W̄_D)² + (Ŵ_L + Ŵ_T)²]'),
-    makeBody('• 線性化式：W = Ŵ_D·[1/(1.128G) + 0.7(1.128G − 1)/(1.128G)] + 0.7(Ŵ_L + Ŵ_T)'),
-    makeBody(result.load_combinations.note)
+    makeHeading('第 2.12 節載重組合公式與注意事項'),
+    buildFormulaDerivationCard({
+      stepBadge: 'COMB 2.12',
+      title: '順風向、橫風向與扭轉向設計風力組合公式',
+      codeRef: '耐風規範 §2.12',
+      eqNo: '(2-12)',
+      formula: 'W = \\bar{W}_{D} + \\sqrt{(\\hat{W}_{D} - \\bar{W}_{D})^{2} + (\\hat{W}_{L} + \\hat{W}_{T})^{2}}',
+      substitution: 'W_{lin} = \\hat{W}_{D}\\left[\\frac{1}{1.128 G} + \\frac{0.7(1.128 G - 1)}{1.128 G}\\right] + 0.7(\\hat{W}_{L} + \\hat{W}_{T})',
+      result: result.load_combinations.note,
+    }),
+    buildSpacerParagraph(80)
   );
 
   if (result.method === 'general' && result.notes.length > 0) {
@@ -411,40 +445,18 @@ export async function exportWindWordReport(
   }
 
   // 高解析度風力與剪力彎矩包絡圖表（300-DPI）
-  const charts = await buildWindReportCharts(result);
   if (charts.length > 0) {
-    children.push(makeHeading('結構耐風分析圖表（300-DPI 高解析度）'));
-    for (const chart of charts) {
+    children.push(makeHeading('結構耐風分析高解析度圖表（300-DPI）', true));
+    charts.forEach((chart, idx) => {
       children.push(
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { before: 120, after: 40 },
-          children: [
-            new ImageRun({
-              data: chart.bytes,
-              transformation: {
-                width: chart.width,
-                height: chart.height,
-              },
-              type: 'png',
-            }),
-          ],
-        }),
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { after: 140 },
-          children: [
-            new TextRun({
-              text: chart.title,
-              bold: true,
-              size: 18,
-              color: '334155',
-              font: 'Microsoft JhengHei',
-            }),
-          ],
-        })
+        ...buildEngineeringFigureFrame(
+          chart,
+          `圖 ${idx + 1}：${chart.title}`,
+          chart.subtitle ?? '300 DPI 高解析工程向量圖',
+          560,
+        )
       );
-    }
+    });
   }
 
   // 附錄完整表格
@@ -465,7 +477,21 @@ export async function exportWindWordReport(
     creator: '結構工程計算平台 — 耐風設計模組',
     title: titleName,
     description: '建築物耐風設計風力計算報告書',
-    sections: [{ children }],
+    sections: [
+      {
+        properties: buildEngineeringSectionProps({ marginTwip: 1020, titlePage: true }),
+        headers: {
+          default: buildEngineeringHeader(
+            `耐風設計計算書 — ${titleName}`,
+            `V10(C)=${inp.v10c.toFixed(1)} m/s ｜ 地況 ${inp.terrain}`,
+          ),
+        },
+        footers: {
+          default: buildEngineeringFooter(`建築物耐風設計規範及解說 ｜ ${today} ｜ ${APP_VERSION}`),
+        },
+        children,
+      },
+    ],
   });
 
   const blob = await Packer.toBlob(doc);

@@ -2894,28 +2894,36 @@ export const BasePlateSvg: React.FC<{
           (() => {
             const boxW = isRotatedY ? colBf : colD;
             const boxH = isRotatedY ? colD : colBf;
-            const wallX = isRotatedY ? colTf : colTw;
-            const wallY = isRotatedY ? colTw : colTf;
+            const wallX = Math.min(isRotatedY ? colTf : colTw, boxW * 0.45);
+            const wallY = Math.min(isRotatedY ? colTw : colTf, boxH * 0.45);
+            const ox0 = planCx - boxW / 2;
+            const oy0 = planCy - boxH / 2;
+            const ix0 = ox0 + wallX;
+            const iy0 = oy0 + wallY;
+            const iw = Math.max(boxW - 2 * wallX, 2);
+            const ih = Math.max(boxH - 2 * wallY, 2);
+            const framePath = [
+              `M ${ox0} ${oy0} H ${ox0 + boxW} V ${oy0 + boxH} H ${ox0} Z`,
+              `M ${ix0} ${iy0} H ${ix0 + iw} V ${iy0 + ih} H ${ix0} Z`,
+            ].join(' ');
             return (
               <g>
-                <rect
-                  x={planCx - boxW / 2}
-                  y={planCy - boxH / 2}
-                  width={boxW}
-                  height={boxH}
+                <path
+                  d={framePath}
                   fill={c.steelFill}
+                  fillRule="evenodd"
                   stroke={c.accent}
-                  strokeWidth={1.8}
+                  strokeWidth={1.6}
+                  strokeLinejoin="miter"
                 />
                 <rect
-                  x={planCx - boxW / 2 + wallX}
-                  y={planCy - boxH / 2 + wallY}
-                  width={Math.max(boxW - 2 * wallX, 2)}
-                  height={Math.max(boxH - 2 * wallY, 2)}
-                  fill={c.bg}
-                  fillOpacity={0.85}
+                  x={ix0}
+                  y={iy0}
+                  width={iw}
+                  height={ih}
+                  fill="none"
                   stroke={c.accent}
-                  strokeWidth={1.1}
+                  strokeWidth={1.0}
                 />
               </g>
             );

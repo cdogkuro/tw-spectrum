@@ -899,6 +899,7 @@ export interface SteelBasePlateResult {
   femWinklerKsNPerMm3: number;
   femWinklerIterations: number;
   femWinklerQMaxMpa: number;
+  femWinklerBearingRatio: number;
   femContour: BasePlateFemContourGrid;
   // Anchor rods & Taiwan LRFD §10.10 analysis
   tensionAnchorCount: number;

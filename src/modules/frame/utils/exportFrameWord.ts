@@ -16,6 +16,13 @@ import {
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
 import {
+  buildEngineeringCoverPage,
+  buildEngineeringFooter,
+  buildEngineeringHeader,
+  buildEngineeringSectionProps,
+  createWordMath,
+} from '../../../utils/engineeringDocxEngine';
+import {
   getEffectiveInternalJoint,
   getSupportRestraints,
   getUdlInterval,
@@ -658,9 +665,9 @@ function makeBody(
 function makeFormula(text: string, label?: string): Paragraph {
   const cleanLabel = label ? sanitizeWordText(label) : undefined;
   const cleanText = latexToReadableText(text);
-  const runs: TextRun[] = [];
+  const children: Array<TextRun | ReturnType<typeof createWordMath>> = [];
   if (cleanLabel) {
-    runs.push(
+    children.push(
       new TextRun({
         text: `${cleanLabel}：`,
         bold: true,
@@ -670,23 +677,38 @@ function makeFormula(text: string, label?: string): Paragraph {
       })
     );
   }
-  runs.push(
-    new TextRun({
-      text: cleanText,
-      size: 18,
-      color: '0F172A',
-      font: FONT_MONO,
-    })
-  );
+
+  const trimmed = (text || '').trim();
+  const isComplexMatrixOrMultiline =
+    !trimmed ||
+    /\\begin\{(bmatrix|pmatrix|matrix|vmatrix|cases|array|aligned)\}/.test(trimmed) ||
+    trimmed.includes('\n');
+
+  if (isComplexMatrixOrMultiline) {
+    children.push(
+      new TextRun({
+        text: cleanText,
+        size: 18,
+        color: '0F172A',
+        font: FONT_MONO,
+      })
+    );
+  } else {
+    children.push(createWordMath(trimmed));
+  }
+
   return tagPreview(
     new Paragraph({
-      spacing: { before: 45, after: 60 },
+      spacing: { before: 55, after: 70 },
       indent: { left: 260 },
       shading: { type: ShadingType.CLEAR, fill: 'F8FAFC' },
       border: {
-        left: { style: BorderStyle.SINGLE, size: 10, color: '3B82F6', space: 6 },
+        left: { style: BorderStyle.SINGLE, size: 12, color: '0284C7', space: 8 },
+        top: { style: BorderStyle.SINGLE, size: 2, color: 'E2E8F0', space: 4 },
+        bottom: { style: BorderStyle.SINGLE, size: 2, color: 'E2E8F0', space: 4 },
+        right: { style: BorderStyle.SINGLE, size: 2, color: 'E2E8F0', space: 6 },
       },
-      children: runs,
+      children,
     }),
     { kind: 'formula', text: cleanText, label: cleanLabel }
   );
@@ -746,6 +768,12 @@ function makeImageParagraph(
     new Paragraph({
       alignment: AlignmentType.CENTER,
       spacing,
+      border: {
+        top: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1', space: 6 },
+        bottom: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1', space: 6 },
+        left: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1', space: 6 },
+        right: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1', space: 6 },
+      },
       children: [
         new ImageRun({
           type: 'png',
@@ -3227,6 +3255,132 @@ function buildFrameWordChildren(options: FrameWordExportOptions): {
  */
 export function buildFrameWordDocument(options: FrameWordExportOptions): Document {
   const { children, titleName, selectedLabels } = buildFrameWordChildren(options);
+  const { result, selectedMethods, includeSummary, includeSymmetry } = options;
+  const { model, staticCheck } = result;
+  const { fUnit, mUnit } = getUnits(result);
+  const today = new Date().toLocaleDateString('zh-TW', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+
+  const chapters: Array<{ no: string; title: string; detail?: string }> = [
+    {
+      no: 'Ch.1',
+      title: '題目模型與輸入條件',
+      detail: `${staticCheck.nodeCount} 節點 / ${staticCheck.memberCount} 桿件、支承、釋放與載重明細`,
+    },
+  ];
+  let chIdx = 2;
+  if (includeSummary) {
+    chapters.push({
+      no: `Ch.${chIdx++}`,
+      title: '結構分析總表（支承反力、桿端內力、節點變位）',
+      detail: '含整體平衡校核與各桿端 M / V / N 極值整理',
+    });
+  }
+  if (includeSymmetry && result.symmetry?.isSymmetric) {
+    chapters.push({
+      no: `Ch.${chIdx++}`,
+      title: '對稱性／反對稱性簡化分析',
+      detail: '對稱軸判別、半結構模型與內力還原',
+    });
+  }
+  for (const methodId of selectedMethods) {
+    const meta = FRAME_EXPORT_METHODS.find((m) => m.id === methodId);
+    chapters.push({
+      no: `Ch.${chIdx++}`,
+      title: `${meta?.label ?? methodId} 詳解推導`,
+      detail: meta?.shortDesc ?? '完整公式推導與數值代入計算',
+    });
+  }
+  if (options.diagramImages && options.diagramImages.length > 0) {
+    chapters.push({
+      no: `Ch.${chIdx++}`,
+      title: '結構內力與變形附圖（高解析圖表）',
+      detail: `共嵌入 ${options.diagramImages.length} 張向量高解析內力圖／變形圖`,
+    });
+  }
+  if (options.influenceLineItems && options.influenceLineItems.length > 0) {
+    chapters.push({
+      no: `Ch.${chIdx++}`,
+      title: '影響線（Influence Line）分析與 Müller-Breslau 檢核',
+      detail: `共 ${options.influenceLineItems.length} 組影響線圖表與關鍵影響值表`,
+    });
+  }
+
+  const figureTitles: string[] = [];
+  if (options.diagramImages) {
+    for (const img of options.diagramImages) {
+      if (img.title) figureTitles.push(img.title);
+    }
+  }
+  if (options.stepImages) {
+    const stepImgCount = Object.keys(options.stepImages).length;
+    if (stepImgCount > 0) {
+      figureTitles.push(`求解步驟自由體與分系統示意圖（共 ${stepImgCount} 張）`);
+    }
+  }
+  if (options.influenceLineItems) {
+    for (const il of options.influenceLineItems) {
+      figureTitles.push(`影響線圖：${il.il.targetTitle}`);
+    }
+  }
+
+  const coverChildren = buildEngineeringCoverPage({
+    classificationBadge: '2D STRUCTURAL ANALYSIS CALCULATION BOOK · 平面結構學詳解計算書',
+    documentCode: `DOC-FRAME-2D`,
+    title: '平面結構學詳解計算報告書',
+    subtitle: '2D Planar Frame & Truss Structural Analysis — Full Formula Derivation & Equilibrium Verification',
+    designCode: '古典結構力學（位移法／力法／能量法／桁架專法）暨矩陣直接勁度法雙重校核',
+    projectName: titleName,
+    overallStatus: 'INFO',
+    overallStatusText: `r = ${staticCheck.staticIndeterminacy} · 分析與平衡校核完成`,
+    dateStr: today,
+    metadata: [
+      { label: '題目／模型名稱', value: titleName },
+      { label: '計 算 日 期', value: today },
+      { label: '單 位 制', value: `${model.unitSystem}（力 ${fUnit} / 彎矩 ${mUnit}）` },
+      {
+        label: '軸向變形假設',
+        value: model.ignoreAxialDeformation ? '忽略軸向變形 (EA→∞)' : '計入軸向變形 (完整 FEM)',
+      },
+      { label: '參考剛度 EI₀ / EA₀', value: `${fmtNum(model.baseEI, 2)} / ${fmtNum(model.baseEA, 2)}` },
+      { label: '含 括 解 法', value: selectedLabels || '結構分析總表' },
+      { label: '軟 體 版 本', value: APP_VERSION },
+      { label: '方程式格式', value: 'Microsoft Word 原生 OMML 數學方程式' },
+    ],
+    kpis: [
+      {
+        label: '結構規模 (節點/桿件)',
+        value: `${staticCheck.nodeCount} / ${staticCheck.memberCount}`,
+        subtext: result.truss.applicable ? '平面桁架系統' : '平面梁／剛架系統',
+        tone: 'navy',
+      },
+      {
+        label: '靜不定度 r',
+        value: `r = ${staticCheck.staticIndeterminacy}`,
+        subtext: staticCheck.staticIndeterminacy === 0 ? '靜定結構' : `彎矩 ${staticCheck.flexuralIndeterminacy} / 軸向 ${staticCheck.axialIndeterminacy}`,
+        tone: 'sky',
+      },
+      {
+        label: '動不定度 (不計軸向)',
+        value: `${staticCheck.kinematicIndeterminacyInext} DOF`,
+        subtext: `轉角 ${staticCheck.freeRotationCount} + 側移 ${staticCheck.swayModeCount}`,
+        tone: 'navy',
+      },
+      {
+        label: '收錄解析解法',
+        value: `${selectedMethods.length} 種`,
+        subtext: figureTitles.length > 0 ? `附 ${figureTitles.length} 項高解析圖表` : '含完整方程式推導',
+        tone: 'pass',
+      },
+    ],
+    chapters,
+    figures: figureTitles.length > 0 ? figureTitles : undefined,
+    disclaimer:
+      '本計算書採原生 Microsoft Word OMML 數學方程式與高解析向量圖表輸出，各古典解析解法之最終反力、桿端內力與節點變位皆與直接勁度法矩陣解完成數值校核。',
+  });
 
   return new Document({
     creator: '結構工程計算平台 — 平面結構學解題系統',
@@ -3234,17 +3388,19 @@ export function buildFrameWordDocument(options: FrameWordExportOptions): Documen
     description: `平面結構學詳解報告書（${selectedLabels}）`,
     sections: [
       {
-        properties: {
-          page: {
-            margin: {
-              top: 900,
-              bottom: 900,
-              left: 900,
-              right: 900,
-            },
-          },
+        properties: buildEngineeringSectionProps({ marginTwip: 900, titlePage: true }),
+        headers: {
+          default: buildEngineeringHeader(
+            `平面結構學詳解計算書｜${titleName}`,
+            `DOC-FRAME-2D · ${model.unitSystem}`
+          ),
         },
-        children,
+        footers: {
+          default: buildEngineeringFooter(
+            `平面結構學解題系統（${APP_VERSION}）· 結構分析與公式推導計算書`
+          ),
+        },
+        children: [...coverChildren, ...children],
       },
     ],
   });

@@ -450,6 +450,87 @@
         "userAgent",
         "createdAt"
       ]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Private cloud-backed engineering calculation record owned by an authorized verified user, stored at /cloud_projects/{projectId} as a native Firestore map.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning engineer.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recordId": {
+          "type": "string",
+          "description": "Stable record identifier inside the module local store.",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "moduleId": {
+          "type": "string",
+          "description": "Registered engineering module identifier.",
+          "enum": ["seismic", "wind", "frame", "fem3d", "dynamics", "shearwall", "steel", "pipe"]
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the saved calculation case.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "siteLabel": {
+          "type": "string",
+          "description": "Short site/section/geometry summary label for table display.",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "metricLabel": {
+          "type": "string",
+          "description": "Short key engineering result metric label for table display.",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional engineer remark or memo.",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "clientUpdatedAt": {
+          "type": "number",
+          "description": "Client-side epoch milliseconds timestamp used for conflict resolution during bidirectional sync."
+        },
+        "recordData": {
+          "type": "object",
+          "description": "Native Firestore map storing the full sanitized module record (including id matching recordId). Never stored as JSON string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this cloud backup record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this cloud backup record was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "recordId",
+        "moduleId",
+        "name",
+        "siteLabel",
+        "metricLabel",
+        "notes",
+        "clientUpdatedAt",
+        "recordData",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -484,6 +565,10 @@
     "/usage_logs/{logId}": {
       "schema": { "$ref": "#/entities/UsageLog" },
       "description": "Append-only user activity audit log. Authorized users may append entries for themselves; only administrators may list, inspect, or prune entries."
+    },
+    "/cloud_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProject" },
+      "description": "Private cloud-synced engineering calculation cases across all 8 modules. Strictly isolated to the owning verified authorized user (ownerId == request.auth.uid)."
     }
   }
 }

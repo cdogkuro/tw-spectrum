@@ -523,6 +523,24 @@ const SingleContourMap: React.FC<SingleContourCanvasProps> = ({
             {/* Column section outline */}
             {colOutlineEl}
 
+            {/* X/Y Coordinate Triad aligned with 2D Plan View (+X right, +Y up) */}
+            {(() => {
+              const ox = Math.max(8, plateX - 24);
+              const oy = plateY + drawH - 2;
+              const axisLen = compact ? 15 : 20;
+              const axisCol = isDark ? '#cbd5e1' : '#334155';
+              return (
+                <g pointerEvents="none">
+                  <line x1={ox} y1={oy} x2={ox + axisLen} y2={oy} stroke={axisCol} strokeWidth={1.1} />
+                  <polygon points={`${ox + axisLen + 3},${oy} ${ox + axisLen - 1.5},${oy - 2.2} ${ox + axisLen - 1.5},${oy + 2.2}`} fill={axisCol} />
+                  <text x={ox + axisLen + 4} y={oy + 3} fontSize={compact ? 7.8 : 8.8} fontWeight={700} fill={axisCol} fontFamily="JetBrains Mono, Consolas, monospace">X</text>
+                  <line x1={ox} y1={oy} x2={ox} y2={oy - axisLen} stroke={axisCol} strokeWidth={1.1} />
+                  <polygon points={`${ox},${oy - axisLen - 3} ${ox - 2.2},${oy - axisLen + 1.5} ${ox + 2.2},${oy - axisLen + 1.5}`} fill={axisCol} />
+                  <text x={ox - 2.6} y={oy - axisLen - 5.5} fontSize={compact ? 7.8 : 8.8} fontWeight={700} fill={axisCol} fontFamily="JetBrains Mono, Consolas, monospace">Y</text>
+                </g>
+              );
+            })()}
+
             {/* Anchor bolt circles (midas signature soft pink with subtle outline) */}
             {result.anchors.map((a) => {
               const ax = toSvgX(a.xMm);
@@ -733,7 +751,7 @@ export const BasePlateFemContourPanel: React.FC<BasePlateFemContourPanelProps> =
             {result.femSupportMode === 'winkler'
               ? `Winkler ks=${(result.femWinklerKsNPerMm3 * 101.97162).toFixed(0)} kgf/cm³`
               : '剛性線性接觸'}
-            ）· 設計檢核：Mxx={mxxDesignDisplay} · Myy={myyDesignDisplay} · Vxx={vxxDesignDisplay} · Vyy={vyyDesignDisplay}
+            ）· 座標 +X右 / +Y上（同平面剖面）· 設計檢核：Mxx={mxxDesignDisplay} · Myy={myyDesignDisplay} · Vxx={vxxDesignDisplay} · Vyy={vyyDesignDisplay}
           </div>
         </div>
 

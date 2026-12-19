@@ -2,11 +2,7 @@ import {
   AlignmentType,
   BorderStyle,
   Document,
-  Footer,
-  Header,
-  ImageRun,
   Packer,
-  PageNumber,
   Paragraph,
   ShadingType,
   Table,
@@ -17,7 +13,17 @@ import {
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
 import {
+  buildEngineeringCoverPage,
+  buildEngineeringFigureFrame,
+  buildEngineeringFooter,
+  buildEngineeringHeader,
+  buildEngineeringSectionProps,
+  buildFormulaDerivationCard,
+  type CoverKpiItem,
+} from '../../../utils/engineeringDocxEngine';
+import {
   EngineeringPdfComposer,
+  escapeXml,
   sanitizeFileName,
   svgStringToHiResPng,
   triggerFileDownload,
@@ -1227,110 +1233,81 @@ function makeDocxDataTable(
 }
 
 function makeDocxCalcStepCard(s: CalcStepItem): Table {
-  const statusText = s.pass === undefined ? '' : s.pass ? '  [OK]' : '  [NG]';
-  const statusColor = s.pass === false ? 'DC2626' : '059669';
-  const accentColor = s.pass === false ? 'DC2626' : '1D4ED8';
-
-  return new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE },
-    rows: [
-      new TableRow({
-        cantSplit: true,
-        children: [
-          new TableCell({
-            shading: { type: ShadingType.SOLID, color: 'EFF6FF', fill: 'EFF6FF' },
-            borders: {
-              top: DOCX_BORDER,
-              bottom: { style: BorderStyle.SINGLE, size: 4, color: 'BFDBFE' },
-              left: { style: BorderStyle.SINGLE, size: 18, color: accentColor },
-              right: DOCX_BORDER,
-            },
-            margins: { top: 60, bottom: 60, left: 120, right: 120 },
-            children: [
-              new Paragraph({
-                children: [
-                  new TextRun({ text: `${s.step}　`, bold: true, size: 18, color: '1D4ED8', font: MONO }),
-                  new TextRun({ text: s.title, bold: true, size: 18, color: '0F172A', font: FONT }),
-                  new TextRun({ text: `　（${s.codeRef}）`, size: 16, color: '047857', font: FONT }),
-                  ...(statusText
-                    ? [new TextRun({ text: statusText, bold: true, size: 17, color: statusColor, font: MONO })]
-                    : []),
-                ],
-              }),
-            ],
-          }),
-        ],
-      }),
-      new TableRow({
-        cantSplit: true,
-        children: [
-          new TableCell({
-            shading: { type: ShadingType.SOLID, color: 'F8FAFC', fill: 'F8FAFC' },
-            borders: {
-              top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
-              bottom: DOCX_BORDER,
-              left: { style: BorderStyle.SINGLE, size: 18, color: accentColor },
-              right: DOCX_BORDER,
-            },
-            margins: { top: 75, bottom: 75, left: 120, right: 120 },
-            children: [
-              new Paragraph({
-                spacing: { after: 45 },
-                children: [
-                  new TextRun({ text: '【公式】 ', bold: true, size: 16.5, color: '475569', font: FONT }),
-                  new TextRun({ text: s.formula, size: 16.5, color: '334155', font: MONO }),
-                ],
-              }),
-              new Paragraph({
-                spacing: { after: 45 },
-                children: [
-                  new TextRun({ text: '【代入】 ', bold: true, size: 16.5, color: '1D4ED8', font: FONT }),
-                  new TextRun({ text: s.substitution, size: 16.5, color: '0F172A', font: MONO }),
-                ],
-              }),
-              new Paragraph({
-                children: [
-                  new TextRun({ text: '⇒ 結果： ', bold: true, size: 17, color: statusColor, font: FONT }),
-                  new TextRun({ text: s.result, bold: true, size: 17, color: statusColor, font: MONO }),
-                ],
-              }),
-            ],
-          }),
-        ],
-      }),
-    ],
+  return buildFormulaDerivationCard({
+    stepBadge: s.step,
+    title: s.title,
+    codeRef: s.codeRef,
+    formula: s.formula,
+    substitution: s.substitution,
+    result: s.result,
+    pass: s.pass,
   });
 }
 
-function makeDocxFigureBlock(asset: HiResImageAsset | null, caption: string): Paragraph[] {
-  if (!asset) return [];
-  return [
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { before: 140, after: 40 },
-      keepNext: true,
-      children: [
-        new ImageRun({
-          data: asset.bytes,
-          transformation: { width: asset.width, height: asset.height },
-          type: 'png',
-        }),
-      ],
-    }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 140 },
-      children: [
-        new TextRun({
-          text: `${caption}（400 DPI 高解析工程向量圖）`,
-          size: 16.5,
-          italics: true,
-          color: '475569',
-          font: FONT,
-        }),
-      ],
-    }),
-  ];
+function makeDocxFigureBlock(asset: HiResImageAsset | null, caption: string): Array<Paragraph | Table> {
+  return buildEngineeringFigureFrame(asset, caption, '400 DPI 高解析工程向量圖', 560);
+}
+
+function buildSteelChecksBarChartSvg(
+  chartTitle: string,
+  checks: Array<{ title?: string; name?: string; codeRef: string; ratio: number; pass: boolean }>,
+): { svg: string; width: number; height: number } {
+  const items = checks.slice(0, 12);
+  const rowH = 34;
+  const W = 840;
+  const H = Math.max(190, 96 + items.length * rowH);
+  const barX = 300;
+  const barW = 420;
+  const maxR = Math.max(1.2, ...items.map((c) => (Number.isFinite(c.ratio) ? c.ratio : 0))) * 1.08;
+  const xOne = barX + (1.0 / maxR) * barW;
+
+  const rowsSvg = items
+    .map((c, i) => {
+      const y = 64 + i * rowH;
+      const ratio = Number.isFinite(c.ratio) ? Math.max(0, c.ratio) : 0;
+      const w = Math.min(barW, (ratio / maxR) * barW);
+      const fill = !c.pass ? '#DC2626' : ratio > 0.85 ? '#D97706' : '#0284C7';
+      const labelText = c.title ?? c.name ?? '';
+      return `
+        <rect x="16" y="${y - 4}" width="${W - 32}" height="${rowH - 4}" rx="4" fill="${i % 2 === 0 ? '#F8FAFC' : '#FFFFFF'}"/>
+        <text x="26" y="${y + 12}" font-size="11.5" font-weight="600" fill="#0F172A">${escapeXml(labelText.slice(0, 24))}</text>
+        <text x="26" y="${y + 24}" font-size="9.5" fill="#64748B">${escapeXml(c.codeRef)}</text>
+        <rect x="${barX}" y="${y + 4}" width="${barW}" height="16" rx="3" fill="#E2E8F0"/>
+        <rect x="${barX}" y="${y + 4}" width="${Math.max(2, w).toFixed(1)}" height="16" rx="3" fill="${fill}"/>
+        <text x="${barX + barW + 10}" y="${y + 16}" font-size="11.5" font-weight="700" fill="${fill}">${ratio.toFixed(3)}  ${c.pass ? 'OK' : 'NG'}</text>
+      `;
+    })
+    .join('');
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Microsoft JhengHei, PingFang TC, Arial, sans-serif">
+    <rect width="${W}" height="${H}" fill="#FFFFFF"/>
+    <rect x="0" y="0" width="${W}" height="44" fill="#0F172A"/>
+    <text x="20" y="27" font-size="14" font-weight="700" fill="#FFFFFF">${escapeXml(chartTitle)}</text>
+    <text x="${W - 20}" y="27" text-anchor="end" font-size="10.5" fill="#7DD3FC">D/C Utilization Ratio Summary</text>
+    ${rowsSvg}
+    <line x1="${xOne.toFixed(1)}" y1="54" x2="${xOne.toFixed(1)}" y2="${H - 22}" stroke="#DC2626" stroke-width="1.6" stroke-dasharray="5,3"/>
+    <text x="${xOne.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="#DC2626">D/C = 1.00 限值線</text>
+  </svg>`;
+  return { svg, width: W, height: H };
+}
+
+function mapPdfKpiToCoverKpi(kpi: PdfKpiItem): CoverKpiItem {
+  const tone: CoverKpiItem['tone'] =
+    kpi.accent === 'emerald'
+      ? 'pass'
+      : kpi.accent === 'rose'
+        ? 'fail'
+        : kpi.accent === 'amber'
+          ? 'warn'
+          : kpi.accent === 'blue' || kpi.accent === 'violet'
+            ? 'sky'
+            : 'navy';
+  return {
+    label: kpi.label,
+    value: kpi.value,
+    subtext: kpi.sub,
+    tone,
+  };
 }
 
 function makeDocxSpacer(pt = 80): Paragraph {
@@ -1379,77 +1356,72 @@ export async function exportSteelWordReport(
       : null;
   const meta = getTabReportMeta(targetTab, model, memberRes, rbsRes, connRes, bpRes, lrfdSpecial);
 
-  const children: Array<Paragraph | Table> = [
-    // Cover Title Banner
-    new Table({
-      width: { size: 100, type: WidthType.PERCENTAGE },
-      rows: [
-        new TableRow({
-          cantSplit: true,
-          children: [
-            new TableCell({
-              shading: { type: ShadingType.SOLID, color: '0F172A', fill: '0F172A' },
-              borders: {
-                top: { style: BorderStyle.SINGLE, size: 8, color: '0F172A' },
-                bottom: { style: BorderStyle.SINGLE, size: 18, color: '38BDF8' },
-                left: { style: BorderStyle.SINGLE, size: 8, color: '0F172A' },
-                right: { style: BorderStyle.SINGLE, size: 8, color: '0F172A' },
-              },
-              margins: { top: 190, bottom: 190, left: 220, right: 220 },
-              children: [
-                new Paragraph({
-                  spacing: { after: 55 },
-                  children: [
-                    new TextRun({
-                      text: meta.englishBadge,
-                      bold: true,
-                      size: 16,
-                      color: '7DD3FC',
-                      font: MONO,
-                    }),
-                  ],
-                }),
-                new Paragraph({
-                  spacing: { after: 75 },
-                  children: [
-                    new TextRun({
-                      text: meta.reportHeading,
-                      bold: true,
-                      size: 28,
-                      color: 'FFFFFF',
-                      font: FONT,
-                    }),
-                  ],
-                }),
-                new Paragraph({
-                  children: [
-                    new TextRun({
-                      text: `專案名稱：${title}   |   分頁項目：${tabLabel}   |   日期：${dateStr}   |   版本：${APP_VERSION}`,
-                      size: 17.5,
-                      color: 'DBEAFE',
-                      font: FONT,
-                    }),
-                  ],
-                }),
-              ],
-            }),
-          ],
-        }),
-      ],
-    }),
-    makeDocxSpacer(100),
+  // Generate 400-DPI D/C summary diagram for the 4 extended LRFD tabs that lack a custom geometry SVG
+  const extendedChartAsset =
+    targetTab === 'composite' && lrfdSpecial?.composite
+      ? await (async () => {
+          const fig = buildSteelChecksBarChartSvg(`合成構材設計 D/C 檢核圖 (${lrfdSpecial.composite!.res.sectionName})`, lrfdSpecial.composite!.res.checks);
+          return svgStringToHiResPng(fig.svg, { title: '圖 1：合成構材設計強度 D/C 檢核比較圖', logicalWidth: fig.width, logicalHeight: fig.height, displayWidth: 556, scale: HIRES_SCALE, backgroundColor: '#FFFFFF' });
+        })()
+      : targetTab === 'concentrated' && lrfdSpecial?.concentrated
+        ? await (async () => {
+            const fig = buildSteelChecksBarChartSvg(`集中力翼板與腹板 D/C 檢核圖 (${lrfdSpecial.concentrated!.res.sectionName})`, lrfdSpecial.concentrated!.res.checks);
+            return svgStringToHiResPng(fig.svg, { title: '圖 1：集中力局部強度 D/C 檢核比較圖', logicalWidth: fig.width, logicalHeight: fig.height, displayWidth: 556, scale: HIRES_SCALE, backgroundColor: '#FFFFFF' });
+          })()
+        : targetTab === 'loadcomb' && lrfdSpecial?.loadcomb
+          ? await (async () => {
+              const fig = buildSteelChecksBarChartSvg('LRFD 載重組合與使用性 D/C 檢核圖', lrfdSpecial.loadcomb!.res.checks);
+              return svgStringToHiResPng(fig.svg, { title: '圖 1：使用性限值 D/C 檢核比較圖', logicalWidth: fig.width, logicalHeight: fig.height, displayWidth: 556, scale: HIRES_SCALE, backgroundColor: '#FFFFFF' });
+            })()
+          : targetTab === 'conndetail' && lrfdSpecial?.conndetail
+            ? await (async () => {
+                const fig = buildSteelChecksBarChartSvg('接合細部強度 D/C 檢核圖', lrfdSpecial.conndetail!.res.checks);
+                return svgStringToHiResPng(fig.svg, { title: '圖 1：接合細部強度 D/C 檢核比較圖', logicalWidth: fig.width, logicalHeight: fig.height, displayWidth: 556, scale: HIRES_SCALE, backgroundColor: '#FFFFFF' });
+              })()
+            : null;
 
-    // Active-Tab Metadata Strip
-    makeDocxParamTable([
-      ['設計依據規範', meta.codeBasis, '設計法 / 單位制', `${model.designMethod} / 公制 (tonf, kgf/cm², mm, cm, m)`],
-      [
-        '檢核項目摘要',
-        meta.subHeader,
-        '綜合檢核判定',
-        meta.overallPass ? '全數符合規範要求 (PASS)' : '部分項目超出規範限值 (NG)',
+  const coverChapters: Array<{ no: string; title: string; detail: string }> =
+    targetTab === 'baseplate'
+      ? [
+          { no: 'CH 01', title: '柱底板、混凝土基座與錨栓配置參數', detail: '幾何尺寸、材料性質與雙向偏心載重輸入' },
+          { no: 'CH 02', title: '雙向線性接觸與 2D Plate FEM 分析', detail: '底板彎矩 Mxx/Myy 與剪力 Vxx/Vyy 雲圖及應力分佈' },
+          { no: 'CH 03', title: '詳細公式推導與數值代入過程', detail: '原生 Word 數學方程式逐步檢核推導' },
+          { no: 'CH 04', title: 'ACI 318 / 規範第十七章錨栓全模式強度', detail: '鋼材、拔出、拉破、側爆與剪力撬破檢核' },
+          { no: 'CH 05', title: '單支錨栓明細與綜合檢核總表', detail: '各單支錨栓拉剪合應力與總判定結果' },
+        ]
+      : [
+          { no: 'CH 01', title: '設計輸入參數與工程圖說', detail: '斷面幾何、材料性質、載重輸入與 400 DPI 工程向量圖' },
+          { no: 'CH 02', title: '詳細公式推導與數值代入過程', detail: '各檢核步驟規範方程式 (OMML) 與完整數值代入' },
+          { no: 'CH 03', title: '設計強度檢核總表與判定結論', detail: '需求強度、設計強度、D/C 檢核比與 OK/NG 綜合結論' },
+        ];
+
+  const coverFigures =
+    targetTab === 'baseplate'
+      ? ['圖 1：柱底板雙向接觸應力與配置圖', '圖 2：2D Plate FEM 底板彎矩 (Mxx/Myy) 與剪力 (Vxx/Vyy) 雲圖']
+      : [`圖 1：${tabLabel}高解析工程向量圖`];
+
+  const children: Array<Paragraph | Table> = [
+    ...buildEngineeringCoverPage({
+      classificationBadge: `${meta.englishBadge} · 鋼構造計算書`,
+      documentCode: `STEEL-${targetTab.toUpperCase()}-${model.designMethod}`,
+      projectName: title,
+      title: meta.reportHeading,
+      subtitle: `${tabLabel} Structural Design Calculation Book (${model.designMethod} · Metric Units)`,
+      designCode: meta.codeBasis,
+      overallStatus: meta.overallPass ? 'PASS' : 'NG',
+      dateStr,
+      kpis: meta.kpis.slice(0, 4).map(mapPdfKpiToCoverKpi),
+      metadata: [
+        { label: '專案名稱', value: title },
+        { label: '設計分頁項目', value: tabLabel },
+        { label: '設計方法', value: `${model.designMethod} (${getSteelDesignCodeShortLabel(model.designCode)})` },
+        { label: '採用單位制', value: '公制 (tonf, kgf/cm², mm, cm, m)' },
+        { label: '檢核摘要', value: meta.subHeader },
+        { label: '軟體版本', value: APP_VERSION },
       ],
-    ]),
-    makeDocxSpacer(110),
+      chapters: coverChapters,
+      figures: coverFigures,
+    }),
   ];
 
   // Append ONLY the selected tab's complete sections
@@ -1588,6 +1560,7 @@ export async function exportSteelWordReport(
       makeDocxChapterBanner(`合成構材設計（${res.sectionName} · ${res.materialName}）`),
       makeDocxSubHeading('一、合成構材輸入參數'),
       makeDocxParamTable(buildCompositeParamRows(input, res, model.unitSystem)),
+      ...makeDocxFigureBlock(extendedChartAsset, '圖 1　合成構材各項設計強度 D/C 檢核比較圖'),
       makeDocxSubHeading('二、詳細計算步驟與規範公式'),
       ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
       makeDocxSubHeading('三、合成構材設計強度檢核總表'),
@@ -1606,6 +1579,7 @@ export async function exportSteelWordReport(
       makeDocxChapterBanner(`集中力翼板與腹板檢核（${res.sectionName} · ${res.materialName}）`),
       makeDocxSubHeading('一、集中力檢核輸入參數'),
       makeDocxParamTable(buildConcentratedParamRows(input, res, model.unitSystem)),
+      ...makeDocxFigureBlock(extendedChartAsset, '圖 1　集中力翼板與腹板局部強度 D/C 檢核比較圖'),
       makeDocxSubHeading('二、詳細計算步驟與規範公式'),
       ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
       makeDocxSubHeading('三、集中力局部強度檢核總表'),
@@ -1624,6 +1598,7 @@ export async function exportSteelWordReport(
       makeDocxChapterBanner('LRFD 載重組合 (§2.2) 與簡支梁使用性檢核'),
       makeDocxSubHeading('一、載重與使用性檢核輸入參數'),
       makeDocxParamTable(buildLoadCombParamRows(input, res, model.unitSystem)),
+      ...makeDocxFigureBlock(extendedChartAsset, '圖 1　簡支梁使用性限值 D/C 檢核比較圖'),
       makeDocxSubHeading('二、第二章 §2.2 LRFD 載重組合包絡明細表'),
       makeDocxDataTable(
         ['規範式號', '載重組合公式', '組合設計值', '控制狀態'],
@@ -1657,6 +1632,7 @@ export async function exportSteelWordReport(
       ),
       makeDocxSubHeading('一、接合細部輸入參數'),
       makeDocxParamTable(buildConnDetailParamRows(input, model.unitSystem)),
+      ...makeDocxFigureBlock(extendedChartAsset, '圖 1　接合細部強度 D/C 檢核比較圖'),
       makeDocxSubHeading('二、詳細計算步驟與規範公式'),
       ...steps.flatMap((s) => [makeDocxCalcStepCard(s), makeDocxSpacer(70)]),
       makeDocxSubHeading('三、接合細部強度檢核總表'),
@@ -1673,59 +1649,15 @@ export async function exportSteelWordReport(
   const doc = new Document({
     sections: [
       {
-        properties: {
-          page: {
-            margin: {
-              top: 900,
-              bottom: 900,
-              left: 820,
-              right: 820,
-            },
-          },
-        },
+        properties: buildEngineeringSectionProps({ marginTwip: 960, titlePage: true }),
         headers: {
-          default: new Header({
-            children: [
-              new Paragraph({
-                alignment: AlignmentType.RIGHT,
-                border: {
-                  bottom: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
-                },
-                children: [
-                  new TextRun({
-                    text: `${title}　|　${tabLabel}設計計算書（${model.designMethod} · 公制 tonf/kgf/cm²）`,
-                    size: 16,
-                    color: '64748B',
-                    font: FONT,
-                  }),
-                ],
-              }),
-            ],
-          }),
+          default: buildEngineeringHeader(
+            `${title} — ${tabLabel}設計計算書`,
+            `${model.designMethod} · ${getSteelDesignCodeShortLabel(model.designCode)}`,
+          ),
         },
         footers: {
-          default: new Footer({
-            children: [
-              new Paragraph({
-                alignment: AlignmentType.RIGHT,
-                border: {
-                  top: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
-                },
-                children: [
-                  new TextRun({
-                    text: `${tabLabel} · ${meta.codeBasis} · ${APP_VERSION}　　第 `,
-                    size: 14.5,
-                    color: '64748B',
-                    font: FONT,
-                  }),
-                  new TextRun({ children: [PageNumber.CURRENT], size: 15, color: '334155', font: MONO }),
-                  new TextRun({ text: ' 頁 / 共 ', size: 14.5, color: '64748B', font: FONT }),
-                  new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 15, color: '334155', font: MONO }),
-                  new TextRun({ text: ' 頁', size: 14.5, color: '64748B', font: FONT }),
-                ],
-              }),
-            ],
-          }),
+          default: buildEngineeringFooter(`${tabLabel} · ${meta.codeBasis} · ${APP_VERSION}`),
         },
         children,
       },

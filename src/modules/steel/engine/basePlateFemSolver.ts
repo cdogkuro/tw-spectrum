@@ -610,7 +610,10 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
       nodeY[ni] = y;
       let clamped = false;
       if (colCategory === 'BOX') {
-        clamped = Math.abs(x) <= halfD + tol && Math.abs(y) <= halfBf + tol;
+        // Clamp only the 4 perimeter walls of the BOX column so the continuous base plate inside remains active
+        const onWallX = Math.abs(Math.abs(x) - halfD) <= tol && Math.abs(y) <= halfBf + tol;
+        const onWallY = Math.abs(Math.abs(y) - halfBf) <= tol && Math.abs(x) <= halfD + tol;
+        clamped = onWallX || onWallY;
       } else if (colCategory === 'PIPE') {
         clamped = Math.hypot(x, y) <= halfD + tol;
       } else {
@@ -1095,8 +1098,8 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
       for (let m = 0; m < 3; m++) {
         const Um = modes[m];
         let rp = 0;
-        let rmx = 0;
-        let rmy = 0;
+        let sumXFz = 0; // Σ(x · Rz) -> balances +Muy (+X受壓 / -X受拉)
+        let sumYFz = 0; // Σ(y · Rz) -> balances -Mux (+Mux => -Y受壓 / +Y受拉)
 
         for (let ex = 0; ex < nx; ex++) {
           for (let ey = 0; ey < ny; ey++) {
@@ -1109,8 +1112,8 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
             const wm = 0.25 * (Um[n0 * 3] + Um[n1 * 3] + Um[n2 * 3] + Um[n3 * 3]);
             const fSoil = -ks * wm * elemArea[eIdx]; // upward force (+) when w < 0
             rp += fSoil;
-            rmx += fSoil * elemCx[eIdx];
-            rmy += fSoil * elemCy[eIdx];
+            sumXFz += fSoil * elemCx[eIdx];
+            sumYFz += fSoil * elemCy[eIdx];
           }
         }
 
@@ -1123,16 +1126,18 @@ export function solveBasePlateFem2D(input: BasePlateFemInput): BasePlateFemResul
           }
           const tAnchor = kaAnchor * wa; // downward tension (+) when w > 0
           rp -= tAnchor;
-          rmx -= tAnchor * anchors[ai].xMm;
-          rmy -= tAnchor * anchors[ai].yMm;
+          sumXFz -= tAnchor * anchors[ai].xMm;
+          sumYFz -= tAnchor * anchors[ai].yMm;
         }
 
         R[0][m] = rp;
-        R[1][m] = rmx;
-        R[2][m] = rmy;
+        R[1][m] = sumXFz;
+        R[2][m] = sumYFz;
       }
 
-      const coeffs = solve3x3(R, [puN, muxNmm, muyNmm]);
+      // Match 2D plan view & solveBiaxialBasePlate Right-Hand Rule:
+      // ΣRz = +Pu, Σ(x·Rz) = +Muy, Σ(y·Rz) = -Mux
+      const coeffs = solve3x3(R, [puN, muyNmm, -muxNmm]);
       if (!coeffs) {
         solvedWinklerU = null;
         break;

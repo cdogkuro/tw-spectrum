@@ -2,8 +2,6 @@ import {
   AlignmentType,
   BorderStyle,
   Document,
-  HeadingLevel,
-  ImageRun,
   Packer,
   Paragraph,
   ShadingType,
@@ -17,6 +15,20 @@ import { PERIOD_METHOD_LABELS } from '../engine/spectrumEngine';
 import { downloadBlob } from '../storage/spectrumStorage';
 import type { SpectrumResult } from '../types/spectrum';
 import { APP_VERSION } from '../../../config/version';
+import {
+  buildChapterHeading,
+  buildEngineeringCoverPage,
+  buildEngineeringFigureFrame,
+  buildEngineeringFooter,
+  buildEngineeringHeader,
+  buildEngineeringSectionProps,
+  buildFormulaDerivationCard,
+  buildSpacerParagraph,
+  buildSubHeading,
+  ENG_COLOR,
+  ENG_FONT_CJK,
+} from '../../../utils/engineeringDocxEngine';
+import { escapeXml, svgStringToHiResPng } from '../../../utils/hiresReportEngine';
 
 export interface FormulaDerivation {
   zoneLabel: string;
@@ -445,30 +457,134 @@ function makeTable(headers: string[], rows: string[][]): Table {
   });
 }
 
-function makeHeading(text: string): Paragraph {
-  return new Paragraph({
-    text,
-    heading: HeadingLevel.HEADING_1,
-    spacing: { before: 280, after: 120 },
-  });
+function makeHeading(text: string, pageBreakBefore = false): Paragraph {
+  return buildChapterHeading(text, pageBreakBefore);
 }
 
 function makeSubHeading(text: string): Paragraph {
+  return buildSubHeading(text);
+}
+
+function makeBody(text: string, bold = false, color: string = ENG_COLOR.slate700): Paragraph {
   return new Paragraph({
-    text,
-    heading: HeadingLevel.HEADING_2,
-    spacing: { before: 180, after: 80 },
+    children: [new TextRun({ text, bold, size: 19, color, font: ENG_FONT_CJK })],
+    spacing: { before: 40, after: 60, line: 300 },
   });
 }
 
-function makeBody(text: string, bold = false, color = '1E293B'): Paragraph {
-  return new Paragraph({
-    children: [new TextRun({ text, bold, size: 20, color })],
-    spacing: { before: 40, after: 60 },
-  });
+function buildFallbackSeismicSpectrumSvg(res: SpectrumResult): string {
+  const W = 860;
+  const H = 430;
+  const x0 = 72;
+  const y0 = 52;
+  const pw = 748;
+  const ph = 304;
+  const tMax = Math.max(res.tMax || 3.0, res.usedPeriod * 1.2, 2.5);
+  const maxSa = Math.max(
+    ...res.saDValues,
+    ...res.saMValues,
+    res.SdsDamped,
+    res.SmsDamped,
+    0.5,
+  ) * 1.15;
+
+  const mx = (t: number) => x0 + (Math.min(t, tMax) / tMax) * pw;
+  const my = (sa: number) => y0 + ph - (Math.min(sa, maxSa) / maxSa) * ph;
+
+  const dbePath = res.tValues
+    .map((t, i) => `${i === 0 ? 'M' : 'L'}${mx(t).toFixed(1)},${my(res.saDValues[i] ?? 0).toFixed(1)}`)
+    .join(' ');
+  const mcePath = res.tValues
+    .map((t, i) => `${i === 0 ? 'M' : 'L'}${mx(t).toFixed(1)},${my(res.saMValues[i] ?? 0).toFixed(1)}`)
+    .join(' ');
+
+  const grid: string[] = [];
+  for (let i = 0; i <= 5; i++) {
+    const y = y0 + (ph * i) / 5;
+    const v = maxSa * (1 - i / 5);
+    grid.push(`<line x1="${x0}" y1="${y.toFixed(1)}" x2="${x0 + pw}" y2="${y.toFixed(1)}" stroke="#E2E8F0" stroke-width="0.9"/>`);
+    grid.push(`<text x="${x0 - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#475569">${v.toFixed(2)}</text>`);
+  }
+  for (let i = 0; i <= 6; i++) {
+    const x = x0 + (pw * i) / 6;
+    const tv = (tMax * i) / 6;
+    grid.push(`<line x1="${x.toFixed(1)}" y1="${y0}" x2="${x.toFixed(1)}" y2="${y0 + ph}" stroke="#F1F5F9" stroke-width="0.9"/>`);
+    grid.push(`<text x="${x.toFixed(1)}" y="${y0 + ph + 18}" text-anchor="middle" font-size="10.5" fill="#475569">${tv.toFixed(1)}</text>`);
+  }
+
+  const tx = mx(res.usedPeriod);
+  const yD = my(res.saDStruct);
+  const yM = my(res.saMStruct);
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Microsoft JhengHei, PingFang TC, Arial, sans-serif">
+    <rect width="${W}" height="${H}" fill="#FFFFFF"/>
+    <text x="${W / 2}" y="26" text-anchor="middle" font-size="14" font-weight="700" fill="#0F172A">${escapeXml(res.locationLabel)} — 設計地震 (DBE) 與最大考量地震 (MCE) 水平反應譜</text>
+    <text x="${W / 2}" y="42" text-anchor="middle" font-size="10.5" fill="#475569">阻尼比 ξ = ${res.dampingRatio.toFixed(1)}% (Bs=${res.bs.toFixed(2)}, B1=${res.b1.toFixed(2)}) ｜ T = ${res.usedPeriod.toFixed(3)} s</text>
+    ${grid.join('')}
+    <rect x="${x0}" y="${y0}" width="${pw}" height="${ph}" fill="none" stroke="#64748B" stroke-width="1.3"/>
+    <path d="${mcePath}" fill="none" stroke="#D97706" stroke-width="2.4" stroke-dasharray="7,4"/>
+    <path d="${dbePath}" fill="none" stroke="#0284C7" stroke-width="2.8"/>
+    <line x1="${tx.toFixed(1)}" y1="${y0}" x2="${tx.toFixed(1)}" y2="${y0 + ph}" stroke="#DC2626" stroke-width="1.4" stroke-dasharray="4,3"/>
+    <circle cx="${tx.toFixed(1)}" cy="${yD.toFixed(1)}" r="5" fill="#0284C7" stroke="#FFFFFF" stroke-width="1.5"/>
+    <circle cx="${tx.toFixed(1)}" cy="${yM.toFixed(1)}" r="5" fill="#D97706" stroke="#FFFFFF" stroke-width="1.5"/>
+    <rect x="${Math.min(x0 + pw - 210, tx + 10).toFixed(1)}" y="${Math.max(y0 + 10, yM - 16).toFixed(1)}" width="198" height="44" rx="5" fill="#FFFFFF" fill-opacity="0.92" stroke="#CBD5E1"/>
+    <text x="${Math.min(x0 + pw - 202, tx + 18).toFixed(1)}" y="${Math.max(y0 + 26, yM).toFixed(1)}" font-size="10.5" font-weight="700" fill="#B45309">MCE: SaM(${res.usedPeriod.toFixed(2)}s) = ${res.saMStruct.toFixed(4)} g</text>
+    <text x="${Math.min(x0 + pw - 202, tx + 18).toFixed(1)}" y="${Math.max(y0 + 44, yM + 18).toFixed(1)}" font-size="10.5" font-weight="700" fill="#0369A1">DBE: SaD(${res.usedPeriod.toFixed(2)}s) = ${res.saDStruct.toFixed(4)} g</text>
+    <text x="${x0 + pw / 2}" y="${y0 + ph + 38}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">結構週期 T (sec)</text>
+    <text x="22" y="${y0 + ph / 2}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155" transform="rotate(-90 22 ${y0 + ph / 2})">譜加速度係數 Sa (g)</text>
+    <g transform="translate(210, 412)">
+      <line x1="0" y1="0" x2="26" y2="0" stroke="#0284C7" stroke-width="2.8"/>
+      <text x="32" y="4" font-size="11" fill="#0F172A">設計地震譜 SaD(T) (DBE)</text>
+      <line x1="210" y1="0" x2="236" y2="0" stroke="#D97706" stroke-width="2.4" stroke-dasharray="7,4"/>
+      <text x="242" y="4" font-size="11" fill="#0F172A">最大考量譜 SaM(T) (MCE)</text>
+    </g>
+  </svg>`;
 }
 
-/** 匯出原生 Word (.docx) 完整十二章節計算書（含高解析度反應譜圖與樓層地震力分佈圖） */
+function buildFallbackStoryDistributionSvg(res: SpectrumResult): string {
+  const vd = res.verticalDistribution;
+  const stories = [...vd.stories].reverse();
+  const W = 860;
+  const H = 400;
+  const maxF = Math.max(...stories.map((s) => s.totalForce), 1);
+  const maxV = Math.max(vd.baseShear, 1);
+  const maxM = Math.max(vd.baseOverturningMoment, 1);
+  const topY = 56;
+  const botY = 352;
+  const rowH = (botY - topY) / Math.max(stories.length, 1);
+
+  const drawBars = (ox: number, title: string, unit: string, color: string, vals: number[], maxVal: number) => {
+    const bw = 200;
+    const bars = stories
+      .map((s, idx) => {
+        const y = topY + idx * rowH;
+        const bh = Math.max(6, Math.min(20, rowH * 0.65));
+        const w = (vals[idx] / maxVal) * bw;
+        return `
+          <text x="${ox - 6}" y="${(y + bh * 0.8).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="600" fill="#334155">${escapeXml(s.floorLabel)}</text>
+          <rect x="${ox}" y="${y.toFixed(1)}" width="${Math.max(2, w).toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${color}" fill-opacity="0.82"/>
+          <text x="${(ox + w + 5).toFixed(1)}" y="${(y + bh * 0.8).toFixed(1)}" font-size="9" fill="#0F172A">${vals[idx].toFixed(1)}</text>
+        `;
+      })
+      .join('');
+    return `
+      <text x="${ox + bw / 2}" y="28" text-anchor="middle" font-size="12" font-weight="700" fill="#0F172A">${escapeXml(title)}</text>
+      <text x="${ox + bw / 2}" y="44" text-anchor="middle" font-size="9.5" fill="#64748B">(${escapeXml(unit)})</text>
+      <line x1="${ox}" y1="${topY - 4}" x2="${ox}" y2="${botY + 6}" stroke="#64748B" stroke-width="1.2"/>
+      ${bars}
+    `;
+  };
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Microsoft JhengHei, PingFang TC, Arial, sans-serif">
+    <rect width="${W}" height="${H}" fill="#FFFFFF"/>
+    ${drawBars(58, '樓層水平地震力 Fx+Ft', 'tf', '#0284C7', stories.map((s) => s.totalForce), maxF)}
+    ${drawBars(344, '樓層累積剪力 Vx', 'tf', '#059669', stories.map((s) => s.storyShear), maxV)}
+    ${drawBars(626, '樓層傾倒力矩 Mx', 'tf·m', '#D97706', stories.map((s) => s.overturningMoment), maxM)}
+    <text x="${W / 2}" y="384" text-anchor="middle" font-size="10.5" fill="#475569">基底剪力 V_base = ${vd.baseShear.toFixed(2)} tf (${(vd.baseShearCoeff * 100).toFixed(2)}% W) ｜ 頂層集中橫力 Ft = ${vd.ft.toFixed(2)} tf ｜ 基底傾倒力矩 M0 = ${vd.baseOverturningMoment.toFixed(1)} tf·m</text>
+  </svg>`;
+}
+
+/** 匯出原生 Word (.docx) 完整十二章節計算書（含工程封面、原生 Word 方程式推導與高解析反應譜／樓層分佈圖） */
 export async function exportDocxCalculationBook(
   projectName: string,
   res: SpectrumResult,
@@ -486,30 +602,92 @@ export async function exportDocxCalculationBook(
   const samDer = deriveSaFormula('MCE', res);
   const fuDbeDer = deriveFuFormula('DBE', res);
   const fuMceDer = deriveFuFormula('MCE', res);
+  const vStarDivisor = res.isTaipei ? '3.5' : '4.2';
+
+  // Ensure both high-DPI engineering charts are always embedded (using live capture or vector SVG fallback)
+  const spectrumAsset =
+    chartPngBytes && chartPngBytes.length > 0
+      ? { bytes: chartPngBytes, width: 556, height: 298 }
+      : await svgStringToHiResPng(buildFallbackSeismicSpectrumSvg(res), {
+          title: '圖 1：設計地震 (DBE) 與最大考量地震 (MCE) 水平反應譜圖',
+          logicalWidth: 860,
+          logicalHeight: 430,
+          displayWidth: 556,
+          scale: 3,
+          backgroundColor: '#FFFFFF',
+        });
+
+  const storyAsset =
+    storyChartPngBytes && storyChartPngBytes.length > 0
+      ? { bytes: storyChartPngBytes, width: 556, height: 274 }
+      : await svgStringToHiResPng(buildFallbackStoryDistributionSvg(res), {
+          title: '圖 2：地震力豎向分配、樓層剪力與傾倒力矩分佈圖',
+          logicalWidth: 860,
+          logicalHeight: 400,
+          displayWidth: 556,
+          scale: 3,
+          backgroundColor: '#FFFFFF',
+        });
+
+  const vd = res.verticalDistribution;
+  const bf = res.basementForce;
+  const df = res.driftForce;
+  const vf = res.verticalForce;
 
   const children: Array<Paragraph | Table> = [
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      children: [
-        new TextRun({
-          text: '建築物耐震設計反應譜及設計地震力計算報告書',
-          bold: true,
-          size: 32,
-          color: '0F172A',
-        }),
+    ...buildEngineeringCoverPage({
+      classificationBadge: 'SEISMIC DESIGN CALCULATION BOOK · 建築物耐震設計計算書',
+      documentCode: `SEIS-${res.isTaipei ? 'TP' : 'TW'}-${res.buildingClass}`,
+      projectName: titleName,
+      title: '建築物耐震設計反應譜及設計地震力計算報告書',
+      subtitle: 'Taiwan Building Seismic Design Response Spectrum & Equivalent Static Lateral Force Calculation Book',
+      designCode: '內政部建築物耐震設計規範及解說（民國 113 年版）§2.2 ~ §2.18',
+      overallStatus: res.heightExceedsLimit ? 'NG' : 'PASS',
+      overallStatusText: res.heightExceedsLimit
+        ? '⚠ 建物高度超出所選結構系統規範限高，請檢討結構系統'
+        : `✓ 完成 12 章節耐震參數與設計地震力檢核（控制公式：${res.controllingFormula}）`,
+      dateStr,
+      kpis: [
+        {
+          label: '最小水平設計地震力 Vd',
+          value: `${res.Vd.toFixed(2)} tf`,
+          subtext: `Vd / W = ${((res.Vd / res.weight) * 100).toFixed(2)}% W (${res.controllingKey})`,
+          tone: 'sky',
+        },
+        {
+          label: '短週期譜加速度 SDS / SMS',
+          value: `${res.Sds.toFixed(3)} / ${res.Sms.toFixed(3)} g`,
+          subtext: `阻尼修正後 SDS/Bs = ${res.SdsDamped.toFixed(3)} g`,
+          tone: 'navy',
+        },
+        {
+          label: '基本週期 T 與 SaD(T)',
+          value: `${res.usedPeriod.toFixed(3)} s`,
+          subtext: `SaD = ${res.saDStruct.toFixed(4)} g ｜ Fu = ${res.fuDbe.toFixed(3)}`,
+          tone: 'pass',
+        },
+        {
+          label: '基底傾倒力矩 M0',
+          value: `${vd.baseOverturningMoment.toFixed(1)} tf·m`,
+          subtext: `地上 ${vd.storyCount} 層 ｜ Ft = ${vd.ft.toFixed(2)} tf`,
+          tone: res.heightExceedsLimit ? 'fail' : 'navy',
+        },
       ],
-      spacing: { after: 120 },
-    }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      children: [
-        new TextRun({
-          text: `專案名稱：${titleName}　｜　計算日期：${dateStr}　｜　系統版本：${appVersion}`,
-          size: 20,
-          color: '475569',
-        }),
+      metadata: [
+        { label: '工址位置', value: res.locationLabel },
+        { label: '地盤分類／分區', value: res.isTaipei ? `${res.taipeiZoneLabel}` : res.soilLabel },
+        { label: '建物高度與樓層', value: `hn = ${res.buildingHeight.toFixed(2)} m（地上 ${vd.storyCount} 層）` },
+        { label: '建築物總重量 W', value: `${res.weight.toFixed(1)} tf（用途係數 I = ${res.importanceFactor.toFixed(2)}）` },
+        { label: '結構系統與韌性', value: `${res.structuralSystemLabel} (R=${res.R.toFixed(1)}, Ra=${res.Ra.toFixed(2)})` },
+        { label: '阻尼比與軟體版本', value: `ξ = ${res.dampingRatio.toFixed(1)}% (Bs=${res.bs.toFixed(2)}, B1=${res.b1.toFixed(2)}) ｜ ${appVersion}` },
       ],
-      spacing: { after: 240 },
+      chapters: [
+        { no: 'CH 01–04', title: '工址地震參數、放大係數與 DBE／MCE 反應譜', detail: '震區係數、近斷層效應、Fa/Fv 及轉角週期 T0' },
+        { no: 'CH 05–07', title: '結構週期、折減係數與三項設計地震力推導', detail: 'SaD/SaM、Fu/FuM、V / V* / Vm 方程式與控制值 Vd' },
+        { no: 'CH 08–10', title: '地下水平力、層間位移角與柱垂直地震力', detail: '規範 §2.12 水平震度 K、§2.16 V_drift 與 §2.18 垂直地震力' },
+        { no: 'CH 11–12', title: '設計反應譜圖、地震力豎向分配與傾倒力矩', detail: '高解析 DBE/MCE 反應譜與樓層 Fx/Vx/Mx 豎向分佈' },
+      ],
+      figures: ['圖 1：設計地震 (DBE) 與最大考量地震 (MCE) 水平反應譜圖', '圖 2：地震力豎向分配、層剪力與傾倒力矩分佈圖'],
     }),
 
     // 一、工址資訊
@@ -578,41 +756,13 @@ export async function exportDocxCalculationBook(
     makeTable(
       ['參數名稱', '設計地震 (DBE)', '最大考量地震 (MCE)'],
       [
-        [
-          '短週期譜加速度係數',
-          `SDS = ${res.Sds.toFixed(3)} g`,
-          `SMS = ${res.Sms.toFixed(3)} g`,
-        ],
-        [
-          '阻尼修正後短週期係數',
-          `SDS/Bs = ${res.SdsDamped.toFixed(3)} g`,
-          `SMS/Bs = ${res.SmsDamped.toFixed(3)} g`,
-        ],
-        [
-          '一秒週期譜加速度係數',
-          `SD1 = ${res.Sd1.toFixed(3)} g`,
-          `SM1 = ${res.Sm1.toFixed(3)} g`,
-        ],
-        [
-          '原始轉換週期 T0',
-          `${res.T0.toFixed(3)} sec`,
-          `${res.T0Mce.toFixed(3)} sec`,
-        ],
-        [
-          '阻尼修正轉換週期 T0_damped',
-          `${res.T0Damped.toFixed(3)} sec`,
-          `${res.T0MceDamped.toFixed(3)} sec`,
-        ],
-        [
-          '較短週期轉折點 0.2T0',
-          `${res.tsD.toFixed(3)} sec`,
-          `${res.tsM.toFixed(3)} sec`,
-        ],
-        [
-          '較長週期轉折點 2.5T0',
-          `${res.tlD.toFixed(3)} sec`,
-          `${res.tlM.toFixed(3)} sec`,
-        ],
+        ['短週期譜加速度係數', `SDS = ${res.Sds.toFixed(3)} g`, `SMS = ${res.Sms.toFixed(3)} g`],
+        ['阻尼修正後短週期係數', `SDS/Bs = ${res.SdsDamped.toFixed(3)} g`, `SMS/Bs = ${res.SmsDamped.toFixed(3)} g`],
+        ['一秒週期譜加速度係數', `SD1 = ${res.Sd1.toFixed(3)} g`, `SM1 = ${res.Sm1.toFixed(3)} g`],
+        ['原始轉換週期 T0', `${res.T0.toFixed(3)} sec`, `${res.T0Mce.toFixed(3)} sec`],
+        ['阻尼修正轉換週期 T0_damped', `${res.T0Damped.toFixed(3)} sec`, `${res.T0MceDamped.toFixed(3)} sec`],
+        ['較短週期轉折點 0.2T0', `${res.tsD.toFixed(3)} sec`, `${res.tsM.toFixed(3)} sec`],
+        ['較長週期轉折點 2.5T0', `${res.tlD.toFixed(3)} sec`, `${res.tlM.toFixed(3)} sec`],
       ]
     )
   );
@@ -635,52 +785,80 @@ export async function exportDocxCalculationBook(
     )
   );
 
-  // 六、設計地震力詳細推導
-  const vStarDivisor = res.isTaipei ? '3.5' : '4.2';
+  // 六、設計地震力詳細推導 (Native Word OMML Formula Derivation Cards)
   children.push(
-    makeHeading('六、設計地震力計算（依規範 2.2 節與 2.10 節）'),
-    makeSubHeading('6.1 設計譜加速度 SaD(T) 與最大考量譜加速度 SaM(T)'),
-    makeBody(`[DBE] ${sadDer.zoneLabel}`),
-    makeBody(`公式：${sadDer.formulaExpr}`),
-    ...sadDer.steps.map((s) => makeBody(`　　${s}`)),
-    makeBody(sadDer.resultLine, true, '1D4ED8'),
-    makeBody(`[MCE] ${samDer.zoneLabel}`),
-    makeBody(`公式：${samDer.formulaExpr}`),
-    ...samDer.steps.map((s) => makeBody(`　　${s}`)),
-    makeBody(samDer.resultLine, true, 'B45309'),
-    makeBody(
-      `※ 台灣耐震設計規範無獨立中小度反應譜，中小度地震力 V* 係直接採用設計地震譜 SaD${res.nearFaultActive ? ',base（不含近斷層放大）' : ''}(T) 依規範 2.10.1 節公式計算。`,
-      false,
-      '475569'
-    ),
-
-    makeSubHeading('6.2 結構系統地震力折減係數 Fu(DBE)／FuM(MCE) 與最大考量修正比值 (SaM/FuM)m'),
-    makeBody(`[DBE] ${fuDbeDer.zoneLabel}（採用 Ra = ${res.Ra.toFixed(3)}，公式 2-12）`),
-    makeBody(`公式：${fuDbeDer.formulaExpr}`),
-    ...fuDbeDer.steps.map((s) => makeBody(`　　${s}`)),
-    makeBody(fuDbeDer.resultLine, true, '1D4ED8'),
-    makeBody(`[MCE] ${fuMceDer.zoneLabel}（採用 R = ${res.R.toFixed(2)}，公式 2-12 以 R 取代 Ra）`),
-    makeBody(`公式：${fuMceDer.formulaExpr}`),
-    ...fuMceDer.steps.map((s) => makeBody(`　　${s}`)),
-    makeBody(fuMceDer.resultLine, true, 'B45309'),
-    makeBody(`SaM / FuM = ${res.saMStruct.toFixed(4)} / ${res.fuMce.toFixed(3)} = ${res.samFumRatio.toFixed(4)}`),
-    makeBody(describeRatioModification(res.samFumRatio, res.samFumM, 'SaM/FuM'), true, 'B45309'),
-
-    makeSubHeading('6.3 修正 (SaD/Fu)m 比值（公式 2-2）'),
-    makeBody(`SaD / Fu = ${res.saDStruct.toFixed(4)} / ${res.fuDbe.toFixed(3)} = ${res.sadFuRatio.toFixed(4)}`),
-    makeBody(describeRatioModification(res.sadFuRatio, res.sadFuM, 'SaD/Fu'), true),
-
-    makeSubHeading('6.4 計算項目一：避免設計地震無法修復之設計地震力 V（公式 2-1）'),
-    makeBody(`V = [I / (1.4 × αy)] × (SaD/Fu)m × W = [${res.importanceFactor.toFixed(2)} / (1.4 × ${res.alphaY.toFixed(2)})] × ${res.sadFuM.toFixed(4)} × ${res.weight.toFixed(1)} = ${res.V.toFixed(3)} tf`, true),
-
-    makeSubHeading(`6.5 計算項目二：避免中小度地震降伏之設計地震力 V*（${res.isTaipei ? '公式 2-16b' : '公式 2-16a'}）`),
-    ...(res.nearFaultActive
-      ? [makeBody(`※ 中小度地震不計近斷層效應，採基準 SaD_base(T) = ${res.baseSaDStruct.toFixed(4)} g，基準 (SaD/Fu)m = ${res.baseSadFuM.toFixed(4)}`)]
-      : []),
-    makeBody(`V* = [(I × Fu) / (${vStarDivisor} × αy)] × (SaD/Fu)m_base × W = ${res.VStar.toFixed(3)} tf`, true),
-
-    makeSubHeading('6.6 計算項目三：避免最大考量地震崩塌之設計地震力 Vm（公式 2-16c）'),
-    makeBody(`Vm = [I / (1.4 × αy)] × (SaM/FuM)m × W = [${res.importanceFactor.toFixed(2)} / (1.4 × ${res.alphaY.toFixed(2)})] × ${res.samFumM.toFixed(4)} × ${res.weight.toFixed(1)} = ${res.Vm.toFixed(3)} tf`, true),
+    makeHeading('六、設計地震力詳細公式推導（依規範 2.2 節與 2.10 節）', true),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 6.1',
+      title: `設計地震譜加速度 SaD(T) — ${sadDer.zoneLabel}`,
+      codeRef: '耐震規範 §2.5 / §3.3',
+      eqNo: '(6-1)',
+      formula: sadDer.formulaExpr,
+      substitution: sadDer.steps.join('\n'),
+      result: sadDer.resultLine,
+    }),
+    buildSpacerParagraph(80),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 6.2',
+      title: `最大考量譜加速度 SaM(T) — ${samDer.zoneLabel}`,
+      codeRef: '耐震規範 §2.10.2',
+      eqNo: '(6-2)',
+      formula: samDer.formulaExpr,
+      substitution: samDer.steps.join('\n'),
+      result: samDer.resultLine,
+      note: `台灣耐震設計規範無獨立中小度反應譜，中小度地震力 V* 係直接採用設計地震譜 SaD${res.nearFaultActive ? ',base（不含近斷層放大）' : ''}(T) 依 §2.10.1 計算。`,
+    }),
+    buildSpacerParagraph(80),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 6.3',
+      title: `結構系統地震力折減係數 Fu (DBE) 與 FuM (MCE)`,
+      codeRef: '耐震規範 公式 (2-12)',
+      eqNo: '(6-3)',
+      formula: `\\text{DBE: } ${fuDbeDer.formulaExpr}\n\\text{MCE: } ${fuMceDer.formulaExpr}`,
+      substitution: `${fuDbeDer.steps.join(' ; ')}\n${fuMceDer.steps.join(' ; ')}`,
+      result: `${fuDbeDer.resultLine} ｜ ${fuMceDer.resultLine}（Ra = ${res.Ra.toFixed(3)}, R = ${res.R.toFixed(2)}）`,
+    }),
+    buildSpacerParagraph(80),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 6.4',
+      title: '修正譜加速度與折減係數比值 (SaD/Fu)m 與 (SaM/FuM)m',
+      codeRef: '耐震規範 公式 (2-2)',
+      eqNo: '(6-4)',
+      formula: '\\left(\\frac{S_{aD}}{F_{u}}\\right)_{m} = f\\!\\left(\\frac{S_{aD}}{F_{u}}\\right), \\quad \\left(\\frac{S_{aM}}{F_{uM}}\\right)_{m} = f\\!\\left(\\frac{S_{aM}}{F_{uM}}\\right)',
+      substitution: `\\frac{S_{aD}}{F_{u}} = \\frac{${res.saDStruct.toFixed(4)}}{${res.fuDbe.toFixed(3)}} = ${res.sadFuRatio.toFixed(4)}, \\quad \\frac{S_{aM}}{F_{uM}} = \\frac{${res.saMStruct.toFixed(4)}}{${res.fuMce.toFixed(3)}} = ${res.samFumRatio.toFixed(4)}`,
+      result: `${describeRatioModification(res.sadFuRatio, res.sadFuM, 'SaD/Fu')} ｜ ${describeRatioModification(res.samFumRatio, res.samFumM, 'SaM/FuM')}`,
+    }),
+    buildSpacerParagraph(80),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 6.5',
+      title: '項目一：避免設計地震無法修復之設計地震力 V',
+      codeRef: '耐震規範 公式 (2-1)',
+      eqNo: '(6-5)',
+      formula: 'V = \\frac{I}{1.4 \\alpha_{y}} \\left(\\frac{S_{aD}}{F_{u}}\\right)_{m} W',
+      substitution: `V = \\frac{${res.importanceFactor.toFixed(2)}}{1.4 \\times ${res.alphaY.toFixed(2)}} \\times ${res.sadFuM.toFixed(4)} \\times ${res.weight.toFixed(1)} = ${res.V.toFixed(3)}\\text{ tf}`,
+      result: `V = ${res.V.toFixed(3)} tf（${((res.V / res.weight) * 100).toFixed(2)}% W）${res.controllingKey === 'V' ? '  ★ 控制值' : ''}`,
+    }),
+    buildSpacerParagraph(80),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 6.6',
+      title: '項目二：避免中小度地震降伏之設計地震力 V*',
+      codeRef: res.isTaipei ? '耐震規範 公式 (2-16b)' : '耐震規範 公式 (2-16a)',
+      eqNo: '(6-6)',
+      formula: `V^{*} = \\frac{I F_{u}}{${vStarDivisor} \\alpha_{y}} \\left(\\frac{S_{aD}}{F_{u}}\\right)_{m,base} W`,
+      substitution: `V^{*} = \\frac{${res.importanceFactor.toFixed(2)} \\times ${res.fuDbe.toFixed(3)}}{${vStarDivisor} \\times ${res.alphaY.toFixed(2)}} \\times ${res.baseSadFuM.toFixed(4)} \\times ${res.weight.toFixed(1)} = ${res.VStar.toFixed(3)}\\text{ tf}`,
+      result: `V* = ${res.VStar.toFixed(3)} tf（${((res.VStar / res.weight) * 100).toFixed(2)}% W）${res.controllingKey === 'V_star' ? '  ★ 控制值' : ''}`,
+      note: res.nearFaultActive ? `中小度地震不計近斷層效應，採基準 SaD_base(T) = ${res.baseSaDStruct.toFixed(4)} g。` : undefined,
+    }),
+    buildSpacerParagraph(80),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 6.7',
+      title: '項目三：避免最大考量地震崩塌之設計地震力 Vm',
+      codeRef: '耐震規範 公式 (2-16c)',
+      eqNo: '(6-7)',
+      formula: 'V_{m} = \\frac{I}{1.4 \\alpha_{y}} \\left(\\frac{S_{aM}}{F_{uM}}\\right)_{m} W',
+      substitution: `V_{m} = \\frac{${res.importanceFactor.toFixed(2)}}{1.4 \\times ${res.alphaY.toFixed(2)}} \\times ${res.samFumM.toFixed(4)} \\times ${res.weight.toFixed(1)} = ${res.Vm.toFixed(3)}\\text{ tf}`,
+      result: `Vm = ${res.Vm.toFixed(3)} tf（${((res.Vm / res.weight) * 100).toFixed(2)}% W）${res.controllingKey === 'Vm' ? '  ★ 控制值' : ''}`,
+    }),
 
     // 七、最小水平設計地震力判定
     makeHeading('七、最小水平設計地震力判定（規範 2.10 節）'),
@@ -695,46 +873,28 @@ export async function exportDocxCalculationBook(
     new Paragraph({
       children: [
         new TextRun({
-          text: `★ 最小水平設計地震力 Vd = ${res.Vd.toFixed(3)} tf（${((res.Vd / res.weight) * 100).toFixed(2)}% W），控制公式：${res.controllingFormula}`,
+          text: `★ 最小水平設計地震力 Vd = max(V, V*, Vm) = ${res.Vd.toFixed(3)} tf（${((res.Vd / res.weight) * 100).toFixed(2)}% W），控制公式：${res.controllingFormula}`,
           bold: true,
-          size: 22,
-          color: 'B91C1C',
+          size: 21,
+          color: ENG_COLOR.fail,
+          font: ENG_FONT_CJK,
         }),
       ],
-      spacing: { before: 160, after: 200 },
-    })
-  );
+      spacing: { before: 140, after: 180 },
+    }),
 
-  // 八、建築物地下部分之設計水平地震力（規範 2.12 節）
-  const bf = res.basementForce;
-  children.push(
+    // 八、建築物地下部分之設計水平地震力（規範 2.12 節）
     makeHeading('八、建築物地下部分之設計水平地震力（規範 2.12 節）'),
-    makeBody(
-      `依規範公式 (2-16)，地下各層設計水平地震力為該層靜載重乘以水平震度 K ≥ 0.1 × (1 - H/40) × SDS × I（深度 H 超過 20m 時以 20m 計）。`
-    ),
-    makeTable(
-      ['地下檢核項目', '水平震度係數', `對應水平力 (Wb = ${bf.basementWeight.toFixed(1)} tf)`, '計算公式 / 規範依據'],
-      [
-        [
-          `設計地震 K（H=${bf.depthM.toFixed(1)}m，採計 ${bf.effectiveDepthM.toFixed(1)}m）`,
-          bf.kDesign.toFixed(4),
-          `${bf.forceDesign.toFixed(3)} tf`,
-          '0.1 × (1 - H/40) × SDS × I（公式 2-16）',
-        ],
-        [
-          `中小度地震 K*（不含近斷層放大）`,
-          bf.kModerate.toFixed(4),
-          `${bf.forceModerate.toFixed(3)} tf`,
-          `[0.1 × (1 - H/40) × SDS_base × I] / ${bf.moderateDivisor}（2.10.1 節）`,
-        ],
-        [
-          `最大考量地震 KM`,
-          bf.kMce.toFixed(4),
-          `${bf.forceMce.toFixed(3)} tf`,
-          '0.1 × (1 - H/40) × SMS × I（2.10.2 節）',
-        ],
-      ]
-    ),
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 8.1',
+      title: '地下部分設計水平震度 K 與地震力 Fb',
+      codeRef: '耐震規範 §2.12 公式 (2-16)',
+      eqNo: '(8-1)',
+      formula: 'K = 0.1 \\left(1 - \\frac{H_{eff}}{40}\\right) S_{DS} I, \\quad F_{b} = K \\cdot W_{b}',
+      substitution: `K = 0.1 \\times \\left(1 - \\frac{${bf.effectiveDepthM.toFixed(1)}}{40}\\right) \\times ${res.Sds.toFixed(3)} \\times ${res.importanceFactor.toFixed(2)} = ${bf.kDesign.toFixed(4)}, \\quad F_{b} = ${bf.kDesign.toFixed(4)} \\times ${bf.basementWeight.toFixed(1)} = ${bf.forceDesign.toFixed(3)}\\text{ tf}`,
+      result: `設計地震 K = ${bf.kDesign.toFixed(4)} (Fb = ${bf.forceDesign.toFixed(3)} tf) ｜ 中小度 K* = ${bf.kModerate.toFixed(4)} ｜ 最大考量 KM = ${bf.kMce.toFixed(4)}`,
+    }),
+    buildSpacerParagraph(100),
     makeSubHeading('不同地下深度之水平震度對照表'),
     makeTable(
       ['計算深度 H (m)', '採計深度 H_eff (m)', '深度係數 (1 - H/40)', '設計地震 K', '中小度地震 K*', '最大考量地震 KM'],
@@ -746,92 +906,59 @@ export async function exportDocxCalculationBook(
         row.kModerate.toFixed(4),
         row.kMce.toFixed(4),
       ])
-    )
-  );
+    ),
 
-  // 九、容許層間相對側向位移角之地震力（規範 2.16 節）
-  const df = res.driftForce;
-  children.push(
+    // 九、容許層間相對側向位移角之地震力（規範 2.16 節）
     makeHeading('九、容許層間相對側向位移角之地震力（規範 2.16 節）'),
-    makeBody(`依${df.formulaRef}，在地震力 V = [(I × Fu) / 4.2] × (SaD/Fu)m × W 作用下，各樓層相對側向位移角不得超過 0.005：`),
-    makeTable(
-      ['檢核項目', '計算值', '公式與說明'],
-      [
-        ['位移角檢核用地震力 V_drift', `${df.vDrift.toFixed(3)} tf`, `V = [(I × Fu) / 4.2] × (SaD/Fu)m × W`],
-        ['位移檢核地震力係數 C_drift', df.cDrift.toFixed(4), `V_drift / W = ${(df.cDrift * 100).toFixed(2)}% W`],
-        ['與最小設計地震力之縮放比 V_drift / Vd', `${df.scaleRatioToVd.toFixed(4)}（${(df.scaleRatioToVd * 100).toFixed(1)}%）`, '可供結構分析軟體縮放檢核位移角'],
-        ['容許層間相對側向位移角上限', '≤ 0.005（0.5%）', '須計及平移與扭轉位移（規範 2.16.1 節）'],
-        ['設計地震位移放大倍數（2.16.2 節解說）', `${df.inelasticAmplification.toFixed(3)}`, '1.4 × αy × Ra（依公式 2-3 設計地震力所產生之彈性位移放大）'],
-        ['建築物之間隔檢核係數（2.16.2 節）', `${df.separationMultiplier.toFixed(3)}`, '0.6 × 1.4 × αy × Ra（必要時應包括 P-Δ 效應）'],
-      ]
-    )
-  );
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 9.1',
+      title: '層間相對側向位移角檢核用地震力 V_drift 與位移放大係數',
+      codeRef: df.formulaRef,
+      eqNo: '(9-1)',
+      formula: 'V_{drift} = \\frac{I F_{u}}{4.2} \\left(\\frac{S_{aD}}{F_{u}}\\right)_{m} W, \\quad \\Delta_{limit} \\le 0.005 h_{story}',
+      substitution: `V_{drift} = ${df.vDrift.toFixed(3)}\\text{ tf}\\; (C_{drift} = ${df.cDrift.toFixed(4)}), \\quad \\frac{V_{drift}}{V_{d}} = ${df.scaleRatioToVd.toFixed(4)}`,
+      result: `位移放大倍數 1.4 αy Ra = ${df.inelasticAmplification.toFixed(3)} ｜ 建築物間隔係數 0.6×1.4 αy Ra = ${df.separationMultiplier.toFixed(3)}`,
+    }),
 
-  // 十、柱垂直地震力（規範 2.18 節）
-  const vf = res.verticalForce;
-  children.push(
+    // 十、柱垂直地震力（規範 2.18 節）
     makeHeading('十、柱垂直地震力（規範 2.18 節）'),
-    makeBody(`依規範 2.18 節解說，柱因與地表一起上下運動，其垂直地震力為柱單位長度重量乘以單位長度係數。${vf.regionNote}`),
-    makeTable(
-      ['柱垂直地震力項目', '計算值', '公式與規範依據'],
-      [
-        ['工址區位與垂直／水平比值', `${vf.ratioLabel}（${vf.ratio.toFixed(4)}）`, '一般區域與臺北盆地採 0.40 SDS I / 2αy；近斷層工址採 0.80 SDS I / 3αy'],
-        ['計算公式與代入', vf.substitutionText, vf.formulaText],
-        ['柱垂直地震力單位長度係數', vf.columnUnitLengthCoeff.toFixed(4), '柱垂直地震力 = 柱單位長度重量 × 此係數（規範 2.18 節解說）'],
-      ]
-    )
-  );
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 10.1',
+      title: `柱垂直地震力單位長度係數（${vf.siteCategoryLabel}）`,
+      codeRef: '耐震規範 §2.18 解說',
+      eqNo: '(10-1)',
+      formula: vf.isNearFaultZone ? 'C_{v} = \\frac{0.80 S_{DS} I}{3 \\alpha_{y}}' : 'C_{v} = \\frac{0.40 S_{DS} I}{2 \\alpha_{y}}',
+      substitution: vf.substitutionText,
+      result: `柱垂直地震力單位長度係數 = ${vf.columnUnitLengthCoeff.toFixed(4)}（垂直／水平比值 ${vf.ratioLabel}）`,
+      note: vf.regionNote,
+    }),
 
-  // 十一、設計反應譜圖
-  if (chartPngBytes && chartPngBytes.length > 0) {
-    children.push(
-      makeHeading('十一、設計反應譜圖（設計地震 DBE 與最大考量地震 MCE）'),
-      new Paragraph({
-        alignment: AlignmentType.CENTER,
-        children: [
-          new ImageRun({
-            type: 'png',
-            data: chartPngBytes,
-            transformation: {
-              width: 580,
-              height: 310,
-            },
-          }),
-        ],
-        spacing: { before: 100, after: 120 },
-      })
-    );
-  }
+    // 十一、設計反應譜圖
+    makeHeading('十一、設計反應譜圖（設計地震 DBE 與最大考量地震 MCE）', true),
+    ...buildEngineeringFigureFrame(
+      spectrumAsset,
+      `圖 1：${res.locationLabel} 設計地震 (DBE) 與最大考量地震 (MCE) 水平反應譜圖`,
+      `有效阻尼比 ξ = ${res.dampingRatio.toFixed(1)}% ｜ 結構週期 T = ${res.usedPeriod.toFixed(3)} s ｜ SaD = ${res.saDStruct.toFixed(4)} g ｜ SaM = ${res.saMStruct.toFixed(4)} g`,
+    ),
 
-  // 十二、地震力豎向分配、層剪力與傾倒力矩（規範 2.11 節 & 2.15 節）
-  const vd = res.verticalDistribution;
-  children.push(
+    // 十二、地震力豎向分配、層剪力與傾倒力矩（規範 2.11 節 & 2.15 節）
     makeHeading('十二、地震力豎向分配、層剪力與傾倒力矩（規範 2.11 節 & 2.15 節）'),
-    makeBody(
-      `依規範公式 (2-17) 與 (2-18) 進行地上 ${vd.storyCount} 層豎向地震力分配：${vd.ftFormulaNote}，頂層外加集中橫力 Ft = ${vd.ft.toFixed(3)} tf。基底剪力 V_base = ${vd.baseShear.toFixed(3)} tf（${(vd.baseShearCoeff * 100).toFixed(2)}% W），基底傾倒力矩 M0 = ${vd.baseOverturningMoment.toFixed(2)} tf·m（表 2-8 折減因子 τ = ${vd.baseTau.toFixed(2)}，未折減 ${vd.baseOverturningMomentUnreduced.toFixed(2)} tf·m）。`
-    )
-  );
-
-  if (storyChartPngBytes && storyChartPngBytes.length > 0) {
-    children.push(
-      new Paragraph({
-        alignment: AlignmentType.CENTER,
-        children: [
-          new ImageRun({
-            type: 'png',
-            data: storyChartPngBytes,
-            transformation: {
-              width: 580,
-              height: 285,
-            },
-          }),
-        ],
-        spacing: { before: 80, after: 120 },
-      })
-    );
-  }
-
-  children.push(
+    buildFormulaDerivationCard({
+      stepBadge: 'STEP 12.1',
+      title: '頂層集中橫力 Ft、樓層分配橫力 Fx 與基底傾倒力矩 M0',
+      codeRef: '耐震規範 公式 (2-17), (2-18), (2-21)',
+      eqNo: '(12-1)',
+      formula: 'F_{t} = 0.07 T V \\le 0.25 V, \\quad F_{x} = \\frac{(V - F_{t}) W_{x} h_{x}}{\\sum_{i=1}^{n} W_{i} h_{i}}, \\quad M_{x} = \\tau \\sum_{i=x}^{n} F_{i}(h_{i} - h_{x})',
+      substitution: `V_{base} = ${vd.baseShear.toFixed(2)}\\text{ tf}, \\quad F_{t} = ${vd.ft.toFixed(2)}\\text{ tf}, \\quad \\sum W_{i} h_{i} = ${vd.sumWh.toFixed(1)}\\text{ tf}\\cdot\\text{m}`,
+      result: `基底傾倒力矩 M0 = ${vd.baseOverturningMoment.toFixed(2)} tf·m（表 2-8 折減因子 τ = ${vd.baseTau.toFixed(2)}，未折減 ${vd.baseOverturningMomentUnreduced.toFixed(2)} tf·m）`,
+      note: vd.ftFormulaNote,
+    }),
+    buildSpacerParagraph(100),
+    ...buildEngineeringFigureFrame(
+      storyAsset,
+      `圖 2：地上 ${vd.storyCount} 層水平地震力 (Fx+Ft)、樓層剪力 (Vx) 與傾倒力矩 (Mx) 豎向分佈圖`,
+      `基底剪力 V_base = ${vd.baseShear.toFixed(2)} tf (${(vd.baseShearCoeff * 100).toFixed(2)}% W) ｜ 有效作用高度 H_eff = ${vd.effectiveForceHeight.toFixed(2)} m`,
+    ),
     makeTable(
       ['樓層', 'hx (m)', 'Wx (tf)', 'Fx (tf)', 'Ft (tf)', '合計橫力', '層剪力 Vx', 'τ', '傾倒力矩 Mx'],
       [
@@ -858,14 +985,28 @@ export async function exportDocxCalculationBook(
           vd.baseOverturningMoment.toFixed(1),
         ],
       ]
-    )
+    ),
   );
 
   const doc = new Document({
     creator: '結構工程計算平台 — 耐震反應譜模組',
     title: titleName,
     description: '建築物耐震設計反應譜及設計地震力計算報告書',
-    sections: [{ children }],
+    sections: [
+      {
+        properties: buildEngineeringSectionProps({ marginTwip: 1020, titlePage: true }),
+        headers: {
+          default: buildEngineeringHeader(
+            `耐震設計計算書 — ${titleName}`,
+            `${res.locationLabel} ｜ Vd = ${res.Vd.toFixed(2)} tf`,
+          ),
+        },
+        footers: {
+          default: buildEngineeringFooter(`建築物耐震設計規範（113 年版）｜ ${dateStr} ｜ ${appVersion}`),
+        },
+        children,
+      },
+    ],
   });
 
   const blob = await Packer.toBlob(doc);

@@ -4,9 +4,12 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  BookMarked,
   BookOpen,
   Box,
   CircleDot,
+  Cloud,
+  CloudOff,
   Columns3,
   Compass,
   Eye,
@@ -18,6 +21,7 @@ import {
   Moon,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Shield,
@@ -77,6 +81,12 @@ export interface PortalHomeProps {
   savedShearWallRecords: SavedShearWallRecord[];
   savedSteelRecords: SavedSteelRecord[];
   savedPipeRecords: SavedPipeRecord[];
+  cloudDocsCount: number;
+  cloudSyncTimeMap: Map<string, number>;
+  cloudSyncBusy: boolean;
+  isOnline: boolean;
+  onOpenCloudSyncModal: () => void;
+  onOpenMaterialLookup: () => void;
   versionInfo: VersionInfoContent;
   onOpenVersionModal: () => void;
   onOpenAllowlistModal: () => void;
@@ -120,6 +130,12 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   savedShearWallRecords,
   savedSteelRecords,
   savedPipeRecords,
+  cloudDocsCount,
+  cloudSyncTimeMap,
+  cloudSyncBusy,
+  isOnline,
+  onOpenCloudSyncModal,
+  onOpenMaterialLookup,
   versionInfo,
   onOpenVersionModal,
   onOpenAllowlistModal,
@@ -480,6 +496,32 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex dark:text-slate-300">
             <button
               type="button"
+              onClick={onOpenMaterialLookup}
+              className="inline-flex min-h-[40px] items-center gap-1.5 transition-colors hover:text-slate-950 dark:hover:text-white whitespace-nowrap shrink-0"
+              title="快速查詢 CNS 鋼筋、混凝土與型鋼斷面（Alt+M）"
+            >
+              <BookMarked className="h-3.5 w-3.5 text-blue-600 dark:text-[#38bdf8]" />
+              <span>材料速查</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCloudSyncModal}
+              className="inline-flex min-h-[40px] items-center gap-1.5 transition-colors hover:text-slate-950 dark:hover:text-white whitespace-nowrap shrink-0"
+            >
+              {cloudSyncBusy ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-[#38bdf8]" />
+              ) : isOnline ? (
+                <Cloud className="h-3.5 w-3.5 text-blue-600 dark:text-[#38bdf8]" />
+              ) : (
+                <CloudOff className="h-3.5 w-3.5 text-amber-500" />
+              )}
+              <span>雲端同步</span>
+              <span className="font-mono text-xs text-slate-400 dark:text-slate-500">
+                ({cloudDocsCount})
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={onExportManual}
               disabled={exportingManual}
               className="min-h-[40px] transition-colors hover:text-slate-950 disabled:opacity-60 dark:hover:text-white whitespace-nowrap shrink-0"
@@ -561,6 +603,30 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 <Moon className="h-4 w-4 text-slate-500" />
               )}
               <span>{isDark ? '淺色' : '深色'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenMaterialLookup}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[5px] border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 md:hidden dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#f1f5f9] whitespace-nowrap shrink-0"
+            >
+              <BookMarked className="h-4 w-4 text-blue-600 dark:text-[#38bdf8]" />
+              <span>材料速查</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenCloudSyncModal}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[5px] border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 md:hidden dark:border-[#3b82f6]/40 dark:bg-[#2563eb]/15 dark:text-[#38bdf8] whitespace-nowrap shrink-0"
+            >
+              {cloudSyncBusy ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : isOnline ? (
+                <Cloud className="h-4 w-4" />
+              ) : (
+                <CloudOff className="h-4 w-4 text-amber-500" />
+              )}
+              <span>雲端同步 ({cloudDocsCount})</span>
             </button>
 
             <button
@@ -690,6 +756,20 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                   {totalSavedCount}
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={onOpenCloudSyncModal}
+                className="group text-left transition-opacity hover:opacity-80"
+                title="開啟專案雲端同步與備份中心"
+              >
+                <div className="flex items-center gap-1 text-xs text-slate-500 group-hover:text-blue-600 dark:text-[#8494a7] dark:group-hover:text-[#38bdf8]">
+                  <Cloud className="h-3.5 w-3.5" />
+                  <span>雲端備份</span>
+                </div>
+                <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-blue-700 dark:text-emerald-400">
+                  {cloudDocsCount}
+                </div>
+              </button>
             </div>
           </div>
         </section>
@@ -1305,11 +1385,25 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 點擊任一紀錄可直接進入對應模組並載入該專案參數
               </p>
             </div>
-            {totalSavedCount > 0 && (
-              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                顯示最近 {recentRecords.length} / {totalSavedCount} 筆
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-3">
+              {totalSavedCount > 0 && (
+                <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  顯示最近 {recentRecords.length} / {totalSavedCount} 筆
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={onOpenCloudSyncModal}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[5px] border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:border-[#3b82f6]/40 dark:bg-[#2563eb]/15 dark:text-[#38bdf8] dark:hover:bg-[#2563eb]/25 whitespace-nowrap"
+              >
+                {cloudSyncBusy ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Cloud className="h-3.5 w-3.5" />
+                )}
+                <span>管理雲端同步與備份</span>
+              </button>
+            </div>
           </div>
 
           {recentRecords.length === 0 ? (
@@ -1354,13 +1448,42 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-[#212c3d]">
-                  {recentRecords.map((rec) => (
+                  {recentRecords.map((rec) => {
+                    const cloudTime = cloudSyncTimeMap.get(`${rec.moduleId}:${rec.id}`);
+                    const isSynced = cloudTime !== undefined && rec.updatedAt <= cloudTime + 1000;
+                    const isOutdated = cloudTime !== undefined && rec.updatedAt > cloudTime + 1000;
+                    return (
                     <tr
                       key={`${rec.moduleId}-${rec.id}`}
                       className="transition-colors hover:bg-slate-50 dark:hover:bg-[#151c27]"
                     >
                       <td className="px-4 py-3 font-medium text-slate-900 dark:text-[#f1f5f9]">
-                        {rec.name}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>{rec.name}</span>
+                          {isSynced ? (
+                            <span
+                              title="已備份至雲端資料庫"
+                              className="inline-flex items-center gap-1 rounded-[3px] border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                            >
+                              <Cloud className="h-2.5 w-2.5" />
+                              已備份
+                            </span>
+                          ) : isOutdated ? (
+                            <span
+                              title="本機較新，等待同步至雲端"
+                              className="inline-flex items-center gap-1 rounded-[3px] border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300"
+                            >
+                              待同步
+                            </span>
+                          ) : (
+                            <span
+                              title="僅存於本機，點擊「管理雲端同步與備份」可上傳"
+                              className="inline-flex items-center rounded-[3px] border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
+                            >
+                              僅本機
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-slate-600 dark:text-[#cbd5e1]">
                         {rec.moduleLabel}
@@ -1385,7 +1508,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

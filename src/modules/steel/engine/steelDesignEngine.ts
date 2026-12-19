@@ -2651,6 +2651,8 @@ export function analyzeSteelBasePlate(
   const femWinklerKsNPerMm3 = femResult.winklerKsNPerMm3;
   const femWinklerIterations = femResult.winklerIterations;
   const femWinklerQMaxMpa = femResult.winklerQMaxMpa;
+  const femWinklerBearingRatio =
+    femSupportMode === 'winkler' && fpMaxMpa > 0 ? femWinklerQMaxMpa / fpMaxMpa : 0;
   const femContour = femResult.contour;
 
   // 單位寬度底板抗彎設計強度（台灣 LRFD: φb·Fy·tp²/4, φb=0.90），單位 kN·m/m
@@ -3038,6 +3040,7 @@ export function analyzeSteelBasePlate(
     femWinklerKsNPerMm3,
     femWinklerIterations,
     femWinklerQMaxMpa,
+    femWinklerBearingRatio,
     femContour,
     tensionAnchorCount,
     anchorAreaMm2,

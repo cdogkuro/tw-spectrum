@@ -433,6 +433,60 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidCloudProject(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'recordId',
+          'moduleId',
+          'name',
+          'siteLabel',
+          'metricLabel',
+          'notes',
+          'clientUpdatedAt',
+          'recordData',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'recordId',
+          'moduleId',
+          'name',
+          'siteLabel',
+          'metricLabel',
+          'notes',
+          'clientUpdatedAt',
+          'recordData',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.recordId)
+        && data.recordId.size() <= 100
+        && data.moduleId is string
+        && data.moduleId in ['seismic', 'wind', 'frame', 'fem3d', 'dynamics', 'shearwall', 'steel', 'pipe']
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 160
+        && data.siteLabel is string
+        && data.siteLabel.size() <= 240
+        && data.metricLabel is string
+        && data.metricLabel.size() <= 160
+        && data.notes is string
+        && data.notes.size() <= 500
+        && data.clientUpdatedAt is number
+        && data.clientUpdatedAt >= 0
+        && data.clientUpdatedAt <= 4102444800000
+        && data.recordData is map
+        && data.recordData.keys().size() >= 1
+        && data.recordData.keys().size() <= 30
+        && data.recordData.id is string
+        && data.recordData.id == data.recordId
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection 1: /allowed_users/{emailHash} ---
     match /allowed_users/{emailHash} {
       // PII isolation: non-admin can ONLY get their own allowlist doc by email hash.
@@ -690,6 +744,52 @@ service cloud.firestore {
       allow delete: if isVerifiedSignedIn()
         && isValidId(logId)
         && isAdmin();
+    }
+
+    // --- Collection 6: /cloud_projects/{projectId} (Private Per-User Cloud Project Backups) ---
+    match /cloud_projects/{projectId} {
+      // Strict owner-only isolation: each engineer can only read their own cloud projects.
+      allow get: if isVerifiedSignedIn()
+        && isAuthorizedUser()
+        && isValidId(projectId)
+        && existing().ownerId == request.auth.uid;
+
+      // Client must query with where('ownerId', '==', request.auth.uid) and bounded limit().
+      allow list: if isVerifiedSignedIn()
+        && isAuthorizedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedSignedIn()
+        && isAuthorizedUser()
+        && isValidId(projectId)
+        && isValidCloudProject(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isAuthorizedUser()
+        && isValidId(projectId)
+        && existing().ownerId == request.auth.uid
+        && isValidCloudProject(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().recordId == existing().recordId
+        && incoming().moduleId == existing().moduleId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'siteLabel',
+          'metricLabel',
+          'notes',
+          'clientUpdatedAt',
+          'recordData',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedSignedIn()
+        && isAuthorizedUser()
+        && isValidId(projectId)
+        && existing().ownerId == request.auth.uid;
     }
   }
 }

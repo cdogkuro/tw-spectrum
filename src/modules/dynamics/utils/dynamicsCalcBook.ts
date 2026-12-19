@@ -3,7 +3,6 @@ import {
   BorderStyle,
   Document,
   HeadingLevel,
-  ImageRun,
   Packer,
   Paragraph,
   ShadingType,
@@ -14,6 +13,16 @@ import {
   WidthType,
 } from 'docx';
 import { APP_VERSION } from '../../../config/version';
+import {
+  buildChapterHeading,
+  buildEngineeringCoverPage,
+  buildEngineeringFigureFrame,
+  buildEngineeringFooter,
+  buildEngineeringHeader,
+  buildEngineeringSectionProps,
+  buildSpacerParagraph,
+  buildStandaloneEquationBlock,
+} from '../../../utils/engineeringDocxEngine';
 import {
   EngineeringPdfComposer,
   triggerFileDownload,
@@ -1407,37 +1416,9 @@ export function serializeDynamicsCalcBookToMarkdown(
 function buildWordChartParagraphs(
   asset: HiResImageAsset | null,
   caption: string,
-  font: string
-): Paragraph[] {
-  if (!asset) return [];
-  const imgW = Math.min(560, asset.width);
-  const imgH = Math.round((imgW * asset.height) / Math.max(asset.width, 1));
-  return [
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { before: 120, after: 40 },
-      children: [
-        new ImageRun({
-          data: asset.bytes,
-          transformation: { width: imgW, height: imgH },
-          type: 'png',
-        }),
-      ],
-    }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 140 },
-      children: [
-        new TextRun({
-          text: caption,
-          italics: true,
-          size: 17,
-          font,
-          color: '475569',
-        }),
-      ],
-    }),
-  ];
+  _font: string
+): Array<Paragraph | Table> {
+  return buildEngineeringFigureFrame(asset, caption, '300 DPI 高解析工程向量圖', 560);
 }
 
 export async function exportDynamicsCalcBookToWord(
@@ -1446,36 +1427,66 @@ export async function exportDynamicsCalcBookToWord(
 ): Promise<void> {
   const FONT = 'Microsoft JhengHei';
   const MONO = 'Consolas';
-  const children: Array<Paragraph | Table> = [];
+  const chapterList = book.blocks
+    .filter((b): b is Extract<DynamicsCalcBookBlock, { kind: 'h1' }> => b.kind === 'h1')
+    .slice(0, 10)
+    .map((b, idx) => ({
+      no: `CH ${String(idx + 1).padStart(2, '0')}`,
+      title: b.text,
+      detail: '含原生 Word 數學方程式 (OMML) 與完整矩陣推導',
+    }));
 
-  // Cover Header
-  children.push(
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 120 },
-      children: [
-        new TextRun({
-          text: book.title,
-          bold: true,
-          size: 32,
-          font: FONT,
-          color: '0F172A',
-        }),
+  const children: Array<Paragraph | Table> = [
+    ...buildEngineeringCoverPage({
+      classificationBadge: 'STRUCTURAL DYNAMICS CALCULATION BOOK · 結構動力與反應譜計算書',
+      documentCode: `DYN-RSA-${book.stats.chapterCount}CH`,
+      projectName: book.title,
+      title: book.title,
+      subtitle: 'Structural Dynamics, Modal Eigenvalue Analysis & Response Spectrum Calculation Book',
+      designCode: '內政部《建築物耐震設計規範及解說》第三章動力分析法 (CQC / SRSS / §3.3 基底剪力標定)',
+      overallStatus: 'INFO',
+      overallStatusText: `✓ 完成 ${book.stats.chapterCount} 章節動力推導（含 ${book.stats.formulaCount} 組原生方程式）`,
+      dateStr: book.generatedAtText,
+      kpis: [
+        {
+          label: '計算書章節規模',
+          value: `${book.stats.chapterCount} 章`,
+          subtext: '結構動力學與反應譜完整編排',
+          tone: 'navy',
+        },
+        {
+          label: '原生數學方程式',
+          value: `${book.stats.formulaCount} 組`,
+          subtext: 'LaTeX 轉原生 Word OMML 方程式',
+          tone: 'sky',
+        },
+        {
+          label: '工程數據表格',
+          value: `${book.stats.tableCount} 份`,
+          subtext: '質量／勁度矩陣與層反應彙整',
+          tone: 'pass',
+        },
+        {
+          label: '內嵌分析圖表',
+          value: charts ? '300 DPI' : '文字版',
+          subtext: '振形圖／反應譜圖／層剪力變位圖',
+          tone: 'sky',
+        },
       ],
+      metadata: [
+        { label: '計算書標題', value: book.title },
+        { label: '分析概要', value: book.subtitle },
+        { label: '分析方法', value: '多自由度廣義特徵值模態分析 ＋ CQC / SRSS 反應譜疊加' },
+        { label: '產出時間', value: book.generatedAtText },
+        { label: '軟體版本', value: APP_VERSION },
+        { label: '方程式格式', value: 'Microsoft Word 原生 OMML 數學方程式' },
+      ],
+      chapters: chapterList,
+      figures: charts
+        ? ['圖 3-1：結構前 N 階模態振形與自然週期特徵圖', '圖 5-1：台灣耐震設計反應譜與各階模態週期落點圖', '圖 8-1：各樓層設計層剪力與層間變位角檢核圖']
+        : [],
     }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 240 },
-      children: [
-        new TextRun({
-          text: `${book.subtitle}　｜　產出時間：${book.generatedAtText}`,
-          size: 18,
-          font: FONT,
-          color: '475569',
-        }),
-      ],
-    })
-  );
+  ];
 
   const cellBorders = {
     top: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
@@ -1485,6 +1496,7 @@ export async function exportDynamicsCalcBookToWord(
   };
 
   const inserted = { modeShapes: false, responseSpectrum: false, storyShearDrift: false };
+  let eqCounter = 0;
 
   for (const b of book.blocks) {
     if (charts && b.kind === 'h1') {
@@ -1520,24 +1532,7 @@ export async function exportDynamicsCalcBookToWord(
 
     switch (b.kind) {
       case 'h1':
-        children.push(
-          new Paragraph({
-            heading: HeadingLevel.HEADING_1,
-            spacing: { before: 280, after: 120 },
-            border: {
-              bottom: { style: BorderStyle.SINGLE, size: 12, color: '2563EB' },
-            },
-            children: [
-              new TextRun({
-                text: b.text,
-                bold: true,
-                size: 26,
-                font: FONT,
-                color: '1E3A8A',
-              }),
-            ],
-          })
-        );
+        children.push(buildChapterHeading(b.text));
         break;
 
       case 'h2':
@@ -1592,44 +1587,13 @@ export async function exportDynamicsCalcBookToWord(
         break;
 
       case 'formula': {
-        if (b.label) {
-          children.push(
-            new Paragraph({
-              spacing: { before: 100, after: 40 },
-              children: [
-                new TextRun({
-                  text: `▸ ${b.label}`,
-                  bold: true,
-                  size: 18,
-                  font: FONT,
-                  color: '1D4ED8',
-                }),
-              ],
-            })
-          );
-        }
-        const formulaLines = b.plain.split('\n');
+        eqCounter += 1;
         children.push(
-          new Paragraph({
-            spacing: { before: 40, after: 120, line: 280 },
-            shading: { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' },
-            border: {
-              left: { style: BorderStyle.SINGLE, size: 18, color: '2563EB' },
-              top: { style: BorderStyle.SINGLE, size: 4, color: 'E2E8F0' },
-              right: { style: BorderStyle.SINGLE, size: 4, color: 'E2E8F0' },
-              bottom: { style: BorderStyle.SINGLE, size: 4, color: 'E2E8F0' },
-            },
-            indent: { left: 160, right: 120 },
-            children: formulaLines.flatMap((line, idx) => [
-              ...(idx > 0 ? [new TextRun({ break: 1 })] : []),
-              new TextRun({
-                text: line,
-                size: 18,
-                font: MONO,
-                color: '0F172A',
-              }),
-            ]),
-          })
+          buildStandaloneEquationBlock(b.tex || b.plain, {
+            label: b.label ? `▸ ${b.label}` : undefined,
+            eqNo: `(${eqCounter})`,
+          }),
+          buildSpacerParagraph(80)
         );
         break;
       }
@@ -1842,10 +1806,15 @@ export async function exportDynamicsCalcBookToWord(
   const doc = new Document({
     sections: [
       {
-        properties: {
-          page: {
-            margin: { top: 900, right: 900, bottom: 900, left: 900 },
-          },
+        properties: buildEngineeringSectionProps({ marginTwip: 960, titlePage: true }),
+        headers: {
+          default: buildEngineeringHeader(
+            book.title,
+            '結構動力學與反應譜分析計算書',
+          ),
+        },
+        footers: {
+          default: buildEngineeringFooter(`模組 05 結構動力學與反應譜系統 ｜ ${book.generatedAtText} ｜ ${APP_VERSION}`),
         },
         children,
       },
