@@ -177,8 +177,17 @@ export const WindResultTablesView: React.FC<WindResultTablesViewProps> = ({
       </div>
 
       {/* Footer */}
-      <div className="border-t border-slate-200 bg-slate-50/70 px-4 py-2.5 text-right font-mono text-xs font-semibold text-blue-900 dark:border-slate-800 dark:bg-slate-950/50 dark:text-sky-300">
-        {currentTable.footer}
+      <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5 border-t border-slate-200 bg-slate-50/70 px-4 py-2.5 text-right font-mono text-xs font-semibold leading-relaxed text-blue-900 dark:border-slate-800 dark:bg-slate-950/50 dark:text-sky-300">
+        {currentTable.footer.split('｜').map((segment, idx, arr) => (
+          <React.Fragment key={idx}>
+            <span>{segment}</span>
+            {idx < arr.length - 1 && (
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                ｜
+              </span>
+            )}
+          </React.Fragment>
+        ))}
       </div>
     </div>
   );

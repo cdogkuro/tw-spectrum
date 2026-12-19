@@ -32,6 +32,7 @@ import type {
   WindFormState,
 } from '../types/wind';
 import { WindSurfaceEditor } from './WindSurfaceEditor';
+import { WindTopographyLookup } from './WindTopographyLookup';
 
 export interface WindParameterPanelProps {
   form: WindFormState;
@@ -619,6 +620,39 @@ export const WindParameterPanel: React.FC<WindParameterPanelProps> = ({ form, on
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               x 上風側為負、下風側為正；K₃ 隨高度 z 遞減並逐層計算。
             </p>
+
+            <WindTopographyLookup
+              terrain={form.terrain}
+              feature={form.topo_feature}
+              topoH={form.topo_H}
+              topoLh={form.topo_Lh}
+              topoX={form.topo_x}
+              buildingH={form.h}
+              k1Current={topoStatus.compTop.K1}
+              k2Current={topoStatus.compTop.K2}
+              onSelectHLRatio={(ratio) => {
+                onChange((prev) => {
+                  const baseH = prev.topo_H > 0 ? prev.topo_H : prev.terrain === 'C' ? 20 : 30;
+                  const nextLh = Number((baseH / ratio).toFixed(2));
+                  return {
+                    ...prev,
+                    topo_H: baseH,
+                    topo_Lh: nextLh,
+                  };
+                });
+              }}
+              onSelectXLRatio={(ratio) => {
+                onChange((prev) => {
+                  const hl = prev.topo_Lh > 0 ? prev.topo_H / prev.topo_Lh : 0;
+                  const lhEff = hl > 0.5 ? 2 * prev.topo_H : prev.topo_Lh;
+                  return {
+                    ...prev,
+                    topo_x: Number((ratio * lhEff).toFixed(2)),
+                  };
+                });
+              }}
+            />
+
             <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/60 p-2 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
               <input
                 type="checkbox"

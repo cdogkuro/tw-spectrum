@@ -377,10 +377,10 @@ function buildGeneralLevelTable(
       { id: 'trib_h', heading: '分擔高度 (m)', align: 'right' },
       { id: 'Kzt', heading: 'Kzt (-)', align: 'right' },
       { id: 'q_z', heading: 'q(z) (kgf/m²)', align: 'right' },
-      { id: 'p_w_pos', heading: '迎風面風壓 p₁(+GCpi) (kgf/m²)', align: 'right' },
-      { id: 'p_l_pos', heading: '背風面風壓 p₂(+GCpi) (kgf/m²)', align: 'right' },
-      { id: 'p_w_neg', heading: '迎風面風壓 p₁(−GCpi) (kgf/m²)', align: 'right' },
-      { id: 'p_l_neg', heading: '背風面風壓 p₂(−GCpi) (kgf/m²)', align: 'right' },
+      { id: 'p_w_pos', heading: '迎風面 p₁［正內壓 +GCpi］(kgf/m²)', align: 'right' },
+      { id: 'p_l_pos', heading: '背風面 p₂［正內壓 +GCpi］(kgf/m²)', align: 'right' },
+      { id: 'p_w_neg', heading: '迎風面 p₁［負內壓 −GCpi］(kgf/m²)', align: 'right' },
+      { id: 'p_l_neg', heading: '背風面 p₂［負內壓 −GCpi］(kgf/m²)', align: 'right' },
       { id: 'p_net', heading: '順風向淨風壓 p₁−p₂ (kgf/m²)', align: 'right' },
       { id: 'area', heading: '受風面積 (m²)', align: 'right' },
       { id: 'W_Dz', heading: '順風向力 (kgf)', align: 'right' },
@@ -426,12 +426,28 @@ function buildGeneralLevelTable(
       ? `表2.4：L/B = ${fmtNum(lbRatio)}，Cp,w = ${fmtNum(direction.cp_windward, 3)}，Cp,l = ${fmtNum(direction.cp_leeward, 3)}｜${gSym} = ${fmtNum(gVal, 3)}，q(h) = ${fmtNum(result.q_h)}，qᵢ(±GCpi) = +${fmtNum(qiPos)} / ${fmtNum(qiNeg)} kgf/m²｜`
       : '';
 
+  const cwBaseShear = cw?.base_shear_L;
+  const cwMoment =
+    cw?.level_forces && cw.level_forces.length > 0
+      ? cw.level_forces.reduce((sum, lv) => sum + lv.W_Lz * lv.z_top, 0)
+      : null;
+  const cwSummary =
+    cwBaseShear !== null && cwBaseShear !== undefined
+      ? `橫風向底部剪力 = ${fmtNum(cwBaseShear, 1)} kgf = ${fmtNum(cwBaseShear / 1000, 3)} tf${
+          cwMoment !== null ? `；傾倒彎矩 = ${fmtNum(cwMoment, 1)} kgf-m` : ''
+        }`
+      : '橫風向底部剪力 = 不適用（—）';
+  const surfaceStaticCrossSummary =
+    isSurface && direction.base_shear_L_static !== undefined
+      ? `｜表面橫向靜力底部剪力 = ${fmtNum(direction.base_shear_L_static, 1)} kgf = ${fmtNum(direction.base_shear_L_static / 1000, 3)} tf`
+      : '';
+
   return {
     id: `levels-${directionKey}`,
     title,
     columns,
     rows,
-    footer: `${cpSummary}共 ${levels.length} 層（頂高 ${fmtNum(levels[levels.length - 1]?.z_top)} m）｜底部剪力 = ${fmtNum(direction.base_shear_D, 1)} kgf = ${fmtNum(direction.base_shear_D / 1000, 3)} tf；傾倒彎矩 = ${fmtNum(direction.overturning_moment_D, 1)} kgf-m`,
+    footer: `${cpSummary}共 ${levels.length} 層（頂高 ${fmtNum(levels[levels.length - 1]?.z_top)} m）｜順風向底部剪力 = ${fmtNum(direction.base_shear_D, 1)} kgf = ${fmtNum(direction.base_shear_D / 1000, 3)} tf；傾倒彎矩 = ${fmtNum(direction.overturning_moment_D, 1)} kgf-m｜${cwSummary}${surfaceStaticCrossSummary}`,
   };
 }
 
@@ -530,6 +546,13 @@ function buildLowRiseLevelTable(
     ]);
   }
 
+  const cw = directionKey === 'primary' ? result.crosswind : result.crosswind_orthogonal;
+  const cwBaseShear = cw.base_shear_L ?? factor * dir.base_shear_D;
+  const cwMoment =
+    cw.level_forces.length > 0
+      ? cw.level_forces.reduce((sum, lv) => sum + lv.W_Lz * lv.z_top, 0)
+      : null;
+
   return {
     id: `levels-${directionKey}`,
     title,
@@ -548,7 +571,9 @@ function buildLowRiseLevelTable(
       { id: 'ST', heading: '扭轉力矩 S_Tz (kgf-m)', align: 'right' },
     ],
     rows,
-    footer: `共 ${levels.length} 層（頂高 ${fmtNum(levels[levels.length - 1]?.z_top)} m）｜順風向底部剪力 = ${fmtNum(dir.base_shear_D, 1)} kgf = ${fmtNum(dir.base_shear_D / 1000, 3)} tf`,
+    footer: `共 ${levels.length} 層（頂高 ${fmtNum(levels[levels.length - 1]?.z_top)} m）｜順風向底部剪力 = ${fmtNum(dir.base_shear_D, 1)} kgf = ${fmtNum(dir.base_shear_D / 1000, 3)} tf；傾倒彎矩 = ${fmtNum(dir.overturning_moment_D, 1)} kgf-m｜橫風向底部剪力 = ${fmtNum(cwBaseShear, 1)} kgf = ${fmtNum(cwBaseShear / 1000, 3)} tf${
+      cwMoment !== null ? `；傾倒彎矩 = ${fmtNum(cwMoment, 1)} kgf-m` : ''
+    }`,
   };
 }
 
