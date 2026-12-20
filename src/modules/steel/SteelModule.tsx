@@ -3220,7 +3220,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
               <div className="rounded-[6px] border border-slate-200 bg-white p-2 dark:border-[#212c3d] dark:bg-[#0f141c]">
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-1 pb-1.5 text-[11px] dark:border-[#1c2636]">
                   <span className="text-slate-500 dark:text-[#8494a7]">
-                    互動調整：拖曳空白處窗選多支螺栓（Shift 加選）、拖曳螺栓同步移動，雙擊接合板新增螺栓
+                    互動調整：拖曳板邊／角控點改變接合板尺寸（Shift 微調 1 mm）、拖曳空白處窗選螺栓、拖曳螺栓移動，雙擊板面新增
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <label className="inline-flex items-center gap-1 text-[10.5px] text-slate-500 dark:text-[#8494a7]">

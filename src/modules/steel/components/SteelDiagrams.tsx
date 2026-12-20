@@ -623,6 +623,9 @@ export const BoltConnectionSvg: React.FC<{
   const c = getPalette(isDark);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  type PlateResizeHandle = 'e' | 'n' | 's' | 'ne' | 'se';
+  const [resizingHandle, setResizingHandle] = useState<PlateResizeHandle | null>(null);
+  const [hoveredHandle, setHoveredHandle] = useState<PlateResizeHandle | null>(null);
   const [marquee, setMarquee] = useState<{
     x1: number;
     y1: number;
@@ -638,6 +641,16 @@ export const BoltConnectionSvg: React.FC<{
     origBolts: CustomBoltCoord[];
     plateW: number;
     plateH: number;
+  } | null>(null);
+  const resizeSnapshotRef = useRef<{
+    handle: PlateResizeHandle;
+    startSvgPt: { x: number; y: number };
+    startScale: number;
+    startPlateW: number;
+    startPlateH: number;
+    minW: number;
+    minH: number;
+    origBolts: CustomBoltCoord[];
   } | null>(null);
 
   const effectiveSelectedIds = selectedBoltIds ?? (selectedBoltId ? [selectedBoltId] : []);
@@ -873,6 +886,75 @@ export const BoltConnectionSvg: React.FC<{
     notifySelection([newId]);
   };
 
+  const handleResizePointerDown = (
+    e: React.PointerEvent<SVGGElement>,
+    handle: PlateResizeHandle
+  ) => {
+    if (!interactive || !onChangeCustomBolts || e.button !== 0) return;
+    e.stopPropagation();
+    const svgPt = clientToSvgPt(e.clientX, e.clientY);
+    if (!svgPt || scale <= 0) return;
+    (e.currentTarget as SVGGElement).setPointerCapture(e.pointerId);
+    const origBolts: CustomBoltCoord[] = result.boltForces.map((bf) => ({
+      id: bf.id,
+      xMm: Math.round(bf.plateXMm * 10) / 10,
+      yMm: Math.round(bf.plateYMm * 10) / 10,
+    }));
+    const minW = Math.max(60, ...origBolts.map((b) => Math.ceil(b.xMm + 10)));
+    const minH = Math.max(60, ...origBolts.map((b) => Math.ceil(Math.abs(b.yMm) * 2 + 20)));
+    setResizingHandle(handle);
+    resizeSnapshotRef.current = {
+      handle,
+      startSvgPt: svgPt,
+      startScale: scale,
+      startPlateW: Math.round(result.plateWidthMm),
+      startPlateH: Math.round(result.plateHeightMm),
+      minW,
+      minH,
+      origBolts,
+    };
+  };
+
+  const handleResizePointerMove = (e: React.PointerEvent<SVGGElement>) => {
+    const snap = resizeSnapshotRef.current;
+    if (!snap || !onChangeCustomBolts) return;
+    const svgPt = clientToSvgPt(e.clientX, e.clientY);
+    if (!svgPt) return;
+    const step = Math.max(e.shiftKey ? 1 : snapMm, 1);
+    const dxMm = (svgPt.x - snap.startSvgPt.x) / snap.startScale;
+    const dyMm = (svgPt.y - snap.startSvgPt.y) / snap.startScale;
+
+    let nextW = snap.startPlateW;
+    let nextH = snap.startPlateH;
+
+    if (snap.handle === 'e' || snap.handle === 'ne' || snap.handle === 'se') {
+      const snappedW = Math.round((snap.startPlateW + dxMm) / step) * step;
+      nextW = Math.min(800, Math.max(snap.minW, snappedW));
+    }
+    if (snap.handle === 'n' || snap.handle === 'ne') {
+      // Plate is symmetric about horizontal centerline, so moving top edge changes H by 2*|Δy|
+      const snappedH = Math.round((snap.startPlateH - 2 * dyMm) / step) * step;
+      nextH = Math.min(1200, Math.max(snap.minH, snappedH));
+    } else if (snap.handle === 's' || snap.handle === 'se') {
+      const snappedH = Math.round((snap.startPlateH + 2 * dyMm) / step) * step;
+      nextH = Math.min(1200, Math.max(snap.minH, snappedH));
+    }
+
+    onChangeCustomBolts(snap.origBolts, nextW, nextH);
+  };
+
+  const handleResizePointerUp = (e: React.PointerEvent<SVGGElement>) => {
+    if (resizeSnapshotRef.current) {
+      try {
+        (e.currentTarget as SVGGElement).releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture already released
+      }
+    }
+    resizeSnapshotRef.current = null;
+    setResizingHandle(null);
+  };
+
   // Live preview of bolts inside active marquee box
   const marqueePreviewSet = (() => {
     const s = new Set<string>();
@@ -1084,8 +1166,9 @@ export const BoltConnectionSvg: React.FC<{
         width={pW}
         height={pH}
         fill={c.steelFill}
-        stroke={result.geometryOk ? c.steelStroke : c.ng}
-        strokeWidth={1.6}
+        stroke={resizingHandle ? c.accent : result.geometryOk ? c.steelStroke : c.ng}
+        strokeWidth={resizingHandle ? 2 : 1.6}
+        strokeDasharray={resizingHandle ? '5 2.5' : undefined}
         className={interactive ? 'cursor-crosshair' : undefined}
         onDoubleClick={handlePlateDoubleClick}
       />
@@ -1567,6 +1650,195 @@ export const BoltConnectionSvg: React.FC<{
           {input.weldSides === 2 ? '雙側' : '單側'}角焊 w={input.weldLegMm} · L={input.weldLengthMm} mm
         </text>
       </g>
+
+      {/* Interactive Shear Tab Plate Resize Handles (right, top, bottom edges & corners) */}
+      {interactive && onChangeCustomBolts && (() => {
+        const edgeRightX = plateLeftX + pW;
+        const edgeBotY = pY + pH;
+        const edgeMidX = plateLeftX + pW / 2;
+        const gripColor = (h: PlateResizeHandle) =>
+          resizingHandle === h || hoveredHandle === h ? c.accent : c.steelStroke;
+        const gripFill = (h: PlateResizeHandle) =>
+          resizingHandle === h || hoveredHandle === h ? c.accent : c.bg;
+        const gripOpacity = (h: PlateResizeHandle) =>
+          resizingHandle === h ? 1 : hoveredHandle === h ? 0.95 : 0.72;
+        const barLenX = Math.max(Math.min(pW * 0.36, 36), 16);
+        const barLenY = Math.max(Math.min(pH * 0.28, 36), 16);
+        const cornerSize = 6.5;
+
+        return (
+          <g>
+            {/* Right edge (width W) */}
+            <g
+              className="cursor-ew-resize"
+              onPointerDown={(e) => handleResizePointerDown(e, 'e')}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
+              onPointerEnter={() => setHoveredHandle('e')}
+              onPointerLeave={() => setHoveredHandle((prev) => (prev === 'e' ? null : prev))}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <rect
+                x={edgeRightX - 5}
+                y={pY + 8}
+                width={10}
+                height={Math.max(pH - 16, 12)}
+                fill="transparent"
+              />
+              <rect
+                x={edgeRightX - 2.2}
+                y={plateMidY - barLenY / 2}
+                width={4.4}
+                height={barLenY}
+                rx={2.2}
+                fill={gripFill('e')}
+                stroke={gripColor('e')}
+                strokeWidth={1.1}
+                opacity={gripOpacity('e')}
+              />
+            </g>
+
+            {/* Top edge (height H, symmetric) */}
+            <g
+              className="cursor-ns-resize"
+              onPointerDown={(e) => handleResizePointerDown(e, 'n')}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
+              onPointerEnter={() => setHoveredHandle('n')}
+              onPointerLeave={() => setHoveredHandle((prev) => (prev === 'n' ? null : prev))}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <rect
+                x={plateLeftX + 8}
+                y={pY - 5}
+                width={Math.max(pW - 16, 12)}
+                height={10}
+                fill="transparent"
+              />
+              <rect
+                x={edgeMidX - barLenX / 2}
+                y={pY - 2.2}
+                width={barLenX}
+                height={4.4}
+                rx={2.2}
+                fill={gripFill('n')}
+                stroke={gripColor('n')}
+                strokeWidth={1.1}
+                opacity={gripOpacity('n')}
+              />
+            </g>
+
+            {/* Bottom edge (height H, symmetric) */}
+            <g
+              className="cursor-ns-resize"
+              onPointerDown={(e) => handleResizePointerDown(e, 's')}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
+              onPointerEnter={() => setHoveredHandle('s')}
+              onPointerLeave={() => setHoveredHandle((prev) => (prev === 's' ? null : prev))}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <rect
+                x={plateLeftX + 8}
+                y={edgeBotY - 5}
+                width={Math.max(pW - 16, 12)}
+                height={10}
+                fill="transparent"
+              />
+              <rect
+                x={edgeMidX - barLenX / 2}
+                y={edgeBotY - 2.2}
+                width={barLenX}
+                height={4.4}
+                rx={2.2}
+                fill={gripFill('s')}
+                stroke={gripColor('s')}
+                strokeWidth={1.1}
+                opacity={gripOpacity('s')}
+              />
+            </g>
+
+            {/* Top-right corner (W & H) */}
+            <g
+              className="cursor-nesw-resize"
+              onPointerDown={(e) => handleResizePointerDown(e, 'ne')}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
+              onPointerEnter={() => setHoveredHandle('ne')}
+              onPointerLeave={() => setHoveredHandle((prev) => (prev === 'ne' ? null : prev))}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <rect x={edgeRightX - 8} y={pY - 8} width={16} height={16} fill="transparent" />
+              <rect
+                x={edgeRightX - cornerSize / 2}
+                y={pY - cornerSize / 2}
+                width={cornerSize}
+                height={cornerSize}
+                rx={1.5}
+                fill={gripFill('ne')}
+                stroke={gripColor('ne')}
+                strokeWidth={1.2}
+                opacity={gripOpacity('ne')}
+              />
+            </g>
+
+            {/* Bottom-right corner (W & H) */}
+            <g
+              className="cursor-nwse-resize"
+              onPointerDown={(e) => handleResizePointerDown(e, 'se')}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
+              onPointerEnter={() => setHoveredHandle('se')}
+              onPointerLeave={() => setHoveredHandle((prev) => (prev === 'se' ? null : prev))}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <rect x={edgeRightX - 8} y={edgeBotY - 8} width={16} height={16} fill="transparent" />
+              <rect
+                x={edgeRightX - cornerSize / 2}
+                y={edgeBotY - cornerSize / 2}
+                width={cornerSize}
+                height={cornerSize}
+                rx={1.5}
+                fill={gripFill('se')}
+                stroke={gripColor('se')}
+                strokeWidth={1.2}
+                opacity={gripOpacity('se')}
+              />
+            </g>
+
+            {/* Live dimension badge while dragging plate edge/corner */}
+            {resizingHandle && (
+              <g pointerEvents="none">
+                <rect
+                  x={Math.min(edgeRightX + 10, W - 142)}
+                  y={Math.max(pY - 24, 30)}
+                  width={126}
+                  height={20}
+                  rx={4}
+                  fill={c.ink}
+                  opacity={0.92}
+                />
+                <text
+                  x={Math.min(edgeRightX + 10, W - 142) + 63}
+                  y={Math.max(pY - 24, 30) + 13}
+                  fill={c.bg}
+                  fontSize={8.8}
+                  fontFamily="JetBrains Mono, monospace"
+                  fontWeight={700}
+                  textAnchor="middle"
+                >
+                  W={result.plateWidthMm.toFixed(0)} × H={result.plateHeightMm.toFixed(0)} mm
+                </text>
+              </g>
+            )}
+          </g>
+        );
+      })()}
 
       {/* Active Marquee Selection Box */}
       {marquee && Math.hypot(marquee.x2 - marquee.x1, marquee.y2 - marquee.y1) >= 5 && (() => {
