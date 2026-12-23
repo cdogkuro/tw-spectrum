@@ -111,6 +111,36 @@ html.ipad-pwa .pt-safe {
   background: rgba(76, 93, 115, 0.9);
 }
 
+/* Custom precision range slider for POST-CAD viewport controls */
+input[type='range'].cad-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].cad-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: #243044;
+}
+
+input[type='range'].cad-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -5px;
+  height: 14px;
+  width: 14px;
+  border-radius: 9999px;
+  background: #38bdf8;
+  border: 2px solid #090d16;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type='range'].cad-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
 /* Dedicated print layout for PDF report export */
 @media print {
   @page {

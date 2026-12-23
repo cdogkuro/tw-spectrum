@@ -11,4 +11,5 @@ export const DEFAULT_PUBLISHED_MODULES: PublishedModulesMap = {
   shearwall: true,
   steel: true,
   pipe: true,
+  postcad: true,
 };

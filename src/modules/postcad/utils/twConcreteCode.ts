@@ -1,0 +1,2159 @@
+import {
+  CaseResults,
+  FrameDef,
+  FrameForceResult,
+  MidasBeamRebarDesign,
+  MidasBeamSectionRebar,
+  MidasColumnRebarDesign,
+  MidasMemberRebarDesign,
+  StructuralModel,
+} from '../types/structural';
+
+export interface RebarSpec {
+  size: string; // e.g. '#8'
+  metricName: string; // e.g. 'D25'
+  db: number; // cm
+  area: number; // cm^2
+}
+
+/** Taiwan CNS 560 standard deformed bar properties */
+export const CNS_REBAR_TABLE: RebarSpec[] = [
+  { size: '#3', metricName: 'D10', db: 0.953, area: 0.713 },
+  { size: '#4', metricName: 'D13', db: 1.27, area: 1.267 },
+  { size: '#5', metricName: 'D16', db: 1.59, area: 1.986 },
+  { size: '#6', metricName: 'D19', db: 1.91, area: 2.865 },
+  { size: '#7', metricName: 'D22', db: 2.22, area: 3.871 },
+  { size: '#8', metricName: 'D25', db: 2.54, area: 5.067 },
+  { size: '#9', metricName: 'D29', db: 2.87, area: 6.469 },
+  { size: '#10', metricName: 'D32', db: 3.22, area: 8.143 },
+  { size: '#11', metricName: 'D36', db: 3.58, area: 10.06 },
+];
+
+export interface ConcreteDesignParams {
+  fc: number; // kgf/cm^2 (e.g. 280, 350, 420)
+  fy: number; // kgf/cm^2 (e.g. 4200 for SD420W)
+  fyt: number; // kgf/cm^2 (e.g. 4200 or 2800 for stirrups)
+  cover: number; // cm (default 4.0 cm)
+  seismicClass: 'SMRF' | 'IMRF'; // 耐震特別抗彎矩構架 / 中度抗彎矩構架
+  preferredBeamBar: string; // e.g. '#8'
+  preferredColBar: string; // e.g. '#8'
+  preferredStirrup: string; // e.g. '#4'
+  overrideB?: number; // optional manual section width override (cm)
+  overrideH?: number; // optional manual section depth override (cm)
+}
+
+export const DEFAULT_CONCRETE_PARAMS: ConcreteDesignParams = {
+  fc: 350,
+  fy: 4200,
+  fyt: 4200,
+  cover: 4.0,
+  seismicClass: 'SMRF',
+  preferredBeamBar: '#8',
+  preferredColBar: '#8',
+  preferredStirrup: '#4',
+};
+
+export interface CodeCheckItem {
+  clause: string;
+  title: string;
+  requirement: string;
+  provided: string;
+  passed: boolean;
+}
+
+export interface BeamZoneRebar {
+  zoneName: string; // 左端 / 跨中 / 右端
+  muNegKnm: number; // kN·m (negative / top tension)
+  muPosKnm: number; // kN·m (positive / bottom tension)
+  asTopReq: number; // cm^2
+  asBotReq: number; // cm^2
+  topCount: number;
+  topBar: RebarSpec;
+  topLayers: [number, number]; // [outer row, inner row]
+  topProvided: number; // cm^2
+  botCount: number;
+  botBar: RebarSpec;
+  botLayers: [number, number];
+  botProvided: number; // cm^2
+  phiMnTopKnm: number;
+  phiMnBotKnm: number;
+  rhoTop: number;
+  rhoBot: number;
+}
+
+export interface BeamRebarDesignResult {
+  kind: 'beam';
+  frameId: string;
+  label: string;
+  story: string;
+  sectionLabel: string;
+  b: number; // cm
+  h: number; // cm
+  lengthCm: number; // cm
+  d: number; // effective depth cm
+  beta1: number;
+  rhoMin: number;
+  rhoMax: number;
+  zones: {
+    left: BeamZoneRebar;
+    mid: BeamZoneRebar;
+    right: BeamZoneRebar;
+  };
+  stirrupBar: RebarSpec;
+  stirrupLegs: number;
+  endZoneLengthCm: number; // 2h confinement length
+  stirrupSpacingEndCm: number; // s0
+  stirrupSpacingMidCm: number; // s_mid
+  vuMaxKnm: number; // actually kN
+  vcKn: number;
+  vsReqKn: number;
+  phiVnEndKn: number;
+  checks: CodeCheckItem[];
+  allPassed: boolean;
+  rebarSummaryText: string;
+  /** True column-to-column clear span Ln (cm) */
+  clearSpanCm?: number;
+  /** Center-to-center distance between column/support centerlines (cm) */
+  centerToCenterCm?: number;
+  /** Actual left support column width along beam axis (cm) */
+  leftColWidthCm?: number;
+  /** Actual right support column width along beam axis (cm) */
+  rightColWidthCm?: number;
+  /** Constituent sub-element frame IDs when merged across intermediate secondary beam(s) */
+  mergedFrameIds?: string[];
+  /** Constituent sub-element labels when merged across intermediate secondary beam(s) */
+  mergedLabels?: string[];
+  /** Positions of intermediate secondary-beam intersections measured from left column face (cm) */
+  secondaryBeamOffsetsCm?: number[];
+}
+
+export interface ColumnBarCoord {
+  x: number; // cm from bottom-left of section (0..b)
+  y: number; // cm from bottom-left of section (0..h)
+}
+
+export interface ColumnPMPoint {
+  phiPnKn: number;
+  phiMnKnm: number;
+}
+
+export interface ColumnRebarDesignResult {
+  kind: 'column';
+  frameId: string;
+  label: string;
+  story: string;
+  sectionLabel: string;
+  b: number; // cm
+  h: number; // cm
+  lengthCm: number; // cm
+  ag: number; // cm^2
+  puKn: number; // positive = compression
+  muKnm: number;
+  vuKn: number;
+  mainBar: RebarSpec;
+  nx: number; // bars along X face (including corners)
+  ny: number; // bars along Y face (including corners)
+  totalBars: number;
+  astProvided: number; // cm^2
+  rhoG: number; // longitudinal steel ratio
+  barCoords: ColumnBarCoord[];
+  stirrupBar: RebarSpec;
+  legsX: number; // total hoop+crosstie legs resisting X shear
+  legsY: number; // total hoop+crosstie legs resisting Y shear
+  hxCm: number; // max horizontal spacing between tied bars
+  loCm: number; // plastic hinge confinement length
+  stirrupSpacingEndCm: number; // s0
+  stirrupSpacingMidCm: number; // s_mid
+  ashReqPerCm: number; // cm^2/cm
+  ashProvPerCm: number; // cm^2/cm
+  phiVnKn: number;
+  pmCurve: ColumnPMPoint[];
+  pmUtilization: number;
+  checks: CodeCheckItem[];
+  allPassed: boolean;
+  rebarSummaryText: string;
+}
+
+export type RebarDesignResult = BeamRebarDesignResult | ColumnRebarDesignResult;
+
+const KN_TO_KGF = 101.97162;
+const KNM_TO_KGFCM = 10197.162;
+
+export function getRebarSpec(size: string): RebarSpec {
+  return CNS_REBAR_TABLE.find((r) => r.size === size) || CNS_REBAR_TABLE[5]; // default #8
+}
+
+export function getRebarSpecByName(name: string): RebarSpec {
+  const cleaned = (name || '').trim().toUpperCase();
+  const exact = CNS_REBAR_TABLE.find(
+    (r) => r.size.toUpperCase() === cleaned || r.metricName.toUpperCase() === cleaned
+  );
+  if (exact) return exact;
+  const numMatch = cleaned.match(/(\d+)/);
+  if (numMatch) {
+    const num = parseInt(numMatch[1], 10);
+    if (cleaned.startsWith('D')) {
+      // Closest diameter in mm
+      let best = CNS_REBAR_TABLE[3];
+      let bestDiff = Infinity;
+      for (const spec of CNS_REBAR_TABLE) {
+        const diff = Math.abs(spec.db * 10 - num);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = spec;
+        }
+      }
+      return best;
+    }
+    const byImperial = CNS_REBAR_TABLE.find((r) => r.size === `#${num}`);
+    if (byImperial) return byImperial;
+  }
+  return CNS_REBAR_TABLE[3]; // default #6 (D19)
+}
+
+export function computeBeta1(fcKgfCm2: number): number {
+  if (fcKgfCm2 <= 280) return 0.85;
+  return Math.max(0.65, Number((0.85 - 0.05 * ((fcKgfCm2 - 280) / 70)).toFixed(3)));
+}
+
+/**
+ * Extract actual section dimensions (b along local X / width, h along local Y / depth) in cm
+ * directly from a FrameDef without applying manual beam/column overrides.
+ */
+export function getActualMemberSectionCm(frame: FrameDef): { b: number; h: number } {
+  const secStr = (frame.section || '').trim();
+  const rcMatch = secStr.match(/(?:^|[^0-9])(\d{2,3})\s*[xX×*]\s*(\d{2,3})(?:[^0-9]|$)/);
+  if (rcMatch) {
+    const bVal = Number(rcMatch[1]);
+    const hVal = Number(rcMatch[2]);
+    if (bVal >= 15 && bVal <= 400 && hVal >= 15 && hVal <= 400) {
+      return { b: Math.round(bVal), h: Math.round(hVal) };
+    }
+  }
+
+  const rawB = Number.isFinite(frame.width) ? Math.round(frame.width * 100) : 0;
+  const rawH = Number.isFinite(frame.depth) ? Math.round(frame.depth * 100) : 0;
+  if (frame.type === 'column') {
+    if (rawB >= 20 && rawH >= 20) {
+      return { b: rawB, h: rawH };
+    }
+    const dim = Math.max(50, Math.round(Math.max(rawB, rawH) / 5) * 5);
+    return { b: dim, h: dim };
+  }
+  const b = rawB >= 20 ? rawB : Math.max(35, Math.round(rawB / 5) * 5);
+  const h = rawH >= 25 ? rawH : Math.max(60, Math.round(rawH / 5) * 5);
+  return { b, h };
+}
+
+/**
+ * Compute a column's actual width (cm) projected along a beam's plan unit vector (ux, uy).
+ * For an X-direction beam (ux=1, uy=0), uses column b (width); for a Y-direction beam (ux=0, uy=1), uses column h (depth).
+ */
+export function getColumnWidthAlongAxisCm(colFrame: FrameDef, ux: number, uy: number): number {
+  const { b, h } = getActualMemberSectionCm(colFrame);
+  const len = Math.hypot(ux, uy);
+  if (len < 1e-4) return b;
+  const ax = Math.abs(ux / len);
+  const ay = Math.abs(uy / len);
+  const projected = ax * b + ay * h;
+  return Math.max(25, Math.round(projected));
+}
+
+/**
+ * Infers realistic RC section width b (cm) and depth h (cm) from FrameDef.
+ * Supports RC naming like "G50x80", "C85x85", "80x100", or maps steel/generic sections to equivalent RC dimensions.
+ */
+export function inferConcreteSectionCm(frame: FrameDef, params: ConcreteDesignParams): { b: number; h: number } {
+  if (params.overrideB && params.overrideH && params.overrideB >= 20 && params.overrideH >= 20) {
+    return { b: Math.round(params.overrideB), h: Math.round(params.overrideH) };
+  }
+
+  return getActualMemberSectionCm(frame);
+}
+
+function splitIntoLayers(totalBars: number, maxPerRow: number): [number, number] {
+  const safeMax = Math.max(2, maxPerRow);
+  if (totalBars <= safeMax) return [totalBars, 0];
+  return [safeMax, totalBars - safeMax];
+}
+
+function calcMaxBarsPerRow(bCm: number, coverCm: number, stirrupDb: number, mainDb: number): number {
+  const clearSpacingMin = Math.max(2.5, mainDb);
+  const availWidth = bCm - 2 * coverCm - 2 * stirrupDb;
+  if (availWidth <= mainDb) return 2;
+  return Math.max(2, Math.floor((availWidth + clearSpacingMin) / (mainDb + clearSpacingMin)));
+}
+
+function calcFlexuralAsReq(muKnm: number, b: number, d: number, fc: number, fy: number): number {
+  const muKgfCm = Math.abs(muKnm) * KNM_TO_KGFCM;
+  if (muKgfCm < 1e-3) return 0;
+  const phi = 0.9;
+  const rn = muKgfCm / (phi * b * d * d);
+  const maxRn = 0.85 * fc * 0.48; // guard against under-sized section sqrt negative
+  const effectiveRn = Math.min(rn, maxRn);
+  const term = Math.max(0.02, 1 - (2 * effectiveRn) / (0.85 * fc));
+  const rho = ((0.85 * fc) / fy) * (1 - Math.sqrt(term));
+  return rho * b * d;
+}
+
+function calcPhiMnKnm(asCm2: number, b: number, d: number, fc: number, fy: number): number {
+  if (asCm2 <= 0) return 0;
+  const a = (asCm2 * fy) / (0.85 * fc * b);
+  const phiMnKgfCm = 0.9 * asCm2 * fy * Math.max(d - a / 2, 0.2 * d);
+  return Number((phiMnKgfCm / KNM_TO_KGFCM).toFixed(1));
+}
+
+export interface BeamDesignSpanOptions {
+  /** Override clear span Ln (cm) computed between actual column faces */
+  clearSpanCm?: number;
+  /** Original center-to-center distance between supports (cm) */
+  centerToCenterCm?: number;
+  /** Actual left support column width along beam axis (cm) */
+  leftColWidthCm?: number;
+  /** Actual right support column width along beam axis (cm) */
+  rightColWidthCm?: number;
+  /** Optional custom display label (e.g. merged bay label) */
+  labelOverride?: string;
+  /** Optional merged constituent frame IDs / labels */
+  mergedFrameIds?: string[];
+  mergedLabels?: string[];
+  /** Secondary beam intersection offsets from left column face (cm) */
+  secondaryBeamOffsetsCm?: number[];
+  /** Optional merged bay envelope moments (kN·m) */
+  momentsOverride?: {
+    leftNeg: number;
+    leftPos: number;
+    midNeg: number;
+    midPos: number;
+    rightNeg: number;
+    rightPos: number;
+  };
+  /** Optional governing end & mid-span shears (kN) for merged bay */
+  vuEndOverrideKn?: number;
+  vuMidOverrideKn?: number;
+}
+
+/**
+ * Designs RC Beam longitudinal & transverse reinforcement per Taiwan
+ * 《建築物混凝土結構設計規範》 (112年修訂版 / ACI 318-19 SMRF).
+ */
+export function designConcreteBeam(
+  frame: FrameDef,
+  force: FrameForceResult,
+  params: ConcreteDesignParams,
+  spanOptions?: BeamDesignSpanOptions
+): BeamRebarDesignResult {
+  const { b, h } = inferConcreteSectionCm(frame, params);
+  const mainBar = getRebarSpec(params.preferredBeamBar);
+  const stirrupBar = getRebarSpec(params.preferredStirrup);
+  const beta1 = computeBeta1(params.fc);
+  const d = Number((h - params.cover - stirrupBar.db - mainBar.db / 2).toFixed(2));
+  const rawCenterToCenterCm = spanOptions?.centerToCenterCm ?? Math.round(frame.length * 100);
+  const lengthCm =
+    spanOptions?.clearSpanCm && spanOptions.clearSpanCm > 0
+      ? Math.max(50, Math.round(spanOptions.clearSpanCm))
+      : rawCenterToCenterCm;
+
+  // 規範 9.6.1.2 最小鋼筋比 (kgf/cm^2)
+  const rhoMin = Math.max((0.8 * Math.sqrt(params.fc)) / params.fy, 14 / params.fy);
+  // 規範 18.6.3.1 耐震梁最大鋼筋比 (SMRF <= 0.025 & tension-controlled)
+  const rhoTensionCtrl = 0.85 * beta1 * (params.fc / params.fy) * (0.003 / (0.003 + 0.005));
+  const rhoMax = Math.min(params.seismicClass === 'SMRF' ? 0.025 : 0.03, rhoTensionCtrl);
+  const asMin = rhoMin * b * d;
+  const maxPerRow = calcMaxBarsPerRow(b, params.cover, stirrupBar.db, mainBar.db);
+
+  // Extract Left / Mid / Right design moments from ETABS/Midas stations (or merged column-to-column bay envelope)
+  const stations = force.stations;
+  const mLeftRaw = stations[0]?.m3 ?? force.maxM3;
+  const mRightRaw = stations[stations.length - 1]?.m3 ?? -force.maxM3;
+  const mMidRaw =
+    stations[Math.floor(stations.length / 2)]?.m3 ?? Math.abs(force.maxM3) * 0.52;
+
+  // Under reversible seismic loading, ends experience both negative (hogging) & positive (sagging) moments
+  const leftNeg = spanOptions?.momentsOverride
+    ? spanOptions.momentsOverride.leftNeg
+    : Math.max(Math.abs(mLeftRaw), Math.abs(force.maxM3) * 0.85);
+  const leftPos = spanOptions?.momentsOverride
+    ? spanOptions.momentsOverride.leftPos
+    : Math.max(leftNeg * 0.5, Math.abs(mMidRaw) * 0.45);
+  const rightNeg = spanOptions?.momentsOverride
+    ? spanOptions.momentsOverride.rightNeg
+    : Math.max(Math.abs(mRightRaw), Math.abs(force.maxM3) * 0.85);
+  const rightPos = spanOptions?.momentsOverride
+    ? spanOptions.momentsOverride.rightPos
+    : Math.max(rightNeg * 0.5, Math.abs(mMidRaw) * 0.45);
+  const midPos = spanOptions?.momentsOverride
+    ? spanOptions.momentsOverride.midPos
+    : Math.max(Math.abs(mMidRaw), Math.abs(force.maxM3) * 0.55);
+  const midNeg = spanOptions?.momentsOverride
+    ? spanOptions.momentsOverride.midNeg
+    : Math.max(leftNeg, rightNeg) * 0.25;
+
+  const rawTopLeft = Math.max(asMin, calcFlexuralAsReq(leftNeg, b, d, params.fc, params.fy));
+  const rawTopRight = Math.max(asMin, calcFlexuralAsReq(rightNeg, b, d, params.fc, params.fy));
+  const maxEndAs = Math.max(rawTopLeft, rawTopRight);
+
+  // 規範 18.6.3.2: 梁端正彎矩強度 >= 負彎矩強度之 50%，且任一斷面上下筋皆 >= 最大梁端鋼筋量之 25%
+  const smrfMinRatio = params.seismicClass === 'SMRF' ? 0.5 : 0.33;
+  const buildZone = (zoneName: string, muNeg: number, muPos: number, isEnd: boolean): BeamZoneRebar => {
+    let asTopReq = Math.max(asMin, calcFlexuralAsReq(muNeg, b, d, params.fc, params.fy), maxEndAs * 0.25);
+    let asBotReq = Math.max(asMin, calcFlexuralAsReq(muPos, b, d, params.fc, params.fy), maxEndAs * 0.25);
+    if (isEnd) {
+      asBotReq = Math.max(asBotReq, asTopReq * smrfMinRatio);
+    }
+
+    const topCount = Math.max(2, Math.ceil(asTopReq / mainBar.area));
+    const botCount = Math.max(2, Math.ceil(asBotReq / mainBar.area));
+    const topProvided = Number((topCount * mainBar.area).toFixed(2));
+    const botProvided = Number((botCount * mainBar.area).toFixed(2));
+    const topLayers = splitIntoLayers(topCount, maxPerRow);
+    const botLayers = splitIntoLayers(botCount, maxPerRow);
+    const dEffTop = topLayers[1] > 0 ? d - 2.2 : d;
+    const dEffBot = botLayers[1] > 0 ? d - 2.2 : d;
+
+    return {
+      zoneName,
+      muNegKnm: Number(muNeg.toFixed(1)),
+      muPosKnm: Number(muPos.toFixed(1)),
+      asTopReq: Number(asTopReq.toFixed(2)),
+      asBotReq: Number(asBotReq.toFixed(2)),
+      topCount,
+      topBar: mainBar,
+      topLayers,
+      topProvided,
+      botCount,
+      botBar: mainBar,
+      botLayers,
+      botProvided,
+      phiMnTopKnm: calcPhiMnKnm(topProvided, b, dEffTop, params.fc, params.fy),
+      phiMnBotKnm: calcPhiMnKnm(botProvided, b, dEffBot, params.fc, params.fy),
+      rhoTop: Number((topProvided / (b * d)).toFixed(4)),
+      rhoBot: Number((botProvided / (b * d)).toFixed(4)),
+    };
+  };
+
+  const left = buildZone('左端 (A-A)', leftNeg, leftPos, true);
+  const mid = buildZone('跨中 (B-B)', midNeg, midPos, false);
+  const right = buildZone('右端 (C-C)', rightNeg, rightPos, true);
+
+  // Shear & Confinement Stirrups (規範 18.6.4 & 18.6.5) based on column-to-column clear span Ln
+  const vuMaxKn =
+    spanOptions?.vuEndOverrideKn !== undefined
+      ? Math.abs(spanOptions.vuEndOverrideKn)
+      : Math.abs(force.maxV2);
+  const vuKgf = vuMaxKn * KN_TO_KGF;
+  const phiV = 0.75;
+  // In SMRF end plastic hinge zone, Vc = 0 when seismic shear dominates
+  const vcKgfFull = 0.53 * Math.sqrt(params.fc) * b * d;
+  const vcEndKgf = params.seismicClass === 'SMRF' ? 0 : vcKgfFull;
+  const vsReqKgf = Math.max(0, vuKgf / phiV - vcEndKgf);
+
+  const stirrupLegs = b >= 50 ? 3 : 2;
+  const av = stirrupLegs * stirrupBar.area;
+
+  // SMRF end zone max spacing s0 (規範 18.6.4.4): min(d/4, 6*db, 15cm), practical cap 10cm for SMRF
+  const sMaxEndCode =
+    params.seismicClass === 'SMRF'
+      ? Math.min(d / 4, 6 * mainBar.db, 15, 10)
+      : Math.min(d / 4, 8 * mainBar.db, 15);
+  const sReqEnd = vsReqKgf > 1 ? (av * params.fyt * d) / vsReqKgf : 25;
+  const stirrupSpacingEndCm = Math.max(
+    7.5,
+    Math.min(Math.floor(Math.min(sMaxEndCode, sReqEnd) * 2) / 2, 15)
+  );
+
+  // Mid-span spacing <= d/2 (uses interior bay shear envelope to safely resist secondary-beam point loads)
+  const vuMidKn =
+    spanOptions?.vuMidOverrideKn !== undefined
+      ? Math.max(Math.abs(spanOptions.vuMidOverrideKn), vuMaxKn * 0.55)
+      : vuMaxKn * 0.55;
+  const vsMidReqKgf = Math.max(0, (vuMidKn * KN_TO_KGF) / phiV - vcKgfFull);
+  const sReqMid = vsMidReqKgf > 1 ? (av * params.fyt * d) / vsMidReqKgf : 25;
+  const stirrupSpacingMidCm = Math.max(
+    10,
+    Math.min(Math.floor(Math.min(d / 2, 20, sReqMid)), 20)
+  );
+
+  const vsProvEndKgf = (av * params.fyt * d) / stirrupSpacingEndCm;
+  const phiVnEndKn = Number(((phiV * (vcEndKgf + vsProvEndKgf)) / KN_TO_KGF).toFixed(1));
+  // Plastic hinge confinement zone 2h strictly from column faces along column-to-column clear span Ln
+  const endZoneLengthCm = Math.min(Math.round(2 * h), Math.round(lengthCm * 0.35));
+
+  const maxRhoProvided = Math.max(left.rhoTop, left.rhoBot, mid.rhoBot, right.rhoTop, right.rhoBot);
+  const minRhoProvided = Math.min(left.rhoTop, left.rhoBot, mid.rhoTop, mid.rhoBot, right.rhoTop, right.rhoBot);
+  const maxMuNeg = Math.max(left.muNegKnm, right.muNegKnm);
+  const minEndPhiMnNeg = Math.min(left.phiMnTopKnm, right.phiMnTopKnm);
+
+  const checks: CodeCheckItem[] = [
+    {
+      clause: '規範 9.6.1.2',
+      title: '最小抗彎鋼筋比 ρmin',
+      requirement: `ρ ≥ ${(rhoMin * 100).toFixed(2)}%`,
+      provided: `${(minRhoProvided * 100).toFixed(2)}%`,
+      passed: minRhoProvided >= rhoMin - 0.0001,
+    },
+    {
+      clause: '規範 18.6.3.1',
+      title: '耐震梁最大鋼筋比 ρmax',
+      requirement: `ρ ≤ ${(rhoMax * 100).toFixed(2)}%`,
+      provided: `${(maxRhoProvided * 100).toFixed(2)}%`,
+      passed: maxRhoProvided <= rhoMax + 0.0005,
+    },
+    {
+      clause: '規範 18.6.3.2',
+      title: '梁端正負彎矩強度比',
+      requirement: `M+ ≥ ${Math.round(smrfMinRatio * 100)}% M-`,
+      provided: `${Math.round((left.phiMnBotKnm / Math.max(left.phiMnTopKnm, 1)) * 100)}%`,
+      passed: left.phiMnBotKnm >= left.phiMnTopKnm * smrfMinRatio - 1,
+    },
+    {
+      clause: '規範 22.2',
+      title: '斷面抗彎設計強度 φMn',
+      requirement: `φMn ≥ ${maxMuNeg.toFixed(1)} kN·m`,
+      provided: `${minEndPhiMnNeg.toFixed(1)} kN·m`,
+      passed: minEndPhiMnNeg >= maxMuNeg - 0.5,
+    },
+    {
+      clause: '規範 18.6.4.4',
+      title: '塑鉸區 (2h) 圍束箍筋間距',
+      requirement: `s0 ≤ ${sMaxEndCode.toFixed(1)} cm (2h=${endZoneLengthCm}cm)`,
+      provided: `${stirrupBar.size}@${stirrupSpacingEndCm}cm`,
+      passed: stirrupSpacingEndCm <= sMaxEndCode + 0.01,
+    },
+    {
+      clause: '規範 18.6.5',
+      title: '抗剪設計強度 φVn',
+      requirement: `φVn ≥ ${vuMaxKn.toFixed(1)} kN`,
+      provided: `${phiVnEndKn.toFixed(1)} kN`,
+      passed: phiVnEndKn >= vuMaxKn - 0.5,
+    },
+  ];
+
+  const allPassed = checks.every((c) => c.passed);
+
+  return {
+    kind: 'beam',
+    frameId: frame.id,
+    label: spanOptions?.labelOverride || frame.label,
+    story: frame.story,
+    sectionLabel: `${b}×${h} cm`,
+    b,
+    h,
+    lengthCm,
+    clearSpanCm: lengthCm,
+    centerToCenterCm: rawCenterToCenterCm,
+    leftColWidthCm: spanOptions?.leftColWidthCm,
+    rightColWidthCm: spanOptions?.rightColWidthCm,
+    mergedFrameIds: spanOptions?.mergedFrameIds,
+    mergedLabels: spanOptions?.mergedLabels,
+    secondaryBeamOffsetsCm: spanOptions?.secondaryBeamOffsetsCm,
+    d,
+    beta1,
+    rhoMin,
+    rhoMax,
+    zones: { left, mid, right },
+    stirrupBar,
+    stirrupLegs,
+    endZoneLengthCm,
+    stirrupSpacingEndCm,
+    stirrupSpacingMidCm,
+    vuMaxKnm: Number(vuMaxKn.toFixed(1)),
+    vcKn: Number((vcEndKgf / KN_TO_KGF).toFixed(1)),
+    vsReqKn: Number((vsReqKgf / KN_TO_KGF).toFixed(1)),
+    phiVnEndKn,
+    checks,
+    allPassed,
+    rebarSummaryText: `上 ${left.topCount}-${mainBar.size} / 下 ${mid.botCount}-${mainBar.size} · 箍筋 ${stirrupBar.size}@${stirrupSpacingEndCm}/${stirrupSpacingMidCm}cm`,
+  };
+}
+
+/**
+ * Generates perimeter bar coordinates for an nx × ny rectangular RC column section.
+ */
+function generateColumnBarCoords(
+  b: number,
+  h: number,
+  cover: number,
+  stirrupDb: number,
+  mainDb: number,
+  nx: number,
+  ny: number
+): ColumnBarCoord[] {
+  const offset = cover + stirrupDb + mainDb / 2;
+  const x0 = offset;
+  const x1 = b - offset;
+  const y0 = offset;
+  const y1 = h - offset;
+  const coords: ColumnBarCoord[] = [];
+
+  // Bottom & Top rows
+  for (let i = 0; i < nx; i++) {
+    const x = nx > 1 ? x0 + ((x1 - x0) * i) / (nx - 1) : b / 2;
+    coords.push({ x, y: y0 });
+    coords.push({ x, y: y1 });
+  }
+  // Left & Right intermediate vertical bars
+  for (let j = 1; j < ny - 1; j++) {
+    const y = y0 + ((y1 - y0) * j) / (ny - 1);
+    coords.push({ x: x0, y });
+    coords.push({ x: x1, y });
+  }
+  return coords;
+}
+
+/**
+ * Computes an exact Whitney-stress-block P-M interaction diagram (phiPn, phiMn)
+ * using strain compatibility for all discrete column bar layers.
+ */
+function computeColumnPMCurve(
+  b: number,
+  h: number,
+  barCoords: ColumnBarCoord[],
+  barArea: number,
+  fc: number,
+  fy: number,
+  beta1: number
+): ColumnPMPoint[] {
+  const Es = 2.04e6; // kgf/cm^2
+  const ecu = 0.003;
+  const ag = b * h;
+  const ast = barCoords.length * barArea;
+  const p0Kgf = 0.85 * fc * (ag - ast) + fy * ast;
+  const maxPhiPnKgf = 0.65 * 0.8 * p0Kgf; // tied column cap 0.80 * phi * P0 (規範 22.4.2.1)
+
+  const dMax = Math.max(...barCoords.map((p) => p.y), h * 0.85);
+  const points: ColumnPMPoint[] = [];
+
+  // Pure compression cap
+  points.push({ phiPnKn: Number((maxPhiPnKgf / KN_TO_KGF).toFixed(1)), phiMnKnm: 0 });
+
+  // Sweep neutral axis depth c from 1.25*h down to 0.08*h
+  const cRatios = [1.25, 1.05, 0.9, 0.78, 0.66, 0.56, 0.48, 0.4, 0.34, 0.28, 0.22, 0.16, 0.11, 0.07];
+  for (const r of cRatios) {
+    const c = r * h;
+    const a = Math.min(h, beta1 * c);
+    const cc = 0.85 * fc * a * b;
+    let pn = cc;
+    let mn = cc * (h / 2 - a / 2);
+
+    // Extreme tension steel strain at y = dMax from top fiber (distance from top = h - y)
+    const dt = dMax;
+    const et = (ecu * (dt - c)) / Math.max(c, 0.01);
+    const ey = fy / Es;
+    let phi = 0.65;
+    if (et >= 0.005) phi = 0.9;
+    else if (et > ey) phi = 0.65 + 0.25 * ((et - ey) / (0.005 - ey));
+
+    for (const bar of barCoords) {
+      const distFromTop = h - bar.y;
+      const strain = (ecu * (c - distFromTop)) / Math.max(c, 0.01);
+      const stress = Math.max(-fy, Math.min(fy, strain * Es));
+      const inCompZone = distFromTop < a;
+      const forceBar = barArea * (inCompZone ? stress - 0.85 * fc : stress);
+      pn += forceBar;
+      mn += forceBar * (h / 2 - distFromTop);
+    }
+
+    const phiPn = Math.min(maxPhiPnKgf, phi * pn);
+    const phiMn = Math.max(0, phi * Math.abs(mn));
+    points.push({
+      phiPnKn: Number((phiPn / KN_TO_KGF).toFixed(1)),
+      phiMnKnm: Number((phiMn / KNM_TO_KGFCM).toFixed(1)),
+    });
+  }
+
+  // Pure tension point
+  points.push({
+    phiPnKn: Number(((-0.9 * ast * fy) / KN_TO_KGF).toFixed(1)),
+    phiMnKnm: 0,
+  });
+
+  return points;
+}
+
+/**
+ * Evaluates P-M demand/capacity utilization ratio by intersecting the radial ray from (0,0) through (Mu, Pu)
+ * against the computed phiPn-phiMn interaction curve.
+ */
+function evaluatePMUtilization(puKn: number, muKnm: number, curve: ColumnPMPoint[]): number {
+  const demandR = Math.hypot(muKnm, puKn);
+  if (demandR < 1e-3) return 0.05;
+
+  // Find interpolation of Mn capacity at Pu level (or radial ray intersection)
+  let capMnAtPu = 1;
+  let maxPhiPn = curve[0]?.phiPnKn ?? 1;
+  for (let i = 0; i < curve.length - 1; i++) {
+    const p1 = curve[i];
+    const p2 = curve[i + 1];
+    if ((puKn <= p1.phiPnKn && puKn >= p2.phiPnKn) || (puKn >= p1.phiPnKn && puKn <= p2.phiPnKn)) {
+      const t = (puKn - p1.phiPnKn) / (p2.phiPnKn - p1.phiPnKn || 1);
+      capMnAtPu = Math.max(capMnAtPu, p1.phiMnKnm + t * (p2.phiMnKnm - p1.phiMnKnm));
+    }
+  }
+  const axialRatio = puKn > 0 ? puKn / Math.max(maxPhiPn, 1) : 0;
+  const momentRatio = Math.abs(muKnm) / Math.max(capMnAtPu, 1);
+  return Number(Math.max(axialRatio, momentRatio).toFixed(3));
+}
+
+/**
+ * Designs RC Column longitudinal rebar, P-M check, and SMRF confinement hoops/crossties
+ * per Taiwan 《建築物混凝土結構設計規範》 (112年修訂版 / 規範 18.7).
+ */
+export function designConcreteColumn(
+  frame: FrameDef,
+  force: FrameForceResult,
+  params: ConcreteDesignParams
+): ColumnRebarDesignResult {
+  const { b, h } = inferConcreteSectionCm(frame, params);
+  const ag = b * h;
+  const lengthCm = Math.round(frame.length * 100);
+  const mainBar = getRebarSpec(params.preferredColBar);
+  const stirrupBar = getRebarSpec(params.preferredStirrup);
+  const beta1 = computeBeta1(params.fc);
+
+  // ETABS convention: negative P = compression -> convert to positive compression Pu
+  const puKn = Math.max(0, -force.maxP);
+  const muKnm = Math.abs(force.maxM3);
+  const vuKn = Math.abs(force.maxV2);
+
+  // Search standard symmetrical perimeter layouts from 3x3 (8 bars) up to 7x7 (24 bars)
+  const candidates: Array<[number, number]> = [
+    [3, 3], // 8 bars
+    [4, 3], // 10 bars
+    [4, 4], // 12 bars
+    [5, 4], // 14 bars
+    [5, 5], // 16 bars
+    [6, 5], // 18 bars
+    [6, 6], // 20 bars
+    [7, 6], // 22 bars
+    [7, 7], // 24 bars
+  ];
+
+  let chosenNx = 4;
+  let chosenNy = 4;
+  let chosenCoords = generateColumnBarCoords(b, h, params.cover, stirrupBar.db, mainBar.db, 4, 4);
+  let chosenCurve = computeColumnPMCurve(b, h, chosenCoords, mainBar.area, params.fc, params.fy, beta1);
+  let chosenUtil = 1.0;
+
+  for (const [nx, ny] of candidates) {
+    const total = 2 * nx + 2 * (ny - 2);
+    const ast = total * mainBar.area;
+    const rhoG = ast / ag;
+    if (rhoG < 0.01) continue; // 規範 18.7.4.1: rho_g >= 1%
+    const coords = generateColumnBarCoords(b, h, params.cover, stirrupBar.db, mainBar.db, nx, ny);
+    const curve = computeColumnPMCurve(b, h, coords, mainBar.area, params.fc, params.fy, beta1);
+    const util = evaluatePMUtilization(puKn, muKnm, curve);
+
+    chosenNx = nx;
+    chosenNy = ny;
+    chosenCoords = coords;
+    chosenCurve = curve;
+    chosenUtil = util;
+    if (util <= 0.92 || rhoG >= 0.045) break;
+  }
+
+  const totalBars = chosenCoords.length;
+  const astProvided = Number((totalBars * mainBar.area).toFixed(2));
+  const rhoG = Number((astProvided / ag).toFixed(4));
+
+  // Confinement Zone Length lo (規範 18.7.5.1): max(Ln/6, max(b,h), 50cm)
+  const loCm = Math.round(Math.max(lengthCm / 6, Math.max(b, h), 50));
+
+  // Horizontal spacing hx between laterally supported bars (規範 18.7.5.2: hx <= 35 cm)
+  const coreB = b - 2 * params.cover;
+  const coreH = h - 2 * params.cover;
+  const barStepX = coreB / Math.max(chosenNx - 1, 1);
+  const barStepY = coreH / Math.max(chosenNy - 1, 1);
+  const legsX = chosenNy >= 5 ? 4 : chosenNy >= 4 ? 3 : 2;
+  const legsY = chosenNx >= 5 ? 4 : chosenNx >= 4 ? 3 : 2;
+  const hxCm = Number(Math.max(barStepX, barStepY).toFixed(1));
+
+  // Maximum confinement spacing s0 (規範 18.7.5.3)
+  const s0Formula = Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3));
+  const sMaxEnd = Math.min(Math.min(b, h) / 4, 6 * mainBar.db, s0Formula, 15);
+
+  // Required confinement steel area Ash/(s*bc) (規範 18.7.5.4)
+  const ach = coreB * coreH;
+  const bc = Math.max(coreB, coreH);
+  const ratio1 = 0.3 * (ag / Math.max(ach, 1) - 1) * (params.fc / params.fyt);
+  const ratio2 = 0.09 * (params.fc / params.fyt);
+  const ashOverSReq = Math.max(ratio1, ratio2) * bc; // cm^2 / cm
+
+  const ashSingleSet = Math.min(legsX, legsY) * stirrupBar.area;
+  const sFromAsh = ashSingleSet / Math.max(ashOverSReq, 0.01);
+  const stirrupSpacingEndCm = Math.max(
+    7.5,
+    Math.min(Math.floor(Math.min(sMaxEnd, sFromAsh, 10) * 2) / 2, 15)
+  );
+  const stirrupSpacingMidCm = Math.min(15, Math.floor(Math.min(6 * mainBar.db, 15)));
+
+  const ashProvPerCm = Number((ashSingleSet / stirrupSpacingEndCm).toFixed(3));
+  const ashReqPerCm = Number(ashOverSReq.toFixed(3));
+
+  // Column Shear Check (規範 22.5 & 18.7.6)
+  const dCol = h - params.cover - stirrupBar.db - mainBar.db / 2;
+  const vcKgf = 0.53 * (1 + (puKn * KN_TO_KGF) / (140 * ag)) * Math.sqrt(params.fc) * b * dCol;
+  const vsKgf = (ashSingleSet * params.fyt * dCol) / stirrupSpacingEndCm;
+  const phiVnKn = Number(((0.75 * (vcKgf + vsKgf)) / KN_TO_KGF).toFixed(1));
+
+  const checks: CodeCheckItem[] = [
+    {
+      clause: '規範 18.7.4.1',
+      title: '柱縱向鋼筋比 ρg (1%–6%)',
+      requirement: '1.00% ≤ ρg ≤ 6.00%',
+      provided: `${(rhoG * 100).toFixed(2)}% (${totalBars}-${mainBar.size})`,
+      passed: rhoG >= 0.01 && rhoG <= 0.06,
+    },
+    {
+      clause: '規範 22.4',
+      title: '軸壓彎矩互制檢核 (P-M)',
+      requirement: 'D/C ≤ 1.00',
+      provided: `D/C = ${chosenUtil.toFixed(3)}`,
+      passed: chosenUtil <= 1.0,
+    },
+    {
+      clause: '規範 18.7.5.2',
+      title: '箍筋/繫筋水平支撐間距 hx',
+      requirement: 'hx ≤ 35.0 cm',
+      provided: `${hxCm.toFixed(1)} cm (${legsX}×${legsY} 肢)`,
+      passed: hxCm <= 35.0,
+    },
+    {
+      clause: '規範 18.7.5.3',
+      title: '柱端圍束區 (lo) 箍筋間距',
+      requirement: `s0 ≤ ${sMaxEnd.toFixed(1)} cm (lo=${loCm}cm)`,
+      provided: `${stirrupBar.size}@${stirrupSpacingEndCm}cm`,
+      passed: stirrupSpacingEndCm <= sMaxEnd + 0.01,
+    },
+    {
+      clause: '規範 18.7.5.4',
+      title: '耐震柱圍束鋼筋量 Ash/s',
+      requirement: `≥ ${ashReqPerCm.toFixed(3)} cm²/cm`,
+      provided: `${ashProvPerCm.toFixed(3)} cm²/cm`,
+      passed: ashProvPerCm >= ashReqPerCm - 0.005,
+    },
+    {
+      clause: '規範 18.7.6',
+      title: '柱抗剪設計強度 φVn',
+      requirement: `φVn ≥ ${vuKn.toFixed(1)} kN`,
+      provided: `${phiVnKn.toFixed(1)} kN`,
+      passed: phiVnKn >= vuKn - 0.5,
+    },
+  ];
+
+  return {
+    kind: 'column',
+    frameId: frame.id,
+    label: frame.label,
+    story: frame.story,
+    sectionLabel: `${b}×${h} cm`,
+    b,
+    h,
+    lengthCm,
+    ag,
+    puKn: Number(puKn.toFixed(1)),
+    muKnm: Number(muKnm.toFixed(1)),
+    vuKn: Number(vuKn.toFixed(1)),
+    mainBar,
+    nx: chosenNx,
+    ny: chosenNy,
+    totalBars,
+    astProvided,
+    rhoG,
+    barCoords: chosenCoords,
+    stirrupBar,
+    legsX,
+    legsY,
+    hxCm,
+    loCm,
+    stirrupSpacingEndCm,
+    stirrupSpacingMidCm,
+    ashReqPerCm,
+    ashProvPerCm,
+    phiVnKn,
+    pmCurve: chosenCurve,
+    pmUtilization: chosenUtil,
+    checks,
+    allPassed: checks.every((c) => c.passed),
+    rebarSummaryText: `主筋 ${totalBars}-${mainBar.size} (ρ=${(rhoG * 100).toFixed(2)}%) · 箍筋 ${stirrupBar.size}@${stirrupSpacingEndCm}/${stirrupSpacingMidCm}cm`,
+  };
+}
+
+export function designMemberRebar(
+  frame: FrameDef,
+  force: FrameForceResult,
+  params: ConcreteDesignParams
+): RebarDesignResult {
+  if (frame.type === 'column') {
+    return designConcreteColumn(frame, force, params);
+  }
+  return designConcreteBeam(frame, force, params);
+}
+
+/**
+ * Converts a Midas Gen `.mgn` DesignDB beam rebar record (I/M/J sections with multi-layer
+ * corner/middle top bars, bottom bars, and stirrups) into a full CAD & Taiwan 112 code-check result.
+ */
+function buildBeamFromMidasRebar(
+  frame: FrameDef,
+  midas: MidasBeamRebarDesign,
+  force: FrameForceResult | null,
+  params: ConcreteDesignParams
+): BeamRebarDesignResult {
+  const b = Math.round(
+    params.overrideB && params.overrideB >= 20 ? params.overrideB : Math.max(frame.width * 100, 20)
+  );
+  const h = Math.round(
+    params.overrideH && params.overrideH >= 25 ? params.overrideH : Math.max(frame.depth * 100, 30)
+  );
+  const lengthCm = Math.round(frame.length * 100);
+  const beta1 = computeBeta1(params.fc);
+  const rhoMin = Math.max((0.8 * Math.sqrt(params.fc)) / params.fy, 14 / params.fy);
+  const rhoTensionCtrl = 0.85 * beta1 * (params.fc / params.fy) * (0.003 / (0.003 + 0.005));
+  const rhoMax = Math.min(params.seismicClass === 'SMRF' ? 0.025 : 0.03, rhoTensionCtrl);
+
+  const stEnd = midas.iSection.mainStirrup || midas.jSection.mainStirrup || midas.mSection.mainStirrup;
+  const stMid = midas.mSection.mainStirrup || stEnd;
+  const stirrupBar = getRebarSpecByName(stEnd?.rebarName || params.preferredStirrup);
+  const stirrupLegs = Math.max(2, stEnd?.number || 2);
+  const stirrupSpacingEndCm = stEnd?.spacingCm || 15;
+  const stirrupSpacingMidCm = stMid?.spacingCm || stirrupSpacingEndCm;
+
+  // Midas TopCovering is typically centroid-to-edge (e.g. 6.35cm), so d ≈ h - TopCovering
+  const coverEff = Math.min(Math.max(midas.coverTopCm, 4.0), h * 0.22);
+  const d = Number((h - coverEff).toFixed(2));
+
+  const stations = force?.stations || [];
+  const mLeft = Math.abs(stations[0]?.m3 ?? force?.maxM3 ?? 0);
+  const mMid = Math.abs(stations[Math.floor(stations.length / 2)]?.m3 ?? (force?.maxM3 ?? 0) * 0.5);
+  const mRight = Math.abs(stations[stations.length - 1]?.m3 ?? force?.maxM3 ?? 0);
+
+  const buildZoneFromMidas = (
+    zoneName: string,
+    sec: MidasBeamSectionRebar,
+    muNeg: number,
+    muPos: number
+  ): BeamZoneRebar => {
+    const topAll = [...sec.topCornerBars, ...sec.topMiddleBars];
+    const topBar = getRebarSpecByName(topAll[0]?.rebarName || params.preferredBeamBar);
+    const topL1 = topAll.filter((x) => x.layer <= 1).reduce((s, x) => s + x.number, 0);
+    const topL2 = topAll.filter((x) => x.layer >= 2).reduce((s, x) => s + x.number, 0);
+    const topCount = Math.max(2, topL1 + topL2);
+    const topProvided = Number(
+      topAll.reduce((s, x) => s + x.number * getRebarSpecByName(x.rebarName).area, 0).toFixed(2)
+    );
+
+    const botBar = getRebarSpecByName(sec.bottomBars[0]?.rebarName || topBar.metricName);
+    const botL1 = sec.bottomBars.filter((x) => x.layer <= 1).reduce((s, x) => s + x.number, 0);
+    const botL2 = sec.bottomBars.filter((x) => x.layer >= 2).reduce((s, x) => s + x.number, 0);
+    const botCount = Math.max(2, botL1 + botL2);
+    const botProvided = Number(
+      sec.bottomBars.reduce((s, x) => s + x.number * getRebarSpecByName(x.rebarName).area, 0).toFixed(2)
+    );
+
+    const dTop = topL2 > 0 ? d - 2.5 : d;
+    const dBot = botL2 > 0 ? d - 2.5 : d;
+    const reqTopMidas = (sec.reqAsTopCornerCm2 || 0) + (sec.reqAsTopMiddleCm2 || 0);
+    const asTopReq =
+      reqTopMidas > 0
+        ? reqTopMidas
+        : muNeg > 0.1
+          ? calcFlexuralAsReq(muNeg, b, dTop, params.fc, params.fy)
+          : Number((rhoMin * b * d).toFixed(2));
+    const asBotReq =
+      (sec.reqAsBottomCm2 || 0) > 0
+        ? sec.reqAsBottomCm2!
+        : muPos > 0.1
+          ? calcFlexuralAsReq(muPos, b, dBot, params.fc, params.fy)
+          : Number((rhoMin * b * d).toFixed(2));
+
+    return {
+      zoneName,
+      muNegKnm: Number(muNeg.toFixed(1)),
+      muPosKnm: Number(muPos.toFixed(1)),
+      asTopReq: Number(asTopReq.toFixed(2)),
+      asBotReq: Number(asBotReq.toFixed(2)),
+      topCount,
+      topBar,
+      topLayers: [Math.max(2, topL1), topL2],
+      topProvided: topProvided > 0 ? topProvided : Number((topCount * topBar.area).toFixed(2)),
+      botCount,
+      botBar,
+      botLayers: [Math.max(2, botL1), botL2],
+      botProvided: botProvided > 0 ? botProvided : Number((botCount * botBar.area).toFixed(2)),
+      phiMnTopKnm: calcPhiMnKnm(topProvided || topCount * topBar.area, b, dTop, params.fc, params.fy),
+      phiMnBotKnm: calcPhiMnKnm(botProvided || botCount * botBar.area, b, dBot, params.fc, params.fy),
+      rhoTop: Number(((topProvided || topCount * topBar.area) / Math.max(b * d, 1)).toFixed(4)),
+      rhoBot: Number(((botProvided || botCount * botBar.area) / Math.max(b * d, 1)).toFixed(4)),
+    };
+  };
+
+  const left = buildZoneFromMidas('I 端 (A-A)', midas.iSection, mLeft, mLeft * 0.5);
+  const mid = buildZoneFromMidas('跨中 (B-B)', midas.mSection, mMid * 0.35, mMid);
+  const right = buildZoneFromMidas('J 端 (C-C)', midas.jSection, mRight, mRight * 0.5);
+
+  const vuMaxKn = Math.abs(force?.maxV2 ?? 0);
+  const phiV = 0.75;
+  const vcKgfFull = 0.53 * Math.sqrt(params.fc) * b * d;
+  const vcEndKgf = params.seismicClass === 'SMRF' ? 0 : vcKgfFull;
+  const av = stirrupLegs * stirrupBar.area;
+  const vsProvEndKgf = (av * params.fyt * d) / Math.max(stirrupSpacingEndCm, 1);
+  const phiVnEndKn = Number(((phiV * (vcEndKgf + vsProvEndKgf)) / KN_TO_KGF).toFixed(1));
+  const vsReqKgf = Math.max(0, (vuMaxKn * KN_TO_KGF) / phiV - vcEndKgf);
+  const endZoneLengthCm = Math.min(Math.round(2 * h), Math.round(lengthCm * 0.35));
+
+  const maxRho = Math.max(left.rhoTop, left.rhoBot, mid.rhoTop, mid.rhoBot, right.rhoTop, right.rhoBot);
+  const minRho = Math.min(left.rhoTop, left.rhoBot, mid.rhoTop, mid.rhoBot, right.rhoTop, right.rhoBot);
+  const maxMuNeg = Math.max(left.muNegKnm, right.muNegKnm);
+  const minEndPhiMnNeg = Math.min(left.phiMnTopKnm, right.phiMnTopKnm);
+  const smrfMinRatio = params.seismicClass === 'SMRF' ? 0.5 : 0.33;
+  const sMaxEndCode =
+    params.seismicClass === 'SMRF'
+      ? Math.min(d / 4, 6 * left.topBar.db, 15)
+      : Math.min(d / 4, 8 * left.topBar.db, 15);
+
+  const checks: CodeCheckItem[] = [
+    {
+      clause: '規範 9.6.1.2',
+      title: '最小抗彎鋼筋比 ρmin (Midas 配筋)',
+      requirement: `ρ ≥ ${(rhoMin * 100).toFixed(2)}%`,
+      provided: `${(minRho * 100).toFixed(2)}%`,
+      passed: minRho >= rhoMin - 0.0002,
+    },
+    {
+      clause: '規範 18.6.3.1',
+      title: '耐震梁最大鋼筋比 ρmax',
+      requirement: `ρ ≤ ${(rhoMax * 100).toFixed(2)}%`,
+      provided: `${(maxRho * 100).toFixed(2)}%`,
+      passed: maxRho <= rhoMax + 0.0005,
+    },
+    {
+      clause: '規範 18.6.3.2',
+      title: '梁端正負彎矩強度比',
+      requirement: `M+ ≥ ${Math.round(smrfMinRatio * 100)}% M-`,
+      provided: `${Math.round((left.phiMnBotKnm / Math.max(left.phiMnTopKnm, 1)) * 100)}%`,
+      passed: left.phiMnBotKnm >= left.phiMnTopKnm * smrfMinRatio - 1,
+    },
+    {
+      clause: '規範 22.2',
+      title: '斷面抗彎設計強度 φMn',
+      requirement: maxMuNeg > 0.1 ? `φMn ≥ ${maxMuNeg.toFixed(1)} kN·m` : '依 Midas DesignDB',
+      provided: `${minEndPhiMnNeg.toFixed(1)} kN·m`,
+      passed: maxMuNeg <= 0.1 || minEndPhiMnNeg >= maxMuNeg - 0.5,
+    },
+    {
+      clause: '規範 18.6.4.4',
+      title: '塑鉸區 (2h) 圍束箍筋間距',
+      requirement: `s0 ≤ ${sMaxEndCode.toFixed(1)} cm`,
+      provided: `${stirrupLegs}-${stirrupBar.metricName}@${stirrupSpacingEndCm}cm`,
+      passed: stirrupSpacingEndCm <= sMaxEndCode + 0.5,
+    },
+    {
+      clause: '規範 18.6.5',
+      title: '抗剪設計強度 φVn',
+      requirement: vuMaxKn > 0.1 ? `φVn ≥ ${vuMaxKn.toFixed(1)} kN` : '依 Midas DesignDB',
+      provided: `${phiVnEndKn.toFixed(1)} kN`,
+      passed: vuMaxKn <= 0.1 || phiVnEndKn >= vuMaxKn - 0.5,
+    },
+  ];
+
+  return {
+    kind: 'beam',
+    frameId: frame.id,
+    label: frame.label,
+    story: frame.story,
+    sectionLabel: `${b}×${h} cm`,
+    b,
+    h,
+    lengthCm,
+    d,
+    beta1,
+    rhoMin,
+    rhoMax,
+    zones: { left, mid, right },
+    stirrupBar,
+    stirrupLegs,
+    endZoneLengthCm,
+    stirrupSpacingEndCm,
+    stirrupSpacingMidCm,
+    vuMaxKnm: Number(vuMaxKn.toFixed(1)),
+    vcKn: Number((vcEndKgf / KN_TO_KGF).toFixed(1)),
+    vsReqKn: Number((vsReqKgf / KN_TO_KGF).toFixed(1)),
+    phiVnEndKn,
+    checks,
+    allPassed: checks.every((c) => c.passed),
+    rebarSummaryText: `[Midas .mgn] ${midas.summaryText}`,
+  };
+}
+
+/**
+ * Converts a Midas Gen `.mgn` DesignDB column rebar record (CornerBar + MidMajorAxisBar + MidMinorAxisBar
+ * + Major/Minor End & Mid Stirrups) into a full CAD, P-M curve & Taiwan 112 code-check result.
+ */
+function buildColumnFromMidasRebar(
+  frame: FrameDef,
+  midas: MidasColumnRebarDesign,
+  force: FrameForceResult | null,
+  params: ConcreteDesignParams
+): ColumnRebarDesignResult {
+  const b = Math.round(
+    params.overrideB && params.overrideB >= 25 ? params.overrideB : Math.max(frame.width * 100, 30)
+  );
+  const h = Math.round(
+    params.overrideH && params.overrideH >= 25 ? params.overrideH : Math.max(frame.depth * 100, 30)
+  );
+  const ag = b * h;
+  const lengthCm = Math.round(frame.length * 100);
+  const beta1 = computeBeta1(params.fc);
+
+  const mainBar = getRebarSpecByName(midas.cornerBar.rebarName || params.preferredColBar);
+  const stEnd = midas.majorStirrup || midas.minorStirrup;
+  const stMid = midas.majorStirrupMid || midas.minorStirrupMid || stEnd;
+  const stirrupBar = getRebarSpecByName(stEnd?.rebarName || params.preferredStirrup);
+
+  // Convert Midas Corner + Major/Minor intermediate counts into perimeter nx × ny layout
+  // 4 corner bars + 2 faces along X (midMajorAxisBar) + 2 faces along Y (midMinorAxisBar)
+  const midXPerFace = Math.max(0, Math.round(midas.midMajorAxisBar.number / 2));
+  const midYPerFace = Math.max(0, Math.round(midas.midMinorAxisBar.number / 2));
+  const nx = Math.max(2, 2 + midXPerFace);
+  const ny = Math.max(2, 2 + midYPerFace);
+
+  const coverClear = Math.max(3.5, Math.min(midas.coverCm - stirrupBar.db - mainBar.db / 2, 6.0));
+  const barCoords = generateColumnBarCoords(b, h, coverClear, stirrupBar.db, mainBar.db, nx, ny);
+  const totalBars = barCoords.length;
+  const astProvided = Number((totalBars * mainBar.area).toFixed(2));
+  const rhoG = Number((astProvided / Math.max(ag, 1)).toFixed(4));
+
+  const puKn = Math.max(0, -(force?.maxP ?? 0));
+  const muKnm = Math.abs(force?.maxM3 ?? 0);
+  const vuKn = Math.abs(force?.maxV2 ?? 0);
+
+  const pmCurve = computeColumnPMCurve(b, h, barCoords, mainBar.area, params.fc, params.fy, beta1);
+  const pmUtilization =
+    puKn > 0.1 || muKnm > 0.1 ? evaluatePMUtilization(puKn, muKnm, pmCurve) : 0;
+
+  const coreB = b - 2 * coverClear;
+  const coreH = h - 2 * coverClear;
+  const legsX = Math.max(2, midas.majorStirrup?.number || (ny >= 4 ? 3 : 2));
+  const legsY = Math.max(2, midas.minorStirrup?.number || (nx >= 4 ? 3 : 2));
+  const hxCm = Number(
+    Math.max(coreB / Math.max(nx - 1, 1), coreH / Math.max(ny - 1, 1)).toFixed(1)
+  );
+  const loCm = Math.round(
+    Math.max(midas.lcrEndICm || 0, midas.lcrEndJCm || 0, lengthCm / 6, Math.max(b, h), 50)
+  );
+
+  const stirrupSpacingEndCm = stEnd?.spacingCm || 10;
+  const stirrupSpacingMidCm = stMid?.spacingCm || 15;
+  const s0Formula = Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3));
+  const sMaxEnd = Math.min(Math.min(b, h) / 4, 6 * mainBar.db, s0Formula, 15);
+
+  const ach = coreB * coreH;
+  const bc = Math.max(coreB, coreH);
+  const ashOverSReq =
+    Math.max(0.3 * (ag / Math.max(ach, 1) - 1) * (params.fc / params.fyt), 0.09 * (params.fc / params.fyt)) *
+    bc;
+  const ashSingleSet = Math.min(legsX, legsY) * stirrupBar.area;
+  const ashProvPerCm = Number((ashSingleSet / Math.max(stirrupSpacingEndCm, 1)).toFixed(3));
+  const ashReqPerCm = Number(ashOverSReq.toFixed(3));
+
+  const dCol = h - coverClear - stirrupBar.db - mainBar.db / 2;
+  const vcKgf = 0.53 * (1 + (puKn * KN_TO_KGF) / (140 * ag)) * Math.sqrt(params.fc) * b * dCol;
+  const vsKgf = (ashSingleSet * params.fyt * dCol) / Math.max(stirrupSpacingEndCm, 1);
+  const phiVnKn = Number(((0.75 * (vcKgf + vsKgf)) / KN_TO_KGF).toFixed(1));
+
+  const checks: CodeCheckItem[] = [
+    {
+      clause: '規範 18.7.4.1',
+      title: '柱縱向鋼筋比 ρg (Midas 配筋)',
+      requirement: '1.00% ≤ ρg ≤ 6.00%',
+      provided: `${(rhoG * 100).toFixed(2)}% (${totalBars}-${mainBar.metricName})`,
+      passed: rhoG >= 0.01 && rhoG <= 0.06,
+    },
+    {
+      clause: '規範 22.4',
+      title: '軸壓彎矩互制檢核 (P-M)',
+      requirement: puKn > 0.1 || muKnm > 0.1 ? 'D/C ≤ 1.00' : '依 Midas DesignDB',
+      provided: puKn > 0.1 || muKnm > 0.1 ? `D/C = ${pmUtilization.toFixed(3)}` : `φPn,max = ${pmCurve[0]?.phiPnKn ?? 0} kN`,
+      passed: pmUtilization <= 1.0,
+    },
+    {
+      clause: '規範 18.7.5.2',
+      title: '箍筋/繫筋水平支撐間距 hx',
+      requirement: 'hx ≤ 35.0 cm',
+      provided: `${hxCm.toFixed(1)} cm (${legsX}×${legsY} 肢)`,
+      passed: hxCm <= 35.0,
+    },
+    {
+      clause: '規範 18.7.5.3',
+      title: '柱端圍束區 (lo) 箍筋間距',
+      requirement: `s0 ≤ ${sMaxEnd.toFixed(1)} cm (lo=${loCm}cm)`,
+      provided: `${legsX}-${stirrupBar.metricName}@${stirrupSpacingEndCm}cm`,
+      passed: stirrupSpacingEndCm <= sMaxEnd + 0.5,
+    },
+    {
+      clause: '規範 18.7.5.4',
+      title: '耐震柱圍束鋼筋量 Ash/s',
+      requirement: `≥ ${ashReqPerCm.toFixed(3)} cm²/cm`,
+      provided: `${ashProvPerCm.toFixed(3)} cm²/cm`,
+      passed: ashProvPerCm >= ashReqPerCm - 0.005,
+    },
+    {
+      clause: '規範 18.7.6',
+      title: '柱抗剪設計強度 φVn',
+      requirement: vuKn > 0.1 ? `φVn ≥ ${vuKn.toFixed(1)} kN` : '依 Midas DesignDB',
+      provided: `${phiVnKn.toFixed(1)} kN`,
+      passed: vuKn <= 0.1 || phiVnKn >= vuKn - 0.5,
+    },
+  ];
+
+  return {
+    kind: 'column',
+    frameId: frame.id,
+    label: frame.label,
+    story: frame.story,
+    sectionLabel: `${b}×${h} cm`,
+    b,
+    h,
+    lengthCm,
+    ag,
+    puKn: Number(puKn.toFixed(1)),
+    muKnm: Number(muKnm.toFixed(1)),
+    vuKn: Number(vuKn.toFixed(1)),
+    mainBar,
+    nx,
+    ny,
+    totalBars,
+    astProvided,
+    rhoG,
+    barCoords,
+    stirrupBar,
+    legsX,
+    legsY,
+    hxCm,
+    loCm,
+    stirrupSpacingEndCm,
+    stirrupSpacingMidCm,
+    ashReqPerCm,
+    ashProvPerCm,
+    phiVnKn,
+    pmCurve,
+    pmUtilization,
+    checks,
+    allPassed: checks.every((c) => c.passed),
+    rebarSummaryText: `[Midas .mgn] ${midas.summaryText}`,
+  };
+}
+
+export function buildRebarDesignFromMidas(
+  frame: FrameDef,
+  midasRebar: MidasMemberRebarDesign,
+  force: FrameForceResult | null,
+  params: ConcreteDesignParams
+): RebarDesignResult {
+  if (midasRebar.kind === 'column') {
+    return buildColumnFromMidasRebar(frame, midasRebar, force, params);
+  }
+  return buildBeamFromMidasRebar(frame, midasRebar, force, params);
+}
+
+/**
+ * Compute a single governing envelope LoadCaseResults across all imported force tables
+ * so rebar post-processing never requires manual load combination switching.
+ */
+export function getGoverningEnvelopeResults(model: StructuralModel): CaseResults | undefined {
+  const allCases = Object.values(model.resultsByCase);
+  if (allCases.length === 0) return undefined;
+  if (allCases.length === 1) return allCases[0];
+
+  const base = allCases[0];
+  const mergedForces: Record<string, FrameForceResult> = {};
+
+  for (const res of allCases) {
+    for (const [fid, f] of Object.entries(res.frameForces)) {
+      const prev = mergedForces[fid];
+      if (!prev) {
+        mergedForces[fid] = { ...f };
+      } else {
+        mergedForces[fid] = {
+          ...prev,
+          maxP: Math.abs(f.maxP) > Math.abs(prev.maxP) ? f.maxP : prev.maxP,
+          maxV2: Math.abs(f.maxV2) > Math.abs(prev.maxV2) ? f.maxV2 : prev.maxV2,
+          maxM3: Math.abs(f.maxM3) > Math.abs(prev.maxM3) ? f.maxM3 : prev.maxM3,
+          dcRatio: Math.max(prev.dcRatio, f.dcRatio),
+          stations: Math.abs(f.maxM3) >= Math.abs(prev.maxM3) ? f.stations : prev.stations,
+        };
+      }
+    }
+  }
+
+  return {
+    ...base,
+    caseId: 'ENVELOPE',
+    frameForces: mergedForces,
+  };
+}
+
+/**
+ * Find all adjacent, collinear beams connected end-to-end with `seedFrame`,
+ * ordered smoothly from left-to-right (increasing X, or increasing Y for vertical plan lines).
+ * Walks the entire continuous beam line without arbitrary span-count truncation.
+ */
+export function findContinuousBeamChain(
+  model: StructuralModel,
+  seedFrame: FrameDef
+): FrameDef[] {
+  if (seedFrame.type !== 'beam') return [seedFrame];
+
+  const nodeMap = new Map(model.nodes.map((n) => [n.id, n]));
+  const nI = nodeMap.get(seedFrame.nodeI);
+  const nJ = nodeMap.get(seedFrame.nodeJ);
+  if (!nI || !nJ) return [seedFrame];
+
+  const dx0 = nJ.x - nI.x;
+  const dy0 = nJ.y - nI.y;
+  const len0 = Math.hypot(dx0, dy0);
+  if (len0 < 1e-4) return [seedFrame];
+
+  // Canonical positive direction: increasing X, or increasing Y if vertical in plan
+  let ux = dx0 / len0;
+  let uy = dy0 / len0;
+  let startNode = nI;
+  let endNode = nJ;
+  if (ux < -0.02 || (Math.abs(ux) <= 0.02 && uy < 0)) {
+    ux = -ux;
+    uy = -uy;
+    startNode = nJ;
+    endNode = nI;
+  }
+
+  const seedZ = (nI.z + nJ.z) / 2;
+  const candidateBeams = model.frames.filter((f) => {
+    if (f.type !== 'beam' || f.id === seedFrame.id) return false;
+    if (f.story === seedFrame.story) return true;
+    const fI = nodeMap.get(f.nodeI);
+    const fJ = nodeMap.get(f.nodeJ);
+    if (!fI || !fJ) return false;
+    return Math.abs((fI.z + fJ.z) / 2 - seedZ) < 0.2;
+  });
+
+  const nodesMatch = (
+    a: { id: string; x: number; y: number; z: number },
+    b: { id: string; x: number; y: number; z: number }
+  ) => {
+    if (a.id === b.id) return true;
+    return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < 0.15;
+  };
+
+  const visited = new Set<string>([seedFrame.id]);
+  const chain: FrameDef[] = [seedFrame];
+  const maxSafeChain = Math.max(200, candidateBeams.length + 1);
+
+  // Helper to find next collinear adjacent beam from a frontier node in a given direction sign (+1 forward, -1 backward)
+  const findNext = (
+    frontier: { id: string; x: number; y: number; z: number },
+    dirSign: 1 | -1
+  ): { frame: FrameDef; farNode: { id: string; x: number; y: number; z: number } } | null => {
+    let best: {
+      frame: FrameDef;
+      farNode: { id: string; x: number; y: number; z: number };
+      dot: number;
+    } | null = null;
+    for (const cand of candidateBeams) {
+      if (visited.has(cand.id)) continue;
+      const cI = nodeMap.get(cand.nodeI);
+      const cJ = nodeMap.get(cand.nodeJ);
+      if (!cI || !cJ) continue;
+
+      let far: typeof cI | null = null;
+      if (nodesMatch(frontier, cI)) far = cJ;
+      else if (nodesMatch(frontier, cJ)) far = cI;
+      if (!far) continue;
+
+      const vx = far.x - frontier.x;
+      const vy = far.y - frontier.y;
+      const vLen = Math.hypot(vx, vy);
+      if (vLen < 1e-4) continue;
+      const dot = (vx / vLen) * (ux * dirSign) + (vy / vLen) * (uy * dirSign);
+      if (dot >= 0.94 && (!best || dot > best.dot)) {
+        best = { frame: cand, farNode: far, dot };
+      }
+    }
+    return best ? { frame: best.frame, farNode: best.farNode } : null;
+  };
+
+  // Walk backward (left) across all continuous spans
+  let leftFrontier: { id: string; x: number; y: number; z: number } = startNode;
+  while (chain.length < maxSafeChain) {
+    const prev = findNext(leftFrontier, -1);
+    if (!prev) break;
+    visited.add(prev.frame.id);
+    chain.unshift(prev.frame);
+    leftFrontier = prev.farNode;
+  }
+
+  // Walk forward (right) across all continuous spans
+  let rightFrontier: { id: string; x: number; y: number; z: number } = endNode;
+  while (chain.length < maxSafeChain) {
+    const next = findNext(rightFrontier, 1);
+    if (!next) break;
+    visited.add(next.frame.id);
+    chain.push(next.frame);
+    rightFrontier = next.farNode;
+  }
+
+  return chain;
+}
+
+export interface BeamJointColumnInfo {
+  hasColumn: boolean;
+  columnLabel: string | null;
+  /** Actual support width (cm) projected along the beam axis; 0 for non-column interior joints */
+  columnWidthCm: number;
+  columnSectionLabel?: string | null;
+  /** True when an interior joint has no column and connects to a framing secondary beam */
+  isSecondaryBeamJoint?: boolean;
+}
+
+/**
+ * Reconstruct the ordered joint nodes along a beam chain (left-to-right canonical order)
+ * and return whether each frame's nodeI->nodeJ runs reversed relative to left-to-right order.
+ */
+function reconstructOrderedChainNodes(
+  model: StructuralModel,
+  chain: FrameDef[]
+): {
+  jointNodes: Array<{ id: string; x: number; y: number; z: number } | null>;
+  reversedFlags: boolean[];
+  ux: number;
+  uy: number;
+} {
+  const n = chain.length;
+  const nodeMap = new Map(model.nodes.map((nd) => [nd.id, nd]));
+  const nodesNear = (
+    a: { id: string; x: number; y: number; z: number },
+    b: { id: string; x: number; y: number; z: number },
+    tol = 0.22
+  ) => a.id === b.id || Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < tol;
+
+  const jointNodes: Array<{ id: string; x: number; y: number; z: number } | null> = new Array(
+    n + 1
+  ).fill(null);
+  const reversedFlags: boolean[] = new Array(n).fill(false);
+
+  if (n === 1) {
+    const nI = nodeMap.get(chain[0].nodeI) ?? null;
+    const nJ = nodeMap.get(chain[0].nodeJ) ?? null;
+    if (nI && nJ) {
+      const dx = nJ.x - nI.x;
+      const dy = nJ.y - nI.y;
+      const len = Math.hypot(dx, dy);
+      const u0x = len > 1e-4 ? dx / len : 1;
+      const u0y = len > 1e-4 ? dy / len : 0;
+      if (u0x < -0.02 || (Math.abs(u0x) <= 0.02 && u0y < 0)) {
+        jointNodes[0] = nJ;
+        jointNodes[1] = nI;
+        reversedFlags[0] = true;
+      } else {
+        jointNodes[0] = nI;
+        jointNodes[1] = nJ;
+        reversedFlags[0] = false;
+      }
+    } else {
+      jointNodes[0] = nI;
+      jointNodes[1] = nJ;
+    }
+  } else if (n >= 2) {
+    const f0I = nodeMap.get(chain[0].nodeI);
+    const f0J = nodeMap.get(chain[0].nodeJ);
+    const f1I = nodeMap.get(chain[1].nodeI);
+    const f1J = nodeMap.get(chain[1].nodeJ);
+    if (f0I && f0J && f1I && f1J) {
+      if (nodesNear(f0J, f1I) || nodesNear(f0J, f1J)) {
+        jointNodes[0] = f0I;
+        jointNodes[1] = f0J;
+        reversedFlags[0] = false;
+      } else {
+        jointNodes[0] = f0J;
+        jointNodes[1] = f0I;
+        reversedFlags[0] = true;
+      }
+      for (let i = 1; i < n; i++) {
+        const prevJoint = jointNodes[i];
+        const fiI = nodeMap.get(chain[i].nodeI);
+        const fiJ = nodeMap.get(chain[i].nodeJ);
+        if (!prevJoint || !fiI || !fiJ) continue;
+        if (nodesNear(prevJoint, fiI)) {
+          jointNodes[i + 1] = fiJ;
+          reversedFlags[i] = false;
+        } else {
+          jointNodes[i + 1] = fiI;
+          reversedFlags[i] = true;
+        }
+      }
+    }
+  }
+
+  const firstPt = jointNodes[0];
+  const lastPt = jointNodes[n];
+  let ux = 1;
+  let uy = 0;
+  if (firstPt && lastPt) {
+    const dx = lastPt.x - firstPt.x;
+    const dy = lastPt.y - firstPt.y;
+    const dLen = Math.hypot(dx, dy);
+    if (dLen > 1e-4) {
+      ux = dx / dLen;
+      uy = dy / dLen;
+    }
+  }
+
+  return { jointNodes, reversedFlags, ux, uy };
+}
+
+/**
+ * Resolve column support presence, connected column label, and ACTUAL column width along beam axis
+ * for every joint along a beam chain (works for both single-span and multi-span continuous beams,
+ * ordered consistently left-to-right matching findContinuousBeamChain).
+ */
+export function getContinuousBeamJointColumns(
+  model: StructuralModel,
+  chain: FrameDef[]
+): BeamJointColumnInfo[] {
+  const n = chain.length;
+  if (n === 0) return [];
+
+  const chainBeamB = getActualMemberSectionCm(chain[0]).b;
+  const chainBeamH = Math.max(...chain.map((f) => getActualMemberSectionCm(f).h), 40);
+  const fallbackColWidthCm = Math.max(50, Math.round((chainBeamB * 1.25) / 5) * 5);
+
+  const columns = model.frames.filter((f) => f.type === 'column');
+  const nodeMap = new Map(model.nodes.map((nd) => [nd.id, nd]));
+  const { jointNodes, ux, uy } = reconstructOrderedChainNodes(model, chain);
+
+  const nodesNear = (
+    a: { id: string; x: number; y: number; z: number },
+    b: { id: string; x: number; y: number; z: number },
+    tol = 0.25
+  ) => a.id === b.id || Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < tol;
+
+  const colEntries: Array<{
+    frame: FrameDef;
+    nI: { id: string; x: number; y: number; z: number };
+    nJ: { id: string; x: number; y: number; z: number };
+  }> = [];
+  for (const col of columns) {
+    const cI = nodeMap.get(col.nodeI);
+    const cJ = nodeMap.get(col.nodeJ);
+    if (cI && cJ) colEntries.push({ frame: col, nI: cI, nJ: cJ });
+  }
+
+  // Also collect non-chain framing beams at the same elevation to identify perpendicular secondary beams / girders
+  const chainIdSet = new Set(chain.map((f) => f.id));
+  const otherBeams: Array<{
+    frame: FrameDef;
+    nI: { id: string; x: number; y: number; z: number };
+    nJ: { id: string; x: number; y: number; z: number };
+  }> = [];
+  for (const fr of model.frames) {
+    if (fr.type !== 'beam' || chainIdSet.has(fr.id)) continue;
+    const bI = nodeMap.get(fr.nodeI);
+    const bJ = nodeMap.get(fr.nodeJ);
+    if (bI && bJ) otherBeams.push({ frame: fr, nI: bI, nJ: bJ });
+  }
+
+  const findPerpBeamAt = (pt: { id: string; x: number; y: number; z: number }) => {
+    const connectedBeams = otherBeams.filter((be) => {
+      if (!nodesNear(pt, be.nI, 0.25) && !nodesNear(pt, be.nJ, 0.25)) return false;
+      const vx = be.nJ.x - be.nI.x;
+      const vy = be.nJ.y - be.nI.y;
+      const vLen = Math.hypot(vx, vy);
+      if (vLen < 1e-4) return false;
+      const dot = Math.abs((vx / vLen) * ux + (vy / vLen) * uy);
+      return dot < 0.65;
+    });
+    if (connectedBeams.length === 0) return null;
+    // Prefer the deepest/widest framing beam
+    connectedBeams.sort((a, b) => {
+      const sa = getActualMemberSectionCm(a.frame);
+      const sb = getActualMemberSectionCm(b.frame);
+      return sb.h * sb.b - sa.h * sa.b;
+    });
+    return connectedBeams[0].frame;
+  };
+
+  if (colEntries.length === 0) {
+    return jointNodes.map((pt, idx) => {
+      const isExterior = idx === 0 || idx === n;
+      const perp = pt ? findPerpBeamAt(pt) : null;
+      if (isExterior) {
+        const w = perp ? getActualMemberSectionCm(perp).b : fallbackColWidthCm;
+        return {
+          hasColumn: true,
+          columnLabel: perp?.label || null,
+          columnWidthCm: w,
+          isSecondaryBeamJoint: false,
+        };
+      }
+      return {
+        hasColumn: false,
+        columnLabel: null,
+        columnWidthCm: 0,
+        isSecondaryBeamJoint: Boolean(perp),
+      };
+    });
+  }
+
+  const seedStory = chain[0].story;
+
+  // First pass: check actual column connections at every joint
+  const rawResults: Array<{
+    pt: { id: string; x: number; y: number; z: number } | null;
+    colFrame: FrameDef | null;
+    perpBeam: FrameDef | null;
+  }> = jointNodes.map((pt) => {
+    if (!pt) return { pt: null, colFrame: null, perpBeam: null };
+    const connected = colEntries.filter(
+      (ce) => nodesNear(pt, ce.nI, 0.25) || nodesNear(pt, ce.nJ, 0.25)
+    );
+    const perpBeam = findPerpBeamAt(pt);
+    if (connected.length === 0) {
+      return { pt, colFrame: null, perpBeam };
+    }
+    const chosen =
+      connected.find(
+        (ce) => ce.frame.story === seedStory && Math.min(ce.nI.z, ce.nJ.z) < pt.z - 0.1
+      ) ||
+      connected.find((ce) => Math.min(ce.nI.z, ce.nJ.z) < pt.z - 0.1) ||
+      connected.find((ce) => ce.frame.story === seedStory) ||
+      connected[0];
+    return { pt, colFrame: chosen.frame, perpBeam };
+  });
+
+  const chainHasAnyColumn = rawResults.some((r) => r.colFrame !== null);
+
+  return rawResults.map((r, idx) => {
+    const isExterior = idx === 0 || idx === n;
+    if (!r.pt) {
+      return {
+        hasColumn: isExterior,
+        columnLabel: null,
+        columnWidthCm: isExterior ? fallbackColWidthCm : 0,
+        isSecondaryBeamJoint: false,
+      };
+    }
+
+    if (r.colFrame) {
+      const colSec = getActualMemberSectionCm(r.colFrame);
+      const colW = getColumnWidthAlongAxisCm(r.colFrame, ux, uy);
+      const rawLabel = (r.colFrame.label || r.colFrame.id || '').trim();
+      return {
+        hasColumn: true,
+        columnLabel: rawLabel || null,
+        columnWidthCm: colW,
+        columnSectionLabel: `${colSec.b}×${colSec.h}`,
+        isSecondaryBeamJoint: false,
+      };
+    }
+
+    // No column at this joint
+    if (isExterior) {
+      // Exterior end framing into a perpendicular girder (or isolated support)
+      if (r.perpBeam) {
+        const pSec = getActualMemberSectionCm(r.perpBeam);
+        return {
+          hasColumn: true,
+          columnLabel: (r.perpBeam.label || r.perpBeam.id || '').trim() || null,
+          columnWidthCm: pSec.b,
+          columnSectionLabel: `${pSec.b}×${pSec.h}`,
+          isSecondaryBeamJoint: false,
+        };
+      }
+      return {
+        hasColumn: true,
+        columnLabel: null,
+        columnWidthCm: fallbackColWidthCm,
+        isSecondaryBeamJoint: false,
+      };
+    }
+
+    // Interior joint without a column:
+    // If this beam line is a main girder (connects to columns), any interior beam intersection is a secondary beam (小梁) -> NOT a support!
+    if (chainHasAnyColumn) {
+      return {
+        hasColumn: false,
+        columnLabel: null,
+        columnWidthCm: 0,
+        isSecondaryBeamJoint: Boolean(r.perpBeam),
+      };
+    }
+
+    // If this entire beam line has ZERO columns (it is a secondary beam line), a deeper/equal perpendicular girder acts as its support
+    if (r.perpBeam) {
+      const pSec = getActualMemberSectionCm(r.perpBeam);
+      if (pSec.h >= chainBeamH) {
+        return {
+          hasColumn: true,
+          columnLabel: (r.perpBeam.label || r.perpBeam.id || '').trim() || null,
+          columnWidthCm: pSec.b,
+          columnSectionLabel: `${pSec.b}×${pSec.h}`,
+          isSecondaryBeamJoint: false,
+        };
+      }
+    }
+
+    return {
+      hasColumn: false,
+      columnLabel: null,
+      columnWidthCm: 0,
+      isSecondaryBeamJoint: Boolean(r.perpBeam),
+    };
+  });
+}
+
+/**
+ * Determine whether each joint along an ordered continuous beam chain (length = chain.length + 1)
+ * is supported by an actual column in the structural model.
+ */
+export function getContinuousBeamJointSupports(
+  model: StructuralModel,
+  chain: FrameDef[]
+): boolean[] {
+  return getContinuousBeamJointColumns(model, chain).map((j) => j.hasColumn);
+}
+
+/**
+ * Helper to select the governing Midas beam section rebar (largest top & bottom reinforcement)
+ * across multiple interior sections when merging sub-elements between columns.
+ */
+function mergeMidasMidSections(sections: MidasBeamSectionRebar[]): MidasBeamSectionRebar {
+  if (sections.length === 1) return sections[0];
+  const calcTopArea = (sec: MidasBeamSectionRebar) =>
+    [...sec.topCornerBars, ...sec.topMiddleBars].reduce(
+      (sum, b) => sum + b.number * getRebarSpecByName(b.rebarName).area,
+      0
+    );
+  const calcBotArea = (sec: MidasBeamSectionRebar) =>
+    sec.bottomBars.reduce((sum, b) => sum + b.number * getRebarSpecByName(b.rebarName).area, 0);
+
+  let bestTop = sections[0];
+  let bestBot = sections[0];
+  let bestStirrup = sections[0].mainStirrup;
+  for (const sec of sections) {
+    if (calcTopArea(sec) > calcTopArea(bestTop)) bestTop = sec;
+    if (calcBotArea(sec) > calcBotArea(bestBot)) bestBot = sec;
+    if (
+      sec.mainStirrup &&
+      (!bestStirrup || sec.mainStirrup.spacingCm < bestStirrup.spacingCm)
+    ) {
+      bestStirrup = sec.mainStirrup;
+    }
+  }
+  return {
+    topCornerBars: bestTop.topCornerBars,
+    topMiddleBars: bestTop.topMiddleBars,
+    bottomBars: bestBot.bottomBars,
+    sideBar: bestTop.sideBar || bestBot.sideBar,
+    mainStirrup: bestStirrup,
+    reqAsTopCornerCm2: Math.max(...sections.map((s) => s.reqAsTopCornerCm2 || 0)) || undefined,
+    reqAsTopMiddleCm2: Math.max(...sections.map((s) => s.reqAsTopMiddleCm2 || 0)) || undefined,
+    reqAsBottomCm2: Math.max(...sections.map((s) => s.reqAsBottomCm2 || 0)) || undefined,
+  };
+}
+
+/**
+ * Build a merged column-to-column beam label from its constituent sub-element labels.
+ */
+function buildMergedBayLabel(frames: FrameDef[]): string {
+  const uniqueLabels: string[] = [];
+  for (const fr of frames) {
+    const lbl = (fr.label || fr.id).trim();
+    if (!uniqueLabels.includes(lbl)) uniqueLabels.push(lbl);
+  }
+  if (uniqueLabels.length === 1) return uniqueLabels[0];
+  if (uniqueLabels.length === 2) return `${uniqueLabels[0]}+${uniqueLabels[1]}`;
+  return `${uniqueLabels[0]}~${uniqueLabels[uniqueLabels.length - 1]}`;
+}
+
+export interface ColumnToColumnBeamChainResult {
+  /** Merged column-to-column structural beam bays (each bay has lengthCm = clear span Ln between columns) */
+  bays: BeamRebarDesignResult[];
+  /** The bay containing the currently selected beam frame */
+  activeBay: BeamRebarDesignResult | null;
+  /** Support presence at each bay boundary (length = bays.length + 1) */
+  jointSupports: boolean[];
+  /** Connected column/support labels at each bay boundary (length = bays.length + 1) */
+  jointLabels: Array<string | null>;
+  /** Actual support column widths along the beam axis in cm (length = bays.length + 1) */
+  jointWidthsCm: number[];
+}
+
+/**
+ * Partitions an ordered collinear beam chain into true column-to-column structural bays:
+ * - Whenever consecutive sub-elements meet at an interior secondary beam (小梁) without a column,
+ *   they are merged into ONE column-to-column bay.
+ * - Clear span Ln = sum(sub-element lengths) - leftColWidth/2 - rightColWidth/2.
+ * - Longitudinal main rebar (left column end / mid-span across secondary beams / right column end)
+ *   and stirrup confinement zones (2h at column faces only, mid-span stirrups resisting interior shear)
+ *   are designed strictly according to this column-to-column clear span principle.
+ */
+export function buildColumnToColumnBeamChain(
+  model: StructuralModel,
+  chain: FrameDef[],
+  activeFrameId: string,
+  activeResults: CaseResults | null | undefined,
+  rebarSourceMode: 'code' | 'recalc' | 'midas',
+  params: ConcreteDesignParams
+): ColumnToColumnBeamChainResult {
+  if (chain.length === 0) {
+    return {
+      bays: [],
+      activeBay: null,
+      jointSupports: [],
+      jointLabels: [],
+      jointWidthsCm: [],
+    };
+  }
+
+  const rawJointCols = getContinuousBeamJointColumns(model, chain);
+  const { reversedFlags } = reconstructOrderedChainNodes(model, chain);
+
+  // Partition chain into column-to-column bays (merging across interior non-column / secondary-beam joints)
+  const rawBays: Array<{
+    frames: FrameDef[];
+    reversed: boolean[];
+    leftJoint: BeamJointColumnInfo;
+    rightJoint: BeamJointColumnInfo;
+  }> = [];
+
+  let i = 0;
+  while (i < chain.length) {
+    const startIdx = i;
+    let endIdx = i + 1;
+    while (endIdx < chain.length && !rawJointCols[endIdx].hasColumn) {
+      endIdx++;
+    }
+    rawBays.push({
+      frames: chain.slice(startIdx, endIdx),
+      reversed: reversedFlags.slice(startIdx, endIdx),
+      leftJoint: rawJointCols[startIdx],
+      rightJoint: rawJointCols[endIdx],
+    });
+    i = endIdx;
+  }
+
+  const bays: BeamRebarDesignResult[] = [];
+  const jointSupports: boolean[] = [];
+  const jointLabels: Array<string | null> = [];
+  const jointWidthsCm: number[] = [];
+
+  for (let bi = 0; bi < rawBays.length; bi++) {
+    const bay = rawBays[bi];
+    const leftColW = bay.leftJoint.columnWidthCm;
+    const rightColW = bay.rightJoint.columnWidthCm;
+    const subLengthsCm = bay.frames.map((f) => Math.max(20, Math.round(f.length * 100)));
+    const centerToCenterCm = subLengthsCm.reduce((s, l) => s + l, 0);
+    const clearSpanCm = Math.max(50, Math.round(centerToCenterCm - leftColW / 2 - rightColW / 2));
+
+    // Compute interior secondary-beam intersection positions measured from the left column face (cm)
+    const secondaryBeamOffsetsCm: number[] = [];
+    if (bay.frames.length >= 2) {
+      let acc = 0;
+      for (let r = 0; r < bay.frames.length - 1; r++) {
+        acc += subLengthsCm[r];
+        const offsetFromFace = Math.round(acc - leftColW / 2);
+        if (offsetFromFace > 5 && offsetFromFace < clearSpanCm - 5) {
+          secondaryBeamOffsetsCm.push(offsetFromFace);
+        }
+      }
+    }
+
+    const primaryFrame =
+      bay.frames.find((f) => f.id === activeFrameId) || bay.frames[0];
+    const mergedLabel = buildMergedBayLabel(bay.frames);
+    const mergedFrameIds = bay.frames.length >= 2 ? bay.frames.map((f) => f.id) : undefined;
+    const mergedLabels = bay.frames.length >= 2 ? bay.frames.map((f) => f.label) : undefined;
+
+    // Collect aligned forces & Midas rebar for all sub-elements in this column-to-column bay
+    const subForces = bay.frames.map((f) => activeResults?.frameForces[f.id] || null);
+    const subMidas = bay.frames.map((f) => {
+      const m = model.midasRebarByFrame?.[f.id];
+      return m && m.kind === 'beam' ? m : null;
+    });
+
+    const hasMidasForBay =
+      rebarSourceMode === 'midas' && subMidas.some((m) => m !== null);
+
+    let bayDesign: BeamRebarDesignResult | null = null;
+
+    if (hasMidasForBay) {
+      // Merge Midas DesignDB beam rebar across the column-to-column bay:
+      // Left end -> left column face of first sub-element; Right end -> right column face of last sub-element;
+      // Mid-span -> envelope across all interior sections (including across secondary-beam nodes).
+      const validMidasPairs = bay.frames
+        .map((f, idx) => ({
+          frame: f,
+          midas: subMidas[idx],
+          rev: bay.reversed[idx],
+          force: subForces[idx],
+        }))
+        .filter((x): x is typeof x & { midas: MidasBeamRebarDesign } => x.midas !== null);
+
+      if (validMidasPairs.length > 0) {
+        const first = validMidasPairs[0];
+        const last = validMidasPairs[validMidasPairs.length - 1];
+        const leftSec = first.rev ? first.midas.jSection : first.midas.iSection;
+        const rightSec = last.rev ? last.midas.iSection : last.midas.jSection;
+
+        const interiorSecs: MidasBeamSectionRebar[] = [];
+        for (let idx = 0; idx < validMidasPairs.length; idx++) {
+          const item = validMidasPairs[idx];
+          interiorSecs.push(item.midas.mSection);
+          if (idx > 0) {
+            interiorSecs.push(item.rev ? item.midas.jSection : item.midas.iSection);
+          }
+          if (idx < validMidasPairs.length - 1) {
+            interiorSecs.push(item.rev ? item.midas.iSection : item.midas.jSection);
+          }
+        }
+        const mergedMidSec = mergeMidasMidSections(interiorSecs);
+
+        const mergedMidas: MidasBeamRebarDesign = {
+          ...first.midas,
+          coverTopCm: Math.min(...validMidasPairs.map((p) => p.midas.coverTopCm)),
+          coverBottomCm: Math.min(...validMidasPairs.map((p) => p.midas.coverBottomCm)),
+          iSection: leftSec,
+          mSection: mergedMidSec,
+          jSection: rightSec,
+        };
+
+        // Combined governing shear force across bay
+        const maxBayV2 = Math.max(
+          ...validMidasPairs.map((p) => Math.abs(p.force?.maxV2 ?? 0)),
+          0
+        );
+        const maxBayM3 = Math.max(
+          ...validMidasPairs.map((p) => Math.abs(p.force?.maxM3 ?? 0)),
+          0
+        );
+        const combinedForce: FrameForceResult | null = first.force
+          ? {
+              ...first.force,
+              maxV2: maxBayV2,
+              maxM3: maxBayM3,
+            }
+          : null;
+
+        const virtualFrame: FrameDef = {
+          ...primaryFrame,
+          label: mergedLabel,
+          length: clearSpanCm / 100,
+        };
+        const rawMidasDesign = buildBeamFromMidasRebar(
+          virtualFrame,
+          mergedMidas,
+          combinedForce,
+          params
+        );
+        const endZoneLengthCm = Math.min(
+          Math.round(2 * rawMidasDesign.h),
+          Math.round(clearSpanCm * 0.35)
+        );
+        bayDesign = {
+          ...rawMidasDesign,
+          frameId: primaryFrame.id,
+          label: mergedLabel,
+          lengthCm: clearSpanCm,
+          clearSpanCm,
+          centerToCenterCm,
+          leftColWidthCm: leftColW,
+          rightColWidthCm: rightColW,
+          endZoneLengthCm,
+          mergedFrameIds,
+          mergedLabels,
+          secondaryBeamOffsetsCm: secondaryBeamOffsetsCm.length > 0 ? secondaryBeamOffsetsCm : undefined,
+        };
+      }
+    }
+
+    if (!bayDesign) {
+      // Code design mode (TWN-USD112): assemble unified left-to-right stations from left column to right column
+      const availableForces = subForces.filter((f): f is FrameForceResult => f !== null);
+      if (availableForces.length > 0) {
+        const { h: bayH } = inferConcreteSectionCm(primaryFrame, params);
+        const orientedStations: Array<{ xCm: number; m3: number; v2: number }> = [];
+        let accCm = 0;
+        let maxAbsM3 = 0;
+        let maxAbsV2 = 0;
+
+        for (let r = 0; r < bay.frames.length; r++) {
+          const segLen = subLengthsCm[r];
+          const fRes = subForces[r];
+          const rev = bay.reversed[r];
+          if (fRes) {
+            maxAbsM3 = Math.max(maxAbsM3, Math.abs(fRes.maxM3));
+            maxAbsV2 = Math.max(maxAbsV2, Math.abs(fRes.maxV2));
+            const stList = fRes.stations || [];
+            if (stList.length > 0) {
+              for (const st of stList) {
+                const localRatio = rev ? 1 - st.ratio : st.ratio;
+                orientedStations.push({
+                  xCm: accCm + localRatio * segLen,
+                  m3: st.m3,
+                  v2: st.v2,
+                });
+              }
+            } else {
+              orientedStations.push({ xCm: accCm, m3: fRes.maxM3, v2: fRes.maxV2 });
+              orientedStations.push({
+                xCm: accCm + segLen * 0.5,
+                m3: Math.abs(fRes.maxM3) * 0.55,
+                v2: fRes.maxV2 * 0.5,
+              });
+              orientedStations.push({ xCm: accCm + segLen, m3: -fRes.maxM3, v2: -fRes.maxV2 });
+            }
+          }
+          accCm += segLen;
+        }
+
+        orientedStations.sort((a, b) => a.xCm - b.xCm);
+
+        // Classify stations strictly into Column Left End / Mid-Span (across secondary beams) / Column Right End
+        const endBoundaryLeft = leftColW / 2 + Math.min(2 * bayH, clearSpanCm * 0.22);
+        const endBoundaryRight =
+          centerToCenterCm - rightColW / 2 - Math.min(2 * bayH, clearSpanCm * 0.22);
+
+        const leftStations = orientedStations.filter((st) => st.xCm <= endBoundaryLeft + 1);
+        const rightStations = orientedStations.filter((st) => st.xCm >= endBoundaryRight - 1);
+        const midStations = orientedStations.filter(
+          (st) => st.xCm > endBoundaryLeft + 1 && st.xCm < endBoundaryRight - 1
+        );
+
+        const mLeftPeak =
+          leftStations.length > 0
+            ? Math.max(...leftStations.map((st) => Math.abs(st.m3)))
+            : Math.abs(orientedStations[0]?.m3 ?? maxAbsM3);
+        const mRightPeak =
+          rightStations.length > 0
+            ? Math.max(...rightStations.map((st) => Math.abs(st.m3)))
+            : Math.abs(orientedStations[orientedStations.length - 1]?.m3 ?? maxAbsM3);
+
+        // Mid-span sagging peak across ALL interior stations (including right at secondary-beam loads!)
+        const mMidPosPeak =
+          midStations.length > 0
+            ? Math.max(...midStations.map((st) => Math.abs(st.m3)))
+            : maxAbsM3 * 0.55;
+
+        const leftNeg = Math.max(mLeftPeak, maxAbsM3 * 0.85);
+        const rightNeg = Math.max(mRightPeak, maxAbsM3 * 0.85);
+        const leftPos = Math.max(leftNeg * 0.5, mMidPosPeak * 0.45);
+        const rightPos = Math.max(rightNeg * 0.5, mMidPosPeak * 0.45);
+        const midPos = Math.max(mMidPosPeak, maxAbsM3 * 0.55);
+        const midNeg = Math.max(leftNeg, rightNeg) * 0.25;
+
+        // Mid-span governing shear captures concentrated shear jumps at interior secondary-beam intersections
+        const midShearBoundaryL = leftColW / 2 + Math.min(2 * bayH, clearSpanCm * 0.35);
+        const midShearBoundaryR =
+          centerToCenterCm - rightColW / 2 - Math.min(2 * bayH, clearSpanCm * 0.35);
+        const midShearStations = orientedStations.filter(
+          (st) => st.xCm > midShearBoundaryL && st.xCm < midShearBoundaryR
+        );
+        const vuMidKn =
+          midShearStations.length > 0
+            ? Math.max(...midShearStations.map((st) => Math.abs(st.v2)))
+            : maxAbsV2 * 0.55;
+
+        const baseForce = availableForces[0];
+        bayDesign = designConcreteBeam(primaryFrame, baseForce, params, {
+          clearSpanCm,
+          centerToCenterCm,
+          leftColWidthCm: leftColW,
+          rightColWidthCm: rightColW,
+          labelOverride: mergedLabel,
+          mergedFrameIds,
+          mergedLabels,
+          secondaryBeamOffsetsCm:
+            secondaryBeamOffsetsCm.length > 0 ? secondaryBeamOffsetsCm : undefined,
+          momentsOverride: {
+            leftNeg,
+            leftPos,
+            midNeg,
+            midPos,
+            rightNeg,
+            rightPos,
+          },
+          vuEndOverrideKn: maxAbsV2,
+          vuMidOverrideKn: vuMidKn,
+        });
+      }
+    }
+
+    if (bayDesign) {
+      if (jointSupports.length === 0) {
+        jointSupports.push(bay.leftJoint.hasColumn);
+        jointLabels.push(bay.leftJoint.columnLabel);
+        jointWidthsCm.push(leftColW);
+      }
+      bays.push(bayDesign);
+      jointSupports.push(bay.rightJoint.hasColumn);
+      jointLabels.push(bay.rightJoint.columnLabel);
+      jointWidthsCm.push(rightColW);
+    }
+  }
+
+  const activeBay =
+    bays.find(
+      (b) => b.frameId === activeFrameId || b.mergedFrameIds?.includes(activeFrameId)
+    ) ||
+    bays[0] ||
+    null;
+
+  return {
+    bays,
+    activeBay,
+    jointSupports,
+    jointLabels,
+    jointWidthsCm,
+  };
+}
+
+/**
+ * Build deduplicated column-to-column beam designs for a story scope (or entire model)
+ * so consolidated beam cross-section sheets & batch DXF exports also follow the
+ * column-to-column clear span Ln & merged rebar principle without duplicating sub-segments.
+ */
+export function buildMergedStoryBeamDesigns(
+  model: StructuralModel,
+  beamFrames: FrameDef[],
+  activeResults: CaseResults | null | undefined,
+  rebarSourceMode: 'code' | 'recalc' | 'midas',
+  params: ConcreteDesignParams
+): BeamRebarDesignResult[] {
+  const visitedFrameIds = new Set<string>();
+  const results: BeamRebarDesignResult[] = [];
+  const allowedIds = new Set(beamFrames.map((f) => f.id));
+
+  for (const fr of beamFrames) {
+    if (visitedFrameIds.has(fr.id)) continue;
+    const chain = findContinuousBeamChain(model, fr);
+    const chainRes = buildColumnToColumnBeamChain(
+      model,
+      chain,
+      fr.id,
+      activeResults,
+      rebarSourceMode,
+      params
+    );
+
+    for (const bay of chainRes.bays) {
+      const bayIds = bay.mergedFrameIds && bay.mergedFrameIds.length > 0 ? bay.mergedFrameIds : [bay.frameId];
+      for (const id of bayIds) visitedFrameIds.add(id);
+      if (bayIds.some((id) => allowedIds.has(id))) {
+        results.push(bay);
+      }
+    }
+    visitedFrameIds.add(fr.id);
+  }
+
+  return results;
+}

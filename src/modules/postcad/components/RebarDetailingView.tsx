@@ -1,0 +1,1927 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, Crosshair, Download, Eye, Layers, Maximize2, RotateCcw } from 'lucide-react';
+import { FrameDef, StructuralModel } from '../types/structural';
+import { downloadTextFile } from '../utils/etabsBridge';
+import { generateBatchRebarDxf, generateSingleMemberDxf } from '../utils/dxfGenerator';
+import {
+  BeamRebarDesignResult,
+  BeamZoneRebar,
+  buildColumnToColumnBeamChain,
+  buildMergedStoryBeamDesigns,
+  buildRebarDesignFromMidas,
+  CNS_REBAR_TABLE,
+  ColumnRebarDesignResult,
+  ConcreteDesignParams,
+  DEFAULT_CONCRETE_PARAMS,
+  designMemberRebar,
+  findContinuousBeamChain,
+  getGoverningEnvelopeResults,
+} from '../utils/twConcreteCode';
+import {
+  buildBeamSectionSheets,
+  CadSheetEdits,
+  DEFAULT_RC05_LAYERS,
+  EMPTY_CAD_SHEET_EDITS,
+  RC05_DRAWING_SCALES,
+  RC05_SHEET_FRAMES,
+  Rc05BeamStyle,
+  Rc05BeamViewMode,
+  Rc05DrawingScale,
+  Rc05RebarSheetSvg,
+  Rc05SheetSize,
+} from './Rc05RebarSheetSvg';
+import { RebarPreviewModal } from './RebarPreviewModal';
+
+interface RebarDetailingViewProps {
+  model: StructuralModel;
+  selectedFrameId: string | null;
+  onSelectFrame: (frameId: string) => void;
+  onLocateIn3D: (frameId: string) => void;
+  onSwitchToRcDemo?: () => void;
+  concreteParams: ConcreteDesignParams;
+  onChangeConcreteParams: React.Dispatch<React.SetStateAction<ConcreteDesignParams>>;
+  rebarSourceMode: 'midas' | 'recalc';
+  onChangeRebarSourceMode: (mode: 'midas' | 'recalc') => void;
+}
+
+interface CadLayerVisibility {
+  conc: boolean;
+  main: boolean;
+  stirrup: boolean;
+  dim: boolean;
+  text: boolean;
+}
+
+const BeamSectionSvg: React.FC<{
+  b: number;
+  h: number;
+  cover: number;
+  stirrupDb: number;
+  zone: BeamZoneRebar;
+  stirrupNote: string;
+  layers: CadLayerVisibility;
+}> = ({ b, h, cover, stirrupDb, zone, stirrupNote, layers }) => {
+  const pad = 34;
+  const maxDim = Math.max(b, h, 70);
+  const scale = 128 / maxDim;
+  const drawW = b * scale;
+  const drawH = h * scale;
+  const svgW = drawW + pad * 2;
+  const svgH = drawH + pad * 2 + 24;
+  const ox = pad;
+  const oy = pad;
+
+  const inset = (cover + stirrupDb / 2) * scale;
+  const rTop = Math.max(2.6, (zone.topBar.db / 2) * scale);
+  const rBot = Math.max(2.6, (zone.botBar.db / 2) * scale);
+
+  const renderRow = (count: number, yPx: number, db: number, rPx: number) => {
+    if (count <= 0) return null;
+    const xStart = ox + (cover + stirrupDb + db / 2) * scale;
+    const xEnd = ox + (b - cover - stirrupDb - db / 2) * scale;
+    return Array.from({ length: count }).map((_, i) => {
+      const cx = count > 1 ? xStart + ((xEnd - xStart) * i) / (count - 1) : ox + drawW / 2;
+      return (
+        <circle
+          key={i}
+          cx={cx}
+          cy={yPx}
+          r={rPx}
+          fill="#22d3ee"
+          stroke="#083344"
+          strokeWidth="0.9"
+        />
+      );
+    });
+  };
+
+  const yTop1 = oy + (cover + stirrupDb + zone.topBar.db / 2) * scale;
+  const yTop2 = yTop1 + Math.max(8, zone.topBar.db * 2.1 * scale);
+  const yBot1 = oy + drawH - (cover + stirrupDb + zone.botBar.db / 2) * scale;
+  const yBot2 = yBot1 - Math.max(8, zone.botBar.db * 2.1 * scale);
+
+  return (
+    <div className="rounded-md bg-[#070b12] border border-slate-800/90 p-3 flex flex-col items-center">
+      <div className="text-xs font-semibold text-slate-200 mb-1">{zone.zoneName}</div>
+      <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full max-w-[215px] h-auto select-none">
+        {/* Concrete Outline */}
+        {layers.conc && (
+          <rect
+            x={ox}
+            y={oy}
+            width={drawW}
+            height={drawH}
+            fill="#0f172a"
+            fillOpacity="0.65"
+            stroke="#e2e8f0"
+            strokeWidth="1.6"
+          />
+        )}
+
+        {/* Closed Seismic Stirrup + 135 deg hook */}
+        {layers.stirrup && (
+          <g stroke="#22c55e" strokeWidth="1.4" fill="none">
+            <rect
+              x={ox + inset}
+              y={oy + inset}
+              width={Math.max(4, drawW - inset * 2)}
+              height={Math.max(4, drawH - inset * 2)}
+              rx="3"
+            />
+            <line
+              x1={ox + drawW - inset}
+              y1={oy + inset}
+              x2={ox + drawW - inset - 8}
+              y2={oy + inset + 8}
+            />
+            <line
+              x1={ox + drawW - inset - 2}
+              y1={oy + inset + 2}
+              x2={ox + drawW - inset - 10}
+              y2={oy + inset + 6}
+            />
+          </g>
+        )}
+
+        {/* Main Longitudinal Bars */}
+        {layers.main && (
+          <g>
+            {renderRow(zone.topLayers[0], yTop1, zone.topBar.db, rTop)}
+            {renderRow(zone.topLayers[1], yTop2, zone.topBar.db, rTop)}
+            {renderRow(zone.botLayers[0], yBot1, zone.botBar.db, rBot)}
+            {renderRow(zone.botLayers[1], yBot2, zone.botBar.db, rBot)}
+          </g>
+        )}
+
+        {/* Dimension Lines */}
+        {layers.dim && (
+          <g stroke="#facc15" strokeWidth="0.9">
+            {/* Width b */}
+            <line x1={ox} y1={oy + drawH + 14} x2={ox + drawW} y2={oy + drawH + 14} />
+            <line x1={ox} y1={oy + drawH + 3} x2={ox} y2={oy + drawH + 18} />
+            <line x1={ox + drawW} y1={oy + drawH + 3} x2={ox + drawW} y2={oy + drawH + 18} />
+            {/* Depth h */}
+            <line x1={ox - 14} y1={oy} x2={ox - 14} y2={oy + drawH} />
+            <line x1={ox - 18} y1={oy} x2={ox - 3} y2={oy} />
+            <line x1={ox - 18} y1={oy + drawH} x2={ox - 3} y2={oy + drawH} />
+          </g>
+        )}
+
+        {/* CAD Text Annotations */}
+        {layers.text && (
+          <g fontFamily="JetBrains Mono, monospace" fontSize="9.5">
+            <text x={ox + drawW / 2} y={oy + drawH + 26} textAnchor="middle" fill="#facc15">
+              b={b}
+            </text>
+            <text
+              x={ox - 18}
+              y={oy + drawH / 2 + 3}
+              textAnchor="end"
+              fill="#facc15"
+            >
+              {h}
+            </text>
+            <text x={ox + drawW / 2} y={oy - 10} textAnchor="middle" fill="#38bdf8">
+              上 {zone.topCount}-{zone.topBar.size}
+            </text>
+            <text x={ox + drawW / 2} y={oy + drawH + 41} textAnchor="middle" fill="#22d3ee">
+              下 {zone.botCount}-{zone.botBar.size}
+            </text>
+          </g>
+        )}
+      </svg>
+
+      <div className="w-full mt-2 pt-2 border-t border-slate-800/80 space-y-1 text-[11px] font-mono tabular-nums text-slate-400">
+        <div className="flex justify-between">
+          <span>上層 As (需/配)</span>
+          <span className="text-slate-200">
+            {zone.asTopReq.toFixed(1)} / {zone.topProvided.toFixed(1)} cm²
+          </span>
+        </div>
+        <div className="flex justify-between">
+          <span>下層 As (需/配)</span>
+          <span className="text-slate-200">
+            {zone.asBotReq.toFixed(1)} / {zone.botProvided.toFixed(1)} cm²
+          </span>
+        </div>
+        <div className="flex justify-between">
+          <span>箍筋配置</span>
+          <span className="text-emerald-400">{stirrupNote}</span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const BeamElevationCadSvg: React.FC<{
+  design: BeamRebarDesignResult;
+  continuousSpans?: BeamRebarDesignResult[];
+  continuousJointSupports?: boolean[];
+  continuousJointLabels?: Array<string | null>;
+  continuousJointWidthsCm?: number[];
+  params: ConcreteDesignParams;
+  layers: CadLayerVisibility;
+}> = ({
+  design,
+  continuousSpans,
+  continuousJointSupports,
+  continuousJointLabels,
+  continuousJointWidthsCm,
+  params,
+  layers,
+}) => {
+  const spans = continuousSpans && continuousSpans.length >= 2 ? continuousSpans : [design];
+  const nSpans = spans.length;
+  const jointSupports: boolean[] = Array.from({ length: nSpans + 1 }, (_, i) => {
+    if (i === 0 || i === nSpans) return true;
+    return continuousJointSupports && continuousJointSupports.length === nSpans + 1
+      ? Boolean(continuousJointSupports[i])
+      : true;
+  });
+
+  const width = 820;
+  const height = 248;
+  const marginX = 34;
+  const beamH = 72;
+  const beamY = 82;
+  const defaultColWidthCm = Math.max(50, Math.round((design.b * 1.25) / 5) * 5);
+  const jointWidthsCm: number[] = Array.from({ length: nSpans + 1 }, (_, i) => {
+    if (!jointSupports[i]) return 0;
+    if (continuousJointWidthsCm && continuousJointWidthsCm.length === nSpans + 1 && continuousJointWidthsCm[i] > 0) {
+      return continuousJointWidthsCm[i];
+    }
+    if (i === 0 && design.leftColWidthCm && design.leftColWidthCm > 0) return design.leftColWidthCm;
+    if (i === nSpans && design.rightColWidthCm && design.rightColWidthCm > 0) return design.rightColWidthCm;
+    return defaultColWidthCm;
+  });
+  const totalSpanCm = spans.reduce((acc, s) => acc + Math.max(s.lengthCm, 50), 0);
+  const totalColCm = jointWidthsCm.reduce((acc, w) => acc + w, 0);
+  const totalRealCm = totalSpanCm + totalColCm;
+  const scaleX = (width - marginX * 2) / Math.max(totalRealCm, 1);
+  const jointWidthsPx = jointWidthsCm.map((wCm, i) =>
+    jointSupports[i] ? Math.max(10, wCm * scaleX) : 0
+  );
+  const totalDrawW =
+    totalSpanCm * scaleX + jointWidthsPx.reduce((acc, w) => acc + w, 0);
+  const startX = (width - totalDrawW) / 2;
+
+  const joints: Array<{ x: number; w: number; wCm: number; hasCol: boolean }> = [];
+  const spanBoxes: Array<{
+    span: BeamRebarDesignResult;
+    x: number;
+    w: number;
+    endCm: number;
+    midCm: number;
+    endPx: number;
+  }> = [];
+
+  let cx = startX;
+  for (let i = 0; i < nSpans; i++) {
+    const hasCol = jointSupports[i];
+    const jw = jointWidthsPx[i];
+    joints.push({ x: cx, w: jw, wCm: jointWidthsCm[i], hasCol });
+    cx += jw;
+
+    const sp = spans[i];
+    const spLen = Math.max(sp.lengthCm, 50);
+    const spW = spLen * scaleX;
+    const endCm = Math.min(sp.endZoneLengthCm, Math.floor(spLen * 0.45));
+    const midCm = Math.max(0, sp.lengthCm - endCm * 2);
+    spanBoxes.push({
+      span: sp,
+      x: cx,
+      w: spW,
+      endCm,
+      midCm,
+      endPx: Math.min(spW * 0.45, endCm * scaleX),
+    });
+    cx += spW;
+  }
+  joints.push({ x: cx, w: jointWidthsPx[nSpans], wCm: jointWidthsCm[nSpans], hasCol: true });
+
+  const beamStartX = joints[0].x + joints[0].w;
+  const beamEndX = joints[nSpans].x;
+  const hookLeftX = joints[0].x + Math.min(joints[0].w * 0.35, 12);
+  const hookRightX = joints[nSpans].x + joints[nSpans].w - Math.min(joints[nSpans].w * 0.35, 12);
+
+  return (
+    <div className="rounded-md bg-[#070b12] border border-slate-800/90 p-3">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-xs font-semibold text-slate-200">
+          {nSpans >= 2
+            ? `連續梁立面配筋詳圖 (${nSpans} 跨) · ${spans.map((s) => s.label).join(' — ')} (${totalSpanCm} cm)`
+            : `梁立面配筋詳圖 · ${design.label} (${design.sectionLabel}, ${design.lengthCm} cm)`}
+        </span>
+        <span className="text-[11px] font-mono text-slate-400">
+          保護層 {params.cover} cm
+        </span>
+      </div>
+
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto select-none">
+        {/* Subtle CAD drafting grid */}
+        <defs>
+          <pattern id="cad-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#111a2c" strokeWidth="0.8" />
+          </pattern>
+        </defs>
+        <rect x="0" y="0" width={width} height={height} fill="url(#cad-grid)" />
+
+        {/* Unbroken Continuous Concrete Beam & Support Columns */}
+        {layers.conc && (
+          <g>
+            <rect
+              x={beamStartX}
+              y={beamY}
+              width={beamEndX - beamStartX}
+              height={beamH}
+              fill="#0f172a"
+              fillOpacity="0.72"
+            />
+            {joints.map((jg, ci) => {
+              if (!jg.hasCol) return null;
+              const isFirst = ci === 0;
+              const isLast = ci === nSpans;
+              return (
+                <g key={`c-${ci}`}>
+                  <rect
+                    x={jg.x}
+                    y={beamY - 36}
+                    width={jg.w}
+                    height={beamH + 72}
+                    fill="#0f172a"
+                    fillOpacity="0.72"
+                  />
+                  <path
+                    d={`M ${jg.x} ${beamY} L ${jg.x} ${beamY - 36} L ${jg.x + jg.w} ${beamY - 36} L ${jg.x + jg.w} ${beamY}`}
+                    fill="none"
+                    stroke="#cbd5e1"
+                    strokeWidth="1.3"
+                  />
+                  <path
+                    d={`M ${jg.x} ${beamY + beamH} L ${jg.x} ${beamY + beamH + 36} L ${jg.x + jg.w} ${beamY + beamH + 36} L ${jg.x + jg.w} ${beamY + beamH}`}
+                    fill="none"
+                    stroke="#cbd5e1"
+                    strokeWidth="1.3"
+                  />
+                  {isFirst && (
+                    <line x1={jg.x} y1={beamY} x2={jg.x} y2={beamY + beamH} stroke="#cbd5e1" strokeWidth="1.3" />
+                  )}
+                  {isLast && (
+                    <line
+                      x1={jg.x + jg.w}
+                      y1={beamY}
+                      x2={jg.x + jg.w}
+                      y2={beamY + beamH}
+                      stroke="#cbd5e1"
+                      strokeWidth="1.3"
+                    />
+                  )}
+                </g>
+              );
+            })}
+            <line x1={beamStartX} y1={beamY} x2={beamEndX} y2={beamY} stroke="#cbd5e1" strokeWidth="1.4" />
+            <line
+              x1={beamStartX}
+              y1={beamY + beamH}
+              x2={beamEndX}
+              y2={beamY + beamH}
+              stroke="#cbd5e1"
+              strokeWidth="1.4"
+            />
+            {/* Subtle dashed secondary-beam framing markers within column-to-column bays */}
+            {spanBoxes.map((sb, si) =>
+              (sb.span.secondaryBeamOffsetsCm || []).map((offCm, oi) => {
+                const sx = sb.x + offCm * scaleX;
+                const sbW = Math.max(8, Math.min(18, 30 * scaleX));
+                const sbH = beamH * 0.72;
+                return (
+                  <rect
+                    key={`sb-${si}-${oi}`}
+                    x={sx - sbW / 2}
+                    y={beamY}
+                    width={sbW}
+                    height={sbH}
+                    fill="none"
+                    stroke="#94a3b8"
+                    strokeWidth="0.9"
+                    strokeDasharray="3 2"
+                    strokeOpacity="0.7"
+                  />
+                );
+              })
+            )}
+          </g>
+        )}
+
+        {/* Stirrup Lines across all spans */}
+        {layers.stirrup && (
+          <g stroke="#22c55e" strokeWidth="1.0" strokeOpacity="0.88">
+            {spanBoxes.map((sb, si) => {
+              const stepEndPx = Math.max(4, sb.span.stirrupSpacingEndCm * scaleX);
+              const stepMidPx = Math.max(7, sb.span.stirrupSpacingMidCm * scaleX);
+              const xs: number[] = [];
+              for (let x = Math.max(3, 5 * scaleX); x <= sb.endPx; x += stepEndPx) xs.push(x);
+              for (let x = sb.endPx + stepMidPx; x < sb.w - sb.endPx; x += stepMidPx) xs.push(x);
+              for (let x = sb.w - sb.endPx; x <= sb.w - Math.max(3, 5 * scaleX); x += stepEndPx) xs.push(x);
+              return (
+                <g key={`st-${si}`}>
+                  {xs.map((sx, idx) => (
+                    <line
+                      key={idx}
+                      x1={sb.x + sx}
+                      y1={beamY + 7}
+                      x2={sb.x + sx}
+                      y2={beamY + beamH - 7}
+                    />
+                  ))}
+                </g>
+              );
+            })}
+          </g>
+        )}
+
+        {/* Unbroken Continuous Main Bars + Anchorage Hooks */}
+        {layers.main && (
+          <g stroke="#22d3ee" strokeWidth="2.0" fill="none" strokeLinecap="round" strokeLinejoin="round">
+            <path
+              d={`M ${hookLeftX} ${beamY + 40} L ${hookLeftX} ${beamY + 9} L ${hookRightX} ${beamY + 9} L ${hookRightX} ${beamY + 40}`}
+            />
+            <path
+              d={`M ${hookLeftX} ${beamY + beamH - 40} L ${hookLeftX} ${beamY + beamH - 9} L ${hookRightX} ${beamY + beamH - 9} L ${hookRightX} ${beamY + beamH - 40}`}
+            />
+            {/* Exterior top negative extra bars */}
+            <line
+              x1={hookLeftX + 4}
+              y1={beamY + 15}
+              x2={spanBoxes[0].x + spanBoxes[0].w * 0.3}
+              y2={beamY + 15}
+              stroke="#38bdf8"
+              strokeWidth="1.6"
+            />
+            <line
+              x1={spanBoxes[nSpans - 1].x + spanBoxes[nSpans - 1].w * 0.7}
+              y1={beamY + 15}
+              x2={hookRightX - 4}
+              y2={beamY + 15}
+              stroke="#38bdf8"
+              strokeWidth="1.6"
+            />
+            {/* Interior column negative continuous bars */}
+            {spanBoxes.slice(0, -1).map((leftSb, idx) => {
+              if (!joints[idx + 1].hasCol) return null;
+              const rightSb = spanBoxes[idx + 1];
+              return (
+                <line
+                  key={`neg-${idx}`}
+                  x1={leftSb.x + leftSb.w * 0.7}
+                  y1={beamY + 15}
+                  x2={rightSb.x + rightSb.w * 0.3}
+                  y2={beamY + 15}
+                  stroke="#38bdf8"
+                  strokeWidth="1.6"
+                />
+              );
+            })}
+          </g>
+        )}
+
+        {/* Dimension Lines */}
+        {layers.dim && (
+          <g stroke="#facc15" strokeWidth="0.9">
+            {spanBoxes.map((sb, si) => (
+              <g key={`dim-${si}`}>
+                {/* Top Shear / Stirrup Zone Distances */}
+                <line x1={sb.x} y1={34} x2={sb.x + sb.w} y2={34} />
+                <line x1={sb.x} y1={28} x2={sb.x} y2={beamY - 4} />
+                <line x1={sb.x + sb.endPx} y1={28} x2={sb.x + sb.endPx} y2={beamY - 4} />
+                <line x1={sb.x + sb.w - sb.endPx} y1={28} x2={sb.x + sb.w - sb.endPx} y2={beamY - 4} />
+                <line x1={sb.x + sb.w} y1={28} x2={sb.x + sb.w} y2={beamY - 4} />
+                {/* Bottom Span Distance */}
+                <line x1={sb.x} y1={206} x2={sb.x + sb.w} y2={206} />
+                <line x1={sb.x} y1={beamY + beamH + 6} x2={sb.x} y2={212} />
+                <line x1={sb.x + sb.w} y1={beamY + beamH + 6} x2={sb.x + sb.w} y2={212} />
+              </g>
+            ))}
+          </g>
+        )}
+
+        {/* Distance-only Text Callouts (NO Ln) */}
+        {layers.text && (
+          <g fontFamily="JetBrains Mono, monospace" fontSize={nSpans >= 3 ? '9' : '10'}>
+            {spanBoxes.map((sb, si) => {
+              const showDetailed = sb.w >= 200;
+              return (
+                <g key={`txt-${si}`}>
+                  {showDetailed ? (
+                    <>
+                      <text x={sb.x + sb.endPx / 2} y={26} textAnchor="middle" fill="#22c55e">
+                        {sb.endCm} cm ({sb.span.stirrupBar.size}@{sb.span.stirrupSpacingEndCm})
+                      </text>
+                      <text x={sb.x + sb.w / 2} y={26} textAnchor="middle" fill="#22c55e">
+                        {sb.midCm} cm ({sb.span.stirrupBar.size}@{sb.span.stirrupSpacingMidCm})
+                      </text>
+                      <text x={sb.x + sb.w - sb.endPx / 2} y={26} textAnchor="middle" fill="#22c55e">
+                        {sb.endCm} cm ({sb.span.stirrupBar.size}@{sb.span.stirrupSpacingEndCm})
+                      </text>
+                    </>
+                  ) : (
+                    <text x={sb.x + sb.w / 2} y={26} textAnchor="middle" fill="#22c55e">
+                      {sb.endCm}/{sb.midCm}/{sb.endCm} cm ({sb.span.stirrupBar.size}@{sb.span.stirrupSpacingEndCm}/@{sb.span.stirrupSpacingMidCm})
+                    </text>
+                  )}
+
+                  {nSpans === 1 ? (
+                    <>
+                      <text x={sb.x + sb.endPx * 0.65} y={beamY + beamH + 24} textAnchor="middle" fill="#38bdf8">
+                        上 {sb.span.zones.left.topCount}-{sb.span.zones.left.topBar.size} / 下 {sb.span.zones.left.botCount}-{sb.span.zones.left.botBar.size}
+                      </text>
+                      <text x={sb.x + sb.w / 2} y={beamY + beamH + 24} textAnchor="middle" fill="#38bdf8">
+                        上 {sb.span.zones.mid.topCount}-{sb.span.zones.mid.topBar.size} / 下 {sb.span.zones.mid.botCount}-{sb.span.zones.mid.botBar.size}
+                      </text>
+                      <text x={sb.x + sb.w - sb.endPx * 0.65} y={beamY + beamH + 24} textAnchor="middle" fill="#38bdf8">
+                        上 {sb.span.zones.right.topCount}-{sb.span.zones.right.topBar.size} / 下 {sb.span.zones.right.botCount}-{sb.span.zones.right.botBar.size}
+                      </text>
+                    </>
+                  ) : (
+                    sb.w >= 95 && (
+                      <text x={sb.x + sb.w / 2} y={beamY + beamH + 24} textAnchor="middle" fill="#38bdf8">
+                        {sb.span.label}: 上{sb.span.zones.left.topCount}-{sb.span.zones.left.topBar.size} / 下{sb.span.zones.mid.botCount}-{sb.span.zones.mid.botBar.size}
+                      </text>
+                    )
+                  )}
+
+                  <text x={sb.x + sb.w / 2} y={224} textAnchor="middle" fill="#facc15">
+                    {sb.span.lengthCm} cm
+                  </text>
+                </g>
+              );
+            })}
+            {/* Connected Column IDs above each support column */}
+            {joints.map((jg, ci) => {
+              if (!jg.hasCol) return null;
+              const colLabel =
+                continuousJointLabels && continuousJointLabels.length === nSpans + 1
+                  ? continuousJointLabels[ci]
+                  : null;
+              if (!colLabel) return null;
+              return (
+                <text
+                  key={`col-lbl-${ci}`}
+                  x={jg.x + jg.w / 2}
+                  y={beamY - 41}
+                  textAnchor="middle"
+                  fill="#00e5ff"
+                  fontSize="10"
+                  fontWeight="700"
+                >
+                  {colLabel}
+                </text>
+              );
+            })}
+          </g>
+        )}
+      </svg>
+    </div>
+  );
+};
+
+const ColumnCadSheet: React.FC<{
+  design: ColumnRebarDesignResult;
+  params: ConcreteDesignParams;
+  layers: CadLayerVisibility;
+}> = ({ design, params, layers }) => {
+  // 1. Cross-Section SVG geometry
+  const maxDim = Math.max(design.b, design.h, 60);
+  const scale = 170 / maxDim;
+  const drawW = design.b * scale;
+  const drawH = design.h * scale;
+  const pad = 42;
+  const svgW = drawW + pad * 2;
+  const svgH = drawH + pad * 2;
+  const inset = (params.cover + design.stirrupBar.db / 2) * scale;
+  const barR = Math.max(3, (design.mainBar.db / 2) * scale);
+
+  // 2. P-M Interaction SVG geometry
+  const pmW = 340;
+  const pmH = 260;
+  const pmPadL = 52;
+  const pmPadR = 20;
+  const pmPadT = 22;
+  const pmPadB = 34;
+  const pmPlotW = pmW - pmPadL - pmPadR;
+  const pmPlotH = pmH - pmPadT - pmPadB;
+
+  const maxM = Math.max(...design.pmCurve.map((p) => p.phiMnKnm), design.muKnm, 100) * 1.15;
+  const maxP = Math.max(...design.pmCurve.map((p) => p.phiPnKn), design.puKn, 200) * 1.12;
+  const minP = Math.min(...design.pmCurve.map((p) => p.phiPnKn), 0) * 1.1;
+
+  const toPmX = (m: number) => pmPadL + (Math.max(0, m) / maxM) * pmPlotW;
+  const toPmY = (p: number) => pmPadT + ((maxP - p) / Math.max(maxP - minP, 1)) * pmPlotH;
+
+  const pmPath = design.pmCurve
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${toPmX(pt.phiMnKnm).toFixed(1)} ${toPmY(pt.phiPnKn).toFixed(1)}`)
+    .join(' ');
+  const zeroPY = toPmY(0);
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Column Cross-Section CAD Drawing */}
+      <div className="rounded-md bg-[#070b12] border border-slate-800/90 p-4 flex flex-col items-center">
+        <div className="w-full flex items-center justify-between mb-2">
+          <span className="text-xs font-semibold text-slate-200">
+            柱斷面配筋詳圖 · {design.label} ({design.sectionLabel})
+          </span>
+          <span className="text-[11px] font-mono text-sky-300">
+            {design.totalBars}-{design.mainBar.size} (ρ={(design.rhoG * 100).toFixed(2)}%)
+          </span>
+        </div>
+
+        <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full max-w-[265px] h-auto select-none">
+          {layers.conc && (
+            <rect
+              x={pad}
+              y={pad}
+              width={drawW}
+              height={drawH}
+              fill="#0f172a"
+              fillOpacity="0.7"
+              stroke="#e2e8f0"
+              strokeWidth="1.6"
+            />
+          )}
+
+          {layers.stirrup && (
+            <g stroke="#22c55e" strokeWidth="1.4" fill="none">
+              <rect
+                x={pad + inset}
+                y={pad + inset}
+                width={Math.max(4, drawW - inset * 2)}
+                height={Math.max(4, drawH - inset * 2)}
+                rx="4"
+              />
+              {/* Interior Crossties */}
+              {design.legsX >= 3 && (
+                <line
+                  x1={pad + inset}
+                  y1={pad + drawH / 2}
+                  x2={pad + drawW - inset}
+                  y2={pad + drawH / 2}
+                />
+              )}
+              {design.legsY >= 3 && (
+                <line
+                  x1={pad + drawW / 2}
+                  y1={pad + inset}
+                  x2={pad + drawW / 2}
+                  y2={pad + drawH - inset}
+                />
+              )}
+              {/* 135-deg seismic hook */}
+              <line
+                x1={pad + drawW - inset}
+                y1={pad + inset}
+                x2={pad + drawW - inset - 10}
+                y2={pad + inset + 10}
+              />
+            </g>
+          )}
+
+          {layers.main && (
+            <g>
+              {design.barCoords.map((pt, idx) => (
+                <circle
+                  key={idx}
+                  cx={pad + pt.x * scale}
+                  cy={pad + (design.h - pt.y) * scale}
+                  r={barR}
+                  fill="#22d3ee"
+                  stroke="#083344"
+                  strokeWidth="1"
+                />
+              ))}
+            </g>
+          )}
+
+          {layers.dim && (
+            <g stroke="#facc15" strokeWidth="0.95">
+              <line x1={pad} y1={pad + drawH + 16} x2={pad + drawW} y2={pad + drawH + 16} />
+              <line x1={pad} y1={pad + drawH + 4} x2={pad} y2={pad + drawH + 20} />
+              <line x1={pad + drawW} y1={pad + drawH + 4} x2={pad + drawW} y2={pad + drawH + 20} />
+
+              <line x1={pad - 16} y1={pad} x2={pad - 16} y2={pad + drawH} />
+              <line x1={pad - 20} y1={pad} x2={pad - 4} y2={pad} />
+              <line x1={pad - 20} y1={pad + drawH} x2={pad - 4} y2={pad + drawH} />
+            </g>
+          )}
+
+          {layers.text && (
+            <g fontFamily="JetBrains Mono, monospace" fontSize="10">
+              <text x={pad + drawW / 2} y={pad + drawH + 31} textAnchor="middle" fill="#facc15">
+                b = {design.b} cm
+              </text>
+              <text x={pad - 20} y={pad + drawH / 2 + 3} textAnchor="end" fill="#facc15">
+                {design.h}
+              </text>
+              <text x={pad + drawW / 2} y={pad - 12} textAnchor="middle" fill="#22c55e">
+                圍束區 lo={design.loCm}cm · {design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm
+              </text>
+            </g>
+          )}
+        </svg>
+
+        <div className="w-full mt-2 pt-2 border-t border-slate-800/80 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums text-slate-400">
+          <div>
+            配置主筋：<span className="text-slate-100">{design.totalBars}-{design.mainBar.size} ({design.astProvided} cm²)</span>
+          </div>
+          <div>
+            箍筋肢數：<span className="text-emerald-400">{design.legsX}×{design.legsY} 肢 (hx={design.hxCm}cm)</span>
+          </div>
+          <div>
+            端區圍束：<span className="text-slate-100">{design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm (lo={design.loCm}cm)</span>
+          </div>
+          <div>
+            中央區間距：<span className="text-slate-100">{design.stirrupBar.size}@{design.stirrupSpacingMidCm}cm</span>
+          </div>
+        </div>
+      </div>
+
+      {/* P-M Axial-Moment Interaction Curve */}
+      <div className="rounded-md bg-[#070b12] border border-slate-800/90 p-4 flex flex-col justify-between">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-semibold text-slate-200">
+            柱 P-M 設計強度互制曲線 (φPn - φMn)
+          </span>
+          <span
+            className={`text-xs font-mono font-semibold tabular-nums ${
+              design.pmUtilization > 1 ? 'text-red-400' : 'text-emerald-400'
+            }`}
+          >
+            D/C = {design.pmUtilization.toFixed(3)}
+          </span>
+        </div>
+
+        <svg viewBox={`0 0 ${pmW} ${pmH}`} className="w-full h-auto select-none">
+          {/* Axes */}
+          <line x1={pmPadL} y1={pmPadT} x2={pmPadL} y2={pmH - pmPadB} stroke="#475569" strokeWidth="1.2" />
+          <line x1={pmPadL} y1={zeroPY} x2={pmW - pmPadR} y2={zeroPY} stroke="#475569" strokeWidth="1.2" />
+
+          {/* Grid ticks */}
+          {[0.25, 0.5, 0.75, 1.0].map((t, idx) => (
+            <g key={idx}>
+              <line
+                x1={pmPadL + t * pmPlotW}
+                y1={pmPadT}
+                x2={pmPadL + t * pmPlotW}
+                y2={pmH - pmPadB}
+                stroke="#1e293b"
+                strokeWidth="0.9"
+              />
+              <text
+                x={pmPadL + t * pmPlotW}
+                y={pmH - 12}
+                textAnchor="middle"
+                fill="#64748b"
+                fontSize="9.5"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                {(maxM * t).toFixed(0)}
+              </text>
+            </g>
+          ))}
+
+          {/* P axis labels */}
+          <text x={pmPadL - 6} y={pmPadT + 4} textAnchor="end" fill="#64748b" fontSize="9.5" fontFamily="JetBrains Mono, monospace">
+            {maxP.toFixed(0)}
+          </text>
+          <text x={pmPadL - 6} y={zeroPY + 3} textAnchor="end" fill="#94a3b8" fontSize="9.5" fontFamily="JetBrains Mono, monospace">
+            0
+          </text>
+          <text x={pmPadL - 6} y={pmH - pmPadB} textAnchor="end" fill="#64748b" fontSize="9.5" fontFamily="JetBrains Mono, monospace">
+            {minP.toFixed(0)}
+          </text>
+
+          {/* Interaction Envelope */}
+          <path d={pmPath} fill="#38bdf8" fillOpacity="0.12" stroke="#38bdf8" strokeWidth="2" />
+
+          {/* Demand Point (Mu, Pu) */}
+          <line
+            x1={toPmX(0)}
+            y1={toPmY(0)}
+            x2={toPmX(design.muKnm)}
+            y2={toPmY(design.puKn)}
+            stroke={design.pmUtilization > 1 ? '#ef4444' : '#f59e0b'}
+            strokeWidth="1.2"
+            strokeDasharray="3 3"
+          />
+          <circle
+            cx={toPmX(design.muKnm)}
+            cy={toPmY(design.puKn)}
+            r="4.5"
+            fill={design.pmUtilization > 1 ? '#ef4444' : '#10b981'}
+            stroke="#f8fafc"
+            strokeWidth="1.5"
+          />
+          <text
+            x={Math.min(pmW - 85, toPmX(design.muKnm) + 8)}
+            y={Math.max(pmPadT + 14, toPmY(design.puKn) - 6)}
+            fill="#f8fafc"
+            fontSize="9.5"
+            fontFamily="JetBrains Mono, monospace"
+          >
+            ({design.muKnm.toFixed(0)}, {design.puKn.toFixed(0)})
+          </text>
+
+          <text x={pmW - pmPadR} y={pmH - 2} textAnchor="end" fill="#94a3b8" fontSize="9.5">
+            φMn (kN·m)
+          </text>
+          <text x={pmPadL + 4} y={pmPadT - 7} textAnchor="start" fill="#94a3b8" fontSize="9.5">
+            φPn (kN)
+          </text>
+        </svg>
+
+        <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-400">
+          <span>設計需求：Pu = {design.puKn} kN · Mu = {design.muKnm} kN·m</span>
+          <span>Vu = {design.vuKn} kN</span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
+  model,
+  selectedFrameId,
+  onSelectFrame,
+  onLocateIn3D,
+  onSwitchToRcDemo,
+  concreteParams: params,
+  onChangeConcreteParams: setParams,
+  rebarSourceMode,
+  onChangeRebarSourceMode: setRebarSourceMode,
+}) => {
+  const [memberFilter, setMemberFilter] = useState<'beam' | 'column'>(() => {
+    const initial = selectedFrameId ? model.frames.find((f) => f.id === selectedFrameId) : null;
+    return initial?.type === 'column' ? 'column' : 'beam';
+  });
+
+  useEffect(() => {
+    if (!selectedFrameId) return;
+    const match = model.frames.find((f) => f.id === selectedFrameId);
+    if (match && (match.type === 'beam' || match.type === 'column')) {
+      setMemberFilter(match.type);
+    }
+  }, [selectedFrameId, model.frames]);
+  const [storyFilter, setStoryFilter] = useState<string>('ALL');
+  const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
+  const [inlineDrawingMode, setInlineDrawingMode] = useState<'rc05' | 'classic'>('rc05');
+  const [inlineBeamStyle, setInlineBeamStyle] = useState<Rc05BeamStyle>('girder');
+  const [beamViewMode, setBeamViewMode] = useState<Rc05BeamViewMode>('elevation');
+  const [sectionSheetIndex, setSectionSheetIndex] = useState<number>(0);
+  const [sheetSize, setSheetSize] = useState<Rc05SheetSize>('A1');
+  const [drawingScale, setDrawingScale] = useState<Rc05DrawingScale>(20);
+  const [cadEditsByFrame, setCadEditsByFrame] = useState<Record<string, CadSheetEdits>>({});
+  const [layers, setLayers] = useState<CadLayerVisibility>({
+    conc: true,
+    main: true,
+    stirrup: true,
+    dim: true,
+    text: true,
+  });
+
+  const activeResults = useMemo(() => getGoverningEnvelopeResults(model), [model]);
+
+  const eligibleFrames: FrameDef[] = useMemo(() => {
+    return model.frames.filter((f) => {
+      if (f.type !== memberFilter) return false;
+      if (storyFilter !== 'ALL' && f.story !== storyFilter) return false;
+      return true;
+    });
+  }, [model.frames, memberFilter, storyFilter]);
+
+  const activeFrame = useMemo(() => {
+    if (selectedFrameId) {
+      const exact = model.frames.find((f) => f.id === selectedFrameId && f.type !== 'brace');
+      if (exact && exact.type === memberFilter) return exact;
+    }
+    return eligibleFrames[0] || model.frames.find((f) => f.type !== 'brace') || null;
+  }, [selectedFrameId, model.frames, memberFilter, eligibleFrames]);
+
+  const activeForce = activeFrame && activeResults ? activeResults.frameForces[activeFrame.id] : null;
+  const activeMidasRebar = activeFrame ? model.midasRebarByFrame?.[activeFrame.id] || null : null;
+
+  // Automatically detect adjacent collinear beams, merge across interior secondary beams into true
+  // column-to-column bays (Ln = clear span between columns), and resolve actual column widths & IDs
+  const continuousBeamData = useMemo<{
+    activeBay: BeamRebarDesignResult | null;
+    spans?: BeamRebarDesignResult[];
+    jointSupports: boolean[];
+    jointLabels: Array<string | null>;
+    jointWidthsCm: number[];
+  } | null>(() => {
+    if (!activeFrame || activeFrame.type !== 'beam') return null;
+    const chain = findContinuousBeamChain(model, activeFrame);
+    const merged = buildColumnToColumnBeamChain(
+      model,
+      chain,
+      activeFrame.id,
+      activeResults,
+      rebarSourceMode,
+      params
+    );
+    if (merged.bays.length === 0) return null;
+    return {
+      activeBay: merged.activeBay,
+      spans: merged.bays.length >= 2 ? merged.bays : undefined,
+      jointSupports: merged.jointSupports,
+      jointLabels: merged.jointLabels,
+      jointWidthsCm: merged.jointWidthsCm,
+    };
+  }, [activeFrame, model, activeResults, rebarSourceMode, params]);
+
+  const activeDesign = useMemo(() => {
+    if (!activeFrame) return null;
+    if (activeFrame.type === 'beam' && continuousBeamData?.activeBay) {
+      return continuousBeamData.activeBay;
+    }
+    if (rebarSourceMode === 'midas' && activeMidasRebar) {
+      return buildRebarDesignFromMidas(activeFrame, activeMidasRebar, activeForce, params);
+    }
+    if (!activeForce) return null;
+    return designMemberRebar(activeFrame, activeForce, params);
+  }, [activeFrame, activeMidasRebar, activeForce, rebarSourceMode, params, continuousBeamData]);
+
+  const continuousBeamSpans = continuousBeamData?.spans;
+  const continuousJointSupports = continuousBeamData?.jointSupports;
+  const continuousJointLabels = continuousBeamData?.jointLabels;
+  const continuousJointWidthsCm = continuousBeamData?.jointWidthsCm;
+
+  const storyOrder = useMemo(() => model.stories.map((s) => s.name), [model.stories]);
+
+  // All beam designs in the active story scope, merged per column-to-column bay & consolidated onto section sheets
+  const allBeamDesigns = useMemo<BeamRebarDesignResult[]>(() => {
+    const beamFrames = model.frames.filter(
+      (f) => f.type === 'beam' && (storyFilter === 'ALL' || f.story === storyFilter)
+    );
+    return buildMergedStoryBeamDesigns(
+      model,
+      beamFrames,
+      activeResults,
+      rebarSourceMode,
+      params
+    );
+  }, [model, storyFilter, activeResults, rebarSourceMode, params]);
+
+  const sectionSheets = useMemo(
+    () => buildBeamSectionSheets(allBeamDesigns, sheetSize, drawingScale, storyOrder),
+    [allBeamDesigns, sheetSize, drawingScale, storyOrder]
+  );
+
+  const safeSectionSheetIndex = Math.max(
+    0,
+    Math.min(sectionSheetIndex, Math.max(0, sectionSheets.length - 1))
+  );
+  const activeSectionPage = sectionSheets[safeSectionSheetIndex] ?? null;
+  const sectionScopeLabel = storyFilter === 'ALL' ? '全部樓層' : `${storyFilter} 樓層`;
+
+  // Clamp page index when sheet count changes (e.g. changing scale, paper size, or story filter)
+  useEffect(() => {
+    if (sectionSheetIndex >= sectionSheets.length) {
+      setSectionSheetIndex(Math.max(0, sectionSheets.length - 1));
+    }
+  }, [sectionSheetIndex, sectionSheets.length]);
+
+  // Auto-jump to the section sheet containing the selected beam when user picks a beam in the sidebar
+  useEffect(() => {
+    if (!activeFrame || activeFrame.type !== 'beam' || beamViewMode !== 'sections') return;
+    const foundIdx = sectionSheets.findIndex((pg) =>
+      pg.rows.some(
+        (r) =>
+          r.beam.frameId === activeFrame.id ||
+          Boolean(r.beam.mergedFrameIds?.includes(activeFrame.id))
+      )
+    );
+    if (foundIdx >= 0) {
+      setSectionSheetIndex(foundIdx);
+    }
+  }, [activeFrame?.id, beamViewMode, sectionSheets]);
+
+  const activeSheetCadKey = activeDesign
+    ? activeDesign.kind === 'beam' && beamViewMode === 'sections'
+      ? `beam-sections:${sectionScopeLabel}:${sheetSize}:${drawingScale}:p${safeSectionSheetIndex}`
+      : `${activeDesign.frameId}:${activeDesign.kind === 'beam' ? beamViewMode : 'col'}`
+    : '';
+
+  const isSteelModel =
+    model.metadata.source !== 'midas' &&
+    !model.metadata.designCode.includes('ACI') &&
+    !model.metadata.designCode.includes('TWN-USD') &&
+    !model.metadata.designCode.includes('混凝土') &&
+    !model.metadata.name.includes('RC');
+
+  const handleExportSingleDxf = () => {
+    if (!activeDesign) return;
+    const dxfContent = generateSingleMemberDxf(
+      activeDesign,
+      params,
+      continuousBeamSpans,
+      activeDesign.kind === 'beam' && beamViewMode === 'sections'
+        ? { mode: 'sections', allBeamDesigns, storyOrder }
+        : {
+            mode: 'elevation',
+            continuousJointSupports,
+            continuousJointLabels,
+            continuousJointWidthsCm,
+          }
+    );
+    const filename =
+      activeDesign.kind === 'beam' && beamViewMode === 'sections'
+        ? `${model.metadata.id}_${storyFilter === 'ALL' ? 'ALL' : storyFilter}_Beam_Sections.dxf`
+        : `${activeDesign.label}_rebar.dxf`;
+    downloadTextFile(filename, dxfContent, 'application/dxf;charset=utf-8');
+  };
+
+  const handleExportStoryBatchDxf = () => {
+    if (!activeResults) return;
+    const targetStory = storyFilter === 'ALL' ? activeFrame?.story || model.stories[0]?.name : storyFilter;
+    const storyBeamFrames = model.frames.filter(
+      (f) => f.story === targetStory && f.type === 'beam'
+    );
+    const storyColFrames = model.frames
+      .filter((f) => f.story === targetStory && f.type === 'column')
+      .slice(0, 8);
+    const beamDesigns = buildMergedStoryBeamDesigns(
+      model,
+      storyBeamFrames,
+      activeResults,
+      rebarSourceMode,
+      params
+    ).slice(0, 10);
+    const colDesigns = storyColFrames
+      .map((fr) => {
+        const force = activeResults.frameForces[fr.id] || null;
+        const mRebar = model.midasRebarByFrame?.[fr.id];
+        if (rebarSourceMode === 'midas' && mRebar) {
+          return buildRebarDesignFromMidas(fr, mRebar, force, params);
+        }
+        return force ? designMemberRebar(fr, force, params) : null;
+      })
+      .filter((d): d is NonNullable<typeof d> => d !== null);
+    const designs = [...beamDesigns, ...colDesigns];
+
+    if (designs.length === 0) return;
+    const dxfContent = generateBatchRebarDxf(designs, params);
+    downloadTextFile(
+      `${model.metadata.id}_${targetStory}_RC_Detailing_Sheet.dxf`,
+      dxfContent,
+      'application/dxf;charset=utf-8'
+    );
+  };
+
+  const activeFrameIndex = useMemo(() => {
+    if (!activeFrame) return -1;
+    return eligibleFrames.findIndex((f) => f.id === activeFrame.id);
+  }, [activeFrame, eligibleFrames]);
+
+  const handlePrevMember = () => {
+    if (activeFrameIndex > 0) {
+      onSelectFrame(eligibleFrames[activeFrameIndex - 1].id);
+    }
+  };
+
+  const handleNextMember = () => {
+    if (activeFrameIndex >= 0 && activeFrameIndex < eligibleFrames.length - 1) {
+      onSelectFrame(eligibleFrames[activeFrameIndex + 1].id);
+    }
+  };
+
+  const toggleLayer = (key: keyof CadLayerVisibility) => {
+    setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  return (
+    <div className="h-full overflow-y-auto bg-[#090d16]">
+      <div className="max-w-[1440px] mx-auto px-6 py-6 space-y-5">
+        {/* Header & DXF Export Controls */}
+        <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-slate-800/80">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-100 tracking-tight">
+              RC 鋼筋配筋設計與 CAD 詳圖
+            </h1>
+            <p className="text-xs text-slate-400 mt-1">
+              {model.midasRebarByFrame
+                ? `已載入 Midas Gen .mgn DesignDB 原始配筋（${model.midasMaterial?.designCode || 'TWN-USD112'} · ${model.midasMaterial?.name || 'RC'}），可即時檢核台灣規範並匯出 AutoCAD DXF`
+                : `依據台灣《建築物混凝土結構設計規範》（112 年修訂版 · ${params.seismicClass}）由分析內力自動計算配筋並匯出 AutoCAD DXF`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {model.midasRebarByFrame && (
+              <div className="flex items-center gap-1 rounded-md bg-[#111827] p-0.5 border border-slate-700/90">
+                <button
+                  type="button"
+                  onClick={() => setRebarSourceMode('midas')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    rebarSourceMode === 'midas'
+                      ? 'bg-sky-500/20 text-sky-300'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Midas .mgn 原始配筋
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRebarSourceMode('recalc')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    rebarSourceMode === 'recalc'
+                      ? 'bg-sky-500/20 text-sky-300'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  依內力規範重算
+                </button>
+              </div>
+            )}
+
+            {isSteelModel && onSwitchToRcDemo && (
+              <button
+                type="button"
+                onClick={onSwitchToRcDemo}
+                className="px-3 py-1.5 text-xs font-medium rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 transition-colors whitespace-nowrap shrink-0"
+              >
+                切換至 8F RC 範例大樓
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsPreviewOpen(true)}
+              disabled={!activeDesign}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-cyan-500/20 border border-cyan-400/60 text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>配筋圖預覽視窗</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportStoryBatchDxf}
+              disabled={!activeDesign}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#111827] border border-slate-700 text-slate-200 hover:border-slate-500 hover:text-white disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>匯出本層圖集 DXF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportSingleDxf}
+              disabled={!activeDesign}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>下載構件 CAD (.DXF)</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Main 2-Column Engineering Layout */}
+        <div className="grid grid-cols-1 xl:grid-cols-[320px_1fr] gap-5 items-start">
+          {/* Left Panel: Code Parameters & Member Selector */}
+          <div className="space-y-4">
+            {/* Concrete Code Design Parameters */}
+            <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-4 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold text-slate-100">規範設計參數</h2>
+                <button
+                  type="button"
+                  onClick={() => setParams(DEFAULT_CONCRETE_PARAMS)}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-sky-300"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>預設</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">耐震構架等級</label>
+                  <select
+                    value={params.seismicClass}
+                    onChange={(e) =>
+                      setParams((p) => ({ ...p, seismicClass: e.target.value as 'SMRF' | 'IMRF' }))
+                    }
+                    className="w-full bg-[#090d16] border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100 font-mono"
+                  >
+                    <option value="SMRF">特別抗彎矩 (SMRF)</option>
+                    <option value="IMRF">中度抗彎矩 (IMRF)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">混凝土 f&apos;c (kgf/cm²)</label>
+                  <select
+                    value={params.fc}
+                    onChange={(e) => setParams((p) => ({ ...p, fc: Number(e.target.value) }))}
+                    className="w-full bg-[#090d16] border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100 font-mono"
+                  >
+                    <option value={280}>280</option>
+                    <option value={350}>350</option>
+                    <option value={420}>420</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">主筋鋼種 fy</label>
+                  <select
+                    value={params.fy}
+                    onChange={(e) => setParams((p) => ({ ...p, fy: Number(e.target.value) }))}
+                    className="w-full bg-[#090d16] border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100 font-mono"
+                  >
+                    <option value={4200}>SD420W (4200)</option>
+                    <option value={2800}>SD280W (2800)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">保護層厚度 (cm)</label>
+                  <input
+                    type="number"
+                    min={3}
+                    max={6}
+                    step={0.5}
+                    value={params.cover}
+                    onChange={(e) =>
+                      setParams((p) => ({ ...p, cover: Math.max(2.5, Number(e.target.value) || 4) }))
+                    }
+                    className="w-full bg-[#090d16] border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100 font-mono tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    {memberFilter === 'beam' ? '梁主筋號數' : '柱主筋號數'}
+                  </label>
+                  <select
+                    value={memberFilter === 'beam' ? params.preferredBeamBar : params.preferredColBar}
+                    onChange={(e) =>
+                      setParams((p) =>
+                        memberFilter === 'beam'
+                          ? { ...p, preferredBeamBar: e.target.value }
+                          : { ...p, preferredColBar: e.target.value }
+                      )
+                    }
+                    className="w-full bg-[#090d16] border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100 font-mono"
+                  >
+                    {CNS_REBAR_TABLE.filter((r) => ['#6', '#7', '#8', '#9', '#10'].includes(r.size)).map((r) => (
+                      <option key={r.size} value={r.size}>
+                        {r.size} ({r.metricName})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">箍筋/繫筋號數</label>
+                  <select
+                    value={params.preferredStirrup}
+                    onChange={(e) => setParams((p) => ({ ...p, preferredStirrup: e.target.value }))}
+                    className="w-full bg-[#090d16] border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100 font-mono"
+                  >
+                    {CNS_REBAR_TABLE.filter((r) => ['#3', '#4', '#5'].includes(r.size)).map((r) => (
+                      <option key={r.size} value={r.size}>
+                        {r.size} ({r.metricName})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Optional Section Override for Quick RC Trial Sizing */}
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">斷面寬 b (cm)</label>
+                  <input
+                    type="number"
+                    min={25}
+                    max={180}
+                    step={5}
+                    placeholder={activeDesign ? String(activeDesign.b) : '自動'}
+                    value={params.overrideB ?? ''}
+                    onChange={(e) =>
+                      setParams((p) => ({
+                        ...p,
+                        overrideB: e.target.value ? Number(e.target.value) : undefined,
+                      }))
+                    }
+                    className="w-full bg-[#090d16] border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100 font-mono tabular-nums placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">斷面深 h (cm)</label>
+                  <input
+                    type="number"
+                    min={30}
+                    max={180}
+                    step={5}
+                    placeholder={activeDesign ? String(activeDesign.h) : '自動'}
+                    value={params.overrideH ?? ''}
+                    onChange={(e) =>
+                      setParams((p) => ({
+                        ...p,
+                        overrideH: e.target.value ? Number(e.target.value) : undefined,
+                      }))
+                    }
+                    className="w-full bg-[#090d16] border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100 font-mono tabular-nums placeholder:text-slate-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Member Selector List */}
+            <div className="rounded-lg bg-[#111827] border border-slate-800/90 overflow-hidden">
+              <div className="p-3 border-b border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 rounded bg-[#090d16] p-0.5 border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMemberFilter('beam');
+                        setParams((p) => ({ ...p, overrideB: undefined, overrideH: undefined }));
+                      }}
+                      className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
+                        memberFilter === 'beam'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      梁配筋
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMemberFilter('column');
+                        setParams((p) => ({ ...p, overrideB: undefined, overrideH: undefined }));
+                      }}
+                      className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
+                        memberFilter === 'column'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      柱配筋
+                    </button>
+                  </div>
+
+                  <select
+                    aria-label="選擇樓層"
+                    value={storyFilter}
+                    onChange={(e) => setStoryFilter(e.target.value)}
+                    className="bg-[#090d16] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-slate-200"
+                  >
+                    <option value="ALL">全部樓層</option>
+                    {[...model.stories].reverse().map((st) => (
+                      <option key={st.name} value={st.name}>
+                        {st.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-800/60">
+                {eligibleFrames.slice(0, 120).map((fr) => {
+                  const force = activeResults?.frameForces[fr.id];
+                  const mRebar = model.midasRebarByFrame?.[fr.id];
+                  const isSel = activeFrame?.id === fr.id;
+                  return (
+                    <button
+                      key={fr.id}
+                      type="button"
+                      onClick={() => onSelectFrame(fr.id)}
+                      className={`w-full text-left px-3.5 py-2.5 transition-colors flex items-center justify-between gap-2 ${
+                        isSel ? 'bg-sky-500/15' : 'hover:bg-slate-800/45'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-mono font-semibold text-slate-100 truncate">
+                          {fr.label}{' '}
+                          <span className="font-normal text-slate-400">· {fr.section}</span>
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-400 mt-0.5 truncate">
+                          {mRebar && Math.abs(force?.maxM3 ?? 0) < 0.1
+                            ? mRebar.summaryText
+                            : `M3=${Math.abs(force?.maxM3 ?? 0).toFixed(0)} kN·m · V2=${Math.abs(force?.maxV2 ?? 0).toFixed(0)} kN`}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono text-sky-300 shrink-0">
+                        {fr.story}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Right Panel: CAD Drawing Sheet & Code Verification Table */}
+          <div className="space-y-5">
+            {activeDesign && activeFrame ? (
+              <>
+                {/* CAD Layer Bar & Member Actions */}
+                <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span className="text-sm font-semibold font-mono text-slate-100">
+                        {activeDesign.label}
+                      </span>
+                      <span className="text-xs text-slate-400 font-mono">
+                        {activeDesign.sectionLabel} · {activeDesign.rebarSummaryText}
+                      </span>
+                      <span
+                        className={`text-xs font-semibold ${
+                          activeDesign.allPassed ? 'text-emerald-400' : 'text-red-400'
+                        }`}
+                      >
+                        · {activeDesign.allPassed ? '規範全項合格' : '部分項目須調整斷面'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setIsPreviewOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/25 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        <span>放大預覽視窗</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onLocateIn3D(activeFrame.id)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Crosshair className="w-3.5 h-3.5" />
+                        <span>於 3D 檢視構件</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Midas .mgn DesignDB Raw Rebar Breakdown */}
+                  {rebarSourceMode === 'midas' && activeMidasRebar && (
+                    <div className="rounded-md bg-[#090d16] border border-sky-500/30 px-3.5 py-2.5 text-[11px] font-mono text-slate-300 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-sky-300 font-semibold">
+                          Midas .mgn DesignDB 原始配筋明細 (Member #{activeMidasRebar.memberId})
+                        </span>
+                        <span className="text-slate-400">
+                          保護層：
+                          {activeMidasRebar.kind === 'beam'
+                            ? `上 ${activeMidasRebar.coverTopCm} / 下 ${activeMidasRebar.coverBottomCm} / 側 ${activeMidasRebar.coverSideCm} cm`
+                            : `${activeMidasRebar.coverCm} cm`}
+                        </span>
+                      </div>
+                      {activeMidasRebar.kind === 'beam' ? (
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1 text-[10.5px] text-slate-400">
+                          {(
+                            [
+                              ['I 端', activeMidasRebar.iSection],
+                              ['跨中 M', activeMidasRebar.mSection],
+                              ['J 端', activeMidasRebar.jSection],
+                            ] as const
+                          ).map(([label, sec]) => (
+                            <div key={label} className="rounded bg-[#111827] px-2.5 py-1.5 border border-slate-800/80">
+                              <span className="text-slate-200 font-semibold">{label}：</span>
+                              角筋 {sec.topCornerBars.map((b) => `${b.number}-${b.rebarName}(L${b.layer})`).join('+') || '0'}
+                              {' · '}中筋 {sec.topMiddleBars.map((b) => `${b.number}-${b.rebarName}`).join('+') || '0'}
+                              {' · '}下筋 {sec.bottomBars.map((b) => `${b.number}-${b.rebarName}(L${b.layer})`).join('+') || '0'}
+                              {sec.sideBar ? ` · 腰筋 ${sec.sideBar.number}-${sec.sideBar.rebarName}` : ''}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-slate-400 pt-0.5">
+                          角筋 {activeMidasRebar.cornerBar.number}-{activeMidasRebar.cornerBar.rebarName}
+                          {' · '}主軸中筋 {activeMidasRebar.midMajorAxisBar.number}-{activeMidasRebar.midMajorAxisBar.rebarName}
+                          {' · '}次軸中筋 {activeMidasRebar.midMinorAxisBar.number}-{activeMidasRebar.midMinorAxisBar.rebarName}
+                          {activeMidasRebar.majorStirrup
+                            ? ` · 端箍筋 ${activeMidasRebar.majorStirrup.number}-${activeMidasRebar.majorStirrup.rebarName}@${activeMidasRebar.majorStirrup.spacingCm}cm`
+                            : ''}
+                          {activeMidasRebar.majorStirrupMid
+                            ? ` · 中央箍筋 ${activeMidasRebar.majorStirrupMid.number}-${activeMidasRebar.majorStirrupMid.rebarName}@${activeMidasRebar.majorStirrupMid.spacingCm}cm`
+                            : ''}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* CAD Layer Toggles + RC05 / Classic View Switch */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-slate-400 mr-1">CAD 圖層顯示：</span>
+                      {(
+                        [
+                          ['conc', 'C-MAIN 混凝土', 'bg-green-500'],
+                          ['main', 'C-6 主筋', 'bg-fuchsia-500'],
+                          ['stirrup', 'C-6 箍筋', 'bg-purple-400'],
+                          ['dim', 'DIM 尺寸線', 'bg-red-500'],
+                          ['text', 'TEXT 標註', 'bg-yellow-400'],
+                        ] as Array<[keyof CadLayerVisibility, string, string]>
+                      ).map(([key, label, dot]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => toggleLayer(key)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-mono transition-colors ${
+                            layers[key]
+                              ? 'bg-[#090d16] border-slate-600 text-slate-200'
+                              : 'bg-transparent border-slate-800 text-slate-500'
+                          }`}
+                        >
+                          <span className={`w-2 h-2 rounded-xs ${dot} ${layers[key] ? 'opacity-100' : 'opacity-25'}`} />
+                          <span>{label}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {inlineDrawingMode === 'rc05' && (
+                        <>
+                          <select
+                            aria-label="選擇出圖比例"
+                            value={drawingScale}
+                            onChange={(e) => setDrawingScale(Number(e.target.value) as Rc05DrawingScale)}
+                            className="bg-[#090d16] border border-slate-800 rounded px-2 py-0.5 text-[11px] font-mono text-amber-300 focus:outline-none focus:border-amber-500"
+                          >
+                            {RC05_DRAWING_SCALES.map((sc) => (
+                              <option key={sc} value={sc}>
+                                比例 1:{sc}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            aria-label="選擇圖框尺寸"
+                            value={sheetSize}
+                            onChange={(e) => setSheetSize(e.target.value as Rc05SheetSize)}
+                            className="bg-[#090d16] border border-slate-800 rounded px-2 py-0.5 text-[11px] font-mono text-cyan-300 focus:outline-none focus:border-cyan-500"
+                          >
+                            {(Object.keys(RC05_SHEET_FRAMES) as Rc05SheetSize[]).map((sz) => (
+                              <option key={sz} value={sz}>
+                                圖框 {RC05_SHEET_FRAMES[sz].label}
+                              </option>
+                            ))}
+                          </select>
+                        </>
+                      )}
+                      {inlineDrawingMode === 'rc05' && activeDesign.kind === 'beam' && (
+                        <>
+                          <div className="flex items-center rounded bg-[#090d16] p-0.5 border border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => setBeamViewMode('elevation')}
+                              className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
+                                beamViewMode === 'elevation'
+                                  ? 'bg-emerald-500/20 text-emerald-300 font-medium'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              梁縱斷面圖
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBeamViewMode('sections')}
+                              className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
+                                beamViewMode === 'sections'
+                                  ? 'bg-emerald-500/20 text-emerald-300 font-medium'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              梁橫斷面圖集 ({sectionSheets.length}張)
+                            </button>
+                          </div>
+                          <div className="flex items-center rounded bg-[#090d16] p-0.5 border border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => setInlineBeamStyle('girder')}
+                              className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
+                                inlineBeamStyle === 'girder'
+                                  ? 'bg-cyan-500/20 text-cyan-300 font-medium'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              大梁
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setInlineBeamStyle('secondary')}
+                              className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
+                                inlineBeamStyle === 'secondary'
+                                  ? 'bg-cyan-500/20 text-cyan-300 font-medium'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              小梁
+                            </button>
+                          </div>
+                        </>
+                      )}
+                      <div className="flex items-center rounded bg-[#090d16] p-0.5 border border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => setInlineDrawingMode('rc05')}
+                          className={`px-2.5 py-0.5 rounded text-[11px] transition-colors ${
+                            inlineDrawingMode === 'rc05'
+                              ? 'bg-sky-500/20 text-sky-300 font-medium'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          出圖預覽
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInlineDrawingMode('classic')}
+                          className={`px-2.5 py-0.5 rounded text-[11px] transition-colors ${
+                            inlineDrawingMode === 'classic'
+                              ? 'bg-sky-500/20 text-sky-300 font-medium'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          簡化斷面檢視
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Consolidated Beam Cross-Sections Pagination Bar */}
+                  {inlineDrawingMode === 'rc05' && activeDesign.kind === 'beam' && beamViewMode === 'sections' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-[#090d16] border border-emerald-500/30 px-3 py-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2 text-slate-300 font-mono">
+                        <span className="text-emerald-300 font-semibold">
+                          梁橫斷面圖集 · {sectionScopeLabel}
+                        </span>
+                        <span className="text-slate-500">|</span>
+                        <span>
+                          共 {allBeamDesigns.length} 支梁 · 依梁編號及梁端／中間斷面分類
+                        </span>
+                        {activeSectionPage && (
+                          <span className="text-cyan-300">
+                            · 本張：{activeSectionPage.beamRangeLabel} ({activeSectionPage.rows.length} 支)
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSectionSheetIndex((i) => Math.max(0, i - 1))}
+                          disabled={safeSectionSheetIndex <= 0}
+                          className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-[#111827] border border-slate-700 text-slate-200 hover:border-emerald-400 disabled:opacity-35 transition-colors"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          <span>上一張</span>
+                        </button>
+
+                        {sectionSheets.length <= 6 ? (
+                          <div className="flex items-center gap-1">
+                            {sectionSheets.map((pg) => (
+                              <button
+                                key={pg.pageIndex}
+                                type="button"
+                                onClick={() => setSectionSheetIndex(pg.pageIndex)}
+                                title={`第 ${pg.pageIndex + 1} 張：${pg.beamRangeLabel}`}
+                                className={`px-2 py-0.5 rounded font-mono transition-colors border ${
+                                  pg.pageIndex === safeSectionSheetIndex
+                                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 font-semibold'
+                                    : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-600'
+                                }`}
+                              >
+                                第 {pg.pageIndex + 1} 張
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <select
+                            aria-label="切換梁橫斷面圖張次"
+                            value={safeSectionSheetIndex}
+                            onChange={(e) => setSectionSheetIndex(Number(e.target.value))}
+                            className="bg-[#111827] border border-slate-700 rounded px-2 py-0.5 font-mono text-emerald-300 focus:outline-none focus:border-emerald-400"
+                          >
+                            {sectionSheets.map((pg) => (
+                              <option key={pg.pageIndex} value={pg.pageIndex}>
+                                第 {pg.pageIndex + 1} / {pg.totalPages} 張 ({pg.beamRangeLabel})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSectionSheetIndex((i) => Math.min(sectionSheets.length - 1, i + 1))
+                          }
+                          disabled={safeSectionSheetIndex >= sectionSheets.length - 1}
+                          className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-[#111827] border border-slate-700 text-slate-200 hover:border-emerald-400 disabled:opacity-35 transition-colors"
+                        >
+                          <span>下一張</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Interactive CAD Vector Drawings */}
+                  {inlineDrawingMode === 'rc05' ? (
+                    <div className="space-y-3">
+                      <div
+                        onClick={() => setIsPreviewOpen(true)}
+                        title="點擊開啟全螢幕配筋圖預覽視窗 (支援縮放、平移、圖層與列印)"
+                        className="group relative rounded-md bg-[#080b10] border border-slate-800/90 hover:border-cyan-500/60 overflow-hidden cursor-pointer transition-colors"
+                      >
+                        <div className="w-full aspect-[1400/960]">
+                          <Rc05RebarSheetSvg
+                            design={activeDesign}
+                            continuousSpans={continuousBeamSpans}
+                            continuousJointSupports={continuousJointSupports}
+                            continuousJointLabels={continuousJointLabels}
+                            continuousJointWidthsCm={continuousJointWidthsCm}
+                            allBeamDesigns={allBeamDesigns}
+                            storyOrder={storyOrder}
+                            sectionSheetIndex={safeSectionSheetIndex}
+                            sectionScopeLabel={sectionScopeLabel}
+                            params={params}
+                            modelName={model.metadata.name}
+                            beamStyle={inlineBeamStyle}
+                            beamViewMode={beamViewMode}
+                            sheetSize={sheetSize}
+                            drawingScale={drawingScale}
+                            entityOverrides={
+                              (cadEditsByFrame[activeSheetCadKey] ?? EMPTY_CAD_SHEET_EDITS)
+                                .entityOverrides
+                            }
+                            readonlyMarkups={
+                              cadEditsByFrame[activeSheetCadKey] ?? EMPTY_CAD_SHEET_EDITS
+                            }
+                            layers={{
+                              ...DEFAULT_RC05_LAYERS,
+                              conc: layers.conc,
+                              rebar: layers.main,
+                              stirrup: layers.stirrup,
+                              dim: layers.dim,
+                              text: layers.text,
+                              symbol: layers.dim || layers.text,
+                              border: true,
+                            }}
+                          />
+                        </div>
+                        <div className="absolute top-3 right-3 opacity-85 group-hover:opacity-100 inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0b101b]/90 border border-cyan-500/50 text-[11px] text-cyan-200 shadow-lg">
+                          <Maximize2 className="w-3 h-3" />
+                          <span>點擊開啟配筋圖預覽視窗</span>
+                        </div>
+                      </div>
+                      {activeDesign.kind === 'column' && (
+                        <ColumnCadSheet design={activeDesign} params={params} layers={layers} />
+                      )}
+                    </div>
+                  ) : activeDesign.kind === 'beam' ? (
+                    <div className="space-y-4">
+                      <BeamElevationCadSvg
+                        design={activeDesign}
+                        continuousSpans={continuousBeamSpans}
+                        continuousJointSupports={continuousJointSupports}
+                        continuousJointLabels={continuousJointLabels}
+                        continuousJointWidthsCm={continuousJointWidthsCm}
+                        params={params}
+                        layers={layers}
+                      />
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <BeamSectionSvg
+                          b={activeDesign.b}
+                          h={activeDesign.h}
+                          cover={params.cover}
+                          stirrupDb={activeDesign.stirrupBar.db}
+                          zone={activeDesign.zones.left}
+                          stirrupNote={`${activeDesign.stirrupBar.size}@${activeDesign.stirrupSpacingEndCm}cm`}
+                          layers={layers}
+                        />
+                        <BeamSectionSvg
+                          b={activeDesign.b}
+                          h={activeDesign.h}
+                          cover={params.cover}
+                          stirrupDb={activeDesign.stirrupBar.db}
+                          zone={activeDesign.zones.mid}
+                          stirrupNote={`${activeDesign.stirrupBar.size}@${activeDesign.stirrupSpacingMidCm}cm`}
+                          layers={layers}
+                        />
+                        <BeamSectionSvg
+                          b={activeDesign.b}
+                          h={activeDesign.h}
+                          cover={params.cover}
+                          stirrupDb={activeDesign.stirrupBar.db}
+                          zone={activeDesign.zones.right}
+                          stirrupNote={`${activeDesign.stirrupBar.size}@${activeDesign.stirrupSpacingEndCm}cm`}
+                          layers={layers}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <ColumnCadSheet design={activeDesign} params={params} layers={layers} />
+                  )}
+                </div>
+
+                {/* Taiwan Concrete Code Verification Calculation Table */}
+                <div className="rounded-lg bg-[#111827] border border-slate-800/90 overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-slate-100">
+                      《建築物混凝土結構設計規範》條文檢核計算摘要
+                    </h2>
+                    <span className="text-xs font-mono text-slate-400">
+                      f&apos;c={params.fc} · fy={params.fy} kgf/cm² · {params.seismicClass}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-[#0b101b] border-b border-slate-800 text-[11px] font-medium text-slate-400">
+                          <th className="py-2.5 px-4">規範條文</th>
+                          <th className="py-2.5 px-4">檢核項目</th>
+                          <th className="py-2.5 px-4 text-right">規範需求 / 限值</th>
+                          <th className="py-2.5 px-4 text-right">實配計算值</th>
+                          <th className="py-2.5 px-4 text-right">檢核結果</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60 text-xs">
+                        {activeDesign.checks.map((chk, idx) => (
+                          <tr key={idx} className="hover:bg-slate-800/35">
+                            <td className="py-2.5 px-4 font-mono text-sky-300 whitespace-nowrap">
+                              {chk.clause}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-200">{chk.title}</td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-400">
+                              {chk.requirement}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-100">
+                              {chk.provided}
+                            </td>
+                            <td
+                              className={`py-2.5 px-4 text-right font-medium ${
+                                chk.passed ? 'text-emerald-400' : 'text-red-400'
+                              }`}
+                            >
+                              {chk.passed ? '合格' : '須調整斷面'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="rounded-lg bg-[#111827] border border-slate-800 p-12 text-center text-sm text-slate-400">
+                目前模型無可配筋之梁柱構件。
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Full-Screen Interactive RC05 Rebar Preview Modal */}
+      {activeDesign && (
+        <RebarPreviewModal
+          isOpen={isPreviewOpen}
+          onClose={() => setIsPreviewOpen(false)}
+          design={activeDesign}
+          continuousSpans={continuousBeamSpans}
+          continuousJointSupports={continuousJointSupports}
+          continuousJointLabels={continuousJointLabels}
+          continuousJointWidthsCm={continuousJointWidthsCm}
+          allBeamDesigns={allBeamDesigns}
+          storyOrder={storyOrder}
+          sectionSheetIndex={safeSectionSheetIndex}
+          onChangeSectionSheetIndex={setSectionSheetIndex}
+          sectionScopeLabel={sectionScopeLabel}
+          params={params}
+          modelName={model.metadata.name}
+          sheetSize={sheetSize}
+          onChangeSheetSize={setSheetSize}
+          drawingScale={drawingScale}
+          onChangeDrawingScale={setDrawingScale}
+          beamViewMode={beamViewMode}
+          onChangeBeamViewMode={setBeamViewMode}
+          cadEdits={cadEditsByFrame[activeSheetCadKey] ?? EMPTY_CAD_SHEET_EDITS}
+          onChangeCadEdits={(nextEdits) => {
+            if (!activeSheetCadKey) return;
+            setCadEditsByFrame((prev) => ({ ...prev, [activeSheetCadKey]: nextEdits }));
+          }}
+          onExportDxf={handleExportSingleDxf}
+          canPrev={activeFrameIndex > 0}
+          canNext={activeFrameIndex >= 0 && activeFrameIndex < eligibleFrames.length - 1}
+          onPrevMember={handlePrevMember}
+          onNextMember={handleNextMember}
+          memberPositionText={
+            activeFrameIndex >= 0 ? `${activeFrameIndex + 1} / ${eligibleFrames.length}` : undefined
+          }
+        />
+      )}
+    </div>
+  );
+};

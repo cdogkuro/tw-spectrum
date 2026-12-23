@@ -1,0 +1,1239 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  Layers,
+  RotateCcw,
+  X,
+} from 'lucide-react';
+import {
+  ColorMapMode,
+  FrameDef,
+  getCheckStatus,
+  getCheckStatusLabel,
+  sampleEngineeringColorHex,
+  StructuralModel,
+} from '../types/structural';
+import { getGoverningEnvelopeResults } from '../utils/twConcreteCode';
+import { MemberForceDiagram } from './MemberForceDiagram';
+
+type CameraPreset = 'iso' | 'plan' | 'elevX' | 'elevY';
+
+interface StructuralViewport3DProps {
+  model: StructuralModel;
+  selectedFrameId: string | null;
+  onSelectFrame: (frameId: string | null) => void;
+  onOpenRebar: (frameId: string) => void;
+  focusRequestCounter: number;
+}
+
+// Reusable pre-allocated math objects (Zero GC inside render/animation loop)
+const _vI = new THREE.Vector3();
+const _vJ = new THREE.Vector3();
+const _mid = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+const _quat = new THREE.Quaternion();
+const _color = new THREE.Color();
+const _targetCamPos = new THREE.Vector3();
+const _targetCtrl = new THREE.Vector3();
+
+interface FrameMeshRecord {
+  frame: FrameDef;
+  mesh: THREE.Mesh;
+  material: THREE.MeshStandardMaterial;
+  baseColor: THREE.Color;
+  iNodePos: THREE.Vector3;
+  jNodePos: THREE.Vector3;
+  iDisp: THREE.Vector3;
+  jDisp: THREE.Vector3;
+}
+
+interface SlabRecord {
+  story: string;
+  mesh: THREE.Mesh;
+  basePos: THREE.Vector3;
+  avgDisp: THREE.Vector3;
+}
+
+interface WallRecord {
+  story: string;
+  mesh: THREE.Mesh;
+}
+
+const COLOR_MODE_OPTIONS: Array<{ id: ColorMapMode; label: string; unit: string }> = [
+  { id: 'dcRatio', label: 'D/C 應力比', unit: 'D/C' },
+  { id: 'momentM3', label: '彎矩 M3', unit: 'kN·m' },
+  { id: 'shearV2', label: '剪力 V2', unit: 'kN' },
+  { id: 'axialP', label: '軸力 P', unit: 'kN' },
+];
+
+export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
+  model,
+  selectedFrameId,
+  onSelectFrame,
+  onOpenRebar,
+  focusRequestCounter,
+}) => {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const [colorMode, setColorMode] = useState<ColorMapMode>('dcRatio');
+  const [showSlabs, setShowSlabs] = useState<boolean>(true);
+  const [showWalls, setShowWalls] = useState<boolean>(true);
+  const [storyFilter, setStoryFilter] = useState<string>('ALL');
+  const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
+  const [webglLost, setWebglLost] = useState<boolean>(false);
+  const [hoveredFrameId, setHoveredFrameId] = useState<string | null>(null);
+
+  const activeResults = useMemo(() => getGoverningEnvelopeResults(model), [model]);
+
+  // Compute model bounding center, vertical base datum (supports negative-Z basements!), and scale
+  const bounds = useMemo(() => {
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+    for (const n of model.nodes) {
+      if (n.x < minX) minX = n.x;
+      if (n.x > maxX) maxX = n.x;
+      if (n.y < minY) minY = n.y;
+      if (n.y > maxY) maxY = n.y;
+      if (n.z < minZ) minZ = n.z;
+      if (n.z > maxZ) maxZ = n.z;
+    }
+    if (!Number.isFinite(minZ)) {
+      minZ = 0;
+      maxZ = 12;
+    }
+    const cx = Number.isFinite(minX) ? (minX + maxX) / 2 : 0;
+    const cy = Number.isFinite(minY) ? (minY + maxY) / 2 : 0;
+    const spanX = Number.isFinite(minX) ? Math.max(maxX - minX, 10) : 10;
+    const spanY = Number.isFinite(minY) ? Math.max(maxY - minY, 10) : 10;
+    const height = Math.max(maxZ - minZ, 12);
+    const radius = Math.hypot(spanX, spanY, height) * 0.65;
+    return { cx, cy, minZ, maxZ, spanX, spanY, height, radius };
+  }, [model.nodes]);
+
+  // Compute max metric for current colorMode legend
+  const legendStats = useMemo(() => {
+    if (!activeResults) return { maxVal: 1, unit: 'D/C' };
+    if (colorMode === 'dcRatio') return { maxVal: 1.2, unit: 'D/C' };
+    let maxVal = 1;
+    if (colorMode === 'displacement') {
+      for (const d of Object.values(activeResults.nodeDisplacements)) {
+        const mag = Math.hypot(d.ux, d.uy, d.uz);
+        if (mag > maxVal) maxVal = mag;
+      }
+      return { maxVal, unit: 'mm' };
+    }
+    for (const f of Object.values(activeResults.frameForces)) {
+      const val =
+        colorMode === 'momentM3'
+          ? Math.abs(f.maxM3)
+          : colorMode === 'shearV2'
+            ? Math.abs(f.maxV2)
+            : Math.abs(f.maxP);
+      if (val > maxVal) maxVal = val;
+    }
+    const unit = COLOR_MODE_OPTIONS.find((o) => o.id === colorMode)?.unit || '';
+    return { maxVal, unit };
+  }, [activeResults, colorMode]);
+
+  // Summary KPIs for active load case
+  const quickSummary = useMemo(() => {
+    if (!activeResults) {
+      return { maxDc: 0, failCount: 0, maxDisp: 0, maxDrift: 0 };
+    }
+    const forces = Object.values(activeResults.frameForces);
+    const maxDc = forces.reduce((acc, f) => Math.max(acc, f.dcRatio), 0);
+    const failCount = forces.filter((f) => f.dcRatio > 1.0).length;
+    const maxDisp = Math.max(activeResults.maxRoofDispX, activeResults.maxRoofDispY);
+    const maxDrift = Math.max(activeResults.maxDriftX, activeResults.maxDriftY);
+    return { maxDc, failCount, maxDisp, maxDrift };
+  }, [activeResults]);
+
+  // Refs bridging React state into stable Three.js engine
+  const engineRef = useRef<{
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    renderer: THREE.WebGLRenderer;
+    controls: OrbitControls;
+    structureGroup: THREE.Group;
+    envGroup: THREE.Group;
+    ghostLines: THREE.LineSegments | null;
+    frameRecords: FrameMeshRecord[];
+    slabRecords: SlabRecord[];
+    wallRecords: WallRecord[];
+    isSoftwareGl: boolean;
+    requestRender: () => void;
+    transitionCamera: (pos: THREE.Vector3, target: THREE.Vector3) => void;
+    updateDeformation: (phaseFactor: number) => void;
+    applySelectionVisuals: () => void;
+  } | null>(null);
+
+  const stateRef = useRef({
+    showSlabs,
+    showWalls,
+    storyFilter,
+    selectedFrameId,
+    hoveredFrameId,
+    onSelectFrame,
+  });
+
+  stateRef.current = {
+    showSlabs,
+    showWalls,
+    storyFilter,
+    selectedFrameId,
+    hoveredFrameId,
+    onSelectFrame,
+  };
+
+  // Reset story filter when model changes
+  useEffect(() => {
+    setStoryFilter('ALL');
+  }, [model.metadata.id]);
+
+  // 1. Initialize WebGLRenderer & Scene ONCE
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const isSoftwareGl = (() => {
+      try {
+        const probeCanvas = document.createElement('canvas');
+        const gl = probeCanvas.getContext('webgl2');
+        if (!gl) return true;
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const gpu = String(gl.getParameter(param));
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return true;
+      }
+    })();
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      setWebglLost(true);
+      return;
+    }
+
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.setSize(container.clientWidth || 800, container.clientHeight || 600);
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglLost(true);
+    };
+    const onContextRestored = () => {
+      setWebglLost(false);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#090d16');
+    scene.fog = new THREE.FogExp2('#090d16', 0.0042);
+
+    // Studio Environment Reflection (RoomEnvironment on every device)
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTex;
+    pmremGenerator.dispose();
+
+    // 3-Point Studio CAD Lighting Rig (Warm Key + Cool Hemisphere + Crisp Rim)
+    const hemiLight = new THREE.HemisphereLight('#94c5f8', '#151e30', 0.95);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight('#fff5e6', 1.65);
+    keyLight.position.set(36, 58, 34);
+    if (!isSoftwareGl) {
+      keyLight.castShadow = true;
+      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.shadow.camera.near = 5;
+      keyLight.shadow.camera.far = 150;
+      keyLight.shadow.camera.left = -38;
+      keyLight.shadow.camera.right = 38;
+      keyLight.shadow.camera.top = 55;
+      keyLight.shadow.camera.bottom = -20;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.02;
+    }
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight('#60a5fa', 0.72);
+    rimLight.position.set(-34, 30, -32);
+    scene.add(rimLight);
+
+    const camera = new THREE.PerspectiveCamera(
+      42,
+      (container.clientWidth || 800) / Math.max(container.clientHeight || 600, 1),
+      0.5,
+      450
+    );
+    camera.position.set(42, 34, 48);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.06;
+    controls.maxPolarAngle = Math.PI * 0.495;
+    controls.minDistance = 8;
+    controls.maxDistance = 180;
+    controls.target.set(0, 18, 0);
+
+    const envGroup = new THREE.Group();
+    const structureGroup = new THREE.Group();
+    scene.add(envGroup);
+    scene.add(structureGroup);
+
+    // Camera transition state
+    let camAnimating = false;
+    controls.addEventListener('start', () => {
+      camAnimating = false;
+    });
+
+    // Software-WebGL-safe rendering & animation pacing
+    let frameId = 0;
+    let renderBusy = false;
+    let renderDirty = false;
+    let disposed = false;
+    let animPhase = 0;
+    let lastTime = performance.now();
+
+    const afterDraw = (cb: () => void) => {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      if (!gl || typeof gl.fenceSync !== 'function') {
+        frameId = window.setTimeout(cb, 80);
+        return;
+      }
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (status === gl.UNSIGNALED) {
+          frameId = window.setTimeout(poll, 6);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          frameId = window.setTimeout(cb, 75);
+        }
+      };
+      frameId = window.setTimeout(poll, 6);
+    };
+
+    const updateDeformation = (_phaseFactor: number) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+
+      for (const rec of eng.frameRecords) {
+        _vI.copy(rec.iNodePos);
+        _vJ.copy(rec.jNodePos);
+        _mid.addVectors(_vI, _vJ).multiplyScalar(0.5);
+        _dir.subVectors(_vJ, _vI);
+        const len = Math.max(_dir.length(), 0.05);
+        _dir.divideScalar(len);
+        _quat.setFromUnitVectors(_up, _dir);
+
+        rec.mesh.position.copy(_mid);
+        rec.mesh.quaternion.copy(_quat);
+        rec.mesh.scale.set(rec.frame.width, len, rec.frame.depth);
+      }
+
+      for (const slab of eng.slabRecords) {
+        slab.mesh.position.copy(slab.basePos);
+      }
+    };
+
+    const applySelectionVisuals = () => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const selId = stateRef.current.selectedFrameId;
+      const hovId = stateRef.current.hoveredFrameId;
+      const stFilter = stateRef.current.storyFilter;
+
+      for (const rec of eng.frameRecords) {
+        const visibleStory = stFilter === 'ALL' || rec.frame.story === stFilter;
+        rec.mesh.visible = visibleStory;
+        if (!visibleStory) continue;
+
+        if (rec.frame.id === selId) {
+          rec.material.color.set('#38bdf8');
+          rec.material.emissive.set('#0ea5e9');
+          rec.material.emissiveIntensity = 0.65;
+        } else if (rec.frame.id === hovId) {
+          rec.material.color.copy(rec.baseColor).lerp(_color.set('#ffffff'), 0.25);
+          rec.material.emissive.set('#38bdf8');
+          rec.material.emissiveIntensity = 0.28;
+        } else {
+          rec.material.color.copy(rec.baseColor);
+          rec.material.emissive.set('#000000');
+          rec.material.emissiveIntensity = 0;
+        }
+      }
+
+      for (const slab of eng.slabRecords) {
+        slab.mesh.visible =
+          stateRef.current.showSlabs && (stFilter === 'ALL' || slab.story === stFilter);
+      }
+
+      for (const wall of eng.wallRecords) {
+        wall.mesh.visible =
+          stateRef.current.showWalls && (stFilter === 'ALL' || wall.story === stFilter);
+      }
+
+      if (eng.ghostLines) {
+        eng.ghostLines.visible = false;
+      }
+    };
+
+    const renderFrame = () => {
+      if (disposed) return;
+      const now = performance.now();
+      const dt = Math.min((now - lastTime) / 1000, 0.08);
+      lastTime = now;
+
+      let keepGoing = false;
+
+      if (camAnimating) {
+        const lambda = 7.5;
+        camera.position.x = THREE.MathUtils.damp(camera.position.x, _targetCamPos.x, lambda, dt);
+        camera.position.y = THREE.MathUtils.damp(camera.position.y, _targetCamPos.y, lambda, dt);
+        camera.position.z = THREE.MathUtils.damp(camera.position.z, _targetCamPos.z, lambda, dt);
+        controls.target.x = THREE.MathUtils.damp(controls.target.x, _targetCtrl.x, lambda, dt);
+        controls.target.y = THREE.MathUtils.damp(controls.target.y, _targetCtrl.y, lambda, dt);
+        controls.target.z = THREE.MathUtils.damp(controls.target.z, _targetCtrl.z, lambda, dt);
+
+        if (
+          camera.position.distanceTo(_targetCamPos) < 0.08 &&
+          controls.target.distanceTo(_targetCtrl) < 0.05
+        ) {
+          camera.position.copy(_targetCamPos);
+          controls.target.copy(_targetCtrl);
+          camAnimating = false;
+        } else {
+          keepGoing = true;
+        }
+      }
+
+      const dampingChanged = controls.update();
+      if (dampingChanged && controls.enableDamping) {
+        // Keep settling when damping is active
+      }
+
+      renderer.render(scene, camera);
+
+      const finish = () => {
+        renderBusy = false;
+        if (disposed) return;
+        if (keepGoing || renderDirty) {
+          renderDirty = false;
+          requestRender();
+        }
+      };
+
+      if (isSoftwareGl) {
+        afterDraw(finish);
+      } else {
+        finish();
+      }
+    };
+
+    const requestRender = () => {
+      if (disposed) return;
+      if (renderBusy) {
+        renderDirty = true;
+        return;
+      }
+      renderBusy = true;
+      frameId = window.requestAnimationFrame(renderFrame);
+    };
+
+    const transitionCamera = (pos: THREE.Vector3, target: THREE.Vector3) => {
+      _targetCamPos.copy(pos);
+      _targetCtrl.copy(target);
+      camAnimating = true;
+      requestRender();
+    };
+
+    controls.addEventListener('change', requestRender);
+
+    engineRef.current = {
+      scene,
+      camera,
+      renderer,
+      controls,
+      structureGroup,
+      envGroup,
+      ghostLines: null,
+      frameRecords: [],
+      slabRecords: [],
+      wallRecords: [],
+      isSoftwareGl,
+      requestRender,
+      transitionCamera,
+      updateDeformation,
+      applySelectionVisuals,
+    };
+
+    // Raycasting for Click Selection & Throttled Hover
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let pointerDownPos = { x: 0, y: 0 };
+    let lastHoverTime = 0;
+
+    const getPointerHits = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const meshes = engineRef.current?.frameRecords
+        .filter((r) => r.mesh.visible)
+        .map((r) => r.mesh) || [];
+      return raycaster.intersectObjects(meshes, false);
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      pointerDownPos = { x: e.clientX, y: e.clientY };
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+      if (dist > 5) return; // Ignore orbit drag
+      const hits = getPointerHits(e);
+      if (hits.length > 0) {
+        const hitId = hits[0].object.userData.frameId as string | undefined;
+        if (hitId) {
+          stateRef.current.onSelectFrame(hitId);
+        }
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const now = performance.now();
+      if (now - lastHoverTime < 60) return;
+      lastHoverTime = now;
+      const hits = getPointerHits(e);
+      const hitId = hits.length > 0 ? (hits[0].object.userData.frameId as string) : null;
+      renderer.domElement.style.cursor = hitId ? 'pointer' : 'grab';
+      if (hitId !== stateRef.current.hoveredFrameId) {
+        setHoveredFrameId(hitId);
+      }
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+
+    // ResizeObserver for crisp responsive viewport
+    const resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.max(entry.contentRect.width, 1);
+        const h = Math.max(entry.contentRect.height, 1);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+        requestRender();
+      }
+    });
+    resizeObserver.observe(container);
+
+    return () => {
+      disposed = true;
+      window.cancelAnimationFrame(frameId);
+      window.clearTimeout(frameId);
+      resizeObserver.disconnect();
+      controls.removeEventListener('change', requestRender);
+      controls.dispose();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      envTex.dispose();
+      renderer.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // 2. Rebuild Structural 3D Geometry whenever Model / ActiveCase / ColorMode changes
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng || !activeResults) return;
+
+    // Clean previous geometry
+    const clearGroup = (group: THREE.Group) => {
+      while (group.children.length > 0) {
+        const child = group.children[0];
+        group.remove(child);
+        child.traverse((obj) => {
+          if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
+          const mat = (obj as THREE.Mesh).material;
+          if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+          else if (mat) mat.dispose();
+        });
+      }
+    };
+
+    clearGroup(eng.envGroup);
+    clearGroup(eng.structureGroup);
+    eng.frameRecords = [];
+    eng.slabRecords = [];
+    eng.wallRecords = [];
+    eng.ghostLines = null;
+
+    // Dynamically adapt camera frustum, orbit limits, and atmospheric fog to real building scale
+    eng.camera.near = Math.max(0.2, Math.min(2.0, bounds.radius * 0.004));
+    eng.camera.far = Math.max(800, bounds.radius * 30);
+    eng.camera.updateProjectionMatrix();
+    eng.controls.maxDistance = Math.max(220, bounds.radius * 8);
+    eng.controls.maxPolarAngle = Math.PI * 0.52;
+    eng.scene.fog = new THREE.FogExp2(
+      '#090d16',
+      Math.min(0.0042, 0.22 / Math.max(bounds.radius, 35))
+    );
+
+    // A. Ground Architectural Plinth, Contact Shadow & CAD Structural Grid
+    const gridSize = Math.max(bounds.spanX, bounds.spanY) * 2.4;
+    const grid = new THREE.GridHelper(gridSize, 24, '#24344d', '#162033');
+    grid.position.set(0, -0.04, 0);
+    eng.envGroup.add(grid);
+
+    // Subtle foundation concrete pad directly under building footprint
+    const padGeo = new THREE.BoxGeometry(bounds.spanX + 4.2, 0.45, bounds.spanY + 4.2);
+    const padMat = new THREE.MeshStandardMaterial({
+      color: '#131b2b',
+      roughness: 0.85,
+      metalness: 0.1,
+    });
+    const padMesh = new THREE.Mesh(padGeo, padMat);
+    padMesh.position.set(0, -0.25, 0);
+    padMesh.receiveShadow = true;
+    eng.envGroup.add(padMesh);
+
+    // Soft radial contact shadow plane on ground
+    const shadowCanvas = document.createElement('canvas');
+    shadowCanvas.width = 256;
+    shadowCanvas.height = 256;
+    const sctx = shadowCanvas.getContext('2d');
+    if (sctx) {
+      const grad = sctx.createRadialGradient(128, 128, 18, 128, 128, 126);
+      grad.addColorStop(0, 'rgba(0, 0, 0, 0.65)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      sctx.fillStyle = grad;
+      sctx.fillRect(0, 0, 256, 256);
+    }
+    const contactTex = new THREE.CanvasTexture(shadowCanvas);
+    const contactMat = new THREE.MeshBasicMaterial({
+      map: contactTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.7,
+    });
+    const contactPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(bounds.spanX + 14, bounds.spanY + 14),
+      contactMat
+    );
+    contactPlane.rotation.x = -Math.PI / 2;
+    contactPlane.position.set(0, -0.02, 0);
+    eng.envGroup.add(contactPlane);
+
+    // Coordinate Axis Triad at corner
+    const axes = new THREE.AxesHelper(Math.max(4.5, bounds.radius * 0.1));
+    axes.position.set(-bounds.spanX / 2 - 2.6, 0.05, bounds.spanY / 2 + 2.6);
+    eng.envGroup.add(axes);
+
+    // Map ETABS coordinates (X, Y, Z_up) -> Three.js centered coordinates (X - cx, Z - minZ, -(Y - cy))
+    const nodePosMap = new Map<string, THREE.Vector3>();
+    const nodeDispMap = new Map<string, THREE.Vector3>();
+    const supportNodes = model.nodes.filter((n) => n.isSupport);
+    const renderPedestals = supportNodes.length <= 220;
+
+    for (const n of model.nodes) {
+      const pos = new THREE.Vector3(n.x - bounds.cx, n.z - bounds.minZ, -(n.y - bounds.cy));
+      nodePosMap.set(n.id, pos);
+      const d = activeResults.nodeDisplacements[n.id] || { ux: 0, uy: 0, uz: 0 };
+      nodeDispMap.set(n.id, new THREE.Vector3(d.ux, d.uz, -d.uy));
+
+      // Grounded column anchor baseplate + concrete pedestal at support nodes
+      if (n.isSupport && renderPedestals && pos.y < 0.5) {
+        const pedestal = new THREE.Mesh(
+          new THREE.BoxGeometry(1.15, 0.28, 1.15),
+          new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.72, metalness: 0.25 })
+        );
+        pedestal.position.set(pos.x, pos.y + 0.14, pos.z);
+        eng.envGroup.add(pedestal);
+
+        const basePlate = new THREE.Mesh(
+          new THREE.BoxGeometry(0.92, 0.08, 0.92),
+          new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.35, metalness: 0.8 })
+        );
+        basePlate.position.set(pos.x, pos.y + 0.31, pos.z);
+        eng.envGroup.add(basePlate);
+      }
+    }
+
+    eng.ghostLines = null;
+
+    // C. Shared Unit Box Geometry for Extruded Structural Members
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+
+    // Precompute normalization denominator for active color mode
+    const maxMetric = Math.max(legendStats.maxVal, 1e-4);
+    const enableMemberShadows = !eng.isSoftwareGl && model.frames.length <= 600;
+
+    for (const frame of model.frames) {
+      const pI = nodePosMap.get(frame.nodeI);
+      const pJ = nodePosMap.get(frame.nodeJ);
+      if (!pI || !pJ) continue;
+      const dI = nodeDispMap.get(frame.nodeI) || new THREE.Vector3();
+      const dJ = nodeDispMap.get(frame.nodeJ) || new THREE.Vector3();
+
+      const force = activeResults.frameForces[frame.id];
+      let norm = 0.15;
+      if (colorMode === 'dcRatio') {
+        norm = (force?.dcRatio ?? 0.2) / 1.2;
+      } else if (colorMode === 'momentM3') {
+        norm = Math.abs(force?.maxM3 ?? 0) / maxMetric;
+      } else if (colorMode === 'shearV2') {
+        norm = Math.abs(force?.maxV2 ?? 0) / maxMetric;
+      } else if (colorMode === 'axialP') {
+        norm = Math.abs(force?.maxP ?? 0) / maxMetric;
+      } else if (colorMode === 'displacement') {
+        const avgDispMag = (dI.length() + dJ.length()) * 0.5;
+        norm = avgDispMag / maxMetric;
+      }
+
+      const hex = sampleEngineeringColorHex(norm, colorMode === 'dcRatio');
+      const baseColor = new THREE.Color(hex);
+      const isSteel = !frame.material.includes("fc'");
+
+      const mat = new THREE.MeshStandardMaterial({
+        color: baseColor,
+        roughness: isSteel ? 0.34 : 0.68,
+        metalness: isSteel ? 0.62 : 0.12,
+      });
+
+      const mesh = new THREE.Mesh(unitBoxGeo, mat);
+      mesh.castShadow = enableMemberShadows;
+      mesh.receiveShadow = enableMemberShadows;
+      mesh.userData.frameId = frame.id;
+
+      eng.structureGroup.add(mesh);
+      eng.frameRecords.push({
+        frame,
+        mesh,
+        material: mat,
+        baseColor,
+        iNodePos: pI,
+        jNodePos: pJ,
+        iDisp: dI,
+        jDisp: dJ,
+      });
+    }
+
+    // D. Shear Walls / Core Walls (imported from ETABS Wall / Area Object Connectivity)
+    if (model.walls && model.walls.length > 0) {
+      const wallsByStory = new Map<string, number[]>();
+      for (const wall of model.walls) {
+        const pts: THREE.Vector3[] = [];
+        for (const nid of wall.nodeIds) {
+          const p = nodePosMap.get(nid);
+          if (p) pts.push(p);
+        }
+        if (pts.length < 3) continue;
+        let arr = wallsByStory.get(wall.story);
+        if (!arr) {
+          arr = [];
+          wallsByStory.set(wall.story, arr);
+        }
+        // Triangulate triangle (0,1,2) or quad (0,1,2) + (0,2,3)
+        arr.push(
+          pts[0].x, pts[0].y, pts[0].z,
+          pts[1].x, pts[1].y, pts[1].z,
+          pts[2].x, pts[2].y, pts[2].z
+        );
+        if (pts.length >= 4) {
+          arr.push(
+            pts[0].x, pts[0].y, pts[0].z,
+            pts[2].x, pts[2].y, pts[2].z,
+            pts[3].x, pts[3].y, pts[3].z
+          );
+        }
+      }
+
+      for (const [stName, positions] of wallsByStory.entries()) {
+        if (positions.length === 0) continue;
+        const wallGeo = new THREE.BufferGeometry();
+        wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        wallGeo.computeVertexNormals();
+        const wallMat = new THREE.MeshStandardMaterial({
+          color: '#475569',
+          roughness: 0.78,
+          metalness: 0.1,
+          transparent: true,
+          opacity: 0.58,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+        wallMesh.visible = stateRef.current.showWalls;
+        eng.structureGroup.add(wallMesh);
+        eng.wallRecords.push({ story: stName, mesh: wallMesh });
+      }
+    }
+
+    // E. Translucent Floor Diaphragm Slabs per Story
+    for (const st of model.stories) {
+      const storyNodes = model.nodes.filter((n) => n.story === st.name);
+      if (storyNodes.length < 3) continue;
+      let sMinX = Infinity, sMaxX = -Infinity, sMinY = Infinity, sMaxY = -Infinity;
+      let sumZ = 0;
+      const avgDisp = new THREE.Vector3();
+      for (const sn of storyNodes) {
+        if (sn.x < sMinX) sMinX = sn.x;
+        if (sn.x > sMaxX) sMaxX = sn.x;
+        if (sn.y < sMinY) sMinY = sn.y;
+        if (sn.y > sMaxY) sMaxY = sn.y;
+        sumZ += sn.z;
+        const d = nodeDispMap.get(sn.id);
+        if (d) avgDisp.add(d);
+      }
+      avgDisp.divideScalar(storyNodes.length);
+      const avgStoryZ = sumZ / storyNodes.length;
+
+      const wX = Math.max(sMaxX - sMinX, 1);
+      const wZ = Math.max(sMaxY - sMinY, 1);
+      const slabGeo = new THREE.BoxGeometry(wX, 0.14, wZ);
+      const slabMat = new THREE.MeshStandardMaterial({
+        color: '#64748b',
+        roughness: 0.55,
+        metalness: 0.2,
+        transparent: true,
+        opacity: 0.12,
+        depthWrite: false,
+      });
+      const slabMesh = new THREE.Mesh(slabGeo, slabMat);
+      const basePos = new THREE.Vector3(
+        (sMinX + sMaxX) / 2 - bounds.cx,
+        avgStoryZ - bounds.minZ - 0.12,
+        -((sMinY + sMaxY) / 2 - bounds.cy)
+      );
+      slabMesh.position.copy(basePos);
+      slabMesh.visible = stateRef.current.showSlabs;
+      eng.structureGroup.add(slabMesh);
+      eng.slabRecords.push({
+        story: st.name,
+        mesh: slabMesh,
+        basePos,
+        avgDisp,
+      });
+    }
+
+    eng.updateDeformation(0);
+    eng.applySelectionVisuals();
+    eng.requestRender();
+  }, [model, activeResults, colorMode, bounds, legendStats.maxVal]);
+
+  // 3. Re-position camera nicely when switching to a brand new model
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const dist = bounds.radius * 2.15;
+    eng.transitionCamera(
+      new THREE.Vector3(dist * 0.72, bounds.height * 0.72 + dist * 0.25, dist * 0.78),
+      new THREE.Vector3(0, bounds.height * 0.48, 0)
+    );
+  }, [model.metadata.id, bounds]);
+
+  // 4. Sync lightweight visual toggles without rebuilding geometry
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.applySelectionVisuals();
+    eng.requestRender();
+  }, [showSlabs, showWalls, storyFilter, selectedFrameId, hoveredFrameId]);
+
+  // 5. Focus camera smoothly on a specific member when requested from MemberCheck table
+  useEffect(() => {
+    if (focusRequestCounter === 0 || !selectedFrameId) return;
+    const eng = engineRef.current;
+    if (!eng) return;
+    const rec = eng.frameRecords.find((r) => r.frame.id === selectedFrameId);
+    if (!rec) return;
+    const target = rec.mesh.position.clone();
+    const camPos = target.clone().add(new THREE.Vector3(14, 7, 16));
+    eng.transitionCamera(camPos, target);
+  }, [focusRequestCounter, selectedFrameId]);
+
+  const handleCameraPreset = (preset: CameraPreset) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const center = new THREE.Vector3(0, bounds.height * 0.48, 0);
+    const dist = bounds.radius * 2.15;
+    if (preset === 'iso') {
+      eng.transitionCamera(
+        new THREE.Vector3(dist * 0.72, bounds.height * 0.72 + dist * 0.25, dist * 0.78),
+        center
+      );
+    } else if (preset === 'plan') {
+      eng.transitionCamera(new THREE.Vector3(0, bounds.height + dist * 1.1, 0.01), center);
+    } else if (preset === 'elevX') {
+      eng.transitionCamera(new THREE.Vector3(0, bounds.height * 0.5, dist * 1.25), center);
+    } else if (preset === 'elevY') {
+      eng.transitionCamera(new THREE.Vector3(dist * 1.25, bounds.height * 0.5, 0), center);
+    }
+  };
+
+  const selectedFrame = useMemo(
+    () => model.frames.find((f) => f.id === selectedFrameId) || null,
+    [model.frames, selectedFrameId]
+  );
+  const selectedForce = selectedFrame && activeResults ? activeResults.frameForces[selectedFrame.id] : null;
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#090d16]">
+      {/* Dedicated isolated WebGL canvas mount */}
+      <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Graceful WebGL Fallback */}
+      {webglLost && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#090d16] p-8">
+          <div className="max-w-md rounded-lg border border-slate-800 bg-[#111827] p-6 text-center space-y-3">
+            <h2 className="text-base font-semibold text-slate-100">3D WebGL 視口暫時無法使用</h2>
+            <p className="text-sm text-slate-400">
+              瀏覽器的 WebGL 渲染環境目前中斷或未啟用，您仍可切換至「CAD 配筋圖」檢視並進行配筋設計。
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 text-xs font-medium rounded-md bg-sky-500 text-slate-950 hover:bg-sky-400 transition-colors"
+            >
+              重新載入視口
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Top-Left Minimal Structural Spec Strip (Solid dark surface, zero pills, zero pulsing dots) */}
+      <div className="pointer-events-none absolute top-4 left-4 z-10 max-w-[calc(100%-2rem)]">
+        <div className="pointer-events-auto inline-flex flex-col gap-1 rounded-lg bg-[#111827]/95 border border-slate-800 px-3.5 py-2.5">
+          <div className="flex items-center gap-2 text-xs text-slate-200 font-semibold">
+            <span>{model.metadata.name}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400 font-mono tabular-nums">
+            <span>{model.stories.length} 層</span>
+            <span aria-hidden="true">·</span>
+            <span>{model.frames.length} 桿件</span>
+            <span aria-hidden="true">·</span>
+            <span>包絡設計內力</span>
+            <span aria-hidden="true">·</span>
+            <span className={quickSummary.maxDc > 1.0 ? 'text-red-400 font-medium' : 'text-emerald-400'}>
+              最大 D/C {quickSummary.maxDc.toFixed(3)}
+              {quickSummary.failCount > 0 ? ` (${quickSummary.failCount} 超限)` : ' (全數合格)'}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom-Left Engineering Color Spectrum Legend (No center occlusion) */}
+      <div className="pointer-events-none absolute left-4 bottom-24 z-10 hidden sm:block">
+        <div className="rounded-lg bg-[#111827]/95 border border-slate-800 px-3 py-2.5 w-[132px]">
+          <div className="text-[11px] font-medium text-slate-300 mb-2">
+            {COLOR_MODE_OPTIONS.find((o) => o.id === colorMode)?.label}
+          </div>
+          <div className="flex items-stretch gap-2.5">
+            <div
+              className="w-2.5 rounded-sm shrink-0"
+              style={{
+                height: 112,
+                background:
+                  colorMode === 'dcRatio'
+                    ? 'linear-gradient(to bottom, #ef4444 0%, #f59e0b 24%, #eab308 42%, #10b981 66%, #06b6d4 84%, #3b82f6 100%)'
+                    : 'linear-gradient(to bottom, #ef4444 0%, #f59e0b 33%, #10b981 66%, #38bdf8 100%)',
+              }}
+            />
+            <div className="flex flex-col justify-between text-[10px] font-mono tabular-nums text-slate-400 py-0.5">
+              {colorMode === 'dcRatio' ? (
+                <>
+                  <span className="text-red-400">&gt; 1.00 超限</span>
+                  <span className="text-amber-400">0.85 警示</span>
+                  <span>0.65</span>
+                  <span>0.40</span>
+                  <span>0.00</span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    {legendStats.maxVal.toFixed(legendStats.maxVal > 50 ? 0 : 1)} {legendStats.unit}
+                  </span>
+                  <span>{(legendStats.maxVal * 0.66).toFixed(legendStats.maxVal > 50 ? 0 : 1)}</span>
+                  <span>{(legendStats.maxVal * 0.33).toFixed(legendStats.maxVal > 50 ? 0 : 1)}</span>
+                  <span>0</span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Selected Member Precision Inspector (Appears only when user picks a 3D frame) */}
+      {selectedFrame && selectedForce && (
+        <div className="absolute top-4 right-4 z-20 w-[340px] max-w-[calc(100vw-2rem)] rounded-lg bg-[#111827] border border-slate-700/90 shadow-2xl overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-slate-100 font-mono">
+                  {selectedFrame.label}
+                </h3>
+                <span className="text-xs text-slate-400">
+                  {selectedFrame.type === 'column'
+                    ? '柱構件'
+                    : selectedFrame.type === 'beam'
+                      ? '梁構件'
+                      : '斜撐構件'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 font-mono mt-0.5">
+                {selectedFrame.section} · {selectedFrame.material} · L={selectedFrame.length.toFixed(2)}m
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectFrame(null)}
+              className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
+              aria-label="關閉構件檢核視窗"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="p-4 space-y-3.5 max-h-[calc(100vh-14rem)] overflow-y-auto">
+            {/* D/C Ratio & Code Status */}
+            {(() => {
+              const status = getCheckStatus(selectedForce.dcRatio);
+              const statusColor =
+                status === 'fail'
+                  ? 'text-red-400'
+                  : status === 'warn'
+                    ? 'text-amber-400'
+                    : 'text-emerald-400';
+              const barColor =
+                status === 'fail'
+                  ? 'bg-red-500'
+                  : status === 'warn'
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500';
+              return (
+                <div className="space-y-1.5">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-xs text-slate-400">設計應力比 (D/C Ratio)</span>
+                    <div className={`font-mono tabular-nums text-sm font-semibold ${statusColor}`}>
+                      {selectedForce.dcRatio.toFixed(3)} · {getCheckStatusLabel(status)}
+                    </div>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${barColor}`}
+                      style={{ width: `${Math.min(100, (selectedForce.dcRatio / 1.2) * 100)}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400">{selectedForce.governingNote}</p>
+                </div>
+              );
+            })()}
+
+            {/* Governing Forces Grid */}
+            <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-800/80">
+              <div>
+                <div className="text-[11px] text-slate-400">軸力 P</div>
+                <div className="font-mono tabular-nums text-xs font-semibold text-slate-100 mt-0.5">
+                  {selectedForce.maxP.toFixed(1)} kN
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">剪力 V2</div>
+                <div className="font-mono tabular-nums text-xs font-semibold text-slate-100 mt-0.5">
+                  {selectedForce.maxV2.toFixed(1)} kN
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">主軸彎矩 M3</div>
+                <div className="font-mono tabular-nums text-xs font-semibold text-slate-100 mt-0.5">
+                  {selectedForce.maxM3.toFixed(1)} kN·m
+                </div>
+              </div>
+            </div>
+
+            {/* Embedded 2D Force Diagram */}
+            <div className="pt-2 border-t border-slate-800/80">
+              <MemberForceDiagram frame={selectedFrame} force={selectedForce} compact />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onOpenRebar(selectedFrame.id)}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>於 CAD 配筋圖查看配筋</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Collapsible Bottom Control Dock (Zero Center Occlusion) */}
+      <div
+        className={`absolute left-1/2 -translate-x-1/2 z-20 w-[min(980px,95vw)] transition-transform duration-200 ease-out ${
+          dockCollapsed ? 'bottom-0 translate-y-[calc(100%-34px)]' : 'bottom-4 translate-y-0'
+        }`}
+      >
+        {/* Collapse / Expand Tab */}
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={() => setDockCollapsed((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1 text-[11px] font-medium text-slate-300 bg-[#111827] border border-b-0 border-slate-800 rounded-t-md hover:text-sky-300 transition-colors whitespace-nowrap"
+          >
+            {dockCollapsed ? (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                <span>展開 3D 控制列</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>隱藏控制列</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Main Horizontal Control Surface (Solid dark CAD panel — no backdrop-blur over WebGL) */}
+        <div className="rounded-lg bg-[#111827] border border-slate-800 px-4 py-3 shadow-2xl space-y-2.5">
+          {/* Row 1: Color Mode & Story Isolation */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Color Mode Segmented Control */}
+            <div className="flex items-center gap-1 rounded-md bg-[#090d16] p-1 border border-slate-800 overflow-x-auto">
+              {COLOR_MODE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setColorMode(opt.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    colorMode === opt.id
+                      ? 'bg-sky-500/20 text-sky-300'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Story Filter */}
+            <div className="flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <select
+                aria-label="樓層篩選"
+                value={storyFilter}
+                onChange={(e) => setStoryFilter(e.target.value)}
+                className="bg-[#090d16] border border-slate-700/90 rounded-md px-2 py-1.5 text-xs text-slate-200 font-mono focus:outline-none focus:border-sky-400"
+              >
+                <option value="ALL">全部樓層</option>
+                {[...model.stories].reverse().map((st) => (
+                  <option key={st.name} value={st.name}>
+                    僅顯示 {st.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Row 2: Display Layers & Camera Presets */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
+            {/* Layer Toggles */}
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowSlabs((v) => !v)}
+                className={`px-2.5 py-1 rounded border transition-colors whitespace-nowrap shrink-0 ${
+                  showSlabs
+                    ? 'border-sky-500/50 bg-sky-500/10 text-sky-300'
+                    : 'border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                樓板膜層
+              </button>
+              {model.walls && model.walls.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowWalls((v) => !v)}
+                  className={`px-2.5 py-1 rounded border transition-colors whitespace-nowrap shrink-0 ${
+                    showWalls
+                      ? 'border-sky-500/50 bg-sky-500/10 text-sky-300'
+                      : 'border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  剪力牆 ({model.walls.length})
+                </button>
+              )}
+            </div>
+
+            {/* Camera View Presets */}
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  ['iso', '等角 3D'],
+                  ['plan', '平面 XY'],
+                  ['elevX', '立面 X'],
+                  ['elevY', '立面 Y'],
+                ] as Array<[CameraPreset, string]>
+              ).map(([preset, label]) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleCameraPreset(preset)}
+                  className="px-2.5 py-1 text-xs text-slate-300 bg-[#090d16] border border-slate-800 rounded hover:border-slate-600 hover:text-white transition-colors whitespace-nowrap shrink-0"
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setStoryFilter('ALL');
+                  onSelectFrame(null);
+                  handleCameraPreset('iso');
+                }}
+                className="p-1.5 text-slate-400 bg-[#090d16] border border-slate-800 rounded hover:text-white hover:border-slate-600 transition-colors"
+                title="重設視角與顯示"
+                aria-label="重設視角與顯示"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

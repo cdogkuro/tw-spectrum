@@ -1,4 +1,4 @@
-export type ModuleId = 'seismic' | 'wind' | 'frame' | 'fem3d' | 'dynamics' | 'shearwall' | 'steel' | 'pipe';
+export type ModuleId = 'seismic' | 'wind' | 'frame' | 'fem3d' | 'dynamics' | 'shearwall' | 'steel' | 'pipe' | 'postcad';
 
 export interface PlatformModuleMeta {
   id: ModuleId;
@@ -161,6 +161,24 @@ export const PLATFORM_MODULES: PlatformModuleMeta[] = [
       'AASHTO LRFD 衝擊係數 IM、應力擴散 LLDF 與同軸左右輪重疊自動合併判定',
       'AWWA M11 環向挫屈檢核（含地下水位浮力係數 Rw）、內建 Howard 回填土反力模數 E\' 互動查表',
       'Peaking 隆起風險警示（D/t > 120）、最小安全覆土 Hmin 反算、覆土敏感度曲線與 Word／CSV 匯出',
+    ],
+    status: 'active',
+  },
+  {
+    id: 'postcad',
+    code: '09',
+    name: '結構配筋後處理與 CAD 繪圖系統 (POST-CAD)',
+    shortName: '配筋後處理 CAD',
+    codeStandard: '台灣混凝土結構設計規範（RC 梁柱配筋・ETABS / Midas Gen・DXF 出圖）',
+    folderPath: 'src/modules/postcad/',
+    description:
+      '整合 FrameScope 結構配筋後處理工作台，支援 ETABS（.mdb/.accdb/.xlsx）與 Midas Gen（.mgt/.xlsx）模型及內力匯入、互動式 3D 結構視圖、台灣混凝土規範 RC 梁柱配筋檢核、RC05 梁柱配筋標準圖面預覽，以及 AutoCAD DXF 配筋圖與工程專案檔匯出。',
+    capabilities: [
+      'ETABS（.mdb/.accdb/.xlsx）與 Midas Gen（.mgt/.xlsx）結構模型、內力與配筋結果直接匯入',
+      '互動式 Three.js 3D 結構視圖：樓層篩選、構件點選檢視彎矩／剪力／軸力包絡圖並快速定位配筋',
+      '依台灣混凝土結構設計規範執行 RC 梁柱撓曲、剪力與耐震細部配筋重算（或切換 Midas 原配筋）',
+      '即時預覽 RC05 梁柱配筋詳圖與鋼筋表，一鍵匯出標準圖層 AutoCAD DXF 配筋圖檔',
+      '本機 IndexedDB 工程專案存檔管理、.fsp.json 專案檔匯入匯出與平台雲端同步整合',
     ],
     status: 'active',
   },

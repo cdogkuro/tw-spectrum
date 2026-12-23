@@ -272,6 +272,7 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
       shearwall: published,
       steel: published,
       pipe: published,
+      postcad: published,
     });
     setErrorMsg(null);
   };
@@ -633,6 +634,8 @@ export const ContentAdminModal: React.FC<ContentAdminModalProps> = ({
                           <Wrench className="h-5 w-5" />
                         ) : mod.id === 'pipe' ? (
                           <CircleDot className="h-5 w-5" />
+                        ) : mod.id === 'postcad' ? (
+                          <Layers className="h-5 w-5" />
                         ) : (
                           <Activity className="h-5 w-5" />
                         )}

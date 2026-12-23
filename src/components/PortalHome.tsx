@@ -59,6 +59,7 @@ import type { SavedDynamicsRecord } from '../modules/dynamics/types/dynamics';
 import type { SavedShearWallRecord } from '../modules/shearwall/types/shearwall';
 import type { SavedSteelRecord } from '../modules/steel/types/steel';
 import type { SavedPipeRecord } from '../modules/pipe/types/pipe';
+import type { SavedPostCadRecord } from '../modules/postcad/storage/postCadAdapter';
 
 export interface PortalHomeProps {
   isDark: boolean;
@@ -81,6 +82,7 @@ export interface PortalHomeProps {
   savedShearWallRecords: SavedShearWallRecord[];
   savedSteelRecords: SavedSteelRecord[];
   savedPipeRecords: SavedPipeRecord[];
+  savedPostCadRecords: SavedPostCadRecord[];
   cloudDocsCount: number;
   cloudSyncTimeMap: Map<string, number>;
   cloudSyncBusy: boolean;
@@ -130,6 +132,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   savedShearWallRecords,
   savedSteelRecords,
   savedPipeRecords,
+  savedPostCadRecords,
   cloudDocsCount,
   cloudSyncTimeMap,
   cloudSyncBusy,
@@ -182,7 +185,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     (visibleModuleIdSet.has('dynamics') ? savedDynamicsRecords.length : 0) +
     (visibleModuleIdSet.has('shearwall') ? savedShearWallRecords.length : 0) +
     (visibleModuleIdSet.has('steel') ? savedSteelRecords.length : 0) +
-    (visibleModuleIdSet.has('pipe') ? savedPipeRecords.length : 0);
+    (visibleModuleIdSet.has('pipe') ? savedPipeRecords.length : 0) +
+    (visibleModuleIdSet.has('postcad') ? savedPostCadRecords.length : 0);
 
   const recentRecords = useMemo(() => {
     const seismicItems = visibleModuleIdSet.has('seismic')
@@ -281,6 +285,17 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
           updatedAt: rec.updatedAt,
         }))
       : [];
+    const postCadItems = visibleModuleIdSet.has('postcad')
+      ? savedPostCadRecords.map((rec) => ({
+          id: rec.id,
+          moduleId: 'postcad' as ModuleId,
+          moduleLabel: '09 · 配筋後處理 CAD',
+          name: rec.name,
+          siteLabel: `${rec.summary.designCode || 'RC'} · ${rec.summary.storyCount}F / ${rec.summary.frameCount} 構件`,
+          metricLabel: `${rec.summary.loadCaseCount} 載重組合${rec.summary.hasMidasRebar ? ' · Midas 配筋' : ''}`,
+          updatedAt: rec.updatedAt,
+        }))
+      : [];
     return [
       ...seismicItems,
       ...windItems,
@@ -290,6 +305,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
       ...shearwallItems,
       ...steelItems,
       ...pipeItems,
+      ...postCadItems,
     ]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 8);
@@ -302,6 +318,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
     savedShearWallRecords,
     savedSteelRecords,
     savedPipeRecords,
+    savedPostCadRecords,
     visibleModuleIdSet,
   ]);
 
@@ -903,7 +920,9 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                               ? savedShearWallRecords.length
                               : mod.id === 'steel'
                                 ? savedSteelRecords.length
-                                : savedPipeRecords.length;
+                                : mod.id === 'pipe'
+                                  ? savedPipeRecords.length
+                                  : savedPostCadRecords.length;
                 return (
                   <article
                     key={mod.id}
@@ -1195,6 +1214,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                                 <Wrench className="h-5 w-5" />
                               ) : mod.id === 'pipe' ? (
                                 <CircleDot className="h-5 w-5" />
+                              ) : mod.id === 'postcad' ? (
+                                <Layers className="h-5 w-5" />
                               ) : (
                                 <Activity className="h-5 w-5" />
                               )}

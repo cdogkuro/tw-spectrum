@@ -188,6 +188,8 @@ function parseModuleVisibilityDoc(data: Record<string, unknown>): PublishedModul
       typeof raw.shearwall === 'boolean' ? raw.shearwall : DEFAULT_PUBLISHED_MODULES.shearwall,
     steel: typeof raw.steel === 'boolean' ? raw.steel : DEFAULT_PUBLISHED_MODULES.steel,
     pipe: typeof raw.pipe === 'boolean' ? raw.pipe : DEFAULT_PUBLISHED_MODULES.pipe,
+    postcad:
+      typeof raw.postcad === 'boolean' ? raw.postcad : DEFAULT_PUBLISHED_MODULES.postcad,
   };
 }
 
@@ -204,7 +206,8 @@ export function sanitizeModuleVisibilityPayload(draft: PublishedModulesMap): {
     typeof draft.dynamics !== 'boolean' ||
     typeof draft.shearwall !== 'boolean' ||
     typeof draft.steel !== 'boolean' ||
-    typeof draft.pipe !== 'boolean'
+    typeof draft.pipe !== 'boolean' ||
+    typeof draft.postcad !== 'boolean'
   ) {
     return { valid: false, error: '模組上架狀態格式不正確，須為布林值。' };
   }
@@ -219,6 +222,7 @@ export function sanitizeModuleVisibilityPayload(draft: PublishedModulesMap): {
       shearwall: draft.shearwall,
       steel: draft.steel,
       pipe: draft.pipe,
+      postcad: draft.postcad,
     },
   };
 }
@@ -271,6 +275,7 @@ function parseModuleDescriptionsDoc(data: Record<string, unknown>): ModuleDescri
     shearwall: parseModuleDescriptionEntry(raw.shearwall, DEFAULT_MODULE_DESCRIPTIONS.shearwall),
     steel: parseModuleDescriptionEntry(raw.steel, DEFAULT_MODULE_DESCRIPTIONS.steel),
     pipe: parseModuleDescriptionEntry(raw.pipe, DEFAULT_MODULE_DESCRIPTIONS.pipe),
+    postcad: parseModuleDescriptionEntry(raw.postcad, DEFAULT_MODULE_DESCRIPTIONS.postcad),
   };
 }
 

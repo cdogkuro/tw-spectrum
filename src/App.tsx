@@ -30,6 +30,8 @@ import { SteelModule } from './modules/steel/SteelModule';
 import type { SavedSteelRecord } from './modules/steel/types/steel';
 import { PipeModule } from './modules/pipe/PipeModule';
 import type { SavedPipeRecord } from './modules/pipe/types/pipe';
+import { PostCadModule } from './modules/postcad/PostCadModule';
+import type { SavedPostCadRecord } from './modules/postcad/storage/postCadAdapter';
 import { exportUserManualDocx } from './utils/userManualDocx';
 import { logSessionLoginOnce, logUsageEvent } from './utils/usageLogger';
 import {
@@ -70,6 +72,7 @@ export default function App() {
   const [pendingShearWallRecordId, setPendingShearWallRecordId] = useState<string | null>(null);
   const [pendingSteelRecordId, setPendingSteelRecordId] = useState<string | null>(null);
   const [pendingPipeRecordId, setPendingPipeRecordId] = useState<string | null>(null);
+  const [pendingPostCadRecordId, setPendingPostCadRecordId] = useState<string | null>(null);
   const [savedSeismicRecords, setSavedSeismicRecords] = useState<SavedSpectrumRecord[]>([]);
   const [savedWindRecords, setSavedWindRecords] = useState<SavedWindRecord[]>([]);
   const [savedFrameRecords, setSavedFrameRecords] = useState<SavedFrameRecord[]>([]);
@@ -78,6 +81,7 @@ export default function App() {
   const [savedShearWallRecords, setSavedShearWallRecords] = useState<SavedShearWallRecord[]>([]);
   const [savedSteelRecords, setSavedSteelRecords] = useState<SavedSteelRecord[]>([]);
   const [savedPipeRecords, setSavedPipeRecords] = useState<SavedPipeRecord[]>([]);
+  const [savedPostCadRecords, setSavedPostCadRecords] = useState<SavedPostCadRecord[]>([]);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -141,6 +145,7 @@ export default function App() {
     shearwall: [],
     steel: [],
     pipe: [],
+    postcad: [],
   });
   const localHydratedRef = useRef(false);
 
@@ -182,6 +187,7 @@ export default function App() {
     setSavedShearWallRecords(all.shearwall);
     setSavedSteelRecords(all.steel);
     setSavedPipeRecords(all.pipe);
+    setSavedPostCadRecords(all.postcad);
     return all;
   }, []);
 
@@ -298,6 +304,7 @@ export default function App() {
       shearwall: savedShearWallRecords,
       steel: savedSteelRecords,
       pipe: savedPipeRecords,
+      postcad: savedPostCadRecords,
     }),
     [
       savedSeismicRecords,
@@ -308,6 +315,7 @@ export default function App() {
       savedShearWallRecords,
       savedSteelRecords,
       savedPipeRecords,
+      savedPostCadRecords,
     ]
   );
 
@@ -446,6 +454,13 @@ export default function App() {
     (next: SavedPipeRecord[]) => {
       setSavedPipeRecords(next);
       handleAutoBackupChangedRecords('pipe', next);
+    },
+    [handleAutoBackupChangedRecords]
+  );
+  const handlePostCadRecordsChanged = useCallback(
+    (next: SavedPostCadRecord[]) => {
+      setSavedPostCadRecords(next);
+      handleAutoBackupChangedRecords('postcad', next);
     },
     [handleAutoBackupChangedRecords]
   );
@@ -606,6 +621,8 @@ export default function App() {
         setPendingSteelRecordId(recordId);
       } else if (moduleId === 'pipe' && recordId) {
         setPendingPipeRecordId(recordId);
+      } else if (moduleId === 'postcad' && recordId) {
+        setPendingPostCadRecordId(recordId);
       }
       const modMeta = getModuleById(moduleId);
       void logUsageEvent({
@@ -707,6 +724,10 @@ export default function App() {
     setPendingPipeRecordId(null);
   }, []);
 
+  const handleConsumeInitialPostCadRecord = useCallback(() => {
+    setPendingPostCadRecordId(null);
+  }, []);
+
   const handleExportUserManual = useCallback(async () => {
     if (exportingManual) return;
     setExportingManual(true);
@@ -766,6 +787,7 @@ export default function App() {
           savedShearWallRecords={savedShearWallRecords}
           savedSteelRecords={savedSteelRecords}
           savedPipeRecords={savedPipeRecords}
+          savedPostCadRecords={savedPostCadRecords}
           cloudDocsCount={cloudDocs.filter((d) => visibleModuleIdsForSync.has(d.moduleId)).length}
           cloudSyncTimeMap={cloudSyncKeySet}
           cloudSyncBusy={syncBusy || loadingCloud}
@@ -899,6 +921,22 @@ export default function App() {
           exportingManual={exportingManual}
           showToast={showToast}
           onRecordsChanged={handlePipeRecordsChanged}
+        />
+      ) : effectiveRoute === 'postcad' ? (
+        <PostCadModule
+          isDark={isDark}
+          onToggleDark={handleToggleDark}
+          onBackHome={handleBackHome}
+          initialRecordId={pendingPostCadRecordId}
+          onConsumeInitialRecord={handleConsumeInitialPostCadRecord}
+          versionInfo={versionInfo}
+          onOpenVersionModal={() => setVersionModalOpen(true)}
+          onOpenAllowlistModal={() => setAllowlistModalOpen(true)}
+          onOpenContentAdmin={openContentAdmin}
+          onExportManual={() => void handleExportUserManual()}
+          exportingManual={exportingManual}
+          showToast={showToast}
+          onRecordsChanged={handlePostCadRecordsChanged}
         />
       ) : (
         <SeismicModule

@@ -1,0 +1,287 @@
+export type MemberType = 'column' | 'beam' | 'brace';
+
+export type LoadCaseCategory = 'gravity' | 'seismic' | 'wind' | 'combo' | 'modal';
+
+export type ColorMapMode = 'dcRatio' | 'momentM3' | 'shearV2' | 'axialP' | 'displacement';
+
+export type ActiveTab = 'viewport3d' | 'rebarCad';
+
+export type CheckStatus = 'ok' | 'warn' | 'fail';
+
+export interface ModelMetadata {
+  id: string;
+  name: string;
+  description: string;
+  units: {
+    force: string;
+    length: string;
+    moment: string;
+    displacement: string;
+  };
+  designCode: string;
+  source: 'demo' | 'bridge' | 'accdb' | 'midas' | 'json' | 'csv';
+  timestamp: string;
+  etabsVersion?: string;
+}
+
+export interface StoryDef {
+  name: string;
+  elevation: number; // meters
+  height: number; // meters
+}
+
+export interface NodeDef {
+  id: string;
+  x: number; // meters
+  y: number; // meters (plan Y in ETABS -> mapped to Z in Three.js)
+  z: number; // meters (vertical elevation in ETABS -> mapped to Y in Three.js)
+  story: string;
+  isSupport?: boolean;
+}
+
+export interface FrameDef {
+  id: string;
+  label: string;
+  memberId?: string; // Optional Midas Gen Member ID (BeamMember / ColumnMember)
+  type: MemberType;
+  story: string;
+  nodeI: string;
+  nodeJ: string;
+  section: string;
+  material: string;
+  width: number; // visual cross-section width (m)
+  depth: number; // visual cross-section depth (m)
+  length: number; // computed member length (m)
+}
+
+export interface LoadCaseDef {
+  id: string;
+  name: string;
+  category: LoadCaseCategory;
+  description: string;
+  period?: number; // seconds, for modal cases
+}
+
+export interface NodeDisplacement {
+  ux: number; // mm (ETABS X)
+  uy: number; // mm (ETABS Y)
+  uz: number; // mm (ETABS Z vertical)
+}
+
+export interface StoryResponse {
+  story: string;
+  elevation: number; // m
+  driftX: number; // dimensionless ratio e.g. 0.0038
+  driftY: number; // dimensionless ratio
+  shearX: number; // kN
+  shearY: number; // kN
+  overturningX: number; // kN·m
+  overturningY: number; // kN·m
+  maxDispX: number; // mm
+  maxDispY: number; // mm
+}
+
+export interface ForceStation {
+  ratio: number; // 0, 0.25, 0.5, 0.75, 1.0
+  dist: number; // m
+  p: number; // kN (negative = compression, positive = tension)
+  v2: number; // kN
+  m3: number; // kN·m
+}
+
+export interface FrameForceResult {
+  frameId: string;
+  maxP: number; // signed governing axial force (kN)
+  maxV2: number; // signed governing shear (kN)
+  maxM3: number; // signed governing major moment (kN·m)
+  dcRatio: number; // Design Demand/Capacity ratio
+  pmmRatio: number; // Flexural-axial interaction ratio
+  shearRatio: number; // Shear D/C ratio
+  governingNote: string;
+  stations: ForceStation[];
+}
+
+export interface ModalMode {
+  mode: number;
+  period: number; // sec
+  frequency: number; // Hz
+  ux: number; // % (0-100)
+  uy: number; // % (0-100)
+  rz: number; // % (0-100)
+  sumUx: number; // %
+  sumUy: number; // %
+  sumRz: number; // %
+  dominantDirection: 'X 平動' | 'Y 平動' | 'Z 扭轉' | '耦合振型';
+}
+
+export interface CaseResults {
+  caseId: string;
+  baseShearX: number; // kN
+  baseShearY: number; // kN
+  maxRoofDispX: number; // mm
+  maxRoofDispY: number; // mm
+  maxDriftX: number;
+  maxDriftY: number;
+  nodeDisplacements: Record<string, NodeDisplacement>;
+  storyResponses: StoryResponse[];
+  frameForces: Record<string, FrameForceResult>;
+}
+
+export interface WallDef {
+  id: string;
+  label: string;
+  story: string;
+  nodeIds: string[]; // 3 or 4 corner node IDs
+  thickness: number; // m
+}
+
+export interface MidasBarLayer {
+  rebarName: string; // e.g. 'D22', 'D19', '#7'
+  number: number; // bar count in this layer
+  diameterMm: number; // e.g. 22
+  layer: number; // 1 = outer, 2 = inner
+}
+
+export interface MidasStirrupInfo {
+  rebarName: string; // e.g. 'D13', 'D10'
+  number: number; // legs count
+  spacingCm: number; // cm (converted from m)
+  diameterMm: number;
+}
+
+export interface MidasBeamSectionRebar {
+  topCornerBars: MidasBarLayer[];
+  topMiddleBars: MidasBarLayer[];
+  bottomBars: MidasBarLayer[];
+  sideBar?: { rebarName: string; number: number; diameterMm: number };
+  mainStirrup?: MidasStirrupInfo;
+  secondaryStirrup?: MidasStirrupInfo;
+  reqAsTopCornerCm2?: number;
+  reqAsTopMiddleCm2?: number;
+  reqAsBottomCm2?: number;
+  reqAsTorsionCm2?: number;
+  reqAsStirrupCm2?: number;
+}
+
+export interface MidasBeamRebarDesign {
+  kind: 'beam';
+  memberId: number;
+  coverTopCm: number;
+  coverBottomCm: number;
+  coverSideCm: number;
+  iSection: MidasBeamSectionRebar;
+  mSection: MidasBeamSectionRebar;
+  jSection: MidasBeamSectionRebar;
+  summaryText: string;
+}
+
+export interface MidasColumnRebarDesign {
+  kind: 'column';
+  memberId: number;
+  coverCm: number;
+  cornerBar: { rebarName: string; number: number; diameterMm: number };
+  midMajorAxisBar: { rebarName: string; number: number; diameterMm: number };
+  midMinorAxisBar: { rebarName: string; number: number; diameterMm: number };
+  majorStirrup?: MidasStirrupInfo;
+  minorStirrup?: MidasStirrupInfo;
+  majorStirrupMid?: MidasStirrupInfo;
+  minorStirrupMid?: MidasStirrupInfo;
+  lcrEndICm?: number;
+  lcrEndJCm?: number;
+  reqCornerAsCm2?: number;
+  reqMajorAxisAsCm2?: number;
+  reqMinorAxisAsCm2?: number;
+  reqStirrupAsCm2?: number;
+  summaryText: string;
+}
+
+export type MidasMemberRebarDesign = MidasBeamRebarDesign | MidasColumnRebarDesign;
+
+export interface MidasMaterialSummary {
+  name: string;
+  fcMpa: number;
+  fcKgfCm2: number;
+  mainRebarGrade: string; // e.g. 'SD420W'
+  subRebarGrade: string; // e.g. 'SD280W'
+  designCode: string; // e.g. 'TWN-USD112'
+  rebarCode?: string; // e.g. 'CNS560(RC)'
+}
+
+export interface StructuralModel {
+  metadata: ModelMetadata;
+  stories: StoryDef[];
+  nodes: NodeDef[];
+  frames: FrameDef[];
+  walls?: WallDef[];
+  loadCases: LoadCaseDef[];
+  resultsByCase: Record<string, CaseResults>;
+  modalData: ModalMode[];
+  midasRebarByFrame?: Record<string, MidasMemberRebarDesign>;
+  midasMaterial?: MidasMaterialSummary;
+}
+
+export interface LocalSnapshot {
+  id: string;
+  name: string;
+  savedAt: string;
+  storyCount: number;
+  frameCount: number;
+  source: ModelMetadata['source'];
+  model: StructuralModel;
+}
+
+export function getCheckStatus(dcRatio: number): CheckStatus {
+  if (dcRatio > 1.0) return 'fail';
+  if (dcRatio >= 0.85) return 'warn';
+  return 'ok';
+}
+
+export function getCheckStatusLabel(status: CheckStatus): string {
+  switch (status) {
+    case 'fail':
+      return '超限';
+    case 'warn':
+      return '警示';
+    case 'ok':
+      return '合格';
+  }
+}
+
+/**
+ * Maps a normalized value t in [0, 1] onto an engineering thermal-spectral ramp
+ * (Cool Cyan -> Emerald -> Amber -> Crimson), calibrated for dark CAD visibility.
+ */
+export function sampleEngineeringColorHex(t: number, isDcMode = false): string {
+  const clamped = Math.max(0, Math.min(1, t));
+
+  if (isDcMode) {
+    // Direct D/C mapping where t = dcRatio / 1.2
+    const dc = t * 1.2;
+    if (dc > 1.0) return '#ef4444'; // Crimson (Overstressed)
+    if (dc >= 0.85) return '#f59e0b'; // Amber (Warning)
+    if (dc >= 0.65) return '#eab308'; // Yellow
+    if (dc >= 0.4) return '#10b981'; // Emerald
+    if (dc >= 0.2) return '#06b6d4'; // Cyan
+    return '#3b82f6'; // Deep Blue (Low utilization)
+  }
+
+  const stops: Array<[number, [number, number, number]]> = [
+    [0.0, [56, 189, 248]], // #38BDF8 sky
+    [0.33, [16, 185, 129]], // #10B981 emerald
+    [0.66, [245, 158, 11]], // #F59E0B amber
+    [1.0, [239, 68, 68]], // #EF4444 red
+  ];
+
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, c0] = stops[i];
+    const [t1, c1] = stops[i + 1];
+    if (clamped >= t0 && clamped <= t1) {
+      const local = (clamped - t0) / (t1 - t0 || 1);
+      const r = Math.round(c0[0] + (c1[0] - c0[0]) * local);
+      const g = Math.round(c0[1] + (c1[1] - c0[1]) * local);
+      const b = Math.round(c0[2] + (c1[2] - c0[2]) * local);
+      return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
+    }
+  }
+  return '#ef4444';
+}

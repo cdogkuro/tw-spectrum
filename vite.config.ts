@@ -129,6 +129,14 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+        'browserify-aes/browser.js': path.resolve(
+          __dirname,
+          'src/modules/postcad/utils/mdbCryptoStub.ts'
+        ),
+        'create-hash': path.resolve(
+          __dirname,
+          'src/modules/postcad/utils/mdbCryptoStub.ts'
+        ),
       },
     },
     server: {

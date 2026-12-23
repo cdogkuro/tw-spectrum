@@ -61,6 +61,10 @@ export function cloneModuleDescriptions(
       ...source.pipe,
       capabilities: [...source.pipe.capabilities],
     },
+    postcad: {
+      ...source.postcad,
+      capabilities: [...source.postcad.capabilities],
+    },
   };
 }
 

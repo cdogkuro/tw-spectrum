@@ -64,6 +64,11 @@ import {
   savePipeRecord,
 } from '../modules/pipe/storage/pipeStorage';
 import type { SavedPipeRecord } from '../modules/pipe/types/pipe';
+import {
+  listPostCadRecords,
+  savePostCadRecord,
+  type SavedPostCadRecord,
+} from '../modules/postcad/storage/postCadAdapter';
 
 export const CLOUD_PROJECTS_COLLECTION = 'cloud_projects';
 export const AUTO_SYNC_PREF_KEY = 'structural_platform_cloud_auto_sync_v1';
@@ -81,6 +86,7 @@ export const ALL_MODULE_IDS: ModuleId[] = [
   'shearwall',
   'steel',
   'pipe',
+  'postcad',
 ];
 
 export const MODULE_SHORT_LABELS: Record<ModuleId, string> = {
@@ -92,6 +98,7 @@ export const MODULE_SHORT_LABELS: Record<ModuleId, string> = {
   shearwall: '06 · 剪力牆與深樑',
   steel: '07 · 鋼構造與接頭',
   pipe: '08 · 埋地鋼管檢核',
+  postcad: '09 · 配筋後處理 CAD',
 };
 
 export interface LocalRecordsByModule {
@@ -103,6 +110,7 @@ export interface LocalRecordsByModule {
   shearwall: SavedShearWallRecord[];
   steel: SavedSteelRecord[];
   pipe: SavedPipeRecord[];
+  postcad: SavedPostCadRecord[];
 }
 
 export type AnySavedRecord =
@@ -113,7 +121,8 @@ export type AnySavedRecord =
   | SavedDynamicsRecord
   | SavedShearWallRecord
   | SavedSteelRecord
-  | SavedPipeRecord;
+  | SavedPipeRecord
+  | SavedPostCadRecord;
 
 export interface CloudProjectDoc {
   projectId: string;
@@ -324,6 +333,12 @@ export function extractProjectMeta(moduleId: ModuleId, rawRecord: AnySavedRecord
       metricLabel = `Δx/D ${Math.max(rec.summary.case1DeflectionPct, rec.summary.case2DeflectionPct).toFixed(2)}% (${rec.summary.overallPass ? 'OK' : 'NG'})`;
       break;
     }
+    case 'postcad': {
+      const rec = rawRecord as SavedPostCadRecord;
+      siteLabel = `${rec.summary.designCode || 'RC'} · ${rec.summary.storyCount}F / ${rec.summary.frameCount} 構件`;
+      metricLabel = `${rec.summary.loadCaseCount} 載重組合${rec.summary.hasMidasRebar ? ' · Midas 配筋' : ''}`;
+      break;
+    }
   }
 
   return {
@@ -374,7 +389,7 @@ export function saveLastSyncTime(epochMs: number): void {
 }
 
 export async function loadAllLocalRecords(): Promise<LocalRecordsByModule> {
-  const [seismic, wind, frame, fem3d, dynamics, shearwall, steel] = await Promise.all([
+  const [seismic, wind, frame, fem3d, dynamics, shearwall, steel, postcad] = await Promise.all([
     listSpectrumRecords().catch(() => [] as SavedSpectrumRecord[]),
     listWindRecords().catch(() => [] as SavedWindRecord[]),
     listFrameRecords().catch(() => [] as SavedFrameRecord[]),
@@ -382,9 +397,10 @@ export async function loadAllLocalRecords(): Promise<LocalRecordsByModule> {
     listDynamicsRecords().catch(() => [] as SavedDynamicsRecord[]),
     listShearWallRecords().catch(() => [] as SavedShearWallRecord[]),
     listSteelRecords().catch(() => [] as SavedSteelRecord[]),
+    listPostCadRecords().catch(() => [] as SavedPostCadRecord[]),
   ]);
   const pipe = listPipeRecords();
-  return { seismic, wind, frame, fem3d, dynamics, shearwall, steel, pipe };
+  return { seismic, wind, frame, fem3d, dynamics, shearwall, steel, pipe, postcad };
 }
 
 export async function restoreCloudProjectToLocal(cloudDoc: CloudProjectDoc): Promise<void> {
@@ -417,6 +433,9 @@ export async function restoreCloudProjectToLocal(cloudDoc: CloudProjectDoc): Pro
       break;
     case 'pipe':
       savePipeRecord(restored as SavedPipeRecord);
+      break;
+    case 'postcad':
+      await savePostCadRecord(restored as SavedPostCadRecord);
       break;
   }
 }
@@ -666,6 +685,7 @@ export function exportUnifiedBackupFile(localByModule: LocalRecordsByModule): nu
       shearwall: localByModule.shearwall,
       steel: localByModule.steel,
       pipe: localByModule.pipe,
+      postcad: localByModule.postcad,
     },
   };
 
