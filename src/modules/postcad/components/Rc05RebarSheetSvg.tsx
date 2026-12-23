@@ -1,9 +1,11 @@
 import React, { useEffect, useRef } from 'react';
 import {
+  BeamElevationRowData,
   BeamRebarDesignResult,
   BeamZoneRebar,
   ColumnRebarDesignResult,
   ConcreteDesignParams,
+  isTopRoofStory,
   RebarDesignResult,
 } from '../utils/twConcreteCode';
 
@@ -810,6 +812,7 @@ interface Rc05RebarSheetSvgProps {
   continuousJointSupports?: boolean[];
   continuousJointLabels?: Array<string | null>;
   continuousJointWidthsCm?: number[];
+  stackedElevationRows?: BeamElevationRowData[];
   allBeamDesigns?: BeamRebarDesignResult[];
   storyOrder?: string[];
   sectionSheetIndex?: number;
@@ -836,6 +839,7 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
   continuousJointSupports,
   continuousJointLabels,
   continuousJointWidthsCm,
+  stackedElevationRows,
   allBeamDesigns,
   storyOrder,
   sectionSheetIndex = 0,
@@ -1096,6 +1100,8 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
             continuousJointSupports={continuousJointSupports}
             continuousJointLabels={continuousJointLabels}
             continuousJointWidthsCm={continuousJointWidthsCm}
+            stackedElevationRows={stackedElevationRows}
+            storyOrder={storyOrder}
             sectionPage={activeSectionPage}
             totalBeamCount={sectionBeamsSource.length}
             sectionScopeLabel={sectionScopeLabel}
@@ -1103,6 +1109,7 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
             params={params}
             beamStyle={beamStyle}
             beamViewMode={beamViewMode}
+            theme={theme}
             pal={pal}
             layers={layers}
             pxPerCm={pxPerCm}
@@ -1295,12 +1302,373 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
   );
 };
 
+interface BeamElevColors {
+  bg: string;
+  col: string;
+  beam: string;
+  rebar: string;
+  stirrup: string;
+  title: string;
+}
+
+const BEAM_ELEV_COLORS: Record<Rc05ColorTheme, BeamElevColors> = {
+  cadDark: {
+    bg: '#000000',
+    col: '#ffff00',
+    beam: '#ff00ff',
+    rebar: '#ff0000',
+    stirrup: '#00ff00',
+    title: '#00ffff',
+  },
+  printLight: {
+    bg: '#ffffff',
+    col: '#b45309',
+    beam: '#a21caf',
+    rebar: '#dc2626',
+    stirrup: '#15803d',
+    title: '#0369a1',
+  },
+};
+
+interface ComputedJointGeom {
+  x: number;
+  w: number;
+  wCm: number;
+  hasCol: boolean;
+  label: string | null;
+}
+
+interface ComputedSpanGeom {
+  span: BeamRebarDesignResult;
+  x: number;
+  w: number;
+  hPx: number;
+  endCm: number;
+  midCm: number;
+  endPx: number;
+  isSelected: boolean;
+}
+
+interface ComputedElevationRowLayout {
+  row: BeamElevationRowData;
+  beamTopY: number;
+  maxBeamPxH: number;
+  minBeamPxH: number;
+  stubPx: number;
+  joints: ComputedJointGeom[];
+  spans: ComputedSpanGeom[];
+  totalLeftX: number;
+  totalW: number;
+}
+
+interface ComputedElevationSheetLayout {
+  rows: ComputedElevationRowLayout[];
+  pxPerCmX: number;
+  pxPerCmY: number;
+}
+
+function buildFallbackElevationRows(
+  design: BeamRebarDesignResult,
+  continuousSpans?: BeamRebarDesignResult[],
+  continuousJointSupports?: boolean[],
+  continuousJointLabels?: Array<string | null>,
+  continuousJointWidthsCm?: number[],
+  storyOrder?: string[]
+): BeamElevationRowData[] {
+  const spans =
+    continuousSpans && continuousSpans.length >= 2 ? continuousSpans : [design];
+  const nSpans = spans.length;
+  const defaultColW = Math.max(50, Math.round((design.b * 1.25) / 5) * 5);
+  const jointSupports = Array.from({ length: nSpans + 1 }, (_, i) => {
+    if (i === 0 || i === nSpans) return true;
+    return continuousJointSupports && continuousJointSupports.length === nSpans + 1
+      ? Boolean(continuousJointSupports[i])
+      : true;
+  });
+  const jointLabels = Array.from({ length: nSpans + 1 }, (_, i) =>
+    continuousJointLabels && continuousJointLabels.length === nSpans + 1
+      ? continuousJointLabels[i]
+      : null
+  );
+  const jointWidthsCm = Array.from({ length: nSpans + 1 }, (_, i) => {
+    if (!jointSupports[i]) return 0;
+    if (
+      continuousJointWidthsCm &&
+      continuousJointWidthsCm.length === nSpans + 1 &&
+      continuousJointWidthsCm[i] > 0
+    ) {
+      return continuousJointWidthsCm[i];
+    }
+    if (i < nSpans && spans[i].leftColWidthCm && spans[i].leftColWidthCm! > 0) {
+      return spans[i].leftColWidthCm!;
+    }
+    if (i > 0 && spans[i - 1].rightColWidthCm && spans[i - 1].rightColWidthCm! > 0) {
+      return spans[i - 1].rightColWidthCm!;
+    }
+    return defaultColW;
+  });
+
+  return [
+    {
+      story: design.story,
+      elevation: 0,
+      isTopStory: isTopRoofStory(design.story, storyOrder),
+      isActiveStory: true,
+      spans,
+      jointSupports,
+      jointLabels,
+      jointWidthsCm,
+    },
+  ];
+}
+
+function computeBeamElevationLayout(
+  design: BeamRebarDesignResult,
+  inputRows: BeamElevationRowData[],
+  availElevW: number,
+  innerInset: number,
+  pxPerCm: number
+): ComputedElevationSheetLayout {
+  const safeRows = inputRows.length > 0 ? inputRows : buildFallbackElevationRows(design);
+  const rowCount = safeRows.length;
+
+  const rowTotalRealCm = safeRows.map((row) => {
+    const nSpans = row.spans.length;
+    const defColW = Math.max(50, Math.round(((row.spans[0]?.b || design.b) * 1.25) / 5) * 5);
+    const totalSpanCm = row.spans.reduce((acc, s) => acc + Math.max(s.lengthCm, 50), 0);
+    let totalColsCm = 0;
+    for (let i = 0; i <= nSpans; i++) {
+      const hasCol = i === 0 || i === nSpans ? true : Boolean(row.jointSupports[i] ?? true);
+      if (!hasCol) continue;
+      const w =
+        row.jointWidthsCm[i] && row.jointWidthsCm[i] > 0
+          ? row.jointWidthsCm[i]
+          : i < nSpans && row.spans[i].leftColWidthCm
+          ? row.spans[i].leftColWidthCm!
+          : i > 0 && row.spans[i - 1].rightColWidthCm
+          ? row.spans[i - 1].rightColWidthCm!
+          : defColW;
+      totalColsCm += w;
+    }
+    return totalSpanCm + totalColsCm;
+  });
+
+  const maxRealWidthCm = Math.max(...rowTotalRealCm, 200);
+  const maxBeamCm = Math.max(
+    ...safeRows.flatMap((r) => r.spans.map((s) => s.h)),
+    40
+  );
+
+  // Horizontal scale fills the elevation width cleanly without ever clipping
+  const maxFitPxX = availElevW / Math.max(maxRealWidthCm, 1);
+  const comfortMinPxX = Math.min((availElevW * 0.88) / Math.max(maxRealWidthCm, 1), pxPerCm * 2.2);
+  const pxPerCmX = Math.min(maxFitPxX, Math.max(pxPerCm, comfortMinPxX));
+
+  // Sleek Taiwan CAD longitudinal beam proportion (~46-66px deep depending on row count)
+  const targetBeamH = rowCount >= 3 ? 48 : rowCount === 2 ? 54 : 64;
+  const pxPerCmY = Math.min(
+    (targetBeamH + 14) / Math.max(maxBeamCm, 40),
+    Math.max(pxPerCmX, targetBeamH / Math.max(maxBeamCm, 40))
+  );
+
+  const usableTop = innerInset + 18;
+  const usableBottom = 834;
+  const usableH = usableBottom - usableTop;
+  const rowPitch = usableH / rowCount;
+
+  const computedRows: ComputedElevationRowLayout[] = safeRows.map((row, rowIdx) => {
+    const nSpans = row.spans.length;
+    const defColW = Math.max(50, Math.round(((row.spans[0]?.b || design.b) * 1.25) / 5) * 5);
+    const jointSupports = Array.from({ length: nSpans + 1 }, (_, i) =>
+      i === 0 || i === nSpans ? true : Boolean(row.jointSupports[i] ?? true)
+    );
+    const jointWidthsCm = Array.from({ length: nSpans + 1 }, (_, i) => {
+      if (!jointSupports[i]) return 0;
+      if (row.jointWidthsCm[i] && row.jointWidthsCm[i] > 0) return row.jointWidthsCm[i];
+      if (i < nSpans && row.spans[i].leftColWidthCm && row.spans[i].leftColWidthCm! > 0) {
+        return row.spans[i].leftColWidthCm!;
+      }
+      if (i > 0 && row.spans[i - 1].rightColWidthCm && row.spans[i - 1].rightColWidthCm! > 0) {
+        return row.spans[i - 1].rightColWidthCm!;
+      }
+      return defColW;
+    });
+
+    const jointWidthsPx = jointWidthsCm.map((wCm, i) =>
+      jointSupports[i] ? Math.max(18, wCm * pxPerCmX) : 0
+    );
+    const totalSpanPx = row.spans.reduce((acc, s) => acc + Math.max(s.lengthCm, 50) * pxPerCmX, 0);
+    const totalW = totalSpanPx + jointWidthsPx.reduce((acc, w) => acc + w, 0);
+    const totalLeftX = 700 - totalW / 2;
+
+    const maxBeamPxH = Math.max(...row.spans.map((s) => s.h * pxPerCmY), 38);
+    const minBeamPxH = Math.min(...row.spans.map((s) => s.h * pxPerCmY), maxBeamPxH);
+    const stubPx = Math.max(15, Math.min(24, maxBeamPxH * 0.38));
+
+    // Center each row inside its vertical slot, leaving space above for top bar flags & below for cyan title
+    const slotCenterY =
+      rowCount === 1
+        ? 410
+        : usableTop + rowPitch * (rowIdx + 0.5) - 6;
+    const beamTopY = Math.round(slotCenterY - maxBeamPxH / 2);
+
+    const joints: ComputedJointGeom[] = [];
+    const spans: ComputedSpanGeom[] = [];
+    let cursorX = totalLeftX;
+    for (let i = 0; i < nSpans; i++) {
+      const hasCol = jointSupports[i];
+      const jw = jointWidthsPx[i];
+      joints.push({
+        x: cursorX,
+        w: jw,
+        wCm: jointWidthsCm[i],
+        hasCol,
+        label: row.jointLabels[i] ?? null,
+      });
+      cursorX += jw;
+
+      const sp = row.spans[i];
+      const spLen = Math.max(sp.lengthCm, 50);
+      const spW = spLen * pxPerCmX;
+      const hPx = Math.max(36, sp.h * pxPerCmY);
+      const endCm = Math.min(sp.endZoneLengthCm, Math.floor(spLen * 0.42));
+      const midCm = Math.max(0, sp.lengthCm - endCm * 2);
+      // Ensure confinement zone has readable width (~22% to 35% of span) while honoring actual endCm
+      const rawEndPx = endCm * pxPerCmX;
+      const endPx = Math.max(Math.min(spW * 0.28, 72), Math.min(spW * 0.36, rawEndPx));
+
+      spans.push({
+        span: sp,
+        x: cursorX,
+        w: spW,
+        hPx,
+        endCm,
+        midCm,
+        endPx,
+        isSelected:
+          sp.frameId === design.frameId ||
+          Boolean(sp.mergedFrameIds?.includes(design.frameId)),
+      });
+      cursorX += spW;
+    }
+    joints.push({
+      x: cursorX,
+      w: jointWidthsPx[nSpans],
+      wCm: jointWidthsCm[nSpans],
+      hasCol: true,
+      label: row.jointLabels[nSpans] ?? null,
+    });
+
+    return {
+      row,
+      beamTopY,
+      maxBeamPxH,
+      minBeamPxH,
+      stubPx,
+      joints,
+      spans,
+      totalLeftX,
+      totalW,
+    };
+  });
+
+  return { rows: computedRows, pxPerCmX, pxPerCmY };
+}
+
+/** Format layered metric rebar labels matching Taiwan CAD style (e.g. ['2-D10', '2-D10'] or ['4-D25']) */
+function formatZoneLayerMetricLabels(zone: BeamZoneRebar, side: 'top' | 'bot'): string[] {
+  const barName = side === 'top' ? zone.topBar.metricName : zone.botBar.metricName;
+  const layers = side === 'top' ? zone.topLayers : zone.botLayers;
+  const totalCount = side === 'top' ? zone.topCount : zone.botCount;
+  if (layers && layers[1] > 0) {
+    return [`${layers[0]}-${barName}`, `${layers[1]}-${barName}`];
+  }
+  return [`${totalCount}-${barName}`];
+}
+
+/** Crisp horizontal yellow zigzag break-line matching AutoCAD column cut style */
+const CadZigzagBreakH: React.FC<{
+  x1: number;
+  x2: number;
+  y: number;
+  stroke: string;
+}> = ({ x1, x2, y, stroke }) => {
+  const mid = (x1 + x2) / 2;
+  const w = Math.max(8, x2 - x1);
+  const ext = Math.min(7, Math.max(4, w * 0.14));
+  const halfZig = Math.min(4.2, Math.max(2.4, w * 0.09));
+  const z = 4.2;
+  const d = `M ${x1 - ext} ${y} L ${mid - halfZig * 1.5} ${y} L ${mid - halfZig * 0.6} ${y - z} L ${mid + halfZig * 0.6} ${y + z} L ${mid + halfZig * 1.5} ${y} L ${x2 + ext} ${y}`;
+  return <path d={d} fill="none" stroke={stroke} strokeWidth="1.2" strokeLinejoin="miter" />;
+};
+
+/** Green vertical leader stem with dot(s) on red bars and right-pointing metric bar flags */
+const RebarLeaderFlag: React.FC<{
+  x: number;
+  barYs: number[];
+  labels: string[];
+  direction: 'up' | 'down';
+  beamEdgeY: number;
+  color: string;
+  fontSize: number;
+}> = ({ x, barYs, labels, direction, beamEdgeY, color, fontSize }) => {
+  if (labels.length === 0) return null;
+  const tickLen = Math.max(7, fontSize * 0.85);
+  const rowStep = fontSize + 2.5;
+  const tickYs =
+    direction === 'up'
+      ? labels.map((_, i) => beamEdgeY - 12 - (labels.length - 1 - i) * rowStep)
+      : labels.map((_, i) => beamEdgeY + 14 + i * rowStep);
+
+  const startBarY =
+    direction === 'up'
+      ? Math.max(...barYs)
+      : Math.min(...barYs);
+  const endStemY =
+    direction === 'up'
+      ? Math.min(...tickYs)
+      : Math.max(...tickYs);
+
+  return (
+    <g>
+      {/* Vertical green leader stem */}
+      <line x1={x} y1={startBarY} x2={x} y2={endStemY} stroke={color} strokeWidth="1.05" />
+      {/* Filled green dot(s) directly on red rebar line(s) */}
+      {barYs.map((by, idx) => (
+        <circle key={`dot-${idx}`} cx={x} cy={by} r={1.85} fill={color} stroke="none" />
+      ))}
+      {/* Right-pointing horizontal tick + green metric text per layer */}
+      {labels.map((lbl, idx) => {
+        const ty = tickYs[idx];
+        return (
+          <g key={`lbl-${idx}`}>
+            <line x1={x} y1={ty} x2={x + tickLen} y2={ty} stroke={color} strokeWidth="1.05" />
+            <text
+              x={x + tickLen + 2}
+              y={ty + fontSize * 0.34}
+              textAnchor="start"
+              fill={color}
+              fontSize={fontSize}
+              fontWeight="500"
+              fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+            >
+              {lbl}
+            </text>
+          </g>
+        );
+      })}
+    </g>
+  );
+};
+
 const Rc05BeamContent: React.FC<{
   design: BeamRebarDesignResult;
   continuousSpans?: BeamRebarDesignResult[];
   continuousJointSupports?: boolean[];
   continuousJointLabels?: Array<string | null>;
   continuousJointWidthsCm?: number[];
+  stackedElevationRows?: BeamElevationRowData[];
+  storyOrder?: string[];
   sectionPage: BeamSectionSheetPage | null;
   totalBeamCount: number;
   sectionScopeLabel?: string;
@@ -1308,6 +1676,7 @@ const Rc05BeamContent: React.FC<{
   params: ConcreteDesignParams;
   beamStyle: Rc05BeamStyle;
   beamViewMode: Rc05BeamViewMode;
+  theme: Rc05ColorTheme;
   pal: Palette;
   layers: Rc05LayerVisibility;
   pxPerCm: number;
@@ -1319,21 +1688,26 @@ const Rc05BeamContent: React.FC<{
   continuousJointSupports,
   continuousJointLabels,
   continuousJointWidthsCm,
+  stackedElevationRows,
+  storyOrder,
   sectionPage,
   totalBeamCount,
   sectionScopeLabel,
   innerInset,
   params,
-  beamStyle,
+  beamStyle: _beamStyle,
   beamViewMode,
+  theme,
   pal,
   layers,
   pxPerCm,
   drawingScale,
   scaleLabel,
 }) => {
+  void _beamStyle;
   const spans =
     continuousSpans && continuousSpans.length >= 2 ? continuousSpans : [design];
+  void spans;
 
   // === DEDICATED FULL-WIDTH CONSOLIDATED BEAM CROSS-SECTIONS SHEET (所有梁橫斷面集中分類與自動分頁) ===
   if (beamViewMode === 'sections' && sectionPage) {
@@ -1536,1296 +1910,597 @@ const Rc05BeamContent: React.FC<{
     );
   }
 
-  // === DEDICATED FULL-WIDTH BEAM LONGITUDINAL ELEVATION SHEET (梁縱斷面圖，全幅置中於 x=700) ===
-  // Multi-span continuous beam layout when adjacent collinear beams exist
-  // Auto-fits horizontal scale if total chain exceeds sheet printable width so continuous beams are NEVER interrupted/clipped
-  const availElevW = Math.max(1080, 1400 - innerInset * 2 - 110);
+  // === DEDICATED FULL-WIDTH TAIWAN CAD BEAM LONGITUDINAL ELEVATION SHEET ===
+  // Matches authentic AutoCAD continuous RC beam elevation style:
+  // Pure black background, Yellow columns with zigzag break lines (top story flush),
+  // Magenta beam concrete outlines, Red longitudinal bars with nested 90° hooks,
+  // Green 3-zone stirrup dividers + inline dot-ended D-metric callouts + stacked bar leader flags,
+  // Cyan underlined "{story} {label} ({b}x{h})" span titles.
+  const availElevW = Math.max(1080, 1400 - innerInset * 2 - 80);
+  const elevColors = BEAM_ELEV_COLORS[theme];
+  const resolvedRows =
+    stackedElevationRows && stackedElevationRows.length > 0
+      ? stackedElevationRows
+      : buildFallbackElevationRows(
+          design,
+          continuousSpans,
+          continuousJointSupports,
+          continuousJointLabels,
+          continuousJointWidthsCm,
+          storyOrder
+        );
 
-  if (spans.length >= 2) {
-    const nSpans = spans.length;
-    const jointSupports: boolean[] = Array.from({ length: nSpans + 1 }, (_, i) => {
-      if (i === 0 || i === nSpans) return true;
-      return continuousJointSupports && continuousJointSupports.length === nSpans + 1
-        ? Boolean(continuousJointSupports[i])
-        : true;
-    });
+  const layout = computeBeamElevationLayout(
+    design,
+    resolvedRows,
+    availElevW,
+    innerInset,
+    pxPerCm
+  );
 
-    const defaultColWidthCm = Math.max(50, Math.round((design.b * 1.25) / 5) * 5);
-    const jointWidthsCm: number[] = Array.from({ length: nSpans + 1 }, (_, i) => {
-      if (!jointSupports[i]) return 0;
-      if (
-        continuousJointWidthsCm &&
-        continuousJointWidthsCm.length === nSpans + 1 &&
-        continuousJointWidthsCm[i] > 0
-      ) {
-        return continuousJointWidthsCm[i];
-      }
-      if (i < nSpans && spans[i].leftColWidthCm && spans[i].leftColWidthCm! > 0) {
-        return spans[i].leftColWidthCm!;
-      }
-      if (i > 0 && spans[i - 1].rightColWidthCm && spans[i - 1].rightColWidthCm! > 0) {
-        return spans[i - 1].rightColWidthCm!;
-      }
-      return defaultColWidthCm;
-    });
-    const colStubCm = 65;
-    const totalSpanCm = spans.reduce((acc, s) => acc + Math.max(s.lengthCm, 50), 0);
-    const totalColsCm = jointWidthsCm.reduce((acc, w) => acc + w, 0);
-    const totalRealWidthCm = totalSpanCm + totalColsCm;
-    const maxBeamCm = Math.max(...spans.map((s) => s.h), 40);
+  return (
+    <g clipPath="url(#rc05-full-clip)">
+      {/* Pure CAD black canvas inside beam elevation drawing frame (white in printLight) */}
+      <rect
+        data-cad-bg="true"
+        x={innerInset + 1}
+        y={innerInset + 1}
+        width={1400 - innerInset * 2 - 2}
+        height={850 - innerInset}
+        fill={elevColors.bg}
+      />
 
-    // Compute balanced uninterrupted full-span scale (boost short chains gently; auto-fit long chains without clipping)
-    const maxFitPxX = availElevW / Math.max(totalRealWidthCm, 1);
-    const comfortableMinPxX = Math.min(780 / Math.max(totalRealWidthCm, 1), pxPerCm * 2.0);
-    const pxPerCmX = Math.min(maxFitPxX, Math.max(pxPerCm, comfortableMinPxX));
-    const maxVerticalScale = 340 / (maxBeamCm + colStubCm * 2);
-    const pxPerCmY = Math.min(
-      maxVerticalScale,
-      Math.max(pxPerCmX, 68 / Math.max(maxBeamCm, 40))
-    );
-    const isAutoScaled = Math.abs(pxPerCmX - pxPerCm) > pxPerCm * 0.02;
-    const effectiveScaleDenom = Math.max(1, Math.round(drawingScale * (pxPerCm / pxPerCmX)));
-    const effectiveScaleLabel = isAutoScaled ? `全跨自動比例 1:${effectiveScaleDenom}` : scaleLabel;
+      {layout.rows.map((rowLayout, rIdx) => {
+        const { row, beamTopY, maxBeamPxH, minBeamPxH, stubPx, joints, spans: spanGeom } = rowLayout;
+        const nSpans = spanGeom.length;
+        const leftCol = joints[0];
+        const rightCol = joints[nSpans];
 
-    const jointWidthsPx = jointWidthsCm.map((wCm, i) =>
-      jointSupports[i] ? Math.max(10, wCm * pxPerCmX) : 0
-    );
-    const colStubPx = Math.max(38, Math.min(74, colStubCm * pxPerCmY));
-    const totalW =
-      totalSpanCm * pxPerCmX + jointWidthsPx.reduce((acc, w) => acc + w, 0);
-    const totalLeftX = 700 - totalW / 2;
-    const baseBeamPxH = maxBeamCm * pxPerCmY;
-    const beamTopY = Math.round(356 - baseBeamPxH / 2);
+        // Vertical rebar tracks inside beam depth
+        const barCoverPx = Math.max(4.5, Math.min(7.5, minBeamPxH * 0.11));
+        const layerGapPx = Math.max(3.5, Math.min(5.0, minBeamPxH * 0.085));
+        const yTop1 = beamTopY + barCoverPx;
+        const yTop2 = yTop1 + layerGapPx;
+        const yBot1Base = beamTopY + minBeamPxH - barCoverPx;
+        const yBot2Base = yBot1Base - layerGapPx;
 
-    // Precompute support & span pixel geometry using actual column widths
-    const jointGeom: Array<{ x: number; w: number; wCm: number; hasCol: boolean }> = [];
-    const spanGeom: Array<{
-      span: BeamRebarDesignResult;
-      x: number;
-      w: number;
-      hPx: number;
-      endCm: number;
-      midCm: number;
-      endPx: number;
-      isSelected: boolean;
-    }> = [];
+        // Exterior hook positions inside left & right exterior columns
+        const hookInsetL = Math.max(4.5, Math.min(9, leftCol.w * 0.16));
+        const hookInsetR = Math.max(4.5, Math.min(9, rightCol.w * 0.16));
+        const hookXLeft1 = leftCol.x + hookInsetL;
+        const hookXLeft2 = hookXLeft1 + Math.max(4, Math.min(5.5, leftCol.w * 0.11));
+        const hookXRight1 = rightCol.x + rightCol.w - hookInsetR;
+        const hookXRight2 = hookXRight1 - Math.max(4, Math.min(5.5, rightCol.w * 0.11));
+        const hookDrop1 = Math.min(minBeamPxH * 0.48, 22);
+        const hookDrop2 = Math.max(10, hookDrop1 - 3);
 
-    let cursorX = totalLeftX;
-    for (let i = 0; i < nSpans; i++) {
-      const hasCol = jointSupports[i];
-      const jw = jointWidthsPx[i];
-      jointGeom.push({ x: cursorX, w: jw, wCm: jointWidthsCm[i], hasCol });
-      cursorX += jw;
+        // Determine if continuous 2nd layer exists across entire chain
+        const allTopL2 = spanGeom.every(
+          (g) =>
+            g.span.zones.left.topLayers[1] > 0 &&
+            g.span.zones.mid.topLayers[1] > 0 &&
+            g.span.zones.right.topLayers[1] > 0
+        );
+        const allBotL2 = spanGeom.every(
+          (g) =>
+            g.span.zones.left.botLayers[1] > 0 &&
+            g.span.zones.mid.botLayers[1] > 0 &&
+            g.span.zones.right.botLayers[1] > 0
+        );
 
-      const sp = spans[i];
-      const spLen = Math.max(sp.lengthCm, 50);
-      const spW = spLen * pxPerCmX;
-      const hPx = sp.h * pxPerCmY;
-      const endCm = Math.min(sp.endZoneLengthCm, Math.floor(spLen * 0.45));
-      const midCm = Math.max(0, sp.lengthCm - endCm * 2);
-      spanGeom.push({
-        span: sp,
-        x: cursorX,
-        w: spW,
-        hPx,
-        endCm,
-        midCm,
-        endPx: Math.min(spW * 0.45, endCm * pxPerCmX),
-        isSelected: sp.frameId === design.frameId,
-      });
-      cursorX += spW;
-    }
-    // Right-most exterior support
-    jointGeom.push({
-      x: cursorX,
-      w: jointWidthsPx[nSpans],
-      wCm: jointWidthsCm[nSpans],
-      hasCol: true,
-    });
+        const botLeftAnchorX = leftCol.x + Math.max(10, Math.min(leftCol.w * 0.36, 18));
+        const botRightAnchorX =
+          rightCol.x + rightCol.w - Math.max(10, Math.min(rightCol.w * 0.36, 18));
 
-    const leftCol = jointGeom[0];
-    const rightCol = jointGeom[nSpans];
-    const coverPx = Math.max(4, (params.cover + design.stirrupBar.db) * pxPerCmY);
-    const hookSetbackPxLeft = Math.min(leftCol.w * 0.35, Math.max(4, 7 * pxPerCmX));
-    const hookSetbackPxRight = Math.min(rightCol.w * 0.35, Math.max(4, 7 * pxPerCmX));
-    const hookXLeft = leftCol.x + hookSetbackPxLeft;
-    const hookXRight = rightCol.x + rightCol.w - hookSetbackPxRight;
-    const yTopMain = beamTopY + coverPx;
-    const yTopExtra = yTopMain + Math.max(3.5, 6 * pxPerCmY);
-    const minBotH = Math.min(...spanGeom.map((g) => g.hPx));
-    const yBotMain = beamTopY + minBotH - coverPx;
-    const hookDropPx = Math.min(minBotH * 0.65, Math.max(16, 36 * pxPerCmY));
-    const dbMain = Math.max(design.zones.left.topBar.db, design.zones.mid.botBar.db);
-    const ldhCm = Math.max(20, Math.round((0.075 * params.fy * dbMain) / Math.sqrt(params.fc)));
-    const chainTitle = spans.map((s) => s.label).join(' — ');
-
-    // Build continuous bottom soffit path across all spans & interior joints so the beam reads as one unbroken element
-    const beamStartX = leftCol.x + leftCol.w;
-    const beamEndX = rightCol.x;
-    const soffitPoints: string[] = [];
-    for (let i = 0; i < nSpans; i++) {
-      const g = spanGeom[i];
-      const yBot = beamTopY + g.hPx;
-      if (i === 0) {
-        soffitPoints.push(`M ${beamStartX} ${yBot}`);
-      } else {
-        soffitPoints.push(`L ${g.x} ${yBot}`);
-      }
-      soffitPoints.push(`L ${g.x + g.w} ${yBot}`);
-      if (i < nSpans - 1) {
-        const nextG = spanGeom[i + 1];
-        const nextYBot = beamTopY + nextG.hPx;
-        if (Math.abs(nextYBot - yBot) > 0.5) {
-          soffitPoints.push(`L ${g.x + g.w} ${nextYBot}`);
-        }
-      }
-    }
-    const soffitPathD = soffitPoints.join(' ');
-
-    return (
-      <g>
-        <g clipPath="url(#rc05-full-clip)">
-          <g>
-            {/* 1. Continuous Unbroken Concrete Beam & Support Columns (columns stop cleanly at top/soffit of beam) */}
+        return (
+          <g key={`elev-row-${row.story}-${rIdx}`}>
+            {/* === 1. YELLOW COLUMNS WITH ZIGZAG BREAK LINES (Roof stops flush at beamTopY) === */}
             {layers.conc && (
-              <g>
-                {/* Continuous beam concrete fill across all spans & interior joints */}
-                {spanGeom.map((g, si) => (
-                  <rect
-                    key={`sp-fill-${si}`}
-                    x={g.x}
-                    y={beamTopY}
-                    width={g.w}
-                    height={g.hPx}
-                    fill={g.isSelected ? 'rgba(56, 189, 248, 0.09)' : pal.concFill}
-                    stroke="none"
-                  />
-                ))}
-
-                {/* Support Columns (exterior + interior column joints only; non-column interior nodes have NO column) */}
-                {jointGeom.map((jg, ci) => {
+              <g stroke={elevColors.col} fill="none" strokeWidth="1.25">
+                {joints.map((jg, ci) => {
                   if (!jg.hasCol) return null;
-                  const cx = jg.x;
-                  const cw = jg.w;
-                  const topY = beamTopY - colStubPx;
-                  const botY = beamTopY + baseBeamPxH + colStubPx;
                   const isFirst = ci === 0;
                   const isLast = ci === nSpans;
                   const leftH = ci > 0 ? spanGeom[ci - 1].hPx : spanGeom[0].hPx;
                   const rightH = ci < nSpans ? spanGeom[ci].hPx : spanGeom[nSpans - 1].hPx;
                   const jointBotY = beamTopY + Math.max(leftH, rightH);
+                  const upperY = beamTopY - stubPx;
+                  const lowerY = jointBotY + stubPx;
 
                   return (
-                    <g key={`col-${ci}`}>
-                      {/* Column concrete fill (full height including beam-column joint core) */}
-                      <rect
-                        x={cx}
-                        y={topY}
-                        width={cw}
-                        height={botY - topY}
-                        fill={pal.concFill}
-                        stroke="none"
-                      />
-                      {/* Upper column stub outline (stops at beamTopY so beam top flows unbroken) */}
-                      <path
-                        d={`M ${cx} ${beamTopY} L ${cx} ${topY} L ${cx + cw} ${topY} L ${cx + cw} ${beamTopY}`}
-                        fill="none"
-                        stroke={pal.conc}
-                        strokeWidth="1.3"
-                      />
-                      {/* Lower column stub outline (starts at beam soffit so beam bottom flows unbroken) */}
-                      <path
-                        d={`M ${cx} ${jointBotY} L ${cx} ${botY} L ${cx + cw} ${botY} L ${cx + cw} ${jointBotY}`}
-                        fill="none"
-                        stroke={pal.conc}
-                        strokeWidth="1.3"
-                      />
-                      {/* Exterior outer column vertical face stays continuous through joint */}
-                      {isFirst && (
-                        <line x1={cx} y1={beamTopY} x2={cx} y2={jointBotY} stroke={pal.conc} strokeWidth="1.35" />
+                    <g key={`col-${rIdx}-${ci}`}>
+                      {/* Upper column stub (omitted on Roof / top story) */}
+                      {!row.isTopStory && (
+                        <>
+                          <line x1={jg.x} y1={upperY} x2={jg.x} y2={beamTopY} />
+                          <line x1={jg.x + jg.w} y1={upperY} x2={jg.x + jg.w} y2={beamTopY} />
+                          <CadZigzagBreakH x1={jg.x} x2={jg.x + jg.w} y={upperY} stroke={elevColors.col} />
+                        </>
                       )}
+
+                      {/* Lower column stub (always present below beam soffit) */}
+                      <line x1={jg.x} y1={jointBotY} x2={jg.x} y2={lowerY} />
+                      <line x1={jg.x + jg.w} y1={jointBotY} x2={jg.x + jg.w} y2={lowerY} />
+                      <CadZigzagBreakH x1={jg.x} x2={jg.x + jg.w} y={lowerY} stroke={elevColors.col} />
+
+                      {/* Continuous outer vertical face at exterior left & right columns */}
+                      {isFirst && <line x1={jg.x} y1={beamTopY} x2={jg.x} y2={jointBotY} />}
                       {isLast && (
-                        <line
-                          x1={cx + cw}
-                          y1={beamTopY}
-                          x2={cx + cw}
-                          y2={jointBotY}
-                          stroke={pal.conc}
-                          strokeWidth="1.35"
-                        />
+                        <line x1={jg.x + jg.w} y1={beamTopY} x2={jg.x + jg.w} y2={jointBotY} />
                       )}
-                      {/* Subtle dashed joint-face reference line inside monolithic beam-column core */}
-                      {!isFirst && (
-                        <line
-                          x1={cx}
-                          y1={beamTopY}
-                          x2={cx}
-                          y2={beamTopY + leftH}
-                          stroke={pal.conc}
-                          strokeWidth="0.65"
-                          strokeDasharray="3 3"
-                          strokeOpacity="0.45"
-                        />
-                      )}
-                      {!isLast && (
-                        <line
-                          x1={cx + cw}
-                          y1={beamTopY}
-                          x2={cx + cw}
-                          y2={beamTopY + rightH}
-                          stroke={pal.conc}
-                          strokeWidth="0.65"
-                          strokeDasharray="3 3"
-                          strokeOpacity="0.45"
-                        />
-                      )}
-                      <BreakLineH x1={cx} x2={cx + cw} y={topY} stroke={pal.conc} />
-                      <BreakLineH x1={cx} x2={cx + cw} y={botY} stroke={pal.conc} />
                     </g>
                   );
                 })}
+              </g>
+            )}
 
-                {/* Unbroken Continuous Beam Top & Bottom Concrete Edges across ALL spans & interior joints */}
-                <line
-                  x1={beamStartX}
-                  y1={beamTopY}
-                  x2={beamEndX}
-                  y2={beamTopY}
-                  stroke={pal.conc}
-                  strokeWidth="1.45"
-                />
-                <path d={soffitPathD} fill="none" stroke={pal.conc} strokeWidth="1.45" />
+            {/* === 2. MAGENTA BEAM TOP & BOTTOM CONCRETE OUTLINES === */}
+            {layers.conc && (
+              <g stroke={elevColors.beam} fill="none" strokeWidth="1.3">
+                {/* Roof top edge runs unbroken across all columns; lower stories terminate at column faces */}
+                {row.isTopStory ? (
+                  <line
+                    x1={leftCol.x}
+                    y1={beamTopY}
+                    x2={rightCol.x + rightCol.w}
+                    y2={beamTopY}
+                  />
+                ) : (
+                  spanGeom.map((g, si) => (
+                    <line
+                      key={`bt-${rIdx}-${si}`}
+                      x1={g.x}
+                      y1={beamTopY}
+                      x2={g.x + g.w}
+                      y2={beamTopY}
+                    />
+                  ))
+                )}
 
-                {/* Subtle dashed framing outlines for intermediate secondary beams (小梁) crossed within a column-to-column bay */}
-                {spanGeom.map((g, si) =>
-                  (g.span.secondaryBeamOffsetsCm || []).map((offCm, oi) => {
-                    const sbX = g.x + offCm * pxPerCmX;
-                    const sbW = Math.max(10, Math.min(26, 30 * pxPerCmX));
-                    const sbH = Math.max(24, g.hPx * 0.72);
-                    return (
-                      <g key={`cont-sb-${si}-${oi}`}>
-                        <rect
-                          x={sbX - sbW / 2}
-                          y={beamTopY}
-                          width={sbW}
-                          height={sbH}
-                          fill="none"
-                          stroke={pal.conc}
-                          strokeWidth="0.95"
-                          strokeDasharray="4 3"
-                          strokeOpacity="0.72"
-                        />
-                        {layers.text && g.w >= 110 && (
-                          <text
-                            x={sbX}
-                            y={beamTopY + sbH + 11}
-                            textAnchor="middle"
-                            fill={pal.textSub}
-                            fontSize="9"
-                            fontWeight="600"
-                            fontFamily="'Microsoft JhengHei', sans-serif"
-                          >
-                            小梁
-                          </text>
+                {/* Beam soffit lines between column faces */}
+                {spanGeom.map((g, si) => (
+                  <g key={`bb-${rIdx}-${si}`}>
+                    <line
+                      x1={g.x}
+                      y1={beamTopY + g.hPx}
+                      x2={g.x + g.w}
+                      y2={beamTopY + g.hPx}
+                    />
+                    {si < nSpans - 1 && !joints[si + 1].hasCol && (
+                      <>
+                        {!row.isTopStory && (
+                          <line
+                            x1={g.x + g.w}
+                            y1={beamTopY}
+                            x2={spanGeom[si + 1].x}
+                            y2={beamTopY}
+                          />
                         )}
-                      </g>
+                        {Math.abs(spanGeom[si + 1].hPx - g.hPx) > 0.5 && (
+                          <line
+                            x1={g.x + g.w}
+                            y1={beamTopY + g.hPx}
+                            x2={g.x + g.w}
+                            y2={beamTopY + spanGeom[si + 1].hPx}
+                          />
+                        )}
+                      </>
+                    )}
+                  </g>
+                ))}
+              </g>
+            )}
+
+            {/* === 3. RED LONGITUDINAL MAIN BARS + NESTED 90° HOOKS === */}
+            {layers.rebar && (
+              <g stroke={elevColors.rebar} fill="none" strokeLinecap="round" strokeLinejoin="round">
+                {/* Top Layer 1 Continuous Bar with 90° downward hooks at exterior columns */}
+                <path
+                  strokeWidth="1.35"
+                  d={`M ${hookXLeft1} ${yTop1 + hookDrop1}
+                      L ${hookXLeft1} ${yTop1 + 3}
+                      Q ${hookXLeft1} ${yTop1} ${hookXLeft1 + 3} ${yTop1}
+                      L ${hookXRight1 - 3} ${yTop1}
+                      Q ${hookXRight1} ${yTop1} ${hookXRight1} ${yTop1 + 3}
+                      L ${hookXRight1} ${yTop1 + hookDrop1}`}
+                />
+
+                {/* Top Layer 2: Continuous with nested hooks if all spans have L2, else zone-specific curtailment bars */}
+                {allTopL2 ? (
+                  <path
+                    strokeWidth="1.25"
+                    d={`M ${hookXLeft2} ${yTop2 + hookDrop2}
+                        L ${hookXLeft2} ${yTop2 + 2.5}
+                        Q ${hookXLeft2} ${yTop2} ${hookXLeft2 + 2.5} ${yTop2}
+                        L ${hookXRight2 - 2.5} ${yTop2}
+                        Q ${hookXRight2} ${yTop2} ${hookXRight2} ${yTop2 + 2.5}
+                        L ${hookXRight2} ${yTop2 + hookDrop2}`}
+                  />
+                ) : (
+                  <>
+                    {/* Exterior Left Top Extra / L2 Bar with nested 90° hook */}
+                    {(spanGeom[0].span.zones.left.topLayers[1] > 0 ||
+                      spanGeom[0].span.zones.left.topCount > spanGeom[0].span.zones.mid.topCount) && (
+                      <path
+                        strokeWidth="1.25"
+                        d={`M ${hookXLeft2} ${yTop2 + hookDrop2}
+                            L ${hookXLeft2} ${yTop2 + 2.5}
+                            Q ${hookXLeft2} ${yTop2} ${hookXLeft2 + 2.5} ${yTop2}
+                            L ${spanGeom[0].x + spanGeom[0].w * (spanGeom[0].span.zones.mid.topLayers[1] > 0 ? 1 : 0.3)} ${yTop2}`}
+                      />
+                    )}
+                    {/* Exterior Right Top Extra / L2 Bar with nested 90° hook */}
+                    {(spanGeom[nSpans - 1].span.zones.right.topLayers[1] > 0 ||
+                      spanGeom[nSpans - 1].span.zones.right.topCount >
+                        spanGeom[nSpans - 1].span.zones.mid.topCount) && (
+                      <path
+                        strokeWidth="1.25"
+                        d={`M ${spanGeom[nSpans - 1].x + spanGeom[nSpans - 1].w * (spanGeom[nSpans - 1].span.zones.mid.topLayers[1] > 0 ? 0 : 0.7)} ${yTop2}
+                            L ${hookXRight2 - 2.5} ${yTop2}
+                            Q ${hookXRight2} ${yTop2} ${hookXRight2} ${yTop2 + 2.5}
+                            L ${hookXRight2} ${yTop2 + hookDrop2}`}
+                      />
+                    )}
+                    {/* Interior support continuous negative bars or midspan L2 segments */}
+                    {spanGeom.map((g, si) => {
+                      const hasMidL2 = g.span.zones.mid.topLayers[1] > 0;
+                      const prevSpan = si > 0 ? spanGeom[si - 1] : null;
+                      const needLeftIntBar =
+                        prevSpan &&
+                        joints[si].hasCol &&
+                        (prevSpan.span.zones.right.topLayers[1] > 0 ||
+                          prevSpan.span.zones.right.topCount > prevSpan.span.zones.mid.topCount ||
+                          g.span.zones.left.topLayers[1] > 0 ||
+                          g.span.zones.left.topCount > g.span.zones.mid.topCount);
+                      return (
+                        <g key={`tl2-${rIdx}-${si}`}>
+                          {hasMidL2 && (
+                            <line
+                              x1={g.x}
+                              y1={yTop2}
+                              x2={g.x + g.w}
+                              y2={yTop2}
+                              strokeWidth="1.25"
+                            />
+                          )}
+                          {needLeftIntBar && prevSpan && (
+                            <line
+                              x1={prevSpan.x + prevSpan.w * 0.7}
+                              y1={yTop2}
+                              x2={g.x + g.w * 0.3}
+                              y2={yTop2}
+                              strokeWidth="1.25"
+                            />
+                          )}
+                        </g>
+                      );
+                    })}
+                  </>
+                )}
+
+                {/* Bottom Layer 1 Continuous Bar cleanly anchored into exterior columns */}
+                <line
+                  x1={botLeftAnchorX}
+                  y1={yBot1Base}
+                  x2={botRightAnchorX}
+                  y2={yBot1Base}
+                  strokeWidth="1.35"
+                />
+
+                {/* Bottom Layer 2 Continuous or Midspan Extra Bars */}
+                {allBotL2 ? (
+                  <line
+                    x1={botLeftAnchorX}
+                    y1={yBot2Base}
+                    x2={botRightAnchorX}
+                    y2={yBot2Base}
+                    strokeWidth="1.25"
+                  />
+                ) : (
+                  spanGeom.map((g, si) => {
+                    const hasBotL2 =
+                      g.span.zones.mid.botLayers[1] > 0 ||
+                      g.span.zones.left.botLayers[1] > 0 ||
+                      g.span.zones.right.botLayers[1] > 0 ||
+                      g.span.zones.mid.botCount > g.span.zones.left.botCount;
+                    if (!hasBotL2) return null;
+                    const yB2 = beamTopY + g.hPx - barCoverPx - layerGapPx;
+                    const xStart =
+                      g.span.zones.left.botLayers[1] > 0 ? g.x : g.x + g.w * 0.14;
+                    const xEnd =
+                      g.span.zones.right.botLayers[1] > 0 ? g.x + g.w : g.x + g.w * 0.86;
+                    return (
+                      <line
+                        key={`bl2-${rIdx}-${si}`}
+                        x1={xStart}
+                        y1={yB2}
+                        x2={xEnd}
+                        y2={yB2}
+                        strokeWidth="1.25"
+                      />
                     );
                   })
                 )}
               </g>
             )}
 
-            {/* 2. Stirrups across every continuous span */}
-            {layers.stirrup && (
-              <g stroke={pal.stirrup} strokeWidth="0.75" strokeOpacity="0.88">
-                {spanGeom.map((g, si) => {
-                  const firstPx = Math.max(2, 5 * pxPerCmX);
-                  const sEndPx = Math.max(2.8, g.span.stirrupSpacingEndCm * pxPerCmX);
-                  const sMidPx = Math.max(4.8, g.span.stirrupSpacingMidCm * pxPerCmX);
-                  const xs: number[] = [];
-                  for (let sx = firstPx; sx <= g.endPx; sx += sEndPx) xs.push(sx);
-                  for (let sx = g.endPx + sMidPx; sx < g.w - g.endPx; sx += sMidPx) xs.push(sx);
-                  for (let sx = g.w - g.endPx; sx <= g.w - firstPx; sx += sEndPx) xs.push(sx);
-                  return (
-                    <g key={`st-${si}`}>
-                      {xs.map((sx, k) => (
-                        <line
-                          key={k}
-                          x1={g.x + sx}
-                          y1={beamTopY + coverPx * 0.7}
-                          x2={g.x + sx}
-                          y2={beamTopY + g.hPx - coverPx * 0.7}
-                        />
-                      ))}
-                    </g>
-                  );
-                })}
-              </g>
-            )}
+            {/* === 4. GREEN 3-ZONE STIRRUP DIVIDERS + INLINE DOT-ENDED METRIC CALLOUTS === */}
+            {layers.stirrup &&
+              spanGeom.map((g, si) => {
+                const x0 = g.x + 1.5;
+                const x1 = g.x + g.endPx;
+                const x2 = g.x + g.w - g.endPx;
+                const x3 = g.x + g.w - 1.5;
+                const yDivTop = yTop1;
+                const yDivBot = beamTopY + g.hPx - barCoverPx;
+                const yMid = (yDivTop + yDivBot) / 2;
 
-            {/* 3. Continuous Main Rebars passing unbroken through all interior supports */}
-            {layers.rebar && (
-              <g stroke={pal.rebar} fill="none" strokeLinecap="round" strokeLinejoin="round">
-                {/* Top Continuous Longitudinal Bar (hooked ONLY at left-most & right-most exterior columns) */}
-                <path
-                  strokeWidth="1.7"
-                  d={`M ${hookXLeft} ${yTopMain + hookDropPx}
-                      L ${hookXLeft} ${yTopMain + 4}
-                      Q ${hookXLeft} ${yTopMain} ${hookXLeft + 4} ${yTopMain}
-                      L ${hookXRight - 4} ${yTopMain}
-                      Q ${hookXRight} ${yTopMain} ${hookXRight} ${yTopMain + 4}
-                      L ${hookXRight} ${yTopMain + hookDropPx}`}
-                />
-                {/* Bottom Continuous Longitudinal Bar (unbroken across all spans & interior supports) */}
-                <path
-                  strokeWidth="1.7"
-                  d={`M ${hookXLeft} ${yBotMain - hookDropPx}
-                      L ${hookXLeft} ${yBotMain - 4}
-                      Q ${hookXLeft} ${yBotMain} ${hookXLeft + 4} ${yBotMain}
-                      L ${hookXRight - 4} ${yBotMain}
-                      Q ${hookXRight} ${yBotMain} ${hookXRight} ${yBotMain - 4}
-                      L ${hookXRight} ${yBotMain - hookDropPx}`}
-                />
+                const dMetric = g.span.stirrupBar.metricName;
+                const sEnd = Math.max(1, g.span.stirrupSpacingEndCm);
+                const sMid = Math.max(1, g.span.stirrupSpacingMidCm);
+                const nEnd = Math.max(1, Math.floor(Math.max(0, g.endCm - 5) / sEnd) + 1);
 
-                {/* Exterior Left Negative Extra Bar (-As, 0.25 span) */}
-                <path
-                  strokeWidth="1.3"
-                  d={`M ${hookXLeft + 4} ${yTopExtra + hookDropPx * 0.7}
-                      L ${hookXLeft + 4} ${yTopExtra + 3}
-                      Q ${hookXLeft + 4} ${yTopExtra} ${hookXLeft + 8} ${yTopExtra}
-                      L ${spanGeom[0].x + spanGeom[0].w * 0.25} ${yTopExtra}`}
-                />
-                {/* Exterior Right Negative Extra Bar (-As, 0.25 span) */}
-                <path
-                  strokeWidth="1.3"
-                  d={`M ${spanGeom[nSpans - 1].x + spanGeom[nSpans - 1].w * 0.75} ${yTopExtra}
-                      L ${hookXRight - 8} ${yTopExtra}
-                      Q ${hookXRight - 4} ${yTopExtra} ${hookXRight - 4} ${yTopExtra + 3}
-                      L ${hookXRight - 4} ${yTopExtra + hookDropPx * 0.7}`}
-                />
+                const zones: Array<{ xa: number; xb: number; label: string }> = [
+                  { xa: x0, xb: x1, label: `${nEnd}-${dMetric}@${sEnd}` },
+                  { xa: x1, xb: x2, label: `${dMetric}@${sMid}` },
+                  { xa: x2, xb: x3, label: `${nEnd}-${dMetric}@${sEnd}` },
+                ];
 
-                {/* Interior Support Continuous Negative Moment Extra Bars (-As, 0.30 span left & right) */}
-                {spanGeom.slice(0, -1).map((leftG, idx) => {
-                  if (!jointGeom[idx + 1].hasCol) return null;
-                  const rightG = spanGeom[idx + 1];
-                  const xL = leftG.x + leftG.w * 0.7;
-                  const xR = rightG.x + rightG.w * 0.3;
-                  return (
-                    <line
-                      key={`int-neg-${idx}`}
-                      x1={xL}
-                      y1={yTopExtra}
-                      x2={xR}
-                      y2={yTopExtra}
-                      strokeWidth="1.3"
-                    />
-                  );
-                })}
+                const dividerXs = [x0, x1, x2, x3];
 
-                {/* Per-span Midspan Top Lap Splice, Bottom Extra Bar (+As) & Waist Bar */}
-                {spanGeom.map((g, si) => (
-                  <g key={`sp-rebar-${si}`}>
-                    <line
-                      x1={g.x + g.w * 0.38}
-                      y1={yTopMain + Math.max(3, 3.5 * pxPerCmY)}
-                      x2={g.x + g.w * 0.62}
-                      y2={yTopMain + Math.max(3, 3.5 * pxPerCmY)}
-                      strokeWidth="1.15"
-                    />
-                    <line
-                      x1={g.x + g.w * 0.14}
-                      y1={beamTopY + g.hPx - coverPx - Math.max(3.5, 5.5 * pxPerCmY)}
-                      x2={g.x + g.w * 0.86}
-                      y2={beamTopY + g.hPx - coverPx - Math.max(3.5, 5.5 * pxPerCmY)}
-                      strokeWidth="1.25"
-                    />
-                    {g.span.h > 90 && (
-                      <line
-                        x1={g.x - (jointGeom[si].hasCol ? jointGeom[si].w * 0.4 : 0)}
-                        y1={beamTopY + g.hPx / 2}
-                        x2={g.x + g.w + (jointGeom[si + 1].hasCol ? jointGeom[si + 1].w * 0.4 : 0)}
-                        y2={beamTopY + g.hPx / 2}
-                        strokeWidth="0.95"
-                        strokeDasharray="8 4"
-                      />
-                    )}
-                  </g>
-                ))}
-              </g>
-            )}
-
-            {/* 4. Dimensions across Continuous Spans (Distance-only labels, ZERO Ln) */}
-            <DimH
-              x1={hookXLeft}
-              x2={leftCol.x + leftCol.w}
-              yDim={beamTopY - Math.max(38, colStubPx * 0.66)}
-              yExtStart={yTopMain - 4}
-              label={`ldh≧${ldhCm}`}
-              compact={true}
-              pal={pal}
-              showDim={layers.dim}
-              showText={layers.text}
-            />
-            <DimV
-              y1={beamTopY}
-              y2={beamTopY + spanGeom[0].hPx}
-              xDim={totalLeftX - 16}
-              xExtStart={totalLeftX - 3}
-              label={`h=${spanGeom[0].span.h}`}
-              subLabel="梁深"
-              labelLeft={true}
-              pal={pal}
-              showDim={layers.dim}
-              showText={layers.text}
-            />
-
-            {/* Top Negative Cutoff Distances over Interior Columns (pure distance in cm, no Ln) */}
-            {spanGeom.slice(0, -1).map((leftG, idx) => {
-              const jg = jointGeom[idx + 1];
-              if (!jg.hasCol) return null;
-              const rightG = spanGeom[idx + 1];
-              const leftCutW = leftG.w * 0.3;
-              const rightCutW = rightG.w * 0.3;
-              const leftCutCm = Math.round(leftG.span.lengthCm * 0.3);
-              const rightCutCm = Math.round(rightG.span.lengthCm * 0.3);
-              return (
-                <g key={`top-dim-${idx}`}>
-                  {leftCutW >= 36 && (
-                    <DimH
-                      x1={leftG.x + leftG.w * 0.7}
-                      x2={jg.x}
-                      yDim={beamTopY - 52}
-                      yExtStart={beamTopY - 3}
-                      label={`${leftCutCm} cm`}
-                      compact={leftCutW < 64}
-                      pal={pal}
-                      showDim={layers.dim}
-                      showText={layers.text}
-                    />
-                  )}
-                  {rightCutW >= 36 && (
-                    <DimH
-                      x1={jg.x + jg.w}
-                      x2={rightG.x + rightG.w * 0.3}
-                      yDim={beamTopY - 52}
-                      yExtStart={beamTopY - 3}
-                      label={`${rightCutCm} cm`}
-                      compact={rightCutW < 64}
-                      pal={pal}
-                      showDim={layers.dim}
-                      showText={layers.text}
-                    />
-                  )}
-                </g>
-              );
-            })}
-
-            {/* Per-span Shear/Stirrup Zone Distances (Tier 1) + Clear Span Distances (Tier 2) — NO Ln */}
-            {spanGeom.map((g, si) => {
-              const tier1Y = beamTopY + baseBeamPxH + 54;
-              const tier2Y = beamTopY + baseBeamPxH + 104;
-              const showThreeZones = g.w >= 175 && g.endPx >= 42 && g.w - g.endPx * 2 >= 44;
-              const isCompactSpan = g.w < 195;
-              return (
-                <g key={`bot-dim-${si}`}>
-                  {/* Tier 1: Shear / Stirrup Reinforcement Zone Distances */}
-                  {showThreeZones ? (
-                    <>
-                      <DimH
-                        x1={g.x}
-                        x2={g.x + g.endPx}
-                        yDim={tier1Y}
-                        yExtStart={beamTopY + g.hPx + 3}
-                        label={`${g.endCm} cm`}
-                        subLabel={`${g.span.stirrupBar.size}@${g.span.stirrupSpacingEndCm}`}
-                        labelAbove={false}
-                        compact={isCompactSpan}
-                        pal={pal}
-                        showDim={layers.dim}
-                        showText={layers.text}
-                      />
-                      <DimH
-                        x1={g.x + g.endPx}
-                        x2={g.x + g.w - g.endPx}
-                        yDim={tier1Y}
-                        yExtStart={beamTopY + g.hPx + 3}
-                        label={`${g.midCm} cm`}
-                        subLabel={`${g.span.stirrupBar.size}@${g.span.stirrupSpacingMidCm}`}
-                        labelAbove={false}
-                        compact={isCompactSpan}
-                        pal={pal}
-                        showDim={layers.dim}
-                        showText={layers.text}
-                      />
-                      <DimH
-                        x1={g.x + g.w - g.endPx}
-                        x2={g.x + g.w}
-                        yDim={tier1Y}
-                        yExtStart={beamTopY + g.hPx + 3}
-                        label={`${g.endCm} cm`}
-                        subLabel={`${g.span.stirrupBar.size}@${g.span.stirrupSpacingEndCm}`}
-                        labelAbove={false}
-                        compact={isCompactSpan}
-                        pal={pal}
-                        showDim={layers.dim}
-                        showText={layers.text}
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <DimH
-                        x1={g.x}
-                        x2={g.x + g.w}
-                        yDim={tier1Y}
-                        yExtStart={beamTopY + g.hPx + 3}
-                        label={
-                          g.w >= 96
-                            ? `${g.endCm} / ${g.midCm} / ${g.endCm} cm`
-                            : `${g.endCm}/${g.midCm}/${g.endCm}`
-                        }
-                        subLabel={`${g.span.stirrupBar.size}@${g.span.stirrupSpacingEndCm}/${g.span.stirrupSpacingMidCm}`}
-                        labelAbove={false}
-                        compact={true}
-                        pal={pal}
-                        showDim={layers.dim}
-                        showText={layers.text}
-                      />
-                      {layers.dim && (
-                        <g stroke={pal.dim} strokeWidth="0.65">
-                          <line x1={g.x + g.endPx} y1={tier1Y - 4.5} x2={g.x + g.endPx} y2={tier1Y + 4.5} />
-                          <line
-                            x1={g.x + g.w - g.endPx}
-                            y1={tier1Y - 4.5}
-                            x2={g.x + g.w - g.endPx}
-                            y2={tier1Y + 4.5}
-                          />
-                        </g>
-                      )}
-                    </>
-                  )}
-
-                  {/* Tier 2: Span Distance ONLY (no Ln) */}
-                  <DimH
-                    x1={g.x}
-                    x2={g.x + g.w}
-                    yDim={tier2Y}
-                    yExtStart={tier1Y + 22}
-                    label={`${g.span.lengthCm} cm`}
-                    labelAbove={false}
-                    compact={g.w < 140}
-                    pal={pal}
-                    showDim={layers.dim}
-                    showText={layers.text}
-                  />
-
-                  {layers.text && (
-                    <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" textAnchor="middle">
-                      <text
-                        x={g.x + g.w / 2}
-                        y={beamTopY - 18}
-                        fill={g.isSelected ? pal.symbol : pal.text}
-                        fontSize={g.w < 120 ? '10' : '12'}
-                        fontWeight="700"
-                      >
-                        {g.isSelected ? `▶ ${g.span.label}` : g.span.label}
-                        {g.w >= 135 ? ` (${g.span.sectionLabel})` : ''}
-                      </text>
-                      {g.w >= 100 && (
-                        <text
-                          x={g.x + g.w / 2}
-                          y={beamTopY + g.hPx + 20}
-                          fill={pal.rebar}
-                          fontSize={g.w < 135 ? '9.2' : '10.8'}
-                          fontWeight="600"
-                        >
-                          上{g.span.zones.left.topCount}-{g.span.zones.left.topBar.size} / 下
-                          {g.span.zones.mid.botCount}-{g.span.zones.mid.botBar.size}
-                        </text>
-                      )}
-                    </g>
-                  )}
-                </g>
-              );
-            })}
-
-            {/* Support Column IDs & Actual Column Widths (only on joints that actually have a column) */}
-            {layers.text &&
-              jointGeom.map((jg, ci) => {
-                if (!jg.hasCol) return null;
-                const colLabel =
-                  continuousJointLabels && continuousJointLabels.length === nSpans + 1
-                    ? continuousJointLabels[ci]
-                    : null;
-                const cxMid = jg.x + jg.w / 2;
-                const topTagY = beamTopY - colStubPx - 14;
                 return (
-                  <g key={`clbl-${ci}`}>
-                    {colLabel && (
-                      <text
-                        x={cxMid}
-                        y={topTagY - 13}
-                        textAnchor="middle"
-                        fill={pal.titleAccent}
-                        fontSize={jg.w < 26 ? '11' : '13'}
-                        fontWeight="700"
-                        fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace"
-                        paintOrder="stroke"
-                        stroke={pal.bg}
-                        strokeWidth="3.5"
-                        strokeLinejoin="round"
-                      >
-                        {colLabel}
-                      </text>
+                  <g key={`stz-${rIdx}-${si}`}>
+                    {/* 4 vertical green zone boundary dividers */}
+                    {dividerXs.map((dx, di) => (
+                      <line
+                        key={`v-${di}`}
+                        x1={dx}
+                        y1={yDivTop}
+                        x2={dx}
+                        y2={yDivBot}
+                        stroke={elevColors.stirrup}
+                        strokeWidth="1.05"
+                      />
+                    ))}
+
+                    {/* Horizontal green mid-depth stirrup dimension line */}
+                    {(layers.dim || layers.stirrup) && (
+                      <line
+                        x1={x0}
+                        y1={yMid}
+                        x2={x3}
+                        y2={yMid}
+                        stroke={elevColors.stirrup}
+                        strokeWidth="0.95"
+                      />
                     )}
-                    <text
-                      x={cxMid}
-                      y={topTagY}
-                      textAnchor="middle"
-                      fill={pal.dim}
-                      fontSize={jg.w < 26 ? '9.2' : '10.5'}
-                      fontWeight="600"
-                      fontFamily="JetBrains Mono, monospace"
-                      paintOrder="stroke"
-                      stroke={pal.bg}
-                      strokeWidth="3"
-                      strokeLinejoin="round"
-                    >
-                      {jg.wCm}cm
-                    </text>
-                    <text
-                      x={cxMid}
-                      y={beamTopY + baseBeamPxH + 38}
-                      textAnchor="middle"
-                      fill={pal.text}
-                      fontSize={jg.w < 26 ? '10' : '12'}
-                      fontWeight="700"
-                      fontFamily="'Microsoft JhengHei', sans-serif"
-                      paintOrder="stroke"
-                      stroke={pal.bg}
-                      strokeWidth="3.5"
-                      strokeLinejoin="round"
-                    >
-                      {colLabel || (beamStyle === 'girder' ? '柱' : '大梁')}
-                    </text>
+
+                    {/* 4 filled green dots at vertical divider intersections */}
+                    {dividerXs.map((dx, di) => (
+                      <circle
+                        key={`d-${di}`}
+                        cx={dx}
+                        cy={yMid}
+                        r={2.1}
+                        fill={elevColors.stirrup}
+                        stroke="none"
+                      />
+                    ))}
+
+                    {/* Centered inline green stirrup text with crisp background mask */}
+                    {layers.text &&
+                      zones.map((z, zi) => {
+                        const zw = z.xb - z.xa;
+                        if (zw < 18) return null;
+                        const idealFs = Math.min(12, Math.max(7.5, (zw - 10) / (z.label.length * 0.6)));
+                        const maskW = Math.min(zw - 8, z.label.length * idealFs * 0.56 + 6);
+                        const cx = (z.xa + z.xb) / 2;
+                        return (
+                          <g key={`zl-${zi}`}>
+                            {maskW > 6 && (
+                              <rect
+                                x={cx - maskW / 2}
+                                y={yMid - idealFs * 0.6}
+                                width={maskW}
+                                height={idealFs * 1.2}
+                                fill={elevColors.bg}
+                                stroke="none"
+                              />
+                            )}
+                            <text
+                              x={cx}
+                              y={yMid + idealFs * 0.35}
+                              textAnchor="middle"
+                              fill={elevColors.stirrup}
+                              fontSize={idealFs}
+                              fontWeight="500"
+                              fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+                            >
+                              {z.label}
+                            </text>
+                          </g>
+                        );
+                      })}
                   </g>
                 );
               })}
 
-            {/* Tier 3: Total Continuous Span Distance ONLY (no Ln) */}
-            <DimH
-              x1={beamStartX}
-              x2={beamEndX}
-              yDim={beamTopY + baseBeamPxH + 146}
-              yExtStart={beamTopY + baseBeamPxH + 112}
-              label={`${totalSpanCm} cm`}
-              labelAbove={false}
-              pal={pal}
-              showDim={layers.dim}
-              showText={layers.text}
-            />
+            {/* === 5. GREEN MAIN BAR LEADER FLAGS (ABOVE & BELOW BEAM) + CYAN UNDERLINED TITLES === */}
+            {layers.text &&
+              spanGeom.map((g, si) => {
+                const topL = formatZoneLayerMetricLabels(g.span.zones.left, 'top');
+                const topM = formatZoneLayerMetricLabels(g.span.zones.mid, 'top');
+                const topR = formatZoneLayerMetricLabels(g.span.zones.right, 'top');
+                const botL = formatZoneLayerMetricLabels(g.span.zones.left, 'bot');
+                const botM = formatZoneLayerMetricLabels(g.span.zones.mid, 'bot');
+                const botR = formatZoneLayerMetricLabels(g.span.zones.right, 'bot');
 
-            {/* 5. Panel Subtitle (Section cut markers intentionally omitted; cross-sections are consolidated on dedicated sheets) */}
-            {layers.text && (
-              <g fontFamily="'Microsoft JhengHei', 'Noto Sans TC', sans-serif">
-                <text
-                  x="700"
-                  y="812"
-                  textAnchor="middle"
-                  fill={pal.textSub}
-                  fontSize="15"
-                  fontWeight="700"
-                >
-                  連續{beamStyle === 'girder' ? '大梁' : '小梁'}縱斷面配筋圖 · {chainTitle} ({effectiveScaleLabel})
-                </text>
-              </g>
-            )}
+                const topUniform =
+                  topL.join('|') === topM.join('|') && topM.join('|') === topR.join('|');
+                const botUniform =
+                  botL.join('|') === botM.join('|') && botM.join('|') === botR.join('|');
+
+                const flagFs = g.w < 170 ? 9.5 : g.w < 240 ? 11 : 12.5;
+                const yBotSpan1 = beamTopY + g.hPx - barCoverPx;
+                const yBotSpan2 = yBotSpan1 - layerGapPx;
+
+                const topBarYsFor = (labels: string[]) =>
+                  labels.length >= 2 || allTopL2 ? [yTop1, yTop2] : [yTop1];
+                const botBarYsFor = (labels: string[]) =>
+                  labels.length >= 2 || allBotL2 ? [yBotSpan1, yBotSpan2] : [yBotSpan1];
+
+                // Cyan underlined span title centered below beam
+                const titleText = `${g.span.story} ${g.span.label} (${g.span.b}x${g.span.h})`;
+                const titleFs = g.w < 150 ? 11.5 : g.w < 220 ? 14 : 16.5;
+                const titleCx = g.x + g.w / 2;
+                const titleY = beamTopY + maxBeamPxH + stubPx + (rowLayout.row.spans.length > 0 ? 38 : 34);
+                const approxTitleW = Math.min(g.w * 0.94, titleText.length * titleFs * 0.54 + 10);
+
+                return (
+                  <g key={`flags-${rIdx}-${si}`}>
+                    {/* Top Rebar Leader Flag(s) */}
+                    {topUniform ? (
+                      <RebarLeaderFlag
+                        x={g.x + g.w * 0.47}
+                        barYs={topBarYsFor(topM)}
+                        labels={topM}
+                        direction="up"
+                        beamEdgeY={beamTopY}
+                        color={elevColors.stirrup}
+                        fontSize={flagFs}
+                      />
+                    ) : g.w >= 175 ? (
+                      <>
+                        <RebarLeaderFlag
+                          x={g.x + Math.max(12, Math.min(g.endPx * 0.35, g.w * 0.12))}
+                          barYs={topBarYsFor(topL)}
+                          labels={topL}
+                          direction="up"
+                          beamEdgeY={beamTopY}
+                          color={elevColors.stirrup}
+                          fontSize={Math.min(flagFs, 11)}
+                        />
+                        <RebarLeaderFlag
+                          x={g.x + g.w * 0.46}
+                          barYs={topBarYsFor(topM)}
+                          labels={topM}
+                          direction="up"
+                          beamEdgeY={beamTopY}
+                          color={elevColors.stirrup}
+                          fontSize={Math.min(flagFs, 11)}
+                        />
+                        <RebarLeaderFlag
+                          x={g.x + g.w - Math.max(48, Math.min(g.endPx * 0.78, g.w * 0.25))}
+                          barYs={topBarYsFor(topR)}
+                          labels={topR}
+                          direction="up"
+                          beamEdgeY={beamTopY}
+                          color={elevColors.stirrup}
+                          fontSize={Math.min(flagFs, 11)}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <RebarLeaderFlag
+                          x={g.x + g.w * 0.14}
+                          barYs={topBarYsFor(topL)}
+                          labels={topL}
+                          direction="up"
+                          beamEdgeY={beamTopY}
+                          color={elevColors.stirrup}
+                          fontSize={9}
+                        />
+                        <RebarLeaderFlag
+                          x={g.x + g.w * 0.54}
+                          barYs={topBarYsFor(topM)}
+                          labels={topM}
+                          direction="up"
+                          beamEdgeY={beamTopY}
+                          color={elevColors.stirrup}
+                          fontSize={9}
+                        />
+                      </>
+                    )}
+
+                    {/* Bottom Rebar Leader Flag(s) */}
+                    {botUniform ? (
+                      <RebarLeaderFlag
+                        x={g.x + g.w * 0.47}
+                        barYs={botBarYsFor(botM)}
+                        labels={botM}
+                        direction="down"
+                        beamEdgeY={beamTopY + g.hPx}
+                        color={elevColors.stirrup}
+                        fontSize={flagFs}
+                      />
+                    ) : g.w >= 175 ? (
+                      <>
+                        <RebarLeaderFlag
+                          x={g.x + Math.max(12, Math.min(g.endPx * 0.35, g.w * 0.12))}
+                          barYs={botBarYsFor(botL)}
+                          labels={botL}
+                          direction="down"
+                          beamEdgeY={beamTopY + g.hPx}
+                          color={elevColors.stirrup}
+                          fontSize={Math.min(flagFs, 11)}
+                        />
+                        <RebarLeaderFlag
+                          x={g.x + g.w * 0.46}
+                          barYs={botBarYsFor(botM)}
+                          labels={botM}
+                          direction="down"
+                          beamEdgeY={beamTopY + g.hPx}
+                          color={elevColors.stirrup}
+                          fontSize={Math.min(flagFs, 11)}
+                        />
+                        <RebarLeaderFlag
+                          x={g.x + g.w - Math.max(48, Math.min(g.endPx * 0.78, g.w * 0.25))}
+                          barYs={botBarYsFor(botR)}
+                          labels={botR}
+                          direction="down"
+                          beamEdgeY={beamTopY + g.hPx}
+                          color={elevColors.stirrup}
+                          fontSize={Math.min(flagFs, 11)}
+                        />
+                      </>
+                    ) : (
+                      <RebarLeaderFlag
+                        x={g.x + g.w * 0.45}
+                        barYs={botBarYsFor(botM)}
+                        labels={botM}
+                        direction="down"
+                        beamEdgeY={beamTopY + g.hPx}
+                        color={elevColors.stirrup}
+                        fontSize={9.5}
+                      />
+                    )}
+
+                    {/* Cyan Underlined Span Title: e.g. Roof B3 (40x55) */}
+                    <text
+                      x={titleCx}
+                      y={titleY}
+                      textAnchor="middle"
+                      fill={elevColors.title}
+                      fontSize={titleFs}
+                      fontWeight={g.isSelected ? '700' : '500'}
+                      fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+                    >
+                      {titleText}
+                    </text>
+                    <line
+                      x1={titleCx - approxTitleW / 2}
+                      y1={titleY + 4}
+                      x2={titleCx + approxTitleW / 2}
+                      y2={titleY + 4}
+                      stroke={elevColors.title}
+                      strokeWidth={g.isSelected ? '1.6' : '1.15'}
+                    />
+                  </g>
+                );
+              })}
           </g>
-        </g>
-      </g>
-    );
-  }
-
-  // Single-span longitudinal elevation centered across full width (x=700), with actual left & right column widths
-  const spanCm = design.lengthCm;
-  const fallbackSingleColCm = Math.max(50, Math.round((design.b * 1.25) / 5) * 5);
-  const leftColWidthCm =
-    continuousJointWidthsCm && continuousJointWidthsCm[0] > 0
-      ? continuousJointWidthsCm[0]
-      : design.leftColWidthCm && design.leftColWidthCm > 0
-      ? design.leftColWidthCm
-      : fallbackSingleColCm;
-  const rightColWidthCm =
-    continuousJointWidthsCm &&
-    continuousJointWidthsCm.length >= 2 &&
-    continuousJointWidthsCm[continuousJointWidthsCm.length - 1] > 0
-      ? continuousJointWidthsCm[continuousJointWidthsCm.length - 1]
-      : design.rightColWidthCm && design.rightColWidthCm > 0
-      ? design.rightColWidthCm
-      : fallbackSingleColCm;
-  const colStubCm = 65;
-  const singleTotalRealCm = Math.max(spanCm, 50) + leftColWidthCm + rightColWidthCm;
-  const singleMaxFitPxX = availElevW / Math.max(singleTotalRealCm, 1);
-  const singleComfortPxX = Math.min((availElevW * 0.78) / Math.max(singleTotalRealCm, 1), pxPerCm * 2.2);
-  const singlePxX = Math.min(singleMaxFitPxX, Math.max(pxPerCm, singleComfortPxX));
-  const singlePxY = Math.min(
-    340 / (Math.max(design.h, 40) + colStubCm * 2),
-    Math.max(singlePxX, 78 / Math.max(design.h, 40))
-  );
-  const singleAutoScaled = Math.abs(singlePxX - pxPerCm) > pxPerCm * 0.02;
-  const singleEffectiveScaleLabel = singleAutoScaled
-    ? `圖面比例 1:${Math.max(1, Math.round(drawingScale * (pxPerCm / singlePxX)))}`
-    : scaleLabel;
-
-  const leftColW = Math.max(20, leftColWidthCm * singlePxX);
-  const rightColW = Math.max(20, rightColWidthCm * singlePxX);
-  const colStubPx = Math.max(42, Math.min(82, colStubCm * singlePxY));
-  const beamW = Math.max(spanCm, 50) * singlePxX;
-  const beamH = design.h * singlePxY;
-  const singleTotalDrawW = leftColW + beamW + rightColW;
-  const beamX = 700 - singleTotalDrawW / 2 + leftColW;
-  const beamY = Math.round(376 - beamH / 2);
-
-  const endZoneLen = Math.min(design.endZoneLengthCm, Math.floor(Math.max(spanCm, 50) * 0.45));
-  const midZoneLen = Math.max(0, spanCm - endZoneLen * 2);
-  const endPx = Math.min(beamW * 0.45, endZoneLen * singlePxX);
-  const cutoff25Px = beamW * 0.25;
-  const cutoff30Px = beamW * 0.3;
-  const lapStartX = beamX + beamW * 0.38;
-  const lapEndX = beamX + beamW * 0.62;
-  const botLapStartX = beamX + endPx + Math.max(12, 20 * singlePxX);
-  const botLapEndX = Math.min(beamX + beamW - endPx - 10, botLapStartX + Math.max(30, 60 * singlePxX));
-
-  const dbMain = Math.max(design.zones.left.topBar.db, design.zones.mid.botBar.db);
-  const ldhCm = Math.max(20, Math.round((0.075 * params.fy * dbMain) / Math.sqrt(params.fc)));
-  const lstCm = Math.max(40, Math.round(1.3 * 40 * dbMain));
-  const lapStirrupSpacing = Math.min(10, Math.floor(design.d / 4));
-  const hasWaistBars = design.h > 90;
-  const cutoff25Cm = Math.max(ldhCm, Math.round(spanCm * 0.25));
-  const cutoff30Cm = Math.max(ldhCm, Math.round(spanCm * 0.3));
-
-  const firstStirrupPx = Math.max(2.5, 5 * singlePxX);
-  const stirrupXs: number[] = [];
-  const stepEndPx = Math.max(3, design.stirrupSpacingEndCm * singlePxX);
-  const stepMidPx = Math.max(5, design.stirrupSpacingMidCm * singlePxX);
-  const stepLapPx = Math.max(3, lapStirrupSpacing * singlePxX);
-
-  for (let x = firstStirrupPx; x <= endPx; x += stepEndPx) stirrupXs.push(x);
-  for (let x = endPx + stepMidPx; x < beamW - endPx; ) {
-    const absX = beamX + x;
-    const inLap = absX >= lapStartX && absX <= lapEndX;
-    stirrupXs.push(x);
-    x += inLap ? stepLapPx : stepMidPx;
-  }
-  for (let x = beamW - endPx; x <= beamW - firstStirrupPx; x += stepEndPx) stirrupXs.push(x);
-
-  const coverPx = Math.max(4, (params.cover + design.stirrupBar.db) * singlePxY);
-  const hookSetbackLeftPx = Math.min(leftColW * 0.35, 7 * singlePxX);
-  const hookSetbackRightPx = Math.min(rightColW * 0.35, 7 * singlePxX);
-  const hookXLeft = beamX - leftColW + hookSetbackLeftPx;
-  const hookXRight = beamX + beamW + rightColW - hookSetbackRightPx;
-  const yTopMain = beamY + coverPx;
-  const yTopExtra = yTopMain + Math.max(4, 6 * singlePxY);
-  const yBotMain = beamY + beamH - coverPx;
-  const yBotExtra = yBotMain - Math.max(4, 6 * singlePxY);
-  const hookDropPx = Math.min(beamH * 0.65, 36 * singlePxY);
-
-  return (
-    <g>
-      <g clipPath="url(#rc05-full-clip)">
-        <g>
-      {/* === 1. CONCRETE OUTLINE (MONOLITHIC BEAM-COLUMN JOINT + ZIGZAG BREAK LINES) === */}
-      {layers.conc && (
-        <g>
-          {/* Concrete Fills */}
-          <rect
-            x={beamX - leftColW}
-            y={beamY - colStubPx}
-            width={leftColW}
-            height={beamH + colStubPx * 2}
-            fill={pal.concFill}
-            stroke="none"
-          />
-          <rect
-            x={beamX + beamW}
-            y={beamY - colStubPx}
-            width={rightColW}
-            height={beamH + colStubPx * 2}
-            fill={pal.concFill}
-            stroke="none"
-          />
-          <rect x={beamX} y={beamY} width={beamW} height={beamH} fill={pal.concFill} stroke="none" />
-
-          {/* Left Column Outline (actual column width leftColWidthCm) */}
-          <path
-            d={`M ${beamX} ${beamY} L ${beamX} ${beamY - colStubPx} L ${beamX - leftColW} ${beamY - colStubPx} L ${beamX - leftColW} ${beamY + beamH + colStubPx} L ${beamX} ${beamY + beamH + colStubPx} L ${beamX} ${beamY + beamH}`}
-            fill="none"
-            stroke={pal.conc}
-            strokeWidth="1.35"
-          />
-          <line
-            x1={beamX}
-            y1={beamY}
-            x2={beamX}
-            y2={beamY + beamH}
-            stroke={pal.conc}
-            strokeWidth="0.65"
-            strokeDasharray="3 3"
-            strokeOpacity="0.45"
-          />
-          <BreakLineH x1={beamX - leftColW} x2={beamX} y={beamY - colStubPx} stroke={pal.conc} />
-          <BreakLineH x1={beamX - leftColW} x2={beamX} y={beamY + beamH + colStubPx} stroke={pal.conc} />
-
-          {/* Right Column Outline (actual column width rightColWidthCm) */}
-          <path
-            d={`M ${beamX + beamW} ${beamY} L ${beamX + beamW} ${beamY - colStubPx} L ${beamX + beamW + rightColW} ${beamY - colStubPx} L ${beamX + beamW + rightColW} ${beamY + beamH + colStubPx} L ${beamX + beamW} ${beamY + beamH + colStubPx} L ${beamX + beamW} ${beamY + beamH}`}
-            fill="none"
-            stroke={pal.conc}
-            strokeWidth="1.35"
-          />
-          <line
-            x1={beamX + beamW}
-            y1={beamY}
-            x2={beamX + beamW}
-            y2={beamY + beamH}
-            stroke={pal.conc}
-            strokeWidth="0.65"
-            strokeDasharray="3 3"
-            strokeOpacity="0.45"
-          />
-          <BreakLineH x1={beamX + beamW} x2={beamX + beamW + rightColW} y={beamY - colStubPx} stroke={pal.conc} />
-          <BreakLineH
-            x1={beamX + beamW}
-            x2={beamX + beamW + rightColW}
-            y={beamY + beamH + colStubPx}
-            stroke={pal.conc}
-          />
-
-          {/* Main Beam Top & Bottom Edges */}
-          <line x1={beamX} y1={beamY} x2={beamX + beamW} y2={beamY} stroke={pal.conc} strokeWidth="1.45" />
-          <line
-            x1={beamX}
-            y1={beamY + beamH}
-            x2={beamX + beamW}
-            y2={beamY + beamH}
-            stroke={pal.conc}
-            strokeWidth="1.45"
-          />
-
-          {/* Subtle dashed outlines for intermediate secondary beams (小梁) crossed within this column-to-column bay */}
-          {(design.secondaryBeamOffsetsCm || []).map((offCm, oi) => {
-            const sbX = beamX + offCm * singlePxX;
-            const sbW = Math.max(12, Math.min(34, 30 * singlePxX));
-            const sbH = Math.max(28, beamH * 0.72);
-            return (
-              <g key={`single-sb-${oi}`}>
-                <rect
-                  x={sbX - sbW / 2}
-                  y={beamY}
-                  width={sbW}
-                  height={sbH}
-                  fill="none"
-                  stroke={pal.conc}
-                  strokeWidth="1.0"
-                  strokeDasharray="4 3"
-                  strokeOpacity="0.72"
-                />
-                {layers.text && (
-                  <text
-                    x={sbX}
-                    y={beamY + sbH + 12}
-                    textAnchor="middle"
-                    fill={pal.textSub}
-                    fontSize="10"
-                    fontWeight="600"
-                    fontFamily="'Microsoft JhengHei', sans-serif"
-                  >
-                    小梁
-                  </text>
-                )}
-              </g>
-            );
-          })}
-        </g>
-      )}
-
-      {/* === 2. STIRRUPS ALONG ELEVATION === */}
-      {layers.stirrup && (
-        <g stroke={pal.stirrup} strokeWidth="0.8" strokeOpacity="0.88">
-          {stirrupXs.map((sx, idx) => (
-            <line
-              key={idx}
-              x1={beamX + sx}
-              y1={beamY + coverPx * 0.7}
-              x2={beamX + sx}
-              y2={beamY + beamH - coverPx * 0.7}
-            />
-          ))}
-        </g>
-      )}
-
-      {/* === 3. LONGITUDINAL REBARS (MAGENTA, 90° HOOKS, CUTOFFS, LAP SPLICES, WAIST BARS) === */}
-      {layers.rebar && (
-        <g stroke={pal.rebar} fill="none" strokeLinecap="round" strokeLinejoin="round">
-          {/* Top Continuous Main Bar with 90-deg standard hooks (rounded bends) */}
-          <path
-            strokeWidth="1.75"
-            d={`M ${hookXLeft} ${yTopMain + hookDropPx}
-                L ${hookXLeft} ${yTopMain + 4}
-                Q ${hookXLeft} ${yTopMain} ${hookXLeft + 4} ${yTopMain}
-                L ${hookXRight - 4} ${yTopMain}
-                Q ${hookXRight} ${yTopMain} ${hookXRight} ${yTopMain + 4}
-                L ${hookXRight} ${yTopMain + hookDropPx}`}
-          />
-          {/* Top Lap Splice visual double-bar indicator at midspan */}
-          <line
-            x1={lapStartX}
-            y1={yTopMain + Math.max(3, 3.5 * singlePxY)}
-            x2={lapEndX}
-            y2={yTopMain + Math.max(3, 3.5 * singlePxY)}
-            strokeWidth="1.25"
-          />
-          <line x1={lapStartX} y1={yTopMain + 1} x2={lapStartX} y2={yTopMain + 7} strokeWidth="0.95" />
-          <line x1={lapEndX} y1={yTopMain + 1} x2={lapEndX} y2={yTopMain + 7} strokeWidth="0.95" />
-
-          {/* Top Support Negative Moment Extra Bars (-As) */}
-          <path
-            strokeWidth="1.35"
-            d={`M ${hookXLeft + 4} ${yTopExtra + hookDropPx * 0.7}
-                L ${hookXLeft + 4} ${yTopExtra + 3}
-                Q ${hookXLeft + 4} ${yTopExtra} ${hookXLeft + 8} ${yTopExtra}
-                L ${beamX + cutoff30Px} ${yTopExtra}`}
-          />
-          <path
-            strokeWidth="1.35"
-            d={`M ${beamX + beamW - cutoff30Px} ${yTopExtra}
-                L ${hookXRight - 8} ${yTopExtra}
-                Q ${hookXRight - 4} ${yTopExtra} ${hookXRight - 4} ${yTopExtra + 3}
-                L ${hookXRight - 4} ${yTopExtra + hookDropPx * 0.7}`}
-          />
-
-          {/* Bottom Continuous Main Bar with 90-deg hooks upward into columns */}
-          <path
-            strokeWidth="1.75"
-            d={`M ${hookXLeft} ${yBotMain - hookDropPx}
-                L ${hookXLeft} ${yBotMain - 4}
-                Q ${hookXLeft} ${yBotMain} ${hookXLeft + 4} ${yBotMain}
-                L ${hookXRight - 4} ${yBotMain}
-                Q ${hookXRight} ${yBotMain} ${hookXRight} ${yBotMain - 4}
-                L ${hookXRight} ${yBotMain - hookDropPx}`}
-          />
-          {/* Bottom Positive Moment Extra Bar (+As) */}
-          <line
-            x1={beamX + beamW * 0.14}
-            y1={yBotExtra}
-            x2={beamX + beamW * 0.86}
-            y2={yBotExtra}
-            strokeWidth="1.35"
-          />
-          {/* Bottom Lap Splice outside plastic hinge zone */}
-          <line
-            x1={botLapStartX}
-            y1={yBotMain - 5}
-            x2={botLapEndX}
-            y2={yBotMain - 5}
-            strokeWidth="1.25"
-          />
-          <line x1={botLapStartX} y1={yBotMain - 9} x2={botLapStartX} y2={yBotMain - 1} strokeWidth="0.95" />
-          <line x1={botLapEndX} y1={yBotMain - 9} x2={botLapEndX} y2={yBotMain - 1} strokeWidth="0.95" />
-
-          {/* Beam Waist / Skin Bars when h > 90cm */}
-          {hasWaistBars && (
-            <line
-              x1={beamX - leftColW + 24}
-              y1={beamY + beamH / 2}
-              x2={beamX + beamW + rightColW - 24}
-              y2={beamY + beamH / 2}
-              strokeWidth="0.95"
-              strokeDasharray="10 4"
-            />
-          )}
-        </g>
-      )}
-
-      {/* === 4. DIMENSION LINES (Distance-only span & shear rebar labels, actual column widths, ZERO Ln) === */}
-      {/* Left & Right Column Actual Widths + Hook Setback */}
-      <DimH
-        x1={beamX - leftColW}
-        x2={beamX}
-        yDim={beamY - Math.max(96, colStubPx + 20)}
-        yExtStart={beamY - colStubPx - 2}
-        label={`${leftColWidthCm} cm`}
-        compact={leftColW < 58}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-      <DimH
-        x1={beamX + beamW}
-        x2={beamX + beamW + rightColW}
-        yDim={beamY - Math.max(96, colStubPx + 20)}
-        yExtStart={beamY - colStubPx - 2}
-        label={`${rightColWidthCm} cm`}
-        compact={rightColW < 58}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-      <DimH
-        x1={hookXLeft}
-        x2={beamX}
-        yDim={beamY - 52}
-        yExtStart={yTopMain - 4}
-        label={`ldh≧${ldhCm}cm`}
-        compact={leftColW < 70}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-
-      {/* Top Tier 1: Negative Cutoff & Top Lap Splice Distances (pure cm distances, NO Ln) */}
-      <DimH
-        x1={beamX}
-        x2={beamX + cutoff25Px}
-        yDim={beamY - 58}
-        yExtStart={beamY - 3}
-        label={`${cutoff25Cm} cm`}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-      <DimH
-        x1={lapStartX}
-        x2={lapEndX}
-        yDim={beamY - 58}
-        yExtStart={yTopMain - 2}
-        label={`上層搭接 ${lstCm} cm`}
-        subLabel={`搭接區箍筋≦${lapStirrupSpacing}cm`}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-      <DimH
-        x1={beamX + beamW - cutoff30Px}
-        x2={beamX + beamW}
-        yDim={beamY - 58}
-        yExtStart={beamY - 3}
-        label={`${cutoff30Cm} cm`}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-
-      {/* First stirrup 5cm (TYP.) callout */}
-      {layers.dim && layers.text && (
-        <g>
-          <line x1={beamX + firstStirrupPx} y1={beamY - 26} x2={beamX + firstStirrupPx} y2={beamY} stroke={pal.dim} strokeWidth="0.9" />
-          <text
-            x={beamX + firstStirrupPx + 6}
-            y={beamY - 12}
-            fill={pal.text}
-            fontSize="11"
-            fontWeight="600"
-            fontFamily="JetBrains Mono, monospace"
-          >
-            5cm (TYP.)
-          </text>
-          {/* Hook setback callout on left column */}
-          <text
-            x={beamX - leftColW - 10}
-            y={beamY - 40}
-            textAnchor="end"
-            fill={pal.text}
-            fontSize="11"
-            fontWeight="500"
-            fontFamily="'Microsoft JhengHei', sans-serif"
-          >
-            大於 5cm
-          </text>
-          <text
-            x={beamX - leftColW - 10}
-            y={beamY - 25}
-            textAnchor="end"
-            fill={pal.text}
-            fontSize="11"
-            fontWeight="500"
-            fontFamily="'Microsoft JhengHei', sans-serif"
-          >
-            小於 9cm
-          </text>
-        </g>
-      )}
-
-      {/* Beam Depth h on Left */}
-      <DimV
-        y1={beamY}
-        y2={beamY + beamH}
-        xDim={beamX - leftColW - 20}
-        xExtStart={beamX - leftColW - 3}
-        label={`h=${design.h}`}
-        subLabel="梁深"
-        labelLeft={true}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-
-      {/* Bottom Tier 1: Shear / Stirrup Reinforcement Zone Distances ONLY + Stirrup Spacing */}
-      <DimH
-        x1={beamX}
-        x2={beamX + endPx}
-        yDim={beamY + beamH + 56}
-        yExtStart={beamY + beamH + 3}
-        label={`${endZoneLen} cm`}
-        subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm`}
-        labelAbove={false}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-      <DimH
-        x1={beamX + endPx}
-        x2={beamX + beamW - endPx}
-        yDim={beamY + beamH + 56}
-        yExtStart={beamY + beamH + 3}
-        label={`${midZoneLen} cm`}
-        subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingMidCm}cm`}
-        labelAbove={false}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-      <DimH
-        x1={beamX + beamW - endPx}
-        x2={beamX + beamW}
-        yDim={beamY + beamH + 56}
-        yExtStart={beamY + beamH + 3}
-        label={`${endZoneLen} cm`}
-        subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm`}
-        labelAbove={false}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-
-      {/* Bottom Tier 2: Span Distance ONLY (no Ln) */}
-      <DimH
-        x1={beamX}
-        x2={beamX + beamW}
-        yDim={beamY + beamH + 108}
-        yExtStart={beamY + beamH + 64}
-        label={`${spanCm} cm`}
-        labelAbove={false}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-
-      {/* Support labels (with connected column IDs) & rebar quantity callouts */}
-      {layers.text && (() => {
-        const leftColLabel = continuousJointLabels?.[0] || null;
-        const rightColLabel =
-          continuousJointLabels && continuousJointLabels.length >= 2
-            ? continuousJointLabels[continuousJointLabels.length - 1]
-            : null;
-        const singleTopTagY = Math.min(beamY - colStubPx - 16, beamY - 120);
-        return (
-        <g fontFamily="'Microsoft JhengHei', 'Noto Sans TC', sans-serif">
-          {leftColLabel && (
-            <text
-              x={beamX - leftColW / 2}
-              y={singleTopTagY}
-              textAnchor="middle"
-              fill={pal.titleAccent}
-              fontSize="14"
-              fontWeight="700"
-              fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace"
-              paintOrder="stroke"
-              stroke={pal.bg}
-              strokeWidth="3.5"
-              strokeLinejoin="round"
-            >
-              {leftColLabel}
-            </text>
-          )}
-          {rightColLabel && (
-            <text
-              x={beamX + beamW + rightColW / 2}
-              y={singleTopTagY}
-              textAnchor="middle"
-              fill={pal.titleAccent}
-              fontSize="14"
-              fontWeight="700"
-              fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace"
-              paintOrder="stroke"
-              stroke={pal.bg}
-              strokeWidth="3.5"
-              strokeLinejoin="round"
-            >
-              {rightColLabel}
-            </text>
-          )}
-          <text
-            x={beamX - leftColW / 2}
-            y={beamY + beamH + 46}
-            textAnchor="middle"
-            fill={pal.text}
-            fontSize="13"
-            fontWeight="700"
-            paintOrder="stroke"
-            stroke={pal.bg}
-            strokeWidth="3.5"
-            strokeLinejoin="round"
-          >
-            {leftColLabel || (beamStyle === 'girder' ? '柱' : '大梁')}
-          </text>
-          <text
-            x={beamX + beamW + rightColW / 2}
-            y={beamY + beamH + 46}
-            textAnchor="middle"
-            fill={pal.text}
-            fontSize="13"
-            fontWeight="700"
-            paintOrder="stroke"
-            stroke={pal.bg}
-            strokeWidth="3.5"
-            strokeLinejoin="round"
-          >
-            {rightColLabel || (beamStyle === 'girder' ? '柱' : '大梁')}
-          </text>
-          {/* Rebar callouts along span */}
-          <text x={beamX + endPx * 0.55} y={beamY - 24} textAnchor="middle" fill={pal.rebar} fontSize="11.5" fontWeight="600" fontFamily="JetBrains Mono, monospace">
-            -As: {design.zones.left.topCount}-{design.zones.left.topBar.size}
-          </text>
-          <text x={beamX + beamW / 2} y={beamY - 24} textAnchor="middle" fill={pal.rebar} fontSize="11.5" fontWeight="600" fontFamily="JetBrains Mono, monospace">
-            連續: {design.zones.mid.topCount}-{design.zones.mid.topBar.size}
-          </text>
-          <text x={beamX + beamW - endPx * 0.55} y={beamY - 24} textAnchor="middle" fill={pal.rebar} fontSize="11.5" fontWeight="600" fontFamily="JetBrains Mono, monospace">
-            -As: {design.zones.right.topCount}-{design.zones.right.topBar.size}
-          </text>
-          <text x={beamX + beamW / 2} y={beamY + beamH + 22} textAnchor="middle" fill={pal.rebar} fontSize="11.5" fontWeight="600" fontFamily="JetBrains Mono, monospace">
-            +As: {design.zones.mid.botCount}-{design.zones.mid.botBar.size} (所有鋼筋必須連續 · &gt;As/2)
-          </text>
-        </g>
         );
-      })()}
-
-      {/* === 5. PANEL SUBTITLE (Section cut markers intentionally omitted; cross-sections are consolidated on dedicated sheets) === */}
-      {layers.text && (
-        <g fontFamily="'Microsoft JhengHei', 'Noto Sans TC', sans-serif">
-          <text
-            x="700"
-            y="812"
-            textAnchor="middle"
-            fill={pal.textSub}
-            fontSize="15"
-            fontWeight="700"
-          >
-            {beamStyle === 'girder' ? '大梁縱斷面配筋圖' : '小梁縱斷面配筋圖'} · {design.label} ({singleEffectiveScaleLabel})
-          </text>
-        </g>
-      )}
-        </g>
-      </g>
+      })}
     </g>
   );
 };
@@ -3181,14 +2856,15 @@ export function getRc05SnapPoints(
   sectionSheetIndex = 0,
   storyOrder?: string[],
   continuousJointSupports?: boolean[],
-  continuousJointWidthsCm?: number[]
+  continuousJointWidthsCm?: number[],
+  stackedElevationRows?: BeamElevationRowData[]
 ): Rc05SnapPoint[] {
   const pts: Rc05SnapPoint[] = [];
   const pxPerCm = getPxPerCm(sheetSize, drawingScale);
   const frameSpec = RC05_SHEET_FRAMES[sheetSize];
   const borderInset = Math.round((frameSpec.marginMm / frameSpec.widthMm) * 1400);
   const innerInset = borderInset + 8;
-  const availElevW = Math.max(1080, 1400 - innerInset * 2 - 110);
+  const availElevW = Math.max(1080, 1400 - innerInset * 2 - 80);
 
   const pushRectSnaps = (rx: number, ry: number, rw: number, rh: number) => {
     const corners: Array<[number, number]> = [
@@ -3230,113 +2906,39 @@ export function getRc05SnapPoints(
         }
       }
     } else {
-      const defaultColWidthCm = Math.max(50, Math.round((design.b * 1.25) / 5) * 5);
-      const colStubCm = 65;
-
-      if (spans.length >= 2) {
-        const nSpans = spans.length;
-        const jointSupports: boolean[] = Array.from({ length: nSpans + 1 }, (_, i) => {
-          if (i === 0 || i === nSpans) return true;
-          return continuousJointSupports && continuousJointSupports.length === nSpans + 1
-            ? Boolean(continuousJointSupports[i])
-            : true;
-        });
-        const jointWidthsCm: number[] = Array.from({ length: nSpans + 1 }, (_, i) => {
-          if (!jointSupports[i]) return 0;
-          if (
-            continuousJointWidthsCm &&
-            continuousJointWidthsCm.length === nSpans + 1 &&
-            continuousJointWidthsCm[i] > 0
-          ) {
-            return continuousJointWidthsCm[i];
-          }
-          if (i < nSpans && spans[i].leftColWidthCm && spans[i].leftColWidthCm! > 0) {
-            return spans[i].leftColWidthCm!;
-          }
-          if (i > 0 && spans[i - 1].rightColWidthCm && spans[i - 1].rightColWidthCm! > 0) {
-            return spans[i - 1].rightColWidthCm!;
-          }
-          return defaultColWidthCm;
-        });
-        const totalSpanCm = spans.reduce((acc, s) => acc + Math.max(s.lengthCm, 50), 0);
-        const totalColsCm = jointWidthsCm.reduce((acc, w) => acc + w, 0);
-        const totalRealWidthCm = totalSpanCm + totalColsCm;
-        const maxBeamCm = Math.max(...spans.map((s) => s.h), 40);
-        const maxFitPxX = availElevW / Math.max(totalRealWidthCm, 1);
-        const comfortableMinPxX = Math.min(780 / Math.max(totalRealWidthCm, 1), pxPerCm * 2.0);
-        const pxPerCmX = Math.min(maxFitPxX, Math.max(pxPerCm, comfortableMinPxX));
-        const pxPerCmY = Math.min(
-          340 / (maxBeamCm + colStubCm * 2),
-          Math.max(pxPerCmX, 68 / Math.max(maxBeamCm, 40))
-        );
-        const jointWidthsPx = jointWidthsCm.map((wCm, i) =>
-          jointSupports[i] ? Math.max(10, wCm * pxPerCmX) : 0
-        );
-        const colStubPx = Math.max(38, Math.min(74, colStubCm * pxPerCmY));
-        const totalW =
-          totalSpanCm * pxPerCmX + jointWidthsPx.reduce((acc, w) => acc + w, 0);
-        const totalLeftX = 700 - totalW / 2;
-        const baseBeamPxH = maxBeamCm * pxPerCmY;
-        const beamTopY = Math.round(356 - baseBeamPxH / 2);
-
-        let cursorX = totalLeftX;
-        for (let i = 0; i < nSpans; i++) {
-          if (jointSupports[i]) {
-            const jw = jointWidthsPx[i];
-            pushRectSnaps(cursorX, beamTopY - colStubPx, jw, baseBeamPxH + colStubPx * 2);
-            cursorX += jw;
-          }
-          const sp = spans[i];
-          const spW = Math.max(sp.lengthCm, 50) * pxPerCmX;
-          const hPx = sp.h * pxPerCmY;
-          pushRectSnaps(cursorX, beamTopY, spW, hPx);
-          cursorX += spW;
+      const resolvedRows =
+        stackedElevationRows && stackedElevationRows.length > 0
+          ? stackedElevationRows
+          : buildFallbackElevationRows(
+              design,
+              continuousSpans,
+              continuousJointSupports,
+              undefined,
+              continuousJointWidthsCm,
+              storyOrder
+            );
+      const layout = computeBeamElevationLayout(
+        design,
+        resolvedRows,
+        availElevW,
+        innerInset,
+        pxPerCm
+      );
+      for (const rl of layout.rows) {
+        for (const jg of rl.joints) {
+          if (!jg.hasCol) continue;
+          const topY = rl.row.isTopStory ? rl.beamTopY : rl.beamTopY - rl.stubPx;
+          const botY = rl.beamTopY + rl.maxBeamPxH + rl.stubPx;
+          pushRectSnaps(jg.x, topY, jg.w, botY - topY);
         }
-        pushRectSnaps(
-          cursorX,
-          beamTopY - colStubPx,
-          jointWidthsPx[nSpans],
-          baseBeamPxH + colStubPx * 2
-        );
-      } else {
-        const leftColWidthCm =
-          continuousJointWidthsCm && continuousJointWidthsCm[0] > 0
-            ? continuousJointWidthsCm[0]
-            : design.leftColWidthCm && design.leftColWidthCm > 0
-            ? design.leftColWidthCm
-            : defaultColWidthCm;
-        const rightColWidthCm =
-          continuousJointWidthsCm &&
-          continuousJointWidthsCm.length >= 2 &&
-          continuousJointWidthsCm[continuousJointWidthsCm.length - 1] > 0
-            ? continuousJointWidthsCm[continuousJointWidthsCm.length - 1]
-            : design.rightColWidthCm && design.rightColWidthCm > 0
-            ? design.rightColWidthCm
-            : defaultColWidthCm;
-        const singleTotalRealCm = Math.max(design.lengthCm, 50) + leftColWidthCm + rightColWidthCm;
-        const singleMaxFitPxX = availElevW / Math.max(singleTotalRealCm, 1);
-        const singleComfortPxX = Math.min((availElevW * 0.78) / Math.max(singleTotalRealCm, 1), pxPerCm * 2.2);
-        const singlePxX = Math.min(singleMaxFitPxX, Math.max(pxPerCm, singleComfortPxX));
-        const singlePxY = Math.min(
-          340 / (Math.max(design.h, 40) + colStubCm * 2),
-          Math.max(singlePxX, 78 / Math.max(design.h, 40))
-        );
-        const leftColW = Math.max(20, leftColWidthCm * singlePxX);
-        const rightColW = Math.max(20, rightColWidthCm * singlePxX);
-        const colStubPx = Math.max(42, Math.min(82, colStubCm * singlePxY));
-        const beamW = Math.max(design.lengthCm, 50) * singlePxX;
-        const beamH = design.h * singlePxY;
-        const beamX = 700 - (leftColW + beamW + rightColW) / 2 + leftColW;
-        const beamY = Math.round(376 - beamH / 2);
-        const endPx = Math.min(beamW * 0.45, design.endZoneLengthCm * singlePxX);
-
-        pushRectSnaps(beamX, beamY, beamW, beamH);
-        pushRectSnaps(beamX - leftColW, beamY - colStubPx, leftColW, beamH + colStubPx * 2);
-        pushRectSnaps(beamX + beamW, beamY - colStubPx, rightColW, beamH + colStubPx * 2);
-
-        for (const ix of [beamX + endPx, beamX + beamW - endPx, beamX + beamW * 0.25, beamX + beamW * 0.75]) {
-          pts.push({ x: ix, y: beamY, kind: 'INT', label: '交點 INT' });
-          pts.push({ x: ix, y: beamY + beamH, kind: 'INT', label: '交點 INT' });
+        for (const g of rl.spans) {
+          pushRectSnaps(g.x, rl.beamTopY, g.w, g.hPx);
+          const yMid = rl.beamTopY + g.hPx / 2;
+          for (const ix of [g.x + g.endPx, g.x + g.w - g.endPx]) {
+            pts.push({ x: ix, y: rl.beamTopY, kind: 'INT', label: '交點 INT' });
+            pts.push({ x: ix, y: yMid, kind: 'INT', label: '交點 INT' });
+            pts.push({ x: ix, y: rl.beamTopY + g.hPx, kind: 'INT', label: '交點 INT' });
+          }
         }
       }
     }

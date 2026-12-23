@@ -1338,48 +1338,16 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                       src/modules/registry.ts
                     </dd>
                   </div>
-                  <div className="flex items-baseline justify-between gap-4">
-                    <dt className="text-slate-500 dark:text-slate-400">第 01 模組（耐震）</dt>
-                    <dd className="font-mono text-slate-700 dark:text-slate-300">
-                      src/modules/seismic/
-                    </dd>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-4">
-                    <dt className="text-slate-500 dark:text-slate-400">第 02 模組（耐風）</dt>
-                    <dd className="font-mono text-slate-700 dark:text-slate-300">
-                      src/modules/wind/
-                    </dd>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-4">
-                    <dt className="text-slate-500 dark:text-slate-400">第 03 模組（平面剛架）</dt>
-                    <dd className="font-mono text-slate-700 dark:text-slate-300">
-                      src/modules/frame/
-                    </dd>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-4">
-                    <dt className="text-slate-500 dark:text-slate-400">第 04 模組（3D 有限元素）</dt>
-                    <dd className="font-mono text-slate-700 dark:text-slate-300">
-                      src/modules/fem3d/
-                    </dd>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-4">
-                    <dt className="text-slate-500 dark:text-slate-400">第 05 模組（結構動力學）</dt>
-                    <dd className="font-mono text-slate-700 dark:text-slate-300">
-                      src/modules/dynamics/
-                    </dd>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-4">
-                    <dt className="text-slate-500 dark:text-slate-400">第 06 模組（剪力牆與深樑）</dt>
-                    <dd className="font-mono text-slate-700 dark:text-slate-300">
-                      src/modules/shearwall/
-                    </dd>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-4">
-                    <dt className="text-slate-500 dark:text-slate-400">第 07 模組（鋼構造與接頭）</dt>
-                    <dd className="font-mono text-slate-700 dark:text-slate-300">
-                      src/modules/steel/
-                    </dd>
-                  </div>
+                  {PLATFORM_MODULES.map((mod) => (
+                    <div key={mod.id} className="flex items-baseline justify-between gap-4">
+                      <dt className="text-slate-500 dark:text-slate-400">
+                        第 {mod.code} 模組（{mod.shortName}）
+                      </dt>
+                      <dd className="font-mono text-slate-700 dark:text-slate-300">
+                        {mod.folderPath}
+                      </dd>
+                    </div>
+                  ))}
                 </dl>
               </div>
 

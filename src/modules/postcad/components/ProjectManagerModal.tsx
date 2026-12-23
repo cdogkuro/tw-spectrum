@@ -73,6 +73,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<string>('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -81,6 +82,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
     setNotesInput(currentProjectNotes);
     setErrorMsg(null);
     setRenamingId(null);
+    setConfirmDeleteId(null);
   }, [isOpen, currentProjectName, currentProjectNotes]);
 
   if (!isOpen) return null;
@@ -133,12 +135,11 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   };
 
   const handleDelete = async (project: ProjectSummary) => {
-    const ok = window.confirm(`確定要刪除已存檔的專案「${project.name}」嗎？刪除後無法復原。`);
-    if (!ok) return;
     setErrorMsg(null);
     setBusyAction(`del:${project.id}`);
     try {
       await onDeleteProject(project.id);
+      setConfirmDeleteId((prev) => (prev === project.id ? null : prev));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '刪除專案失敗。');
     } finally {
@@ -429,47 +430,79 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {!isCurrent && (
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() => handleOpen(proj.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 disabled:opacity-50 transition-colors"
-                          >
-                            <FolderOpen className="w-3.5 h-3.5" />
-                            <span>開啟</span>
-                          </button>
+                        {confirmDeleteId === proj.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] text-red-300 hidden sm:inline">
+                              確定刪除？
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => void handleDelete(proj)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-red-600 text-white hover:bg-red-500 disabled:opacity-50 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{busyAction === `del:${proj.id}` ? '刪除中…' : '確認刪除'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1.5 text-xs font-medium rounded-md bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 disabled:opacity-50 transition-colors"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            {!isCurrent && (
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => handleOpen(proj.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 disabled:opacity-50 transition-colors"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5" />
+                                <span>開啟</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                setRenamingId(proj.id);
+                                setRenameDraft(proj.name);
+                              }}
+                              title="重新命名"
+                              className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800 disabled:opacity-50 transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => onExportSavedFile(proj.id)}
+                              title="匯出 .fsp.json 備份檔"
+                              className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800 disabled:opacity-50 transition-colors"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => {
+                                setRenamingId(null);
+                                setConfirmDeleteId(proj.id);
+                              }}
+                              title="刪除專案"
+                              aria-label={`刪除專案 ${proj.name}`}
+                              className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-red-950/40 disabled:opacity-50 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
                         )}
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => {
-                            setRenamingId(proj.id);
-                            setRenameDraft(proj.name);
-                          }}
-                          title="重新命名"
-                          className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800 disabled:opacity-50 transition-colors"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => onExportSavedFile(proj.id)}
-                          title="匯出 .fsp.json 備份檔"
-                          className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800 disabled:opacity-50 transition-colors"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => handleDelete(proj)}
-                          title="刪除專案"
-                          className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-red-950/40 disabled:opacity-50 transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
                       </div>
                     </div>
                   );

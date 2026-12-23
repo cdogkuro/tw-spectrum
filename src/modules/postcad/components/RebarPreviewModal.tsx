@@ -26,7 +26,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { BeamRebarDesignResult, ConcreteDesignParams, RebarDesignResult } from '../utils/twConcreteCode';
+import {
+  BeamElevationRowData,
+  BeamRebarDesignResult,
+  ConcreteDesignParams,
+  RebarDesignResult,
+} from '../utils/twConcreteCode';
 import {
   buildBeamSectionSheets,
   CadEntityOverride,
@@ -89,6 +94,7 @@ interface RebarPreviewModalProps {
   continuousJointSupports?: boolean[];
   continuousJointLabels?: Array<string | null>;
   continuousJointWidthsCm?: number[];
+  stackedElevationRows?: BeamElevationRowData[];
   allBeamDesigns?: BeamRebarDesignResult[];
   storyOrder?: string[];
   sectionSheetIndex?: number;
@@ -253,6 +259,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
   continuousJointSupports,
   continuousJointLabels,
   continuousJointWidthsCm,
+  stackedElevationRows,
   allBeamDesigns,
   storyOrder,
   sectionSheetIndex: controlledSectionSheetIndex,
@@ -600,7 +607,8 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
       safeSectionSheetIndex,
       storyOrder,
       continuousJointSupports,
-      continuousJointWidthsCm
+      continuousJointWidthsCm,
+      stackedElevationRows
     );
     const extras: Rc05SnapPoint[] = [];
     for (const ln of userLines) {
@@ -615,6 +623,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     continuousSpans,
     continuousJointSupports,
     continuousJointWidthsCm,
+    stackedElevationRows,
     sheetSize,
     beamViewMode,
     allBeamDesigns,
@@ -2255,6 +2264,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
               continuousJointSupports={continuousJointSupports}
               continuousJointLabels={continuousJointLabels}
               continuousJointWidthsCm={continuousJointWidthsCm}
+              stackedElevationRows={stackedElevationRows}
               allBeamDesigns={allBeamDesigns}
               storyOrder={storyOrder}
               sectionSheetIndex={safeSectionSheetIndex}

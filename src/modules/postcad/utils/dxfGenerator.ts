@@ -1,8 +1,10 @@
 import {
+  BeamElevationRowData,
   BeamRebarDesignResult,
   BeamZoneRebar,
   ColumnRebarDesignResult,
   ConcreteDesignParams,
+  isTopRoofStory,
   RebarDesignResult,
 } from './twConcreteCode';
 
@@ -202,15 +204,20 @@ class DxfBuilder {
   }
 
   toDxfString(): string {
-    // Exact RC05_V4.2_R1.dwg AutoCAD layer names & ACI colors
+    // Exact RC05_V4.2_R1.dwg + Taiwan Beam Longitudinal CAD AutoCAD layer names & ACI colors
     const layers: Array<[string, number]> = [
-      ['C-MAIN', 3], // Green - Concrete outline & break lines
-      ['C-6', 6], // Magenta - Rebars, stirrups, hooks, crossties
+      ['C-MAIN', 3], // Green - Section concrete outline & break lines
+      ['C-6', 6], // Magenta - Section rebars, stirrups, hooks, crossties
       ['DIM', 1], // Red - Dimensions & arrowheads
       ['C-4', 4], // Cyan - Section cut symbols & callout bubbles
       ['TEXT', 2], // Yellow - Primary text, notes & outer border
       ['C-TEXT', 3], // Green - Subtitles & inner sheet dividers
       ['STL', 2], // Yellow - Sheet frame
+      ['COL', 2], // Yellow - Elevation column outlines & zigzag break lines
+      ['BEAM', 6], // Magenta - Elevation beam concrete top & bottom lines
+      ['REBAR', 1], // Red - Elevation longitudinal main rebars & 90° hooks
+      ['STIRRUP', 3], // Green - Elevation stirrup zone dividers, inline callouts & bar leader flags
+      ['B-TITLE', 4], // Cyan - Elevation underlined beam titles
     ];
 
     const out: Array<string | number> = [
@@ -363,16 +370,341 @@ function drawBeamSectionToDxf(
   dxf.text(ox + b / 2, oy - 65, 4.5, `STIRRUP: ${stirrupNote}`, 'C-TEXT', 'center');
 }
 
+function formatDxfZoneMetricLabels(zone: BeamZoneRebar, side: 'top' | 'bot'): string[] {
+  const mName = side === 'top' ? zone.topBar.metricName : zone.botBar.metricName;
+  const lay = side === 'top' ? zone.topLayers : zone.botLayers;
+  const cnt = side === 'top' ? zone.topCount : zone.botCount;
+  return lay && lay[1] > 0 ? [`${lay[0]}-${mName}`, `${lay[1]}-${mName}`] : [`${cnt}-${mName}`];
+}
+
+/**
+ * Draw one continuous (or single-span) beam longitudinal elevation row in classic Taiwan AutoCAD style:
+ * - COL (Yellow, ACI 2): Support columns with zigzag break lines (Roof stops flush at beam top)
+ * - BEAM (Magenta, ACI 6): Beam concrete top & bottom horizontal outlines
+ * - REBAR (Red, ACI 1): Longitudinal main bars (1-2 layers) with nested 90° downward hooks at exterior columns
+ * - STIRRUP (Green, ACI 3): 4 vertical zone dividers + horizontal mid-depth line with dot markers & inline D-metric callouts + vertical main bar leader flags
+ * - B-TITLE (Cyan, ACI 4): Underlined "{story} {label} ({b}x{h})" span titles
+ */
+function drawTaiwanBeamElevationRowToDxf(
+  dxf: DxfBuilder,
+  row: BeamElevationRowData,
+  originX: number,
+  beamBotBaseY: number
+): { width: number; topY: number; bottomY: number } {
+  const spans = row.spans;
+  const nSpans = spans.length;
+  const defaultColW = Math.max(50, Math.round(((spans[0]?.b || 40) * 1.25) / 5) * 5);
+
+  const supports: boolean[] = Array.from({ length: nSpans + 1 }, (_, i) =>
+    i === 0 || i === nSpans ? true : Boolean(row.jointSupports[i] ?? true)
+  );
+  const colWidths: number[] = Array.from({ length: nSpans + 1 }, (_, i) => {
+    if (!supports[i]) return 0;
+    if (row.jointWidthsCm[i] && row.jointWidthsCm[i] > 0) return row.jointWidthsCm[i];
+    if (i < nSpans && spans[i].leftColWidthCm && spans[i].leftColWidthCm! > 0) {
+      return spans[i].leftColWidthCm!;
+    }
+    if (i > 0 && spans[i - 1].rightColWidthCm && spans[i - 1].rightColWidthCm! > 0) {
+      return spans[i - 1].rightColWidthCm!;
+    }
+    return defaultColW;
+  });
+
+  const maxH = Math.max(...spans.map((s) => s.h), 45);
+  const minH = Math.min(...spans.map((s) => s.h), maxH);
+  const beamTopY = beamBotBaseY + maxH;
+  const stubH = Math.max(22, Math.round(maxH * 0.4));
+  const totalSpanCm = spans.reduce((a, s) => a + Math.max(s.lengthCm, 50), 0);
+  const totalW = totalSpanCm + colWidths.reduce((a, w) => a + w, 0);
+  const textScale = Math.min(1.6, Math.max(0.95, totalW / 950));
+
+  const jointXs: number[] = [];
+  const spanStarts: number[] = [];
+  let cursorX = originX;
+
+  for (let i = 0; i < nSpans; i++) {
+    jointXs.push(cursorX);
+    const cw = colWidths[i];
+    if (supports[i] && cw > 0) {
+      const leftH = i > 0 ? spans[i - 1].h : spans[0].h;
+      const rightH = spans[i].h;
+      const jointBotY = beamTopY - Math.max(leftH, rightH);
+      const upperY = beamTopY + stubH;
+      const lowerY = jointBotY - stubH;
+
+      // Upper column stub (omitted on Roof / top story)
+      if (!row.isTopStory) {
+        dxf.line(cursorX, beamTopY, cursorX, upperY, 'COL');
+        dxf.line(cursorX + cw, beamTopY, cursorX + cw, upperY, 'COL');
+        dxf.breakLineH(cursorX, cursorX + cw, upperY, 'COL', textScale * 0.85);
+      }
+      // Lower column stub
+      dxf.line(cursorX, jointBotY, cursorX, lowerY, 'COL');
+      dxf.line(cursorX + cw, jointBotY, cursorX + cw, lowerY, 'COL');
+      dxf.breakLineH(cursorX, cursorX + cw, lowerY, 'COL', textScale * 0.85);
+      // Outer exterior left face continuous
+      if (i === 0) {
+        dxf.line(cursorX, jointBotY, cursorX, beamTopY, 'COL');
+      }
+      cursorX += cw;
+    }
+
+    spanStarts.push(cursorX);
+    cursorX += Math.max(spans[i].lengthCm, 50);
+  }
+
+  // Right-most exterior column
+  jointXs.push(cursorX);
+  const rightColW = colWidths[nSpans];
+  const lastBotY = beamTopY - spans[nSpans - 1].h;
+  if (!row.isTopStory) {
+    dxf.line(cursorX, beamTopY, cursorX, beamTopY + stubH, 'COL');
+    dxf.line(cursorX + rightColW, beamTopY, cursorX + rightColW, beamTopY + stubH, 'COL');
+    dxf.breakLineH(cursorX, cursorX + rightColW, beamTopY + stubH, 'COL', textScale * 0.85);
+  }
+  dxf.line(cursorX, lastBotY, cursorX, lastBotY - stubH, 'COL');
+  dxf.line(cursorX + rightColW, lastBotY, cursorX + rightColW, lastBotY - stubH, 'COL');
+  dxf.breakLineH(cursorX, cursorX + rightColW, lastBotY - stubH, 'COL', textScale * 0.85);
+  dxf.line(cursorX + rightColW, lastBotY, cursorX + rightColW, beamTopY, 'COL');
+
+  const endTotalX = cursorX + rightColW;
+
+  // Magenta beam top & bottom concrete outlines
+  if (row.isTopStory) {
+    dxf.line(originX, beamTopY, endTotalX, beamTopY, 'BEAM');
+  } else {
+    for (let i = 0; i < nSpans; i++) {
+      const spLen = Math.max(spans[i].lengthCm, 50);
+      dxf.line(spanStarts[i], beamTopY, spanStarts[i] + spLen, beamTopY, 'BEAM');
+    }
+  }
+  for (let i = 0; i < nSpans; i++) {
+    const spLen = Math.max(spans[i].lengthCm, 50);
+    const spBotY = beamTopY - spans[i].h;
+    dxf.line(spanStarts[i], spBotY, spanStarts[i] + spLen, spBotY, 'BEAM');
+  }
+
+  // Red longitudinal main bars + nested 90° downward hooks at exterior columns
+  const barCover = Math.max(5, Math.min(8, minH * 0.12));
+  const layerGap = Math.max(4, Math.min(6, minH * 0.09));
+  const yTop1 = beamTopY - barCover;
+  const yTop2 = yTop1 - layerGap;
+  const yBot1 = beamTopY - minH + barCover;
+  const yBot2 = yBot1 + layerGap;
+
+  const leftColW = colWidths[0];
+  const hookL1 = originX + Math.max(5, Math.min(10, leftColW * 0.18));
+  const hookL2 = hookL1 + Math.max(4, Math.min(6, leftColW * 0.12));
+  const hookR1 = endTotalX - Math.max(5, Math.min(10, rightColW * 0.18));
+  const hookR2 = hookR1 - Math.max(4, Math.min(6, rightColW * 0.12));
+  const hookDrop1 = Math.min(minH * 0.48, 26);
+  const hookDrop2 = Math.max(12, hookDrop1 - 4);
+
+  // Top Layer 1 continuous + downward 90° hooks
+  dxf.line(hookL1, yTop1 - hookDrop1, hookL1, yTop1, 'REBAR');
+  dxf.line(hookL1, yTop1, hookR1, yTop1, 'REBAR');
+  dxf.line(hookR1, yTop1, hookR1, yTop1 - hookDrop1, 'REBAR');
+
+  const allTopL2 = spans.every(
+    (s) => s.zones.left.topLayers[1] > 0 && s.zones.mid.topLayers[1] > 0 && s.zones.right.topLayers[1] > 0
+  );
+  if (allTopL2) {
+    dxf.line(hookL2, yTop2 - hookDrop2, hookL2, yTop2, 'REBAR');
+    dxf.line(hookL2, yTop2, hookR2, yTop2, 'REBAR');
+    dxf.line(hookR2, yTop2, hookR2, yTop2 - hookDrop2, 'REBAR');
+  } else {
+    if (
+      spans[0].zones.left.topLayers[1] > 0 ||
+      spans[0].zones.left.topCount > spans[0].zones.mid.topCount
+    ) {
+      dxf.line(hookL2, yTop2 - hookDrop2, hookL2, yTop2, 'REBAR');
+      dxf.line(hookL2, yTop2, spanStarts[0] + spans[0].lengthCm * 0.3, yTop2, 'REBAR');
+    }
+    const lastSp = spans[nSpans - 1];
+    if (
+      lastSp.zones.right.topLayers[1] > 0 ||
+      lastSp.zones.right.topCount > lastSp.zones.mid.topCount
+    ) {
+      dxf.line(spanStarts[nSpans - 1] + lastSp.lengthCm * 0.7, yTop2, hookR2, yTop2, 'REBAR');
+      dxf.line(hookR2, yTop2, hookR2, yTop2 - hookDrop2, 'REBAR');
+    }
+    for (let i = 0; i < nSpans - 1; i++) {
+      if (!supports[i + 1]) continue;
+      if (
+        spans[i].zones.right.topLayers[1] > 0 ||
+        spans[i + 1].zones.left.topLayers[1] > 0 ||
+        spans[i].zones.right.topCount > spans[i].zones.mid.topCount ||
+        spans[i + 1].zones.left.topCount > spans[i + 1].zones.mid.topCount
+      ) {
+        dxf.line(
+          spanStarts[i] + spans[i].lengthCm * 0.7,
+          yTop2,
+          spanStarts[i + 1] + spans[i + 1].lengthCm * 0.3,
+          yTop2,
+          'REBAR'
+        );
+      }
+    }
+  }
+
+  // Bottom Layer 1 continuous anchored into exterior columns
+  const botL = originX + Math.max(12, leftColW * 0.35);
+  const botR = endTotalX - Math.max(12, rightColW * 0.35);
+  dxf.line(botL, yBot1, botR, yBot1, 'REBAR');
+
+  const allBotL2 = spans.every(
+    (s) => s.zones.left.botLayers[1] > 0 && s.zones.mid.botLayers[1] > 0 && s.zones.right.botLayers[1] > 0
+  );
+  if (allBotL2) {
+    dxf.line(botL, yBot2, botR, yBot2, 'REBAR');
+  } else {
+    for (let i = 0; i < nSpans; i++) {
+      const sp = spans[i];
+      if (
+        sp.zones.mid.botLayers[1] > 0 ||
+        sp.zones.mid.botCount > sp.zones.left.botCount
+      ) {
+        const spYBot2 = beamTopY - sp.h + barCover + layerGap;
+        dxf.line(
+          spanStarts[i] + sp.lengthCm * 0.14,
+          spYBot2,
+          spanStarts[i] + sp.lengthCm * 0.86,
+          spYBot2,
+          'REBAR'
+        );
+      }
+    }
+  }
+
+  // Green 3-zone stirrup dividers, inline dot-ended D-metric callouts, bar leader flags, & Cyan underlined titles
+  const drawLeaderFlag = (
+    fx: number,
+    barYs: number[],
+    labels: string[],
+    dir: 'up' | 'down',
+    edgeY: number
+  ) => {
+    const fH = 8.5 * textScale;
+    const step = fH * 1.45;
+    const tickLen = 10 * textScale;
+    const tickYs =
+      dir === 'up'
+        ? labels.map((_, i) => edgeY + 14 * textScale + (labels.length - 1 - i) * step)
+        : labels.map((_, i) => edgeY - 14 * textScale - i * step);
+    const startY = dir === 'up' ? Math.min(...barYs) : Math.max(...barYs);
+    const endY = dir === 'up' ? Math.max(...tickYs) : Math.min(...tickYs);
+    dxf.line(fx, startY, fx, endY, 'STIRRUP');
+    for (const by of barYs) {
+      dxf.circle(fx, by, 1.6 * textScale, 'STIRRUP');
+    }
+    labels.forEach((lbl, idx) => {
+      const ty = tickYs[idx];
+      dxf.line(fx, ty, fx + tickLen, ty, 'STIRRUP');
+      dxf.text(fx + tickLen + 2.5 * textScale, ty, fH, lbl, 'STIRRUP', 'left', true);
+    });
+  };
+
+  for (let i = 0; i < nSpans; i++) {
+    const sp = spans[i];
+    const sx = spanStarts[i];
+    const spLen = Math.max(sp.lengthCm, 50);
+    const spBotY = beamTopY - sp.h;
+    const yDivTop = yTop1;
+    const yDivBot = spBotY + barCover;
+    const yMid = (yDivTop + yDivBot) / 2;
+
+    const endCm = Math.min(sp.endZoneLengthCm, Math.floor(spLen * 0.36));
+    const x0 = sx + 2;
+    const x1 = sx + Math.max(endCm, spLen * 0.25);
+    const x2 = sx + spLen - Math.max(endCm, spLen * 0.25);
+    const x3 = sx + spLen - 2;
+
+    const dM = sp.stirrupBar.metricName;
+    const sEnd = Math.max(1, sp.stirrupSpacingEndCm);
+    const sMid = Math.max(1, sp.stirrupSpacingMidCm);
+    const nEnd = Math.max(1, Math.floor(Math.max(0, endCm - 5) / sEnd) + 1);
+
+    // 4 vertical green dividers + dot markers
+    for (const dx of [x0, x1, x2, x3]) {
+      dxf.line(dx, yDivBot, dx, yDivTop, 'STIRRUP');
+      dxf.circle(dx, yMid, 1.8 * textScale, 'STIRRUP');
+    }
+
+    // 3 broken horizontal segments with centered inline stirrup text
+    const stZones = [
+      { xa: x0, xb: x1, label: `${nEnd}-${dM}@${sEnd}` },
+      { xa: x1, xb: x2, label: `${dM}@${sMid}` },
+      { xa: x2, xb: x3, label: `${nEnd}-${dM}@${sEnd}` },
+    ];
+    const stTextH = 8.0 * textScale;
+    for (const z of stZones) {
+      const zw = z.xb - z.xa;
+      const cx = (z.xa + z.xb) / 2;
+      const textHalfW = Math.min(zw * 0.42, z.label.length * stTextH * 0.36 + 4);
+      if (cx - textHalfW > z.xa + 2) {
+        dxf.line(z.xa, yMid, cx - textHalfW, yMid, 'STIRRUP');
+      }
+      if (cx + textHalfW < z.xb - 2) {
+        dxf.line(cx + textHalfW, yMid, z.xb, yMid, 'STIRRUP');
+      }
+      dxf.text(cx, yMid, stTextH, z.label, 'STIRRUP', 'center', true);
+    }
+
+    // Main rebar leader flags above & below beam
+    const topL = formatDxfZoneMetricLabels(sp.zones.left, 'top');
+    const topM = formatDxfZoneMetricLabels(sp.zones.mid, 'top');
+    const topR = formatDxfZoneMetricLabels(sp.zones.right, 'top');
+    const botM = formatDxfZoneMetricLabels(sp.zones.mid, 'bot');
+    const topUniform = topL.join('|') === topM.join('|') && topM.join('|') === topR.join('|');
+    if (topUniform) {
+      drawLeaderFlag(
+        sx + spLen * 0.47,
+        topM.length >= 2 || allTopL2 ? [yTop1, yTop2] : [yTop1],
+        topM,
+        'up',
+        beamTopY
+      );
+    } else {
+      drawLeaderFlag(sx + spLen * 0.14, topL.length >= 2 ? [yTop1, yTop2] : [yTop1], topL, 'up', beamTopY);
+      drawLeaderFlag(sx + spLen * 0.47, topM.length >= 2 ? [yTop1, yTop2] : [yTop1], topM, 'up', beamTopY);
+      drawLeaderFlag(sx + spLen * 0.80, topR.length >= 2 ? [yTop1, yTop2] : [yTop1], topR, 'up', beamTopY);
+    }
+    drawLeaderFlag(
+      sx + spLen * 0.47,
+      botM.length >= 2 || allBotL2 ? [yDivBot, yDivBot + layerGap] : [yDivBot],
+      botM,
+      'down',
+      spBotY
+    );
+
+    // Cyan underlined span title centered below beam
+    const titleStr = `${sp.story} ${sp.label} (${sp.b}x${sp.h})`;
+    const titleH = 12.5 * textScale;
+    const titleCx = sx + spLen / 2;
+    const titleY = beamBotBaseY - stubH - 36 * textScale;
+    const titleHalfW = (titleStr.length * titleH * 0.36) + 6;
+    dxf.text(titleCx, titleY, titleH, titleStr, 'B-TITLE', 'center');
+    dxf.line(titleCx - titleHalfW, titleY - 3.5 * textScale, titleCx + titleHalfW, titleY - 3.5 * textScale, 'B-TITLE');
+  }
+
+  return {
+    width: endTotalX - originX,
+    topY: beamTopY + Math.max(stubH + 14, 46 * textScale),
+    bottomY: beamBotBaseY - stubH - 48 * textScale,
+  };
+}
+
 function appendBeamDrawing(
   dxf: DxfBuilder,
   design: BeamRebarDesignResult,
-  params: ConcreteDesignParams,
+  _params: ConcreteDesignParams,
   originX: number,
   originY: number,
   jointLabels?: Array<string | null>,
-  jointWidthsCm?: number[]
+  jointWidthsCm?: number[],
+  storyOrder?: string[]
 ): number {
-  const { h, lengthCm, endZoneLengthCm, zones } = design;
+  void _params;
   const fallbackColW = Math.max(50, Math.round((design.b * 1.25) / 5) * 5);
   const leftColW =
     jointWidthsCm && jointWidthsCm[0] > 0
@@ -386,130 +718,20 @@ function appendBeamDrawing(
       : design.rightColWidthCm && design.rightColWidthCm > 0
       ? design.rightColWidthCm
       : fallbackColW;
-  const L = lengthCm;
-  const s = Math.min(2.0, Math.max(1.0, (L + leftColW + rightColW) / 620));
-  const colStub = Math.max(44, 40 * s);
 
-  // Outer Yellow & Inner Green Sheet Border (Elevation only; cross-sections are on dedicated sheets)
-  const sheetW = Math.max(L + leftColW + rightColW + 160 * s, 640);
-  const topPad = colStub + 68 * s;
-  const botPad = colStub + 58 * s;
-  const sheetH = h + topPad + botPad;
-  const borderX = originX - 65 * s;
-  const borderY = originY - botPad;
-  const frameInset = 6 * s;
-  dxf.rect(borderX, borderY, sheetW, sheetH, 'STL');
-  dxf.rect(borderX + frameInset, borderY + frameInset, sheetW - frameInset * 2, sheetH - frameInset * 2, 'C-TEXT');
+  const row: BeamElevationRowData = {
+    story: design.story,
+    elevation: 0,
+    isTopStory: isTopRoofStory(design.story, storyOrder),
+    isActiveStory: true,
+    spans: [design],
+    jointSupports: [true, true],
+    jointLabels: [jointLabels?.[0] ?? null, jointLabels?.[1] ?? null],
+    jointWidthsCm: [leftColW, rightColW],
+  };
 
-  const elevX = originX + leftColW;
-  const elevY = originY;
-
-  dxf.text(
-    borderX + 20 * s,
-    elevY + h + colStub + 42 * s,
-    10.5 * s,
-    `BEAM ELEVATION DETAILING: ${design.label} (${design.sectionLabel}, ${L}cm)`,
-    'TEXT'
-  );
-  dxf.text(
-    borderX + 20 * s,
-    elevY + h + colStub + 26 * s,
-    6.0 * s,
-    `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${params.fc} kgf/cm2 | fy=${params.fy} kgf/cm2 | ${design.rebarSummaryText}`,
-    'C-TEXT'
-  );
-
-  // Left Support Column drawn at exact actual width leftColW (cm)
-  dxf.line(elevX - leftColW, elevY - colStub, elevX - leftColW, elevY + h + colStub, 'C-MAIN');
-  dxf.line(elevX, elevY + h, elevX, elevY + h + colStub, 'C-MAIN');
-  dxf.line(elevX, elevY - colStub, elevX, elevY, 'C-MAIN');
-  dxf.breakLineH(elevX - leftColW, elevX, elevY + h + colStub, 'C-MAIN', s);
-  dxf.breakLineH(elevX - leftColW, elevX, elevY - colStub, 'C-MAIN', s);
-  const leftTag = jointLabels?.[0] ? `${jointLabels[0]} (${leftColW})` : `${leftColW}cm`;
-  dxf.text(elevX - leftColW / 2, elevY + h + colStub + 9 * s, 7.0 * s, leftTag, 'TEXT', 'center');
-
-  // Right Support Column drawn at exact actual width rightColW (cm)
-  dxf.line(elevX + L + rightColW, elevY - colStub, elevX + L + rightColW, elevY + h + colStub, 'C-MAIN');
-  dxf.line(elevX + L, elevY + h, elevX + L, elevY + h + colStub, 'C-MAIN');
-  dxf.line(elevX + L, elevY - colStub, elevX + L, elevY, 'C-MAIN');
-  dxf.breakLineH(elevX + L, elevX + L + rightColW, elevY + h + colStub, 'C-MAIN', s);
-  dxf.breakLineH(elevX + L, elevX + L + rightColW, elevY - colStub, 'C-MAIN', s);
-  const rightRawLabel =
-    jointLabels && jointLabels.length >= 2 ? jointLabels[jointLabels.length - 1] : null;
-  const rightTag = rightRawLabel ? `${rightRawLabel} (${rightColW})` : `${rightColW}cm`;
-  dxf.text(elevX + L + rightColW / 2, elevY + h + colStub + 9 * s, 7.0 * s, rightTag, 'TEXT', 'center');
-
-  // Beam Span Top & Bottom Continuous Edges
-  dxf.line(elevX, elevY, elevX + L, elevY, 'C-MAIN');
-  dxf.line(elevX, elevY + h, elevX + L, elevY + h, 'C-MAIN');
-
-  // Subtle secondary-beam framing markers within this column-to-column bay
-  for (const offCm of design.secondaryBeamOffsetsCm || []) {
-    const sbW = 30;
-    const sbH = Math.round(h * 0.72);
-    dxf.rect(elevX + offCm - sbW / 2, elevY + h - sbH, sbW, sbH, 'C-4');
-    dxf.text(elevX + offCm, elevY + h - sbH - 7 * s, 4.8 * s, 'SB', 'C-4', 'center');
-  }
-
-  // Continuous Top & Bottom Longitudinal Bars with 90-deg hooks into columns (ldh)
-  const yTop = elevY + h - params.cover - design.stirrupBar.db - zones.left.topBar.db / 2;
-  const yBot = elevY + params.cover + design.stirrupBar.db + zones.mid.botBar.db / 2;
-  const hookDrop = Math.min(h * 0.65, 38);
-  const hookInsetL = Math.min(leftColW * 0.3, 8);
-  const hookInsetR = Math.min(rightColW * 0.3, 8);
-
-  // Top continuous bar + 90-deg hooks
-  dxf.line(elevX - leftColW + hookInsetL, yTop, elevX + L + rightColW - hookInsetR, yTop, 'C-6');
-  dxf.line(elevX - leftColW + hookInsetL, yTop, elevX - leftColW + hookInsetL, yTop - hookDrop, 'C-6');
-  dxf.line(elevX + L + rightColW - hookInsetR, yTop, elevX + L + rightColW - hookInsetR, yTop - hookDrop, 'C-6');
-
-  // Top midspan lap splice indicator
-  dxf.line(elevX + L * 0.38, yTop - 3, elevX + L * 0.62, yTop - 3, 'C-6');
-
-  // Bottom continuous bar + 90-deg hooks
-  dxf.line(elevX - leftColW + hookInsetL, yBot, elevX + L + rightColW - hookInsetR, yBot, 'C-6');
-  dxf.line(elevX - leftColW + hookInsetL, yBot, elevX - leftColW + hookInsetL, yBot + hookDrop, 'C-6');
-  dxf.line(elevX + L + rightColW - hookInsetR, yBot, elevX + L + rightColW - hookInsetR, yBot + hookDrop, 'C-6');
-
-  // Extra top end bars
-  const cutoff = Math.round(L * 0.3);
-  dxf.line(elevX - leftColW + Math.min(leftColW * 0.4, 14), yTop - 7, elevX + cutoff, yTop - 7, 'C-6');
-  dxf.line(elevX + L - cutoff, yTop - 7, elevX + L + rightColW - Math.min(rightColW * 0.4, 14), yTop - 7, 'C-6');
-
-  // Waist bar if h > 90cm
-  if (h > 90) {
-    dxf.line(
-      elevX - leftColW + Math.min(leftColW * 0.4, 16),
-      elevY + h / 2,
-      elevX + L + rightColW - Math.min(rightColW * 0.4, 16),
-      elevY + h / 2,
-      'C-6'
-    );
-  }
-
-  // Stirrup ticks along beam elevation (first at 5cm, end zones, mid zone)
-  const effEndCm = Math.min(endZoneLengthCm, Math.floor(L * 0.45));
-  const midCm = Math.max(0, L - effEndCm * 2);
-  const sEnd = design.stirrupSpacingEndCm;
-  const sMid = design.stirrupSpacingMidCm;
-  for (let x = 5; x <= effEndCm; x += sEnd) {
-    dxf.line(elevX + x, yBot - 1, elevX + x, yTop + 1, 'C-6');
-  }
-  for (let x = effEndCm + sMid; x < L - effEndCm; x += sMid) {
-    dxf.line(elevX + x, yBot - 1, elevX + x, yTop + 1, 'C-6');
-  }
-  for (let x = L - effEndCm; x <= L - 5; x += sEnd) {
-    dxf.line(elevX + x, yBot - 1, elevX + x, yTop + 1, 'C-6');
-  }
-
-  // Elevation Dimensions (Distance-only span & shear reinforcement labels, NO Ln)
-  dxf.dimensionHorizontal(elevX, elevX + effEndCm, elevY + h, 20 * s, `${effEndCm} cm (${design.stirrupBar.size}@${sEnd})`, s * 0.92);
-  dxf.dimensionHorizontal(elevX + effEndCm, elevX + L - effEndCm, elevY + h, 20 * s, `${midCm} cm (${design.stirrupBar.size}@${sMid})`, s * 0.92);
-  dxf.dimensionHorizontal(elevX + L - effEndCm, elevX + L, elevY + h, 20 * s, `${effEndCm} cm (${design.stirrupBar.size}@${sEnd})`, s * 0.92);
-  dxf.dimensionHorizontal(elevX, elevX + L, elevY, -34 * s, `${L} cm`, s);
-  dxf.dimensionVertical(elevY, elevY + h, elevX - leftColW, -18 * s, `h=${h}`, s * 0.95);
-
-  return sheetH;
+  const bounds = drawTaiwanBeamElevationRowToDxf(dxf, row, originX, originY);
+  return bounds.topY - bounds.bottomY + 40;
 }
 
 function appendColumnDrawing(
@@ -606,216 +828,53 @@ function appendContinuousBeamDrawing(
   dxf: DxfBuilder,
   spans: BeamRebarDesignResult[],
   activeDesign: BeamRebarDesignResult,
-  params: ConcreteDesignParams,
+  _params: ConcreteDesignParams,
   originX: number,
   originY: number,
   jointSupports?: boolean[],
   jointLabels?: Array<string | null>,
-  jointWidthsCm?: number[]
+  jointWidthsCm?: number[],
+  storyOrder?: string[]
 ): number {
+  void _params;
   const nSpans = spans.length;
-  const supports: boolean[] = Array.from({ length: nSpans + 1 }, (_, i) => {
-    if (i === 0 || i === nSpans) return true;
-    return jointSupports && jointSupports.length === nSpans + 1 ? Boolean(jointSupports[i]) : true;
-  });
-
   const fallbackColW = Math.max(50, Math.round((activeDesign.b * 1.25) / 5) * 5);
-  const colWidths: number[] = Array.from({ length: nSpans + 1 }, (_, i) => {
-    if (!supports[i]) return 0;
-    if (jointWidthsCm && jointWidthsCm.length === nSpans + 1 && jointWidthsCm[i] > 0) {
-      return jointWidthsCm[i];
-    }
-    if (i < nSpans && spans[i].leftColWidthCm && spans[i].leftColWidthCm! > 0) {
-      return spans[i].leftColWidthCm!;
-    }
-    if (i > 0 && spans[i - 1].rightColWidthCm && spans[i - 1].rightColWidthCm! > 0) {
-      return spans[i - 1].rightColWidthCm!;
-    }
-    return fallbackColW;
-  });
+  const row: BeamElevationRowData = {
+    story: activeDesign.story,
+    elevation: 0,
+    isTopStory: isTopRoofStory(activeDesign.story, storyOrder),
+    isActiveStory: true,
+    spans,
+    jointSupports: Array.from({ length: nSpans + 1 }, (_, i) =>
+      i === 0 || i === nSpans ? true : Boolean(jointSupports?.[i] ?? true)
+    ),
+    jointLabels: Array.from({ length: nSpans + 1 }, (_, i) => jointLabels?.[i] ?? null),
+    jointWidthsCm: Array.from({ length: nSpans + 1 }, (_, i) => {
+      if (jointWidthsCm?.[i] && jointWidthsCm[i] > 0) return jointWidthsCm[i];
+      if (i < nSpans && spans[i].leftColWidthCm) return spans[i].leftColWidthCm!;
+      if (i > 0 && spans[i - 1].rightColWidthCm) return spans[i - 1].rightColWidthCm!;
+      return fallbackColW;
+    }),
+  };
+  const bounds = drawTaiwanBeamElevationRowToDxf(dxf, row, originX, originY);
+  return bounds.topY - bounds.bottomY + 40;
+}
 
-  const maxH = Math.max(...spans.map((s) => s.h), 60);
-  const totalL = spans.reduce((acc, s) => acc + s.lengthCm, 0);
-  const totalColW = colWidths.reduce((acc, w) => acc + w, 0);
-  const totalW = totalL + totalColW;
-
-  // Scale text, arrowheads, and vertical clearance proportionally to total continuous beam length
-  const s = Math.min(2.6, Math.max(1.05, totalW / 750));
-  const upperColStub = 46 * s;
-  const lowerColStub = 40 * s;
-  const topPad = 114 * s;
-  const botPad = 88 * s;
-
-  const sheetW = Math.max(totalW + 170 * s, 720);
-  const sheetH = maxH + topPad + botPad;
-  const borderX = originX - 85 * s;
-  const borderY = originY - botPad;
-  const frameInset = 6 * s;
-
-  dxf.rect(borderX, borderY, sheetW, sheetH, 'STL');
-  dxf.rect(borderX + frameInset, borderY + frameInset, sheetW - frameInset * 2, sheetH - frameInset * 2, 'C-TEXT');
-
-  const elevY = originY;
-  const beamTopY = elevY + maxH;
-
-  const chainLabels = spans.map((sp) => sp.label).join(' - ');
-  dxf.text(
-    borderX + 22 * s,
-    beamTopY + 91 * s,
-    10.5 * s,
-    `CONTINUOUS BEAM ELEVATION (${nSpans} SPANS): ${chainLabels} (${totalL}cm)`,
-    'TEXT'
-  );
-  dxf.text(
-    borderX + 22 * s,
-    beamTopY + 76 * s,
-    6.2 * s,
-    `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${params.fc} kgf/cm2 | fy=${params.fy} kgf/cm2`,
-    'C-TEXT'
-  );
-
-  let cursorX = originX;
-  const spanStarts: number[] = [];
-  const jointXs: number[] = [];
-  for (let i = 0; i < nSpans; i++) {
-    const hasCol = supports[i];
-    const cw = colWidths[i];
-    jointXs.push(cursorX);
-    if (hasCol && cw > 0) {
-      const leftH = i > 0 ? spans[i - 1].h : spans[0].h;
-      const rightH = spans[i].h;
-      const jointBotY = beamTopY - Math.max(leftH, rightH);
-      // Upper column stub drawn at exact actual width cw (cm)
-      dxf.line(cursorX, beamTopY, cursorX, beamTopY + upperColStub, 'C-MAIN');
-      dxf.line(cursorX + cw, beamTopY, cursorX + cw, beamTopY + upperColStub, 'C-MAIN');
-      dxf.breakLineH(cursorX, cursorX + cw, beamTopY + upperColStub, 'C-MAIN', s);
-      // Connected column ID & actual width cleanly above upper break line
-      const rawLbl = jointLabels && jointLabels.length === nSpans + 1 ? jointLabels[i] : null;
-      const colTag = rawLbl ? `${rawLbl} (${cw})` : `${cw}cm`;
-      dxf.text(cursorX + cw / 2, beamTopY + upperColStub + 8 * s, 7.0 * s, colTag, 'TEXT', 'center');
-      // Lower column stub (starts at beam soffit so beam bottom flows unbroken)
-      dxf.line(cursorX, jointBotY, cursorX, elevY - lowerColStub, 'C-MAIN');
-      dxf.line(cursorX + cw, jointBotY, cursorX + cw, elevY - lowerColStub, 'C-MAIN');
-      dxf.breakLineH(cursorX, cursorX + cw, elevY - lowerColStub, 'C-MAIN', s);
-      // Exterior left face stays continuous through joint
-      if (i === 0) {
-        dxf.line(cursorX, jointBotY, cursorX, beamTopY, 'C-MAIN');
-      }
-      cursorX += cw;
-    }
-
-    spanStarts.push(cursorX);
-    const sp = spans[i];
-    const spBotY = beamTopY - sp.h;
-
-    // Subtle secondary-beam framing markers within this column-to-column bay
-    for (const offCm of sp.secondaryBeamOffsetsCm || []) {
-      const sbW = 30;
-      const sbH = Math.round(sp.h * 0.72);
-      dxf.rect(cursorX + offCm - sbW / 2, beamTopY - sbH, sbW, sbH, 'C-4');
-      dxf.text(cursorX + offCm, beamTopY - sbH - 7 * s, 4.6 * s, 'SB', 'C-4', 'center');
-    }
-
-    // Stirrups in this span (2h plastic hinge confinement strictly at column faces)
-    const effEndCm = Math.min(sp.endZoneLengthCm, Math.floor(sp.lengthCm * 0.45));
-    const midCm = Math.max(0, sp.lengthCm - effEndCm * 2);
-    const sEnd = sp.stirrupSpacingEndCm;
-    const sMid = sp.stirrupSpacingMidCm;
-    const yTopSt = beamTopY - params.cover - sp.stirrupBar.db;
-    const yBotSt = spBotY + params.cover + sp.stirrupBar.db;
-    for (let x = 5; x <= effEndCm; x += sEnd) {
-      dxf.line(cursorX + x, yBotSt, cursorX + x, yTopSt, 'C-6');
-    }
-    for (let x = effEndCm + sMid; x < sp.lengthCm - effEndCm; x += sMid) {
-      dxf.line(cursorX + x, yBotSt, cursorX + x, yTopSt, 'C-6');
-    }
-    for (let x = sp.lengthCm - effEndCm; x <= sp.lengthCm - 5; x += sEnd) {
-      dxf.line(cursorX + x, yBotSt, cursorX + x, yTopSt, 'C-6');
-    }
-
-    // Bottom positive extra bar
-    dxf.line(cursorX + sp.lengthCm * 0.14, yBotSt + 6, cursorX + sp.lengthCm * 0.86, yBotSt + 6, 'C-6');
-    if (sp.h > 90) {
-      dxf.line(
-        cursorX - (supports[i] ? Math.min(colWidths[i] * 0.35, 15) : 0),
-        spBotY + sp.h / 2,
-        cursorX + sp.lengthCm + (supports[i + 1] ? Math.min(colWidths[i + 1] * 0.35, 15) : 0),
-        spBotY + sp.h / 2,
-        'C-6'
-      );
-    }
-
-    // Shear / Stirrup zone distance dims (above beam) + Span distance dim (below beam) — NO Ln
-    const spanDimScale = Math.min(s * 0.85, Math.max(0.85, sp.lengthCm / 420));
-    dxf.dimensionHorizontal(cursorX, cursorX + effEndCm, beamTopY, 18 * s, `${effEndCm} cm (${sp.stirrupBar.size}@${sEnd})`, spanDimScale);
-    dxf.dimensionHorizontal(cursorX + effEndCm, cursorX + sp.lengthCm - effEndCm, beamTopY, 18 * s, `${midCm} cm (${sp.stirrupBar.size}@${sMid})`, spanDimScale);
-    dxf.dimensionHorizontal(cursorX + sp.lengthCm - effEndCm, cursorX + sp.lengthCm, beamTopY, 18 * s, `${effEndCm} cm (${sp.stirrupBar.size}@${sEnd})`, spanDimScale);
-    dxf.dimensionHorizontal(cursorX, cursorX + sp.lengthCm, spBotY, -26 * s, `${sp.lengthCm} cm`, spanDimScale);
-    dxf.text(cursorX + sp.lengthCm / 2, beamTopY + 33 * s, 6.2 * s, `${sp.label} (${sp.sectionLabel})`, 'TEXT', 'center');
-    cursorX += sp.lengthCm;
+function appendStackedBeamElevationRowsToDxf(
+  dxf: DxfBuilder,
+  rows: BeamElevationRowData[],
+  originX: number,
+  originY: number
+): number {
+  let cursorY = originY;
+  let totalHeight = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const b = drawTaiwanBeamElevationRowToDxf(dxf, rows[i], originX, cursorY);
+    const rowSpanH = b.topY - b.bottomY + 55;
+    cursorY -= rowSpanH;
+    totalHeight += rowSpanH;
   }
-
-  // Right-most exterior column drawn at exact actual width colWidths[nSpans] (cm)
-  const rightColW = colWidths[nSpans];
-  jointXs.push(cursorX);
-  const lastBotY = beamTopY - spans[nSpans - 1].h;
-  dxf.line(cursorX, beamTopY, cursorX, beamTopY + upperColStub, 'C-MAIN');
-  dxf.line(cursorX + rightColW, elevY - lowerColStub, cursorX + rightColW, beamTopY + upperColStub, 'C-MAIN');
-  dxf.line(cursorX, lastBotY, cursorX, elevY - lowerColStub, 'C-MAIN');
-  dxf.breakLineH(cursorX, cursorX + rightColW, beamTopY + upperColStub, 'C-MAIN', s);
-  dxf.breakLineH(cursorX, cursorX + rightColW, elevY - lowerColStub, 'C-MAIN', s);
-  const rightRawLbl = jointLabels && jointLabels.length === nSpans + 1 ? jointLabels[nSpans] : null;
-  const rightColTag = rightRawLbl ? `${rightRawLbl} (${rightColW})` : `${rightColW}cm`;
-  dxf.text(cursorX + rightColW / 2, beamTopY + upperColStub + 8 * s, 7.0 * s, rightColTag, 'TEXT', 'center');
-
-  // Unbroken Continuous Beam Top & Bottom Concrete Edges across ALL spans & interior joints
-  const leftColW = colWidths[0];
-  const beamStartX = originX + leftColW;
-  const beamEndX = cursorX;
-  dxf.line(beamStartX, beamTopY, beamEndX, beamTopY, 'C-MAIN');
-  for (let i = 0; i < nSpans; i++) {
-    const sp = spans[i];
-    const spBotY = beamTopY - sp.h;
-    const segStart = i === 0 ? beamStartX : spanStarts[i];
-    const segEnd = i === nSpans - 1 ? beamEndX : spanStarts[i + 1];
-    dxf.line(segStart, spBotY, segEnd, spBotY, 'C-MAIN');
-    if (i < nSpans - 1) {
-      const nextBotY = beamTopY - spans[i + 1].h;
-      if (Math.abs(nextBotY - spBotY) > 0.5) {
-        dxf.line(segEnd, spBotY, segEnd, nextBotY, 'C-MAIN');
-      }
-    }
-  }
-
-  // Total continuous span distance (NO Ln) + Left beam depth dimension
-  dxf.dimensionHorizontal(beamStartX, beamEndX, elevY, -56 * s, `${totalL} cm`, s);
-  dxf.dimensionVertical(beamTopY - spans[0].h, beamTopY, originX, -18 * s, `h=${spans[0].h}`, Math.min(1.4, s));
-
-  const leftHookX = originX + Math.min(leftColW * 0.3, 8);
-  const rightHookX = cursorX + rightColW - Math.min(rightColW * 0.3, 8);
-  const yTop = beamTopY - params.cover - activeDesign.stirrupBar.db - activeDesign.zones.left.topBar.db / 2;
-  const minH = Math.min(...spans.map((sp) => sp.h));
-  const yBot = beamTopY - minH + params.cover + activeDesign.stirrupBar.db + activeDesign.zones.mid.botBar.db / 2;
-  const hookDrop = Math.min(minH * 0.65, 38);
-
-  // Unbroken continuous Top & Bottom longitudinal bars across ALL interior supports
-  dxf.line(leftHookX, yTop, rightHookX, yTop, 'C-6');
-  dxf.line(leftHookX, yTop, leftHookX, yTop - hookDrop, 'C-6');
-  dxf.line(rightHookX, yTop, rightHookX, yTop - hookDrop, 'C-6');
-
-  dxf.line(leftHookX, yBot, rightHookX, yBot, 'C-6');
-  dxf.line(leftHookX, yBot, leftHookX, yBot + hookDrop, 'C-6');
-  dxf.line(rightHookX, yBot, rightHookX, yBot + hookDrop, 'C-6');
-
-  // Interior column continuous -As bars (0.30 span into both adjacent spans, only at real column supports)
-  for (let i = 0; i < nSpans - 1; i++) {
-    if (!supports[i + 1]) continue;
-    const leftStart = spanStarts[i] + spans[i].lengthCm * 0.7;
-    const rightEnd = spanStarts[i + 1] + spans[i + 1].lengthCm * 0.3;
-    dxf.line(leftStart, yTop - 7, rightEnd, yTop - 7, 'C-6');
-  }
-
-  return sheetH;
+  return totalHeight;
 }
 
 function sortBeamsForDxf(beams: BeamRebarDesignResult[], storyOrder?: string[]): BeamRebarDesignResult[] {
@@ -973,6 +1032,7 @@ export interface SingleMemberDxfOptions {
   continuousJointSupports?: boolean[];
   continuousJointLabels?: Array<string | null>;
   continuousJointWidthsCm?: number[];
+  stackedElevationRows?: BeamElevationRowData[];
 }
 
 export function generateSingleMemberDxf(
@@ -991,6 +1051,8 @@ export function generateSingleMemberDxf(
           ? continuousSpans
           : [design];
       appendConsolidatedBeamSectionsSheets(dxf, targetBeams, params, 0, 0, options.storyOrder);
+    } else if (options?.stackedElevationRows && options.stackedElevationRows.length > 0) {
+      appendStackedBeamElevationRowsToDxf(dxf, options.stackedElevationRows, 0, 0);
     } else if (continuousSpans && continuousSpans.length >= 2) {
       appendContinuousBeamDrawing(
         dxf,
@@ -1001,7 +1063,8 @@ export function generateSingleMemberDxf(
         0,
         options?.continuousJointSupports,
         options?.continuousJointLabels,
-        options?.continuousJointWidthsCm
+        options?.continuousJointWidthsCm,
+        options?.storyOrder
       );
     } else {
       appendBeamDrawing(
@@ -1011,7 +1074,8 @@ export function generateSingleMemberDxf(
         0,
         0,
         options?.continuousJointLabels,
-        options?.continuousJointWidthsCm
+        options?.continuousJointWidthsCm,
+        options?.storyOrder
       );
     }
   } else {

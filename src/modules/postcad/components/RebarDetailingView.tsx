@@ -4,11 +4,13 @@ import { FrameDef, StructuralModel } from '../types/structural';
 import { downloadTextFile } from '../utils/etabsBridge';
 import { generateBatchRebarDxf, generateSingleMemberDxf } from '../utils/dxfGenerator';
 import {
+  BeamElevationRowData,
   BeamRebarDesignResult,
   BeamZoneRebar,
   buildColumnToColumnBeamChain,
   buildMergedStoryBeamDesigns,
   buildRebarDesignFromMidas,
+  buildStackedBeamElevationRows,
   CNS_REBAR_TABLE,
   ColumnRebarDesignResult,
   ConcreteDesignParams,
@@ -16,6 +18,7 @@ import {
   designMemberRebar,
   findContinuousBeamChain,
   getGoverningEnvelopeResults,
+  isTopRoofStory,
 } from '../utils/twConcreteCode';
 import {
   buildBeamSectionSheets,
@@ -219,6 +222,8 @@ const BeamElevationCadSvg: React.FC<{
   continuousJointSupports?: boolean[];
   continuousJointLabels?: Array<string | null>;
   continuousJointWidthsCm?: number[];
+  stackedElevationRows?: BeamElevationRowData[];
+  storyOrder?: string[];
   params: ConcreteDesignParams;
   layers: CadLayerVisibility;
 }> = ({
@@ -227,359 +232,442 @@ const BeamElevationCadSvg: React.FC<{
   continuousJointSupports,
   continuousJointLabels,
   continuousJointWidthsCm,
+  stackedElevationRows,
+  storyOrder,
   params,
   layers,
 }) => {
-  const spans = continuousSpans && continuousSpans.length >= 2 ? continuousSpans : [design];
-  const nSpans = spans.length;
-  const jointSupports: boolean[] = Array.from({ length: nSpans + 1 }, (_, i) => {
-    if (i === 0 || i === nSpans) return true;
-    return continuousJointSupports && continuousJointSupports.length === nSpans + 1
-      ? Boolean(continuousJointSupports[i])
-      : true;
-  });
+  const fallbackSpans =
+    continuousSpans && continuousSpans.length >= 2 ? continuousSpans : [design];
+  const rows: BeamElevationRowData[] =
+    stackedElevationRows && stackedElevationRows.length > 0
+      ? stackedElevationRows
+      : [
+          {
+            story: design.story,
+            elevation: 0,
+            isTopStory: isTopRoofStory(design.story, storyOrder),
+            isActiveStory: true,
+            spans: fallbackSpans,
+            jointSupports: Array.from({ length: fallbackSpans.length + 1 }, (_, i) =>
+              i === 0 || i === fallbackSpans.length
+                ? true
+                : Boolean(continuousJointSupports?.[i] ?? true)
+            ),
+            jointLabels: Array.from(
+              { length: fallbackSpans.length + 1 },
+              (_, i) => continuousJointLabels?.[i] ?? null
+            ),
+            jointWidthsCm: Array.from({ length: fallbackSpans.length + 1 }, (_, i) => {
+              const defW = Math.max(50, Math.round((design.b * 1.25) / 5) * 5);
+              if (continuousJointWidthsCm?.[i] && continuousJointWidthsCm[i] > 0) {
+                return continuousJointWidthsCm[i];
+              }
+              if (i < fallbackSpans.length && fallbackSpans[i].leftColWidthCm) {
+                return fallbackSpans[i].leftColWidthCm!;
+              }
+              if (i > 0 && fallbackSpans[i - 1].rightColWidthCm) {
+                return fallbackSpans[i - 1].rightColWidthCm!;
+              }
+              return defW;
+            }),
+          },
+        ];
 
-  const width = 820;
-  const height = 248;
-  const marginX = 34;
-  const beamH = 72;
-  const beamY = 82;
-  const defaultColWidthCm = Math.max(50, Math.round((design.b * 1.25) / 5) * 5);
-  const jointWidthsCm: number[] = Array.from({ length: nSpans + 1 }, (_, i) => {
-    if (!jointSupports[i]) return 0;
-    if (continuousJointWidthsCm && continuousJointWidthsCm.length === nSpans + 1 && continuousJointWidthsCm[i] > 0) {
-      return continuousJointWidthsCm[i];
+  const width = 880;
+  const rowHeight = 195;
+  const height = Math.max(210, rows.length * rowHeight + 16);
+  const marginX = 24;
+  const beamH = 44;
+  const stubPx = 16;
+
+  const getRowTotalCm = (row: BeamElevationRowData) => {
+    const defW = Math.max(50, Math.round(((row.spans[0]?.b || design.b) * 1.25) / 5) * 5);
+    const spCm = row.spans.reduce((a, s) => a + Math.max(s.lengthCm, 50), 0);
+    let colCm = 0;
+    for (let i = 0; i <= row.spans.length; i++) {
+      const hasCol = i === 0 || i === row.spans.length ? true : Boolean(row.jointSupports[i] ?? true);
+      if (!hasCol) continue;
+      colCm += row.jointWidthsCm[i] && row.jointWidthsCm[i] > 0 ? row.jointWidthsCm[i] : defW;
     }
-    if (i === 0 && design.leftColWidthCm && design.leftColWidthCm > 0) return design.leftColWidthCm;
-    if (i === nSpans && design.rightColWidthCm && design.rightColWidthCm > 0) return design.rightColWidthCm;
-    return defaultColWidthCm;
-  });
-  const totalSpanCm = spans.reduce((acc, s) => acc + Math.max(s.lengthCm, 50), 0);
-  const totalColCm = jointWidthsCm.reduce((acc, w) => acc + w, 0);
-  const totalRealCm = totalSpanCm + totalColCm;
-  const scaleX = (width - marginX * 2) / Math.max(totalRealCm, 1);
-  const jointWidthsPx = jointWidthsCm.map((wCm, i) =>
-    jointSupports[i] ? Math.max(10, wCm * scaleX) : 0
-  );
-  const totalDrawW =
-    totalSpanCm * scaleX + jointWidthsPx.reduce((acc, w) => acc + w, 0);
-  const startX = (width - totalDrawW) / 2;
+    return spCm + colCm;
+  };
+  const maxRealCm = Math.max(...rows.map(getRowTotalCm), 200);
+  const scaleX = (width - marginX * 2) / Math.max(maxRealCm, 1);
 
-  const joints: Array<{ x: number; w: number; wCm: number; hasCol: boolean }> = [];
-  const spanBoxes: Array<{
-    span: BeamRebarDesignResult;
-    x: number;
-    w: number;
-    endCm: number;
-    midCm: number;
-    endPx: number;
-  }> = [];
+  const formatLabels = (zone: BeamZoneRebar, side: 'top' | 'bot'): string[] => {
+    const mName = side === 'top' ? zone.topBar.metricName : zone.botBar.metricName;
+    const lay = side === 'top' ? zone.topLayers : zone.botLayers;
+    const cnt = side === 'top' ? zone.topCount : zone.botCount;
+    return lay && lay[1] > 0 ? [`${lay[0]}-${mName}`, `${lay[1]}-${mName}`] : [`${cnt}-${mName}`];
+  };
 
-  let cx = startX;
-  for (let i = 0; i < nSpans; i++) {
-    const hasCol = jointSupports[i];
-    const jw = jointWidthsPx[i];
-    joints.push({ x: cx, w: jw, wCm: jointWidthsCm[i], hasCol });
-    cx += jw;
+  const renderZigzag = (x1: number, x2: number, y: number, key: string) => {
+    const mid = (x1 + x2) / 2;
+    const ext = 4.5;
+    const hz = 3;
+    const z = 3.5;
+    return (
+      <path
+        key={key}
+        d={`M ${x1 - ext} ${y} L ${mid - hz * 1.5} ${y} L ${mid - hz * 0.6} ${y - z} L ${mid + hz * 0.6} ${y + z} L ${mid + hz * 1.5} ${y} L ${x2 + ext} ${y}`}
+        fill="none"
+        stroke="#ffff00"
+        strokeWidth="1.15"
+      />
+    );
+  };
 
-    const sp = spans[i];
-    const spLen = Math.max(sp.lengthCm, 50);
-    const spW = spLen * scaleX;
-    const endCm = Math.min(sp.endZoneLengthCm, Math.floor(spLen * 0.45));
-    const midCm = Math.max(0, sp.lengthCm - endCm * 2);
-    spanBoxes.push({
-      span: sp,
-      x: cx,
-      w: spW,
-      endCm,
-      midCm,
-      endPx: Math.min(spW * 0.45, endCm * scaleX),
-    });
-    cx += spW;
-  }
-  joints.push({ x: cx, w: jointWidthsPx[nSpans], wCm: jointWidthsCm[nSpans], hasCol: true });
+  const renderLeader = (
+    x: number,
+    barYs: number[],
+    labels: string[],
+    dir: 'up' | 'down',
+    edgeY: number,
+    fs: number,
+    key: string
+  ) => {
+    const step = fs + 2;
+    const tickYs =
+      dir === 'up'
+        ? labels.map((_, i) => edgeY - 10 - (labels.length - 1 - i) * step)
+        : labels.map((_, i) => edgeY + 12 + i * step);
+    const startY = dir === 'up' ? Math.max(...barYs) : Math.min(...barYs);
+    const endY = dir === 'up' ? Math.min(...tickYs) : Math.max(...tickYs);
+    return (
+      <g key={key}>
+        <line x1={x} y1={startY} x2={x} y2={endY} stroke="#00ff00" strokeWidth="0.95" />
+        {barYs.map((by, idx) => (
+          <circle key={idx} cx={x} cy={by} r={1.6} fill="#00ff00" />
+        ))}
+        {labels.map((lbl, idx) => (
+          <g key={idx}>
+            <line x1={x} y1={tickYs[idx]} x2={x + 7} y2={tickYs[idx]} stroke="#00ff00" strokeWidth="0.95" />
+            <text
+              x={x + 9}
+              y={tickYs[idx] + fs * 0.34}
+              textAnchor="start"
+              fill="#00ff00"
+              fontSize={fs}
+              fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+            >
+              {lbl}
+            </text>
+          </g>
+        ))}
+      </g>
+    );
+  };
 
-  const beamStartX = joints[0].x + joints[0].w;
-  const beamEndX = joints[nSpans].x;
-  const hookLeftX = joints[0].x + Math.min(joints[0].w * 0.35, 12);
-  const hookRightX = joints[nSpans].x + joints[nSpans].w - Math.min(joints[nSpans].w * 0.35, 12);
+  const activeRow = rows.find((r) => r.isActiveStory) || rows[0];
+  const headerSpans = activeRow.spans;
+  const totalSpanCm = headerSpans.reduce((acc, s) => acc + Math.max(s.lengthCm, 50), 0);
 
   return (
-    <div className="rounded-md bg-[#070b12] border border-slate-800/90 p-3">
+    <div className="rounded-md bg-black border border-slate-800/90 p-3">
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs font-semibold text-slate-200">
-          {nSpans >= 2
-            ? `連續梁立面配筋詳圖 (${nSpans} 跨) · ${spans.map((s) => s.label).join(' — ')} (${totalSpanCm} cm)`
-            : `梁立面配筋詳圖 · ${design.label} (${design.sectionLabel}, ${design.lengthCm} cm)`}
+          {headerSpans.length >= 2
+            ? `連續梁縱斷面配筋圖 (${headerSpans.length} 跨 · ${rows.length} 層) · ${headerSpans.map((s) => s.label).join(' — ')} (${totalSpanCm} cm)`
+            : `梁縱斷面配筋圖 · ${design.story} ${design.label} (${design.b}x${design.h}, ${design.lengthCm} cm)`}
         </span>
         <span className="text-[11px] font-mono text-slate-400">
           保護層 {params.cover} cm
         </span>
       </div>
 
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto select-none">
-        {/* Subtle CAD drafting grid */}
-        <defs>
-          <pattern id="cad-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#111a2c" strokeWidth="0.8" />
-          </pattern>
-        </defs>
-        <rect x="0" y="0" width={width} height={height} fill="url(#cad-grid)" />
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto select-none bg-black">
+        <rect x="0" y="0" width={width} height={height} fill="#000000" />
 
-        {/* Unbroken Continuous Concrete Beam & Support Columns */}
-        {layers.conc && (
-          <g>
-            <rect
-              x={beamStartX}
-              y={beamY}
-              width={beamEndX - beamStartX}
-              height={beamH}
-              fill="#0f172a"
-              fillOpacity="0.72"
-            />
-            {joints.map((jg, ci) => {
-              if (!jg.hasCol) return null;
-              const isFirst = ci === 0;
-              const isLast = ci === nSpans;
-              return (
-                <g key={`c-${ci}`}>
-                  <rect
-                    x={jg.x}
-                    y={beamY - 36}
-                    width={jg.w}
-                    height={beamH + 72}
-                    fill="#0f172a"
-                    fillOpacity="0.72"
-                  />
-                  <path
-                    d={`M ${jg.x} ${beamY} L ${jg.x} ${beamY - 36} L ${jg.x + jg.w} ${beamY - 36} L ${jg.x + jg.w} ${beamY}`}
-                    fill="none"
-                    stroke="#cbd5e1"
-                    strokeWidth="1.3"
-                  />
-                  <path
-                    d={`M ${jg.x} ${beamY + beamH} L ${jg.x} ${beamY + beamH + 36} L ${jg.x + jg.w} ${beamY + beamH + 36} L ${jg.x + jg.w} ${beamY + beamH}`}
-                    fill="none"
-                    stroke="#cbd5e1"
-                    strokeWidth="1.3"
-                  />
-                  {isFirst && (
-                    <line x1={jg.x} y1={beamY} x2={jg.x} y2={beamY + beamH} stroke="#cbd5e1" strokeWidth="1.3" />
-                  )}
-                  {isLast && (
-                    <line
-                      x1={jg.x + jg.w}
-                      y1={beamY}
-                      x2={jg.x + jg.w}
-                      y2={beamY + beamH}
-                      stroke="#cbd5e1"
-                      strokeWidth="1.3"
-                    />
-                  )}
+        {rows.map((row, rIdx) => {
+          const nSpans = row.spans.length;
+          const defW = Math.max(50, Math.round(((row.spans[0]?.b || design.b) * 1.25) / 5) * 5);
+          const jSup = Array.from({ length: nSpans + 1 }, (_, i) =>
+            i === 0 || i === nSpans ? true : Boolean(row.jointSupports[i] ?? true)
+          );
+          const jWPx = Array.from({ length: nSpans + 1 }, (_, i) => {
+            if (!jSup[i]) return 0;
+            const wCm = row.jointWidthsCm[i] && row.jointWidthsCm[i] > 0 ? row.jointWidthsCm[i] : defW;
+            return Math.max(14, wCm * scaleX);
+          });
+          const totalDrawW =
+            row.spans.reduce((a, s) => a + Math.max(s.lengthCm, 50) * scaleX, 0) +
+            jWPx.reduce((a, w) => a + w, 0);
+          const startX = (width - totalDrawW) / 2;
+          const beamY = Math.round(rIdx * rowHeight + 56);
+
+          const joints: Array<{ x: number; w: number; hasCol: boolean }> = [];
+          const spanBoxes: Array<{ span: BeamRebarDesignResult; x: number; w: number; endCm: number; endPx: number }> = [];
+          let cx = startX;
+          for (let i = 0; i < nSpans; i++) {
+            joints.push({ x: cx, w: jWPx[i], hasCol: jSup[i] });
+            cx += jWPx[i];
+            const sp = row.spans[i];
+            const spLen = Math.max(sp.lengthCm, 50);
+            const spW = spLen * scaleX;
+            const endCm = Math.min(sp.endZoneLengthCm, Math.floor(spLen * 0.42));
+            const endPx = Math.max(Math.min(spW * 0.28, 56), Math.min(spW * 0.36, endCm * scaleX));
+            spanBoxes.push({ span: sp, x: cx, w: spW, endCm, endPx });
+            cx += spW;
+          }
+          joints.push({ x: cx, w: jWPx[nSpans], hasCol: true });
+
+          const leftCol = joints[0];
+          const rightCol = joints[nSpans];
+          const yTop1 = beamY + 5;
+          const yTop2 = beamY + 9;
+          const yBot1 = beamY + beamH - 5;
+          const yBot2 = beamY + beamH - 9;
+          const hookL1 = leftCol.x + Math.max(3.5, Math.min(7, leftCol.w * 0.16));
+          const hookL2 = hookL1 + 3.5;
+          const hookR1 = rightCol.x + rightCol.w - Math.max(3.5, Math.min(7, rightCol.w * 0.16));
+          const hookR2 = hookR1 - 3.5;
+          const hookDrop = 17;
+          const allTopL2 = spanBoxes.every(
+            (sb) =>
+              sb.span.zones.left.topLayers[1] > 0 &&
+              sb.span.zones.mid.topLayers[1] > 0 &&
+              sb.span.zones.right.topLayers[1] > 0
+          );
+          const allBotL2 = spanBoxes.every(
+            (sb) =>
+              sb.span.zones.left.botLayers[1] > 0 &&
+              sb.span.zones.mid.botLayers[1] > 0 &&
+              sb.span.zones.right.botLayers[1] > 0
+          );
+          const botL = leftCol.x + Math.max(8, leftCol.w * 0.36);
+          const botR = rightCol.x + rightCol.w - Math.max(8, rightCol.w * 0.36);
+
+          return (
+            <g key={`classic-row-${row.story}-${rIdx}`}>
+              {/* Yellow Columns */}
+              {layers.conc && (
+                <g stroke="#ffff00" fill="none" strokeWidth="1.15">
+                  {joints.map((jg, ci) => {
+                    if (!jg.hasCol) return null;
+                    const isFirst = ci === 0;
+                    const isLast = ci === nSpans;
+                    const upY = beamY - stubPx;
+                    const loY = beamY + beamH + stubPx;
+                    return (
+                      <g key={`cc-${ci}`}>
+                        {!row.isTopStory && (
+                          <>
+                            <line x1={jg.x} y1={upY} x2={jg.x} y2={beamY} />
+                            <line x1={jg.x + jg.w} y1={upY} x2={jg.x + jg.w} y2={beamY} />
+                            {renderZigzag(jg.x, jg.x + jg.w, upY, `zu-${ci}`)}
+                          </>
+                        )}
+                        <line x1={jg.x} y1={beamY + beamH} x2={jg.x} y2={loY} />
+                        <line x1={jg.x + jg.w} y1={beamY + beamH} x2={jg.x + jg.w} y2={loY} />
+                        {renderZigzag(jg.x, jg.x + jg.w, loY, `zl-${ci}`)}
+                        {isFirst && <line x1={jg.x} y1={beamY} x2={jg.x} y2={beamY + beamH} />}
+                        {isLast && (
+                          <line x1={jg.x + jg.w} y1={beamY} x2={jg.x + jg.w} y2={beamY + beamH} />
+                        )}
+                      </g>
+                    );
+                  })}
                 </g>
-              );
-            })}
-            <line x1={beamStartX} y1={beamY} x2={beamEndX} y2={beamY} stroke="#cbd5e1" strokeWidth="1.4" />
-            <line
-              x1={beamStartX}
-              y1={beamY + beamH}
-              x2={beamEndX}
-              y2={beamY + beamH}
-              stroke="#cbd5e1"
-              strokeWidth="1.4"
-            />
-            {/* Subtle dashed secondary-beam framing markers within column-to-column bays */}
-            {spanBoxes.map((sb, si) =>
-              (sb.span.secondaryBeamOffsetsCm || []).map((offCm, oi) => {
-                const sx = sb.x + offCm * scaleX;
-                const sbW = Math.max(8, Math.min(18, 30 * scaleX));
-                const sbH = beamH * 0.72;
-                return (
-                  <rect
-                    key={`sb-${si}-${oi}`}
-                    x={sx - sbW / 2}
-                    y={beamY}
-                    width={sbW}
-                    height={sbH}
-                    fill="none"
-                    stroke="#94a3b8"
-                    strokeWidth="0.9"
-                    strokeDasharray="3 2"
-                    strokeOpacity="0.7"
-                  />
-                );
-              })
-            )}
-          </g>
-        )}
+              )}
 
-        {/* Stirrup Lines across all spans */}
-        {layers.stirrup && (
-          <g stroke="#22c55e" strokeWidth="1.0" strokeOpacity="0.88">
-            {spanBoxes.map((sb, si) => {
-              const stepEndPx = Math.max(4, sb.span.stirrupSpacingEndCm * scaleX);
-              const stepMidPx = Math.max(7, sb.span.stirrupSpacingMidCm * scaleX);
-              const xs: number[] = [];
-              for (let x = Math.max(3, 5 * scaleX); x <= sb.endPx; x += stepEndPx) xs.push(x);
-              for (let x = sb.endPx + stepMidPx; x < sb.w - sb.endPx; x += stepMidPx) xs.push(x);
-              for (let x = sb.w - sb.endPx; x <= sb.w - Math.max(3, 5 * scaleX); x += stepEndPx) xs.push(x);
-              return (
-                <g key={`st-${si}`}>
-                  {xs.map((sx, idx) => (
+              {/* Magenta Beam Top & Bottom Concrete Lines */}
+              {layers.conc && (
+                <g stroke="#ff00ff" fill="none" strokeWidth="1.2">
+                  {row.isTopStory ? (
+                    <line x1={leftCol.x} y1={beamY} x2={rightCol.x + rightCol.w} y2={beamY} />
+                  ) : (
+                    spanBoxes.map((sb, si) => (
+                      <line key={`mt-${si}`} x1={sb.x} y1={beamY} x2={sb.x + sb.w} y2={beamY} />
+                    ))
+                  )}
+                  {spanBoxes.map((sb, si) => (
                     <line
-                      key={idx}
-                      x1={sb.x + sx}
-                      y1={beamY + 7}
-                      x2={sb.x + sx}
-                      y2={beamY + beamH - 7}
+                      key={`mb-${si}`}
+                      x1={sb.x}
+                      y1={beamY + beamH}
+                      x2={sb.x + sb.w}
+                      y2={beamY + beamH}
                     />
                   ))}
                 </g>
-              );
-            })}
-          </g>
-        )}
+              )}
 
-        {/* Unbroken Continuous Main Bars + Anchorage Hooks */}
-        {layers.main && (
-          <g stroke="#22d3ee" strokeWidth="2.0" fill="none" strokeLinecap="round" strokeLinejoin="round">
-            <path
-              d={`M ${hookLeftX} ${beamY + 40} L ${hookLeftX} ${beamY + 9} L ${hookRightX} ${beamY + 9} L ${hookRightX} ${beamY + 40}`}
-            />
-            <path
-              d={`M ${hookLeftX} ${beamY + beamH - 40} L ${hookLeftX} ${beamY + beamH - 9} L ${hookRightX} ${beamY + beamH - 9} L ${hookRightX} ${beamY + beamH - 40}`}
-            />
-            {/* Exterior top negative extra bars */}
-            <line
-              x1={hookLeftX + 4}
-              y1={beamY + 15}
-              x2={spanBoxes[0].x + spanBoxes[0].w * 0.3}
-              y2={beamY + 15}
-              stroke="#38bdf8"
-              strokeWidth="1.6"
-            />
-            <line
-              x1={spanBoxes[nSpans - 1].x + spanBoxes[nSpans - 1].w * 0.7}
-              y1={beamY + 15}
-              x2={hookRightX - 4}
-              y2={beamY + 15}
-              stroke="#38bdf8"
-              strokeWidth="1.6"
-            />
-            {/* Interior column negative continuous bars */}
-            {spanBoxes.slice(0, -1).map((leftSb, idx) => {
-              if (!joints[idx + 1].hasCol) return null;
-              const rightSb = spanBoxes[idx + 1];
-              return (
-                <line
-                  key={`neg-${idx}`}
-                  x1={leftSb.x + leftSb.w * 0.7}
-                  y1={beamY + 15}
-                  x2={rightSb.x + rightSb.w * 0.3}
-                  y2={beamY + 15}
-                  stroke="#38bdf8"
-                  strokeWidth="1.6"
-                />
-              );
-            })}
-          </g>
-        )}
-
-        {/* Dimension Lines */}
-        {layers.dim && (
-          <g stroke="#facc15" strokeWidth="0.9">
-            {spanBoxes.map((sb, si) => (
-              <g key={`dim-${si}`}>
-                {/* Top Shear / Stirrup Zone Distances */}
-                <line x1={sb.x} y1={34} x2={sb.x + sb.w} y2={34} />
-                <line x1={sb.x} y1={28} x2={sb.x} y2={beamY - 4} />
-                <line x1={sb.x + sb.endPx} y1={28} x2={sb.x + sb.endPx} y2={beamY - 4} />
-                <line x1={sb.x + sb.w - sb.endPx} y1={28} x2={sb.x + sb.w - sb.endPx} y2={beamY - 4} />
-                <line x1={sb.x + sb.w} y1={28} x2={sb.x + sb.w} y2={beamY - 4} />
-                {/* Bottom Span Distance */}
-                <line x1={sb.x} y1={206} x2={sb.x + sb.w} y2={206} />
-                <line x1={sb.x} y1={beamY + beamH + 6} x2={sb.x} y2={212} />
-                <line x1={sb.x + sb.w} y1={beamY + beamH + 6} x2={sb.x + sb.w} y2={212} />
-              </g>
-            ))}
-          </g>
-        )}
-
-        {/* Distance-only Text Callouts (NO Ln) */}
-        {layers.text && (
-          <g fontFamily="JetBrains Mono, monospace" fontSize={nSpans >= 3 ? '9' : '10'}>
-            {spanBoxes.map((sb, si) => {
-              const showDetailed = sb.w >= 200;
-              return (
-                <g key={`txt-${si}`}>
-                  {showDetailed ? (
-                    <>
-                      <text x={sb.x + sb.endPx / 2} y={26} textAnchor="middle" fill="#22c55e">
-                        {sb.endCm} cm ({sb.span.stirrupBar.size}@{sb.span.stirrupSpacingEndCm})
-                      </text>
-                      <text x={sb.x + sb.w / 2} y={26} textAnchor="middle" fill="#22c55e">
-                        {sb.midCm} cm ({sb.span.stirrupBar.size}@{sb.span.stirrupSpacingMidCm})
-                      </text>
-                      <text x={sb.x + sb.w - sb.endPx / 2} y={26} textAnchor="middle" fill="#22c55e">
-                        {sb.endCm} cm ({sb.span.stirrupBar.size}@{sb.span.stirrupSpacingEndCm})
-                      </text>
-                    </>
-                  ) : (
-                    <text x={sb.x + sb.w / 2} y={26} textAnchor="middle" fill="#22c55e">
-                      {sb.endCm}/{sb.midCm}/{sb.endCm} cm ({sb.span.stirrupBar.size}@{sb.span.stirrupSpacingEndCm}/@{sb.span.stirrupSpacingMidCm})
-                    </text>
+              {/* Red Longitudinal Rebars + 90° Hooks */}
+              {layers.main && (
+                <g stroke="#ff0000" fill="none" strokeLinecap="round" strokeLinejoin="round">
+                  <path
+                    strokeWidth="1.25"
+                    d={`M ${hookL1} ${yTop1 + hookDrop} L ${hookL1} ${yTop1 + 2.5} Q ${hookL1} ${yTop1} ${hookL1 + 2.5} ${yTop1} L ${hookR1 - 2.5} ${yTop1} Q ${hookR1} ${yTop1} ${hookR1} ${yTop1 + 2.5} L ${hookR1} ${yTop1 + hookDrop}`}
+                  />
+                  {allTopL2 && (
+                    <path
+                      strokeWidth="1.15"
+                      d={`M ${hookL2} ${yTop2 + hookDrop - 3} L ${hookL2} ${yTop2 + 2} Q ${hookL2} ${yTop2} ${hookL2 + 2} ${yTop2} L ${hookR2 - 2} ${yTop2} Q ${hookR2} ${yTop2} ${hookR2} ${yTop2 + 2} L ${hookR2} ${yTop2 + hookDrop - 3}`}
+                    />
                   )}
-
-                  {nSpans === 1 ? (
-                    <>
-                      <text x={sb.x + sb.endPx * 0.65} y={beamY + beamH + 24} textAnchor="middle" fill="#38bdf8">
-                        上 {sb.span.zones.left.topCount}-{sb.span.zones.left.topBar.size} / 下 {sb.span.zones.left.botCount}-{sb.span.zones.left.botBar.size}
-                      </text>
-                      <text x={sb.x + sb.w / 2} y={beamY + beamH + 24} textAnchor="middle" fill="#38bdf8">
-                        上 {sb.span.zones.mid.topCount}-{sb.span.zones.mid.topBar.size} / 下 {sb.span.zones.mid.botCount}-{sb.span.zones.mid.botBar.size}
-                      </text>
-                      <text x={sb.x + sb.w - sb.endPx * 0.65} y={beamY + beamH + 24} textAnchor="middle" fill="#38bdf8">
-                        上 {sb.span.zones.right.topCount}-{sb.span.zones.right.topBar.size} / 下 {sb.span.zones.right.botCount}-{sb.span.zones.right.botBar.size}
-                      </text>
-                    </>
-                  ) : (
-                    sb.w >= 95 && (
-                      <text x={sb.x + sb.w / 2} y={beamY + beamH + 24} textAnchor="middle" fill="#38bdf8">
-                        {sb.span.label}: 上{sb.span.zones.left.topCount}-{sb.span.zones.left.topBar.size} / 下{sb.span.zones.mid.botCount}-{sb.span.zones.mid.botBar.size}
-                      </text>
-                    )
+                  <line x1={botL} y1={yBot1} x2={botR} y2={yBot1} strokeWidth="1.25" />
+                  {allBotL2 && (
+                    <line x1={botL} y1={yBot2} x2={botR} y2={yBot2} strokeWidth="1.15" />
                   )}
-
-                  <text x={sb.x + sb.w / 2} y={224} textAnchor="middle" fill="#facc15">
-                    {sb.span.lengthCm} cm
-                  </text>
                 </g>
-              );
-            })}
-            {/* Connected Column IDs above each support column */}
-            {joints.map((jg, ci) => {
-              if (!jg.hasCol) return null;
-              const colLabel =
-                continuousJointLabels && continuousJointLabels.length === nSpans + 1
-                  ? continuousJointLabels[ci]
-                  : null;
-              if (!colLabel) return null;
-              return (
-                <text
-                  key={`col-lbl-${ci}`}
-                  x={jg.x + jg.w / 2}
-                  y={beamY - 41}
-                  textAnchor="middle"
-                  fill="#00e5ff"
-                  fontSize="10"
-                  fontWeight="700"
-                >
-                  {colLabel}
-                </text>
-              );
-            })}
-          </g>
-        )}
+              )}
+
+              {/* Green 3-Zone Stirrup Dividers & Inline Dot-Ended Callouts */}
+              {layers.stirrup &&
+                spanBoxes.map((sb, si) => {
+                  const x0 = sb.x + 1;
+                  const x1 = sb.x + sb.endPx;
+                  const x2 = sb.x + sb.w - sb.endPx;
+                  const x3 = sb.x + sb.w - 1;
+                  const yMid = beamY + beamH / 2;
+                  const dM = sb.span.stirrupBar.metricName;
+                  const sE = Math.max(1, sb.span.stirrupSpacingEndCm);
+                  const sM = Math.max(1, sb.span.stirrupSpacingMidCm);
+                  const nE = Math.max(1, Math.floor(Math.max(0, sb.endCm - 5) / sE) + 1);
+                  const zones = [
+                    { xa: x0, xb: x1, lbl: `${nE}-${dM}@${sE}` },
+                    { xa: x1, xb: x2, lbl: `${dM}@${sM}` },
+                    { xa: x2, xb: x3, lbl: `${nE}-${dM}@${sE}` },
+                  ];
+                  return (
+                    <g key={`cst-${si}`}>
+                      {[x0, x1, x2, x3].map((dx, di) => (
+                        <g key={di}>
+                          <line x1={dx} y1={yTop1} x2={dx} y2={yBot1} stroke="#00ff00" strokeWidth="0.95" />
+                          <circle cx={dx} cy={yMid} r={1.8} fill="#00ff00" />
+                        </g>
+                      ))}
+                      {(layers.dim || layers.stirrup) && (
+                        <line x1={x0} y1={yMid} x2={x3} y2={yMid} stroke="#00ff00" strokeWidth="0.85" />
+                      )}
+                      {layers.text &&
+                        zones.map((z, zi) => {
+                          const zw = z.xb - z.xa;
+                          if (zw < 16) return null;
+                          const fs = Math.min(10.5, Math.max(7, (zw - 8) / (z.lbl.length * 0.6)));
+                          const mw = Math.min(zw - 6, z.lbl.length * fs * 0.56 + 4);
+                          const midX = (z.xa + z.xb) / 2;
+                          return (
+                            <g key={zi}>
+                              {mw > 4 && (
+                                <rect
+                                  x={midX - mw / 2}
+                                  y={yMid - fs * 0.6}
+                                  width={mw}
+                                  height={fs * 1.2}
+                                  fill="#000000"
+                                />
+                              )}
+                              <text
+                                x={midX}
+                                y={yMid + fs * 0.34}
+                                textAnchor="middle"
+                                fill="#00ff00"
+                                fontSize={fs}
+                                fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+                              >
+                                {z.lbl}
+                              </text>
+                            </g>
+                          );
+                        })}
+                    </g>
+                  );
+                })}
+
+              {/* Green Rebar Leader Flags + Cyan Underlined Span Title */}
+              {layers.text &&
+                spanBoxes.map((sb, si) => {
+                  const topL = formatLabels(sb.span.zones.left, 'top');
+                  const topM = formatLabels(sb.span.zones.mid, 'top');
+                  const topR = formatLabels(sb.span.zones.right, 'top');
+                  const botM = formatLabels(sb.span.zones.mid, 'bot');
+                  const topUniform =
+                    topL.join('|') === topM.join('|') && topM.join('|') === topR.join('|');
+                  const fs = sb.w < 160 ? 8.5 : 10.5;
+                  const titleText = `${sb.span.story} ${sb.span.label} (${sb.span.b}x${sb.span.h})`;
+                  const titleFs = sb.w < 140 ? 10.5 : 13.5;
+                  const titleCx = sb.x + sb.w / 2;
+                  const titleY = beamY + beamH + stubPx + 32;
+                  const titleW = Math.min(sb.w * 0.92, titleText.length * titleFs * 0.54 + 8);
+                  return (
+                    <g key={`cfl-${si}`}>
+                      {topUniform ? (
+                        renderLeader(
+                          sb.x + sb.w * 0.47,
+                          topM.length >= 2 || allTopL2 ? [yTop1, yTop2] : [yTop1],
+                          topM,
+                          'up',
+                          beamY,
+                          fs,
+                          `tu-${si}`
+                        )
+                      ) : (
+                        <>
+                          {renderLeader(
+                            sb.x + Math.max(10, sb.w * 0.12),
+                            topL.length >= 2 ? [yTop1, yTop2] : [yTop1],
+                            topL,
+                            'up',
+                            beamY,
+                            Math.min(fs, 9.5),
+                            `tl-${si}`
+                          )}
+                          {renderLeader(
+                            sb.x + sb.w * 0.46,
+                            topM.length >= 2 ? [yTop1, yTop2] : [yTop1],
+                            topM,
+                            'up',
+                            beamY,
+                            Math.min(fs, 9.5),
+                            `tm-${si}`
+                          )}
+                          {sb.w >= 170 &&
+                            renderLeader(
+                              sb.x + sb.w - Math.max(38, sb.w * 0.24),
+                              topR.length >= 2 ? [yTop1, yTop2] : [yTop1],
+                              topR,
+                              'up',
+                              beamY,
+                              Math.min(fs, 9.5),
+                              `tr-${si}`
+                            )}
+                        </>
+                      )}
+                      {renderLeader(
+                        sb.x + sb.w * 0.47,
+                        botM.length >= 2 || allBotL2 ? [yBot1, yBot2] : [yBot1],
+                        botM,
+                        'down',
+                        beamY + beamH,
+                        fs,
+                        `bm-${si}`
+                      )}
+                      <text
+                        x={titleCx}
+                        y={titleY}
+                        textAnchor="middle"
+                        fill="#00ffff"
+                        fontSize={titleFs}
+                        fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+                      >
+                        {titleText}
+                      </text>
+                      <line
+                        x1={titleCx - titleW / 2}
+                        y1={titleY + 3.5}
+                        x2={titleCx + titleW / 2}
+                        y2={titleY + 3.5}
+                        stroke="#00ffff"
+                        strokeWidth="1.05"
+                      />
+                    </g>
+                  );
+                })}
+            </g>
+          );
+        })}
       </svg>
     </div>
   );
@@ -957,6 +1045,24 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
 
   const storyOrder = useMemo(() => model.stories.map((s) => s.name), [model.stories]);
 
+  // Multi-story stacked continuous beam elevation rows along the same grid axis (top-story-first, e.g. RF -> 4F -> 3F)
+  const stackedElevationRows = useMemo<BeamElevationRowData[] | undefined>(() => {
+    if (!activeFrame || activeFrame.type !== 'beam') return undefined;
+    const allAxisRows = buildStackedBeamElevationRows(
+      model,
+      activeFrame,
+      activeResults,
+      rebarSourceMode,
+      params,
+      storyFilter === 'ALL' ? 3 : 1
+    );
+    if (storyFilter !== 'ALL') {
+      const onlyFiltered = allAxisRows.filter((r) => r.story === storyFilter);
+      if (onlyFiltered.length > 0) return onlyFiltered;
+    }
+    return allAxisRows.length > 0 ? allAxisRows : undefined;
+  }, [activeFrame, model, activeResults, rebarSourceMode, params, storyFilter]);
+
   // All beam designs in the active story scope, merged per column-to-column bay & consolidated onto section sheets
   const allBeamDesigns = useMemo<BeamRebarDesignResult[]>(() => {
     const beamFrames = model.frames.filter(
@@ -1028,9 +1134,11 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
         ? { mode: 'sections', allBeamDesigns, storyOrder }
         : {
             mode: 'elevation',
+            storyOrder,
             continuousJointSupports,
             continuousJointLabels,
             continuousJointWidthsCm,
+            stackedElevationRows,
           }
     );
     const filename =
@@ -1743,6 +1851,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                             continuousJointSupports={continuousJointSupports}
                             continuousJointLabels={continuousJointLabels}
                             continuousJointWidthsCm={continuousJointWidthsCm}
+                            stackedElevationRows={stackedElevationRows}
                             allBeamDesigns={allBeamDesigns}
                             storyOrder={storyOrder}
                             sectionSheetIndex={safeSectionSheetIndex}
@@ -1789,6 +1898,8 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                         continuousJointSupports={continuousJointSupports}
                         continuousJointLabels={continuousJointLabels}
                         continuousJointWidthsCm={continuousJointWidthsCm}
+                        stackedElevationRows={stackedElevationRows}
+                        storyOrder={storyOrder}
                         params={params}
                         layers={layers}
                       />
@@ -1894,6 +2005,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
           continuousJointSupports={continuousJointSupports}
           continuousJointLabels={continuousJointLabels}
           continuousJointWidthsCm={continuousJointWidthsCm}
+          stackedElevationRows={stackedElevationRows}
           allBeamDesigns={allBeamDesigns}
           storyOrder={storyOrder}
           sectionSheetIndex={safeSectionSheetIndex}

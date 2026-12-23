@@ -2157,3 +2157,164 @@ export function buildMergedStoryBeamDesigns(
 
   return results;
 }
+
+export interface BeamElevationRowData {
+  story: string;
+  elevation: number;
+  isTopStory: boolean;
+  isActiveStory: boolean;
+  spans: BeamRebarDesignResult[];
+  jointSupports: boolean[];
+  jointLabels: Array<string | null>;
+  jointWidthsCm: number[];
+}
+
+export function isTopRoofStory(story: string, storyOrder?: string[]): boolean {
+  const trimmed = story.trim();
+  if (/^(rf|roof|r\d*f?)$/i.test(trimmed)) return true;
+  if (storyOrder && storyOrder.length > 0 && storyOrder[storyOrder.length - 1] === story) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Find continuous beam chains on the same planar grid axis across all stories,
+ * ordered top-story-first (e.g. Roof -> 4F -> 3F) for classic multi-story Taiwan CAD
+ * beam longitudinal elevation drawings.
+ */
+export function buildStackedBeamElevationRows(
+  model: StructuralModel,
+  activeFrame: FrameDef,
+  activeResults: CaseResults | null | undefined,
+  rebarSourceMode: 'code' | 'recalc' | 'midas',
+  params: ConcreteDesignParams,
+  maxRows = 3
+): BeamElevationRowData[] {
+  if (activeFrame.type !== 'beam') return [];
+
+  const nodeMap = new Map(model.nodes.map((n) => [n.id, n]));
+  const nI = nodeMap.get(activeFrame.nodeI);
+  const nJ = nodeMap.get(activeFrame.nodeJ);
+  if (!nI || !nJ) return [];
+
+  const dx0 = nJ.x - nI.x;
+  const dy0 = nJ.y - nI.y;
+  const len0 = Math.hypot(dx0, dy0);
+  if (len0 < 1e-4) return [];
+
+  let ux = dx0 / len0;
+  let uy = dy0 / len0;
+  if (ux < -0.02 || (Math.abs(ux) <= 0.02 && uy < 0)) {
+    ux = -ux;
+    uy = -uy;
+  }
+  // Unit normal perpendicular to the beam line in plan
+  const nx = -uy;
+  const ny = ux;
+  const refMidX = (nI.x + nJ.x) / 2;
+  const refMidY = (nI.y + nJ.y) / 2;
+  const refProj = refMidX * ux + refMidY * uy;
+  const refOffset = refMidX * nx + refMidY * ny;
+
+  // Sort stories highest elevation first (Roof -> ... -> 1F)
+  const storyElevMap = new Map<string, number>();
+  model.stories.forEach((s) => storyElevMap.set(s.name, s.elevation));
+  const topElevation =
+    model.stories.length > 0
+      ? Math.max(...model.stories.map((s) => s.elevation))
+      : (nI.z + nJ.z) / 2;
+
+  const sortedStories = [...model.stories].sort((a, b) => b.elevation - a.elevation);
+  const seenStories = new Set<string>();
+  const orderedStories: Array<{ name: string; elevation: number }> = [];
+  for (const st of sortedStories) {
+    if (!seenStories.has(st.name)) {
+      seenStories.add(st.name);
+      orderedStories.push({ name: st.name, elevation: st.elevation });
+    }
+  }
+  if (!seenStories.has(activeFrame.story)) {
+    orderedStories.push({
+      name: activeFrame.story,
+      elevation: (nI.z + nJ.z) / 2,
+    });
+    orderedStories.sort((a, b) => b.elevation - a.elevation);
+  }
+
+  const allRows: BeamElevationRowData[] = [];
+
+  for (const st of orderedStories) {
+    let seed: FrameDef | null = null;
+    if (st.name === activeFrame.story) {
+      seed = activeFrame;
+    } else {
+      let bestScore = Infinity;
+      for (const f of model.frames) {
+        if (f.type !== 'beam' || f.story !== st.name) continue;
+        const fI = nodeMap.get(f.nodeI);
+        const fJ = nodeMap.get(f.nodeJ);
+        if (!fI || !fJ) continue;
+        const fdx = fJ.x - fI.x;
+        const fdy = fJ.y - fI.y;
+        const fLen = Math.hypot(fdx, fdy);
+        if (fLen < 1e-4) continue;
+        const dot = Math.abs((fdx / fLen) * ux + (fdy / fLen) * uy);
+        if (dot < 0.94) continue;
+        const fMidX = (fI.x + fJ.x) / 2;
+        const fMidY = (fI.y + fJ.y) / 2;
+        const perpDist = Math.abs(fMidX * nx + fMidY * ny - refOffset);
+        if (perpDist > 0.35) continue;
+        const alongDist = Math.abs(fMidX * ux + fMidY * uy - refProj);
+        const score = perpDist * 10 + alongDist;
+        if (score < bestScore) {
+          bestScore = score;
+          seed = f;
+        }
+      }
+    }
+
+    if (!seed) continue;
+
+    const chain = findContinuousBeamChain(model, seed);
+    const merged = buildColumnToColumnBeamChain(
+      model,
+      chain,
+      st.name === activeFrame.story ? activeFrame.id : seed.id,
+      activeResults,
+      rebarSourceMode,
+      params
+    );
+    if (merged.bays.length === 0) continue;
+
+    const isTopStory =
+      Math.abs(st.elevation - topElevation) < 0.05 || /^(rf|roof|r\d*f?)$/i.test(st.name.trim());
+
+    allRows.push({
+      story: st.name,
+      elevation: st.elevation,
+      isTopStory,
+      isActiveStory: st.name === activeFrame.story,
+      spans: merged.bays,
+      jointSupports: merged.jointSupports,
+      jointLabels: merged.jointLabels,
+      jointWidthsCm: merged.jointWidthsCm,
+    });
+  }
+
+  if (allRows.length <= maxRows) {
+    return allRows;
+  }
+
+  const activeIdx = Math.max(
+    0,
+    allRows.findIndex((r) => r.isActiveStory)
+  );
+  // Keep active story visible along with adjacent upper/lower story (e.g. Roof + 4F + 3F)
+  let start = Math.max(0, activeIdx - 1);
+  if (start + maxRows > allRows.length) {
+    start = Math.max(0, allRows.length - maxRows);
+  }
+  return allRows.slice(start, start + maxRows);
+}
+
