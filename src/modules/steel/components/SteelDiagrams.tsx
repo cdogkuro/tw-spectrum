@@ -591,6 +591,8 @@ export const RbsConnectionSvg: React.FC<{
 };
 
 /** 3. Shear Tab, High-Strength Bolt Group & Fillet Weld Vector Diagram (Interactive) */
+export type ConnectionFailurePathView = 'all' | 'gross' | 'net' | 'block' | 'none';
+
 export const BoltConnectionSvg: React.FC<{
   input: SteelConnectionInput;
   result: SteelConnectionResult;
@@ -598,6 +600,7 @@ export const BoltConnectionSvg: React.FC<{
   isDark: boolean;
   interactive?: boolean;
   snapMm?: number;
+  failurePathView?: ConnectionFailurePathView;
   selectedBoltId?: string | null;
   selectedBoltIds?: string[];
   onSelectBolt?: (id: string | null) => void;
@@ -614,6 +617,7 @@ export const BoltConnectionSvg: React.FC<{
   isDark,
   interactive = false,
   snapMm = 5,
+  failurePathView = 'all',
   selectedBoltId = null,
   selectedBoltIds,
   onSelectBolt,
@@ -1125,9 +1129,28 @@ export const BoltConnectionSvg: React.FC<{
         notifySelection([]);
       }}
     >
+      <defs>
+        <pattern
+          id="conn-block-shear-hatch"
+          width="7"
+          height="7"
+          patternUnits="userSpaceOnUse"
+          patternTransform="rotate(45)"
+        >
+          <line
+            x1="0"
+            y1="0"
+            x2="0"
+            y2="7"
+            stroke={isDark ? '#fb7185' : '#e11d48'}
+            strokeWidth="1.2"
+            strokeOpacity={isDark ? 0.38 : 0.28}
+          />
+        </pattern>
+      </defs>
       <rect width={W} height={H} fill={c.bg} rx={4} />
       <text x={14} y={20} fill={c.ink} fontSize={11.5} fontWeight={700}>
-        剪力接合板、偏心螺栓群合力向量與邊距／孔距標註圖
+        剪力接合板、偏心螺栓群合力向量與破壞斷面路線圖
       </text>
       <text
         x={W - 14}
@@ -1191,6 +1214,306 @@ export const BoltConnectionSvg: React.FC<{
           strokeDasharray="4 3"
         />
       </g>
+
+      {/* Shear Tab Plate Failure Section Path Overlays (A-A Gross, B-B Net, C Block Shear) */}
+      {failurePathView !== 'none' && (() => {
+        const fp = result.plateFailurePaths;
+        const showGross = failurePathView === 'all' || failurePathView === 'gross';
+        const showNet = failurePathView === 'all' || failurePathView === 'net';
+        const showBlock = failurePathView === 'all' || failurePathView === 'block';
+        const isAll = failurePathView === 'all';
+
+        const grossCol = isDark ? '#34d399' : '#059669';
+        const netCol = isDark ? '#fbbf24' : '#d97706';
+        const blockShearCol = isDark ? '#fb7185' : '#e11d48';
+        const blockTensionCol = isDark ? '#f472b6' : '#be185d';
+
+        const xGrossSvg = plateLeftX + 4;
+        const netBolts = fp.netShear.bolts;
+        const xNetSvg = toSvgX(fp.netShear.xMm);
+        const netStartX = netBolts.length > 0 ? toSvgX(netBolts[0].xMm) : xNetSvg;
+        const netEndX = netBolts.length > 0 ? toSvgX(netBolts[netBolts.length - 1].xMm) : xNetSvg;
+        const netPathPoints = [
+          `${netStartX.toFixed(1)},${(pY - 7).toFixed(1)}`,
+          ...netBolts.map((b) => `${toSvgX(b.xMm).toFixed(1)},${toSvgY(b.yMm).toFixed(1)}`),
+          `${netEndX.toFixed(1)},${(pY + pH + 7).toFixed(1)}`,
+        ].join(' ');
+
+        const xBlockShearSvg = toSvgX(fp.blockShear.xShearMm);
+        const yBlockTopSvg = toSvgY(fp.blockShear.yTopMm);
+        const blockW = Math.max(plateLeftX + pW - xBlockShearSvg, 2);
+        const blockH = Math.max(pY + pH - yBlockTopSvg, 2);
+        const closeAB = Math.abs(netStartX - xGrossSvg) < 28;
+
+        return (
+          <g pointerEvents="none" fontFamily="JetBrains Mono, monospace">
+            {/* Mode C: Block Shear Rupture (Tear-out hatched zone + Shear Lv + Tension Lt) */}
+            {showBlock && (
+              <g opacity={isAll ? 0.92 : 1}>
+                <rect
+                  x={xBlockShearSvg}
+                  y={yBlockTopSvg}
+                  width={blockW}
+                  height={blockH}
+                  fill={blockShearCol}
+                  fillOpacity={isAll ? 0.09 : 0.14}
+                />
+                <rect
+                  x={xBlockShearSvg}
+                  y={yBlockTopSvg}
+                  width={blockW}
+                  height={blockH}
+                  fill="url(#conn-block-shear-hatch)"
+                />
+                {/* Vertical Shear Failure Plane (C-V: top corner bolt down to bottom free edge) */}
+                <line
+                  x1={xBlockShearSvg}
+                  y1={yBlockTopSvg}
+                  x2={xBlockShearSvg}
+                  y2={pY + pH + 5}
+                  stroke={blockShearCol}
+                  strokeWidth={isAll ? 2.1 : 2.8}
+                />
+                {/* Horizontal Tension Failure Plane (C-T: leftmost top bolt right to free edge) */}
+                <line
+                  x1={xBlockShearSvg}
+                  y1={yBlockTopSvg}
+                  x2={plateLeftX + pW + 5}
+                  y2={yBlockTopSvg}
+                  stroke={blockTensionCol}
+                  strokeWidth={isAll ? 2.1 : 2.8}
+                  strokeDasharray="5 2.5"
+                />
+                {/* Corner tear-out pivot marker */}
+                <circle
+                  cx={xBlockShearSvg}
+                  cy={yBlockTopSvg}
+                  r={isAll ? 8.5 : 9.5}
+                  fill="none"
+                  stroke={blockShearCol}
+                  strokeWidth={1.3}
+                  strokeDasharray="2.5 1.8"
+                />
+                {/* Downward tear-out direction arrow inside block */}
+                {blockW >= 26 && blockH >= 30 && (
+                  <g opacity={isAll ? 0.65 : 0.9}>
+                    <line
+                      x1={xBlockShearSvg + blockW * 0.56}
+                      y1={yBlockTopSvg + blockH * 0.34}
+                      x2={xBlockShearSvg + blockW * 0.56}
+                      y2={yBlockTopSvg + blockH * 0.68}
+                      stroke={blockShearCol}
+                      strokeWidth={1.5}
+                    />
+                    <polygon
+                      points={`${xBlockShearSvg + blockW * 0.56 - 3.5},${yBlockTopSvg + blockH * 0.63} ${xBlockShearSvg + blockW * 0.56 + 3.5},${yBlockTopSvg + blockH * 0.63} ${xBlockShearSvg + blockW * 0.56},${yBlockTopSvg + blockH * 0.72}`}
+                      fill={blockShearCol}
+                    />
+                  </g>
+                )}
+                {/* Tension plane Lt label */}
+                {(!isAll || blockW >= 34) && (
+                  <g>
+                    <rect
+                      x={xBlockShearSvg + blockW / 2 - 26}
+                      y={yBlockTopSvg - 16}
+                      width={52}
+                      height={12}
+                      rx={2}
+                      fill={c.bg}
+                      fillOpacity={0.92}
+                      stroke={blockTensionCol}
+                      strokeWidth={0.8}
+                    />
+                    <text
+                      x={xBlockShearSvg + blockW / 2}
+                      y={yBlockTopSvg - 7.5}
+                      fill={blockTensionCol}
+                      fontSize={7.3}
+                      fontWeight={700}
+                      textAnchor="middle"
+                    >
+                      Lt={fp.blockShear.ltMm.toFixed(0)}
+                    </text>
+                  </g>
+                )}
+                {/* Shear plane Lv label */}
+                {(!isAll || blockH >= 42) && (
+                  <g>
+                    <rect
+                      x={Math.max(plateLeftX + 10, xBlockShearSvg - 54)}
+                      y={yBlockTopSvg + blockH * 0.52 - 6}
+                      width={48}
+                      height={12}
+                      rx={2}
+                      fill={c.bg}
+                      fillOpacity={0.92}
+                      stroke={blockShearCol}
+                      strokeWidth={0.8}
+                    />
+                    <text
+                      x={Math.max(plateLeftX + 10, xBlockShearSvg - 54) + 24}
+                      y={yBlockTopSvg + blockH * 0.52 + 2.5}
+                      fill={blockShearCol}
+                      fontSize={7.3}
+                      fontWeight={700}
+                      textAnchor="middle"
+                    >
+                      Lv={fp.blockShear.lvMm.toFixed(0)}
+                    </text>
+                  </g>
+                )}
+              </g>
+            )}
+
+            {/* Mode B-B: Net Shear Rupture Line through critical bolt column */}
+            {showNet && (
+              <g opacity={isAll ? 0.92 : 1}>
+                <polyline
+                  points={netPathPoints}
+                  fill="none"
+                  stroke={netCol}
+                  strokeWidth={isAll ? 1.8 : 2.5}
+                  strokeDasharray="6 2.5 2 2.5"
+                />
+                {netBolts.map((b) => (
+                  <circle
+                    key={`net-ring-${b.id}`}
+                    cx={toSvgX(b.xMm)}
+                    cy={toSvgY(b.yMm)}
+                    r={8.8}
+                    fill="none"
+                    stroke={netCol}
+                    strokeWidth={1.2}
+                    strokeDasharray="2.5 1.8"
+                  />
+                ))}
+                <rect
+                  x={netStartX - 13 + (closeAB && showGross ? 11 : 0)}
+                  y={pY - 22}
+                  width={26}
+                  height={12}
+                  rx={2}
+                  fill={c.bg}
+                  stroke={netCol}
+                  strokeWidth={0.9}
+                />
+                <text
+                  x={netStartX + (closeAB && showGross ? 11 : 0)}
+                  y={pY - 13.5}
+                  fill={netCol}
+                  fontSize={7.6}
+                  fontWeight={700}
+                  textAnchor="middle"
+                >
+                  B-B
+                </text>
+                {!isAll && (
+                  <g>
+                    <rect
+                      x={Math.max(plateLeftX + 4, netEndX - 46)}
+                      y={pY + pH + 6}
+                      width={92}
+                      height={13}
+                      rx={2}
+                      fill={c.bg}
+                      stroke={netCol}
+                      strokeWidth={0.85}
+                    />
+                    <text
+                      x={Math.max(plateLeftX + 4, netEndX - 46) + 46}
+                      y={pY + pH + 15}
+                      fill={netCol}
+                      fontSize={7.4}
+                      fontWeight={700}
+                      textAnchor="middle"
+                    >
+                      扣{fp.netShear.holeCount}孔 Anv={fp.netShear.anvMm2.toFixed(0)}
+                    </text>
+                  </g>
+                )}
+              </g>
+            )}
+
+            {/* Mode A-A: Gross Shear Yielding Section near weld face */}
+            {showGross && (
+              <g opacity={isAll ? 0.92 : 1}>
+                {!isAll && (
+                  <rect
+                    x={plateLeftX}
+                    y={pY}
+                    width={8}
+                    height={pH}
+                    fill={grossCol}
+                    fillOpacity={0.22}
+                  />
+                )}
+                <line
+                  x1={xGrossSvg}
+                  y1={pY - 7}
+                  x2={xGrossSvg}
+                  y2={pY + pH + 7}
+                  stroke={grossCol}
+                  strokeWidth={isAll ? 1.9 : 2.6}
+                  strokeDasharray="4 2"
+                />
+                <polygon
+                  points={`${xGrossSvg},${pY - 7} ${xGrossSvg + 5.5},${pY - 4.5} ${xGrossSvg},${pY - 2}`}
+                  fill={grossCol}
+                />
+                <polygon
+                  points={`${xGrossSvg},${pY + pH + 7} ${xGrossSvg + 5.5},${pY + pH + 4.5} ${xGrossSvg},${pY + pH + 2}`}
+                  fill={grossCol}
+                />
+                <rect
+                  x={xGrossSvg - 13 - (closeAB && showNet ? 6 : 0)}
+                  y={pY - 22}
+                  width={26}
+                  height={12}
+                  rx={2}
+                  fill={c.bg}
+                  stroke={grossCol}
+                  strokeWidth={0.9}
+                />
+                <text
+                  x={xGrossSvg - (closeAB && showNet ? 6 : 0)}
+                  y={pY - 13.5}
+                  fill={grossCol}
+                  fontSize={7.6}
+                  fontWeight={700}
+                  textAnchor="middle"
+                >
+                  A-A
+                </text>
+                {!isAll && (
+                  <g>
+                    <rect
+                      x={plateLeftX + 10}
+                      y={plateMidY - 7}
+                      width={96}
+                      height={14}
+                      rx={2}
+                      fill={c.bg}
+                      stroke={grossCol}
+                      strokeWidth={0.85}
+                    />
+                    <text
+                      x={plateLeftX + 58}
+                      y={plateMidY + 2.5}
+                      fill={grossCol}
+                      fontSize={7.5}
+                      fontWeight={700}
+                      textAnchor="middle"
+                    >
+                      Agv={fp.grossShear.agvMm2.toFixed(0)} mm²
+                    </text>
+                  </g>
+                )}
+              </g>
+            )}
+          </g>
+        );
+      })()}
 
       {/* Controlling Bolt-to-Bolt Center Spacing Callouts (min / max / diagonal) */}
       <g pointerEvents="none" fontFamily="JetBrains Mono, monospace">
@@ -1583,6 +1906,119 @@ export const BoltConnectionSvg: React.FC<{
           </text>
         </g>
       )}
+
+      {/* Plate Failure Section Path Legend & Governing Summary Box (middle-right, y=123..220) */}
+      {failurePathView !== 'none' && (() => {
+        const fp = result.plateFailurePaths;
+        const grossCol = isDark ? '#34d399' : '#059669';
+        const netCol = isDark ? '#fbbf24' : '#d97706';
+        const blockCol = isDark ? '#fb7185' : '#e11d48';
+        const blockTensCol = isDark ? '#f472b6' : '#be185d';
+        const govLabel =
+          fp.governingMode === 'block'
+            ? '控制: 塊狀撕裂'
+            : fp.governingMode === 'net'
+              ? '控制: 淨斷面'
+              : '控制: 剪力降伏';
+        const rowOp = (mode: 'gross' | 'net' | 'block') =>
+          failurePathView === 'all' || failurePathView === mode ? 1 : 0.38;
+
+        return (
+          <g transform={`translate(${W - 204}, 123)`} pointerEvents="none">
+            <rect
+              width={190}
+              height={97}
+              rx={4}
+              fill={c.concreteFill}
+              stroke={c.grid}
+              strokeWidth={1}
+            />
+            <text x={9} y={15} fill={c.ink} fontSize={9.1} fontWeight={700}>
+              接合板破壞斷面路線
+            </text>
+            <text
+              x={182}
+              y={15}
+              fill={
+                fp.governingMode === 'block'
+                  ? blockCol
+                  : fp.governingMode === 'net'
+                    ? netCol
+                    : grossCol
+              }
+              fontSize={7.8}
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight={700}
+              textAnchor="end"
+            >
+              {govLabel}
+            </text>
+
+            {/* Row A-A */}
+            <g opacity={rowOp('gross')}>
+              <line x1={9} y1={31} x2={23} y2={31} stroke={grossCol} strokeWidth={2} strokeDasharray="4 2" />
+              <text x={27} y={34} fill={c.ink} fontSize={8} fontFamily="JetBrains Mono, monospace" fontWeight={fp.governingMode === 'gross' ? 700 : 500}>
+                A-A 降伏 Agv={fp.grossShear.agvMm2.toFixed(0)}
+              </text>
+              <text
+                x={182}
+                y={34}
+                fill={fp.grossShear.pass ? grossCol : c.ng}
+                fontSize={8}
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                textAnchor="end"
+              >
+                {fp.grossShear.ratio.toFixed(2)}
+              </text>
+            </g>
+
+            {/* Row B-B */}
+            <g opacity={rowOp('net')}>
+              <line x1={9} y1={48} x2={23} y2={48} stroke={netCol} strokeWidth={2} strokeDasharray="5 2 1.5 2" />
+              <text x={27} y={51} fill={c.ink} fontSize={8} fontFamily="JetBrains Mono, monospace" fontWeight={fp.governingMode === 'net' ? 700 : 500}>
+                B-B 淨斷 Anv={fp.netShear.anvMm2.toFixed(0)}
+              </text>
+              <text
+                x={182}
+                y={51}
+                fill={fp.netShear.pass ? netCol : c.ng}
+                fontSize={8}
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                textAnchor="end"
+              >
+                {fp.netShear.ratio.toFixed(2)}
+              </text>
+            </g>
+
+            {/* Row C Block Shear */}
+            <g opacity={rowOp('block')}>
+              <line x1={9} y1={63} x2={16} y2={63} stroke={blockCol} strokeWidth={2.2} />
+              <line x1={16} y1={63} x2={23} y2={63} stroke={blockTensCol} strokeWidth={2.2} strokeDasharray="3 1.5" />
+              <text x={27} y={67} fill={c.ink} fontSize={8} fontFamily="JetBrains Mono, monospace" fontWeight={fp.governingMode === 'block' ? 700 : 500}>
+                C 塊狀 Lv{fp.blockShear.lvMm.toFixed(0)}/Lt{fp.blockShear.ltMm.toFixed(0)}
+              </text>
+              <text
+                x={182}
+                y={67}
+                fill={fp.blockShear.pass ? blockCol : c.ng}
+                fontSize={8}
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                textAnchor="end"
+              >
+                {fp.blockShear.ratio.toFixed(2)}
+              </text>
+            </g>
+
+            {/* Micro-footer */}
+            <text x={9} y={86} fill={c.muted} fontSize={7.6} fontFamily="JetBrains Mono, monospace">
+              孔 dh={fp.dhMm.toFixed(1)} · 淨扣 {fp.netHoleWidthMm.toFixed(1)} mm · t={fp.plateThicknessMm} mm
+            </text>
+          </g>
+        );
+      })()}
 
       {/* Detailed Spacing, Edge Distance & Weld Spec Box (bottom-right) */}
       <g transform={`translate(${W - 204}, ${H - 144})`} pointerEvents="none">

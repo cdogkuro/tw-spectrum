@@ -1501,18 +1501,37 @@ export function analyzeSteelConnection(
   }
 
   // Cluster bolts by X-line (tolerance = dh) for accurate net shear & block shear on arbitrary layouts
-  const xClusters: Array<{ xAvg: number; count: number }> = [];
-  for (const b of [...rawBolts].sort((a, c) => a.plateXMm - c.plateXMm)) {
+  const numberedBolts = rawBolts.map((b, idx) => ({
+    num: idx + 1,
+    id: b.id,
+    xMm: b.plateXMm,
+    yMm: b.plateYMm,
+  }));
+  const xClusters: Array<{
+    xAvg: number;
+    count: number;
+    bolts: Array<{ num: number; id: string; xMm: number; yMm: number }>;
+  }> = [];
+  for (const b of [...numberedBolts].sort((a, c) => a.xMm - c.xMm)) {
     const last = xClusters[xClusters.length - 1];
-    if (last && Math.abs(b.plateXMm - last.xAvg) <= dh) {
-      last.xAvg = (last.xAvg * last.count + b.plateXMm) / (last.count + 1);
+    if (last && Math.abs(b.xMm - last.xAvg) <= dh) {
+      last.xAvg = (last.xAvg * last.count + b.xMm) / (last.count + 1);
       last.count += 1;
+      last.bolts.push(b);
     } else {
-      xClusters.push({ xAvg: b.plateXMm, count: 1 });
+      xClusters.push({ xAvg: b.xMm, count: 1, bolts: [b] });
     }
   }
-  const maxBoltsInLine = Math.max(...xClusters.map((cl) => cl.count), 1);
-  const leftmostLineCount = xClusters[0]?.count ?? 1;
+  for (const cl of xClusters) {
+    cl.bolts.sort((a, c) => c.yMm - a.yMm);
+  }
+  const controllingNetCluster = xClusters.reduce(
+    (best, cl) => (cl.count > best.count ? cl : best),
+    xClusters[0] ?? { xAvg: minBoltX, count: 1, bolts: [] }
+  );
+  const leftmostCluster = xClusters[0] ?? { xAvg: minBoltX, count: 1, bolts: [] };
+  const maxBoltsInLine = Math.max(controllingNetCluster.count, 1);
+  const leftmostLineCount = Math.max(leftmostCluster.count, 1);
   const distinctColCount = Math.max(xClusters.length, 1);
 
   // Shear Tab Plate Checks (台灣 LRFD §10.5.2 式 10.5-3 剪力降伏 φ=0.90, 式 10.5-4 剪力斷裂 φ=0.75)
@@ -1521,16 +1540,10 @@ export function analyzeSteelConnection(
     (plateHeightMm - maxBoltsInLine * netHoleWidth) * input.plateThicknessMm,
     1
   );
-  const plateGrossShearCapKN = applyFactor(
-    (0.6 * plateMat.fyMpa * agvMm2) / 1000,
-    method,
-    0.9
-  );
-  const plateNetShearCapKN = applyFactor(
-    (0.6 * plateMat.fuMpa * anvMm2) / 1000,
-    method,
-    0.75
-  );
+  const rnGrossShearKN = (0.6 * plateMat.fyMpa * agvMm2) / 1000;
+  const rnNetShearKN = (0.6 * plateMat.fuMpa * anvMm2) / 1000;
+  const plateGrossShearCapKN = applyFactor(rnGrossShearKN, method, 0.9);
+  const plateNetShearCapKN = applyFactor(rnNetShearKN, method, 0.75);
 
   // Block Shear Rupture (台灣 LRFD §10.4 (3) 式 10.4-3 / 10.4-4)
   const lvBlock = Math.max(plateHeightMm / 2 + maxBoltY, 1);
@@ -1547,19 +1560,31 @@ export function analyzeSteelConnection(
   );
   let rnBlockKN: number;
   let blockEqNote = '';
+  let blockFormulaCase: '10.4-3' | '10.4-4';
+  let blockBranchTermKN = 0;
   const fuAnt = plateMat.fuMpa * antBlock;
   const shearRupt = 0.6 * plateMat.fuMpa * anvBlock;
   const upperBound = shearRupt + fuAnt;
   if (fuAnt >= shearRupt) {
     // 式 (10.4-3)：Fu Ant >= 0.6 Fu Anv
-    rnBlockKN = Math.min(0.6 * plateMat.fyMpa * agvBlock + fuAnt, upperBound) / 1000;
+    blockFormulaCase = '10.4-3';
+    blockBranchTermKN = (0.6 * plateMat.fyMpa * agvBlock + fuAnt) / 1000;
+    rnBlockKN = Math.min(blockBranchTermKN, upperBound / 1000);
     blockEqNote = 'Fu·Ant ≥ 0.6Fu·Anv，採式 (10.4-3) 剪力降伏＋張力斷裂';
   } else {
     // 式 (10.4-4)：0.6 Fu Anv >= Fu Ant
-    rnBlockKN = Math.min(shearRupt + plateMat.fyMpa * agtBlock, upperBound) / 1000;
+    blockFormulaCase = '10.4-4';
+    blockBranchTermKN = (shearRupt + plateMat.fyMpa * agtBlock) / 1000;
+    rnBlockKN = Math.min(blockBranchTermKN, upperBound / 1000);
     blockEqNote = '0.6Fu·Anv ≥ Fu·Ant，採式 (10.4-4) 剪力斷裂＋張力降伏';
   }
+  const blockUpperBoundKN = upperBound / 1000;
+  const blockUpperBoundGoverns = blockUpperBoundKN < blockBranchTermKN - 1e-6;
   const blockShearCapKN = applyFactor(rnBlockKN, method, 0.75);
+
+  const tensionRowBolts = numberedBolts
+    .filter((b) => Math.abs(b.yMm - maxBoltY) <= dh)
+    .sort((a, c) => a.xMm - c.xMm);
 
   // Fillet Weld Checks (台灣 LRFD §10.2.2 表 10.2-4 & §10.2.4 表 10.2-5)
   const minWeldLegMm =
@@ -1599,6 +1624,82 @@ export function analyzeSteelConnection(
   const grossRatio = plateGrossShearCapKN > 0 ? vu / plateGrossShearCapKN : 99;
   const netRatio = plateNetShearCapKN > 0 ? vu / plateNetShearCapKN : 99;
   const blockRatio = blockShearCapKN > 0 ? vu / blockShearCapKN : 99;
+
+  const plateGoverningMode: 'gross' | 'net' | 'block' =
+    blockRatio >= netRatio && blockRatio >= grossRatio
+      ? 'block'
+      : netRatio >= grossRatio
+        ? 'net'
+        : 'gross';
+
+  const halfPlateH = plateHeightMm / 2;
+  const fmtBoltList = (list: Array<{ num: number }>) =>
+    list.length > 0 ? list.map((b) => `#${b.num}`).join(' → ') : '—';
+
+  const plateFailurePaths: SteelConnectionResult['plateFailurePaths'] = {
+    dhMm: dh,
+    netHoleWidthMm: netHoleWidth,
+    plateThicknessMm: input.plateThicknessMm,
+    governingMode: plateGoverningMode,
+    grossShear: {
+      xMm: 0,
+      yTopMm: halfPlateH,
+      yBotMm: -halfPlateH,
+      lengthMm: plateHeightMm,
+      agvMm2,
+      phi: 0.9,
+      rnKN: rnGrossShearKN,
+      capKN: plateGrossShearCapKN,
+      ratio: grossRatio,
+      pass: grossRatio <= 1.0,
+      routeDesc: `A-A 垂直全斷面（焊道側 x = 0 mm）：由上板緣 (0, +${halfPlateH.toFixed(0)}) 垂直貫穿至下板緣 (0, -${halfPlateH.toFixed(0)})，全長 H = ${plateHeightMm.toFixed(0)} mm（無開孔扣除）`,
+    },
+    netShear: {
+      xMm: controllingNetCluster.xAvg,
+      yTopMm: halfPlateH,
+      yBotMm: -halfPlateH,
+      lengthMm: plateHeightMm,
+      holeCount: maxBoltsInLine,
+      bolts: controllingNetCluster.bolts,
+      anvMm2,
+      phi: 0.75,
+      rnKN: rnNetShearKN,
+      capKN: plateNetShearCapKN,
+      ratio: netRatio,
+      pass: netRatio <= 1.0,
+      routeDesc: `B-B 垂直淨斷面（最不利螺栓列 x = ${controllingNetCluster.xAvg.toFixed(1)} mm）：上板緣 (y = +${halfPlateH.toFixed(0)}) → 經螺栓 ${fmtBoltList(controllingNetCluster.bolts)} → 下板緣 (y = -${halfPlateH.toFixed(0)})，扣除 ${maxBoltsInLine} 孔 × (dh+1.5 = ${netHoleWidth.toFixed(1)} mm)`,
+    },
+    blockShear: {
+      xShearMm: minBoltX,
+      yTopMm: maxBoltY,
+      yBotMm: -halfPlateH,
+      xRightMm: plateWidthMm,
+      lvMm: lvBlock,
+      ltMm: ltBlock,
+      shearHoleCount: leftmostLineCount,
+      tensionHoleCount: distinctColCount,
+      shearBolts: leftmostCluster.bolts,
+      tensionBolts: tensionRowBolts,
+      agvMm2: agvBlock,
+      anvMm2: anvBlock,
+      agtMm2: agtBlock,
+      antMm2: antBlock,
+      fuAntKN: fuAnt / 1000,
+      shearRuptKN: shearRupt / 1000,
+      branchTermKN: blockBranchTermKN,
+      upperBoundKN: blockUpperBoundKN,
+      upperBoundGoverns: blockUpperBoundGoverns,
+      formulaCase: blockFormulaCase,
+      eqNote: blockEqNote,
+      phi: 0.75,
+      rnKN: rnBlockKN,
+      capKN: blockShearCapKN,
+      ratio: blockRatio,
+      pass: blockRatio <= 1.0,
+      shearRouteDesc: `C-V 剪力面（垂直線 x = ${minBoltX.toFixed(1)} mm）：由最上角螺栓 (y = ${maxBoltY >= 0 ? '+' : ''}${maxBoltY.toFixed(1)}) 經 ${fmtBoltList(leftmostCluster.bolts)} 向下至下板緣 (y = -${halfPlateH.toFixed(0)})，Lv = ${lvBlock.toFixed(1)} mm，扣 (${leftmostLineCount} - 0.5) 孔`,
+      tensionRouteDesc: `C-T 張力面（水平線 y = ${maxBoltY >= 0 ? '+' : ''}${maxBoltY.toFixed(1)} mm）：由最左角螺栓 (x = ${minBoltX.toFixed(1)}) 經 ${fmtBoltList(tensionRowBolts)} 向右至右自由緣 (x = ${plateWidthMm.toFixed(0)})，Lt = ${ltBlock.toFixed(1)} mm，扣 (${distinctColCount} - 0.5) 孔`,
+    },
+  };
 
   const governingRatio = Math.max(
     boltInteractionRatio,
@@ -1647,6 +1748,7 @@ export function analyzeSteelConnection(
       capacity: formatForce(plateGrossShearCapKN, unit),
       ratio: grossRatio,
       pass: grossRatio <= 1.0,
+      note: `路線 A-A (x=0 mm)：H=${plateHeightMm.toFixed(0)}×t=${input.plateThicknessMm} ⇒ Agv=${agvMm2.toFixed(0)} mm²`,
     },
     {
       id: 'plate-net',
@@ -1656,6 +1758,7 @@ export function analyzeSteelConnection(
       capacity: formatForce(plateNetShearCapKN, unit),
       ratio: netRatio,
       pass: netRatio <= 1.0,
+      note: `路線 B-B (x=${controllingNetCluster.xAvg.toFixed(0)} mm，經 ${fmtBoltList(controllingNetCluster.bolts)})：扣 ${maxBoltsInLine}×${netHoleWidth.toFixed(1)}mm ⇒ Anv=${anvMm2.toFixed(0)} mm²`,
     },
     {
       id: 'block-shear',
@@ -1665,7 +1768,7 @@ export function analyzeSteelConnection(
       capacity: formatForce(blockShearCapKN, unit),
       ratio: blockRatio,
       pass: blockRatio <= 1.0,
-      note: blockEqNote,
+      note: `路線 C (剪力面 Lv=${lvBlock.toFixed(0)} / 張力面 Lt=${ltBlock.toFixed(0)} mm)：${blockEqNote}`,
     },
     {
       id: 'weld-cap',
@@ -1722,6 +1825,7 @@ export function analyzeSteelConnection(
     plateGrossShearCapKN,
     plateNetShearCapKN,
     blockShearCapKN,
+    plateFailurePaths,
     minWeldLegMm,
     maxWeldLegMm,
     weldLegOk,

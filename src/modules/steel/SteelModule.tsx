@@ -45,6 +45,7 @@ import {
   SteelSectionSvg,
   type BasePlate3DCamera,
   type BasePlateViewMode,
+  type ConnectionFailurePathView,
 } from './components/SteelDiagrams';
 import { SteelTheoryGuideView } from './components/SteelTheoryGuideView';
 import {
@@ -290,6 +291,8 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
   const [selectedBoltId, setSelectedBoltId] = useState<string | null>(null);
   const [selectedBoltIds, setSelectedBoltIds] = useState<string[]>([]);
   const [boltSnapMm, setBoltSnapMm] = useState<number>(5);
+  const [connFailurePathView, setConnFailurePathView] =
+    useState<ConnectionFailurePathView>('all');
   const [boltShiftXMm, setBoltShiftXMm] = useState<number>(10);
   const [boltShiftYMm, setBoltShiftYMm] = useState<number>(10);
   const [selectedAnchorId, setSelectedAnchorId] = useState<string | null>(null);
@@ -3353,6 +3356,51 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   </div>
                 )}
 
+                {/* 破壞斷面路線圖層切換列 */}
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 px-1 text-[10.5px]">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="font-medium text-slate-500 dark:text-[#8494a7]">
+                      破壞斷面路線：
+                    </span>
+                    {(
+                      [
+                        { id: 'all', label: '全部路線', dot: 'bg-sky-500' },
+                        { id: 'gross', label: 'A-A 剪力降伏', dot: 'bg-emerald-500' },
+                        { id: 'net', label: 'B-B 淨斷面撕裂', dot: 'bg-amber-500' },
+                        { id: 'block', label: 'C 塊狀剪力撕裂', dot: 'bg-rose-500' },
+                        { id: 'none', label: '隱藏', dot: 'bg-slate-400' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = connFailurePathView === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setConnFailurePathView(opt.id)}
+                          className={`inline-flex h-6 items-center gap-1 rounded-[3px] border px-2 font-medium transition-colors ${
+                            active
+                              ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-[#38bdf8] dark:bg-[#38bdf8]/15 dark:text-[#38bdf8]'
+                              : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-[#212c3d] dark:bg-[#151c27] dark:text-[#94a3b8] dark:hover:text-[#e2e8f0]'
+                          }`}
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${opt.dot}`} />
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-500 dark:text-[#8494a7]">
+                    控制模式：
+                    <span className="font-bold text-slate-800 dark:text-[#f1f5f9]">
+                      {connRes.plateFailurePaths.governingMode === 'block'
+                        ? 'C 塊狀剪力撕裂'
+                        : connRes.plateFailurePaths.governingMode === 'net'
+                          ? 'B-B 淨斷面斷裂'
+                          : 'A-A 全斷面降伏'}
+                    </span>
+                  </span>
+                </div>
+
                 <BoltConnectionSvg
                   input={model.connection}
                   result={connRes}
@@ -3360,6 +3408,7 @@ export const SteelModule: React.FC<SteelModuleProps> = ({
                   isDark={isDark}
                   interactive
                   snapMm={boltSnapMm}
+                  failurePathView={connFailurePathView}
                   selectedBoltId={selectedBoltId}
                   selectedBoltIds={selectedBoltIds}
                   onSelectBolt={(id) => handleSelectBolts(id ? [id] : [])}

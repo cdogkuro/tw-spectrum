@@ -33,6 +33,19 @@ import type {
   TwLoadCombServiceResult,
 } from '../engine/twLrfdExtendedEngine';
 
+export interface CalcPathDetailItem {
+  code: string;
+  title: string;
+  codeRef: string;
+  tone: 'emerald' | 'amber' | 'rose';
+  governing?: boolean;
+  pass: boolean;
+  ratio: number;
+  routes: string[];
+  formulas: string[];
+  result: string;
+}
+
 export interface CalcStepItem {
   step: string;
   title: string;
@@ -41,6 +54,7 @@ export interface CalcStepItem {
   substitution: string;
   result: string;
   pass?: boolean;
+  pathDetails?: CalcPathDetailItem[];
 }
 
 export const SteelCalcProcessPanel: React.FC<{
@@ -118,6 +132,97 @@ export const SteelCalcProcessPanel: React.FC<{
                   ⇒ {s.result}
                 </div>
               </div>
+
+              {s.pathDetails && s.pathDetails.length > 0 && (
+                <div className="mt-2 space-y-2">
+                  {s.pathDetails.map((pd) => {
+                    const toneCls =
+                      pd.tone === 'emerald'
+                        ? {
+                            border: 'border-emerald-200/90 dark:border-emerald-500/30',
+                            badge:
+                              'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300',
+                            accent: 'text-emerald-700 dark:text-emerald-400',
+                          }
+                        : pd.tone === 'amber'
+                          ? {
+                              border: 'border-amber-200/90 dark:border-amber-500/30',
+                              badge:
+                                'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300',
+                              accent: 'text-amber-700 dark:text-amber-400',
+                            }
+                          : {
+                              border: 'border-rose-200/90 dark:border-rose-500/30',
+                              badge:
+                                'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300',
+                              accent: 'text-rose-700 dark:text-rose-400',
+                            };
+                    return (
+                      <div
+                        key={pd.code}
+                        className={`rounded-[5px] border bg-white/80 p-2.5 dark:bg-[#0c1118] ${toneCls.border}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${toneCls.badge}`}
+                            >
+                              {pd.code}
+                            </span>
+                            <span className="text-[11.5px] font-bold text-slate-900 dark:text-[#f1f5f9]">
+                              {pd.title}
+                            </span>
+                            {pd.governing && (
+                              <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-white dark:bg-sky-500 dark:text-slate-950">
+                                控制斷面
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[10px] text-slate-500 dark:text-[#8494a7]">
+                              {pd.codeRef}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                pd.pass
+                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
+                                  : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-400'
+                              }`}
+                            >
+                              D/C {pd.ratio.toFixed(3)} {pd.pass ? 'OK' : 'NG'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="mt-1.5 space-y-1 font-mono text-[10.8px] leading-relaxed">
+                          {pd.routes.map((rt, rIdx) => (
+                            <div
+                              key={rIdx}
+                              className="text-slate-700 dark:text-[#cbd5e1]"
+                            >
+                              <span className={`font-semibold ${toneCls.accent}`}>
+                                斷面路線{pd.routes.length > 1 ? ` ${rIdx + 1}` : ''}：
+                              </span>
+                              {rt}
+                            </div>
+                          ))}
+                          {pd.formulas.map((fm, fIdx) => (
+                            <div
+                              key={fIdx}
+                              className="text-slate-600 dark:text-[#94a3b8]"
+                            >
+                              {fm}
+                            </div>
+                          ))}
+                          <div className={`pt-0.5 font-semibold ${toneCls.accent}`}>
+                            ⇒ {pd.result}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -304,12 +409,73 @@ export function buildConnectionCalcSteps(
     },
     {
       step: 'Step 4',
-      title: '接合板剪力降伏、淨斷面斷裂與塊狀剪力撕裂',
+      title: '接合板剪力降伏、淨斷面斷裂與塊狀剪力撕裂（含詳細破壞斷面路線）',
       codeRef: '台灣 LRFD §10.5.2 / §10.4 (式10.4-3/4)',
-      formula: 'φRn,gross = φ·0.6FyAgv；φRn,net = 0.75·0.6FuAnv；Block Shear 依式 (10.4-3)/(10.4-4)',
-      substitution: `板厚 t = ${input.plateThicknessMm} mm (${res.plateMaterial.id}), 板高 = ${res.plateHeightMm} mm ⇒ 全斷面 = ${formatForce(res.plateGrossShearCapKN, unit)}, 淨斷面 = ${formatForce(res.plateNetShearCapKN, unit)}, 塊狀撕裂 = ${formatForce(res.blockShearCapKN, unit)}`,
-      result: `控制承載力 = ${formatForce(Math.min(res.plateGrossShearCapKN, res.plateNetShearCapKN, res.blockShearCapKN), unit)} vs Vu = ${formatForce(input.vuKN, unit)}`,
-      pass: input.vuKN <= Math.min(res.plateGrossShearCapKN, res.plateNetShearCapKN, res.blockShearCapKN),
+      formula: 'φRn,gross = 0.90·0.6Fy·Agv；φRn,net = 0.75·0.6Fu·Anv；Block Shear 依式 (10.4-3)/(10.4-4) (φ = 0.75)',
+      substitution: `接合板 ${res.plateWidthMm.toFixed(0)} × ${res.plateHeightMm.toFixed(0)} × t=${input.plateThicknessMm} mm (${res.plateMaterial.id}, Fy=${res.plateMaterial.fyMpa} MPa, Fu=${res.plateMaterial.fuMpa} MPa)；標準孔 dh = d+1.5 = ${res.plateFailurePaths.dhMm.toFixed(1)} mm，淨斷面扣除孔寬 dh+1.5 = ${res.plateFailurePaths.netHoleWidthMm.toFixed(1)} mm`,
+      result: `三種斷面控制承載力 = ${formatForce(Math.min(res.plateGrossShearCapKN, res.plateNetShearCapKN, res.blockShearCapKN), unit)}（${res.plateFailurePaths.governingMode === 'block' ? '路線 C 塊狀剪力撕裂控制' : res.plateFailurePaths.governingMode === 'net' ? '路線 B-B 淨斷面斷裂控制' : '路線 A-A 全斷面降伏控制'}）vs Vu = ${formatForce(Math.abs(input.vuKN), unit)}`,
+      pass: Math.abs(input.vuKN) <= Math.min(res.plateGrossShearCapKN, res.plateNetShearCapKN, res.blockShearCapKN),
+      pathDetails: (() => {
+        const fp = res.plateFailurePaths;
+        const gs = fp.grossShear;
+        const ns = fp.netShear;
+        const bs = fp.blockShear;
+        const t = fp.plateThicknessMm;
+        const fy = res.plateMaterial.fyMpa;
+        const fu = res.plateMaterial.fuMpa;
+        const vuAbs = Math.abs(input.vuKN);
+        return [
+          {
+            code: '路線 A-A',
+            title: '全斷面剪力降伏 (Gross Shear Yielding)',
+            codeRef: '§10.5.2 式 (10.5-3)',
+            tone: 'emerald',
+            governing: fp.governingMode === 'gross',
+            pass: gs.pass,
+            ratio: gs.ratio,
+            routes: [gs.routeDesc],
+            formulas: [
+              `全剪力斷面積 Agv = H × t = ${gs.lengthMm.toFixed(1)} × ${t} = ${gs.agvMm2.toFixed(0)} mm² (${(gs.agvMm2 / 100).toFixed(2)} cm²)`,
+              `Rn = 0.6 × Fy × Agv = 0.6 × ${fy} × ${gs.agvMm2.toFixed(0)} / 1000 = ${formatForce(gs.rnKN, unit)}`,
+            ],
+            result: `φRn,gross = ${gs.phi.toFixed(2)} × ${formatForce(gs.rnKN, unit)} = ${formatForce(gs.capKN, unit)} vs Vu = ${formatForce(vuAbs, unit)} (D/C = ${gs.ratio.toFixed(3)})`,
+          },
+          {
+            code: '路線 B-B',
+            title: '淨斷面剪力斷裂 (Net Shear Rupture)',
+            codeRef: '§10.5.2 式 (10.5-4)',
+            tone: 'amber',
+            governing: fp.governingMode === 'net',
+            pass: ns.pass,
+            ratio: ns.ratio,
+            routes: [ns.routeDesc],
+            formulas: [
+              `淨剪力斷面積 Anv = (H − n·dh,eff) × t = (${ns.lengthMm.toFixed(1)} − ${ns.holeCount} × ${fp.netHoleWidthMm.toFixed(1)}) × ${t} = ${ns.anvMm2.toFixed(0)} mm² (${(ns.anvMm2 / 100).toFixed(2)} cm²)`,
+              `Rn = 0.6 × Fu × Anv = 0.6 × ${fu} × ${ns.anvMm2.toFixed(0)} / 1000 = ${formatForce(ns.rnKN, unit)}`,
+            ],
+            result: `φRn,net = ${ns.phi.toFixed(2)} × ${formatForce(ns.rnKN, unit)} = ${formatForce(ns.capKN, unit)} vs Vu = ${formatForce(vuAbs, unit)} (D/C = ${ns.ratio.toFixed(3)})`,
+          },
+          {
+            code: '路線 C',
+            title: `塊狀剪力撕裂 (Block Shear · 式 ${bs.formulaCase})`,
+            codeRef: `§10.4 (3) 式 (${bs.formulaCase})`,
+            tone: 'rose',
+            governing: fp.governingMode === 'block',
+            pass: bs.pass,
+            ratio: bs.ratio,
+            routes: [bs.shearRouteDesc, bs.tensionRouteDesc],
+            formulas: [
+              `剪力面：Agv = Lv × t = ${bs.lvMm.toFixed(1)} × ${t} = ${bs.agvMm2.toFixed(0)} mm²；Anv = [Lv − (nv−0.5)·dh,eff] × t = [${bs.lvMm.toFixed(1)} − ${(bs.shearHoleCount - 0.5).toFixed(1)}×${fp.netHoleWidthMm.toFixed(1)}] × ${t} = ${bs.anvMm2.toFixed(0)} mm²`,
+              `張力面：Agt = Lt × t = ${bs.ltMm.toFixed(1)} × ${t} = ${bs.agtMm2.toFixed(0)} mm²；Ant = [Lt − (nt−0.5)·dh,eff] × t = [${bs.ltMm.toFixed(1)} − ${(bs.tensionHoleCount - 0.5).toFixed(1)}×${fp.netHoleWidthMm.toFixed(1)}] × ${t} = ${bs.antMm2.toFixed(0)} mm²`,
+              `判別項：Fu·Ant = ${formatForce(bs.fuAntKN, unit)} vs 0.6Fu·Anv = ${formatForce(bs.shearRuptKN, unit)} ⇒ ${bs.eqNote}`,
+              bs.formulaCase === '10.4-3'
+                ? `Rn = min(0.6Fy·Agv + Fu·Ant , 0.6Fu·Anv + Fu·Ant) = min(${formatForce(bs.branchTermKN, unit)} , ${formatForce(bs.upperBoundKN, unit)}) = ${formatForce(bs.rnKN, unit)}${bs.upperBoundGoverns ? '（上限控制）' : ''}`
+                : `Rn = min(0.6Fu·Anv + Fy·Agt , 0.6Fu·Anv + Fu·Ant) = min(${formatForce(bs.branchTermKN, unit)} , ${formatForce(bs.upperBoundKN, unit)}) = ${formatForce(bs.rnKN, unit)}${bs.upperBoundGoverns ? '（上限控制）' : ''}`,
+            ],
+            result: `φRn,bs = ${bs.phi.toFixed(2)} × ${formatForce(bs.rnKN, unit)} = ${formatForce(bs.capKN, unit)} vs Vu = ${formatForce(vuAbs, unit)} (D/C = ${bs.ratio.toFixed(3)})`,
+          },
+        ];
+      })(),
     },
     {
       step: 'Step 5',

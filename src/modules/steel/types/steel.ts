@@ -717,6 +717,78 @@ export interface BoltForcePoint {
   utilization: number;
 }
 
+export interface SteelPlateFailurePathBolt {
+  num: number;
+  id: string;
+  xMm: number;
+  yMm: number;
+}
+
+export interface SteelPlateFailurePaths {
+  dhMm: number;
+  netHoleWidthMm: number;
+  plateThicknessMm: number;
+  governingMode: 'gross' | 'net' | 'block';
+  grossShear: {
+    xMm: number;
+    yTopMm: number;
+    yBotMm: number;
+    lengthMm: number;
+    agvMm2: number;
+    phi: number;
+    rnKN: number;
+    capKN: number;
+    ratio: number;
+    pass: boolean;
+    routeDesc: string;
+  };
+  netShear: {
+    xMm: number;
+    yTopMm: number;
+    yBotMm: number;
+    lengthMm: number;
+    holeCount: number;
+    bolts: SteelPlateFailurePathBolt[];
+    anvMm2: number;
+    phi: number;
+    rnKN: number;
+    capKN: number;
+    ratio: number;
+    pass: boolean;
+    routeDesc: string;
+  };
+  blockShear: {
+    xShearMm: number;
+    yTopMm: number;
+    yBotMm: number;
+    xRightMm: number;
+    lvMm: number;
+    ltMm: number;
+    shearHoleCount: number;
+    tensionHoleCount: number;
+    shearBolts: SteelPlateFailurePathBolt[];
+    tensionBolts: SteelPlateFailurePathBolt[];
+    agvMm2: number;
+    anvMm2: number;
+    agtMm2: number;
+    antMm2: number;
+    fuAntKN: number;
+    shearRuptKN: number;
+    branchTermKN: number;
+    upperBoundKN: number;
+    upperBoundGoverns: boolean;
+    formulaCase: '10.4-3' | '10.4-4';
+    eqNote: string;
+    phi: number;
+    rnKN: number;
+    capKN: number;
+    ratio: number;
+    pass: boolean;
+    shearRouteDesc: string;
+    tensionRouteDesc: string;
+  };
+}
+
 export interface SteelConnectionResult {
   boltGrade: BoltGradeSpec;
   plateMaterial: SteelMaterialGrade;
@@ -764,6 +836,7 @@ export interface SteelConnectionResult {
   plateGrossShearCapKN: number;
   plateNetShearCapKN: number;
   blockShearCapKN: number;
+  plateFailurePaths: SteelPlateFailurePaths;
   // Fillet weld checks
   minWeldLegMm: number;
   maxWeldLegMm: number;
