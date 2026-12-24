@@ -141,90 +141,33 @@ export function getModelStoriesTopDown(model: StructuralModel): StoryDef[] {
   return list.sort((a, b) => b.elevation - a.elevation);
 }
 
-/**
- * Extract primary X1..Xm (horizontal lines, constant Y, running along X)
- * and Y1..Yn (vertical lines, constant X, running along Y) column grid axes
- * matching Taiwan structural CAD convention (e.g. Y1~Y6 top/bottom, X1~X4 left/right).
- * Filters out single-column orphan coordinates created by sloped/angled boundary bays.
- */
+/** Extract primary X1..Xn and Y1..Ym column grid axes from model geometry */
 export function extractModelGridAxes(model: StructuralModel): {
   xAxes: GridAxisDef[];
   yAxes: GridAxisDef[];
 } {
   const nodeMap = new Map<string, NodeDef>(model.nodes.map((n) => [n.id, n]));
+  const colNodes: NodeDef[] = [];
   const colFrames = model.frames.filter((f) => f.type === 'column');
-  const beamFrames = model.frames.filter((f) => f.type === 'beam');
-
-  // Collect unique column plan positions (x, y)
-  const colPlanPts: Array<{ x: number; y: number }> = [];
   for (const cf of colFrames) {
     const nI = nodeMap.get(cf.nodeI);
     const nJ = nodeMap.get(cf.nodeJ);
-    const ref = nI || nJ;
-    if (!ref) continue;
-    const exists = colPlanPts.some(
-      (p) => Math.hypot(p.x - ref.x, p.y - ref.y) <= GRID_TOL_M
-    );
-    if (!exists) {
-      colPlanPts.push({ x: ref.x, y: ref.y });
-    }
+    if (nI) colNodes.push(nI);
+    if (nJ) colNodes.push(nJ);
   }
-  const sourcePts =
-    colPlanPts.length > 0
-      ? colPlanPts
-      : model.nodes.map((n) => ({ x: n.x, y: n.y }));
+  const sourceNodes = colNodes.length > 0 ? colNodes : model.nodes;
 
-  const rawConstX = clusterCoords(sourcePts.map((p) => p.x));
-  const rawConstY = clusterCoords(sourcePts.map((p) => p.y));
+  const xCoords = clusterCoords(sourceNodes.map((n) => n.x));
+  const yCoords = clusterCoords(sourceNodes.map((n) => n.y));
 
-  // Keep only true primary grid lines (>= 2 distinct column plan positions OR >= 1 beam running along that line)
-  const filterPrimaryConstX = (coords: number[]) => {
-    const kept = coords.filter((coord) => {
-      const colCount = colPlanPts.filter((p) => Math.abs(p.x - coord) <= GRID_TOL_M).length;
-      const beamCount = beamFrames.filter((f) => {
-        const nI = nodeMap.get(f.nodeI);
-        const nJ = nodeMap.get(f.nodeJ);
-        return (
-          nI &&
-          nJ &&
-          Math.abs(nI.x - coord) <= GRID_TOL_M &&
-          Math.abs(nJ.x - coord) <= GRID_TOL_M
-        );
-      }).length;
-      return colCount >= 2 || beamCount >= 1;
-    });
-    return kept.length > 0 ? kept : coords;
-  };
-
-  const filterPrimaryConstY = (coords: number[]) => {
-    const kept = coords.filter((coord) => {
-      const colCount = colPlanPts.filter((p) => Math.abs(p.y - coord) <= GRID_TOL_M).length;
-      const beamCount = beamFrames.filter((f) => {
-        const nI = nodeMap.get(f.nodeI);
-        const nJ = nodeMap.get(f.nodeJ);
-        return (
-          nI &&
-          nJ &&
-          Math.abs(nI.y - coord) <= GRID_TOL_M &&
-          Math.abs(nJ.y - coord) <= GRID_TOL_M
-        );
-      }).length;
-      return colCount >= 2 || beamCount >= 1;
-    });
-    return kept.length > 0 ? kept : coords;
-  };
-
-  const yAxisCoords = filterPrimaryConstX(rawConstX); // Vertical lines (constant X) => Y1..Y6
-  const xAxisCoords = filterPrimaryConstY(rawConstY); // Horizontal lines (constant Y) => X1..X4
-
-  const xAxes: GridAxisDef[] = xAxisCoords.map((coord, idx) => {
+  const xAxes: GridAxisDef[] = xCoords.map((coord, idx) => {
     const id = `X${idx + 1}`;
     const frameIds = model.frames
       .filter((f) => {
         const nI = nodeMap.get(f.nodeI);
         const nJ = nodeMap.get(f.nodeJ);
         if (!nI || !nJ) return false;
-        return Math.abs(nI.y - coord) <= GRID_TOL_M && Math.abs(nJ.y - coord) <= GRID_TOL_M;
+        return Math.abs(nI.x - coord) <= GRID_TOL_M && Math.abs(nJ.x - coord) <= GRID_TOL_M;
       })
       .map((f) => f.id);
     return {
@@ -236,14 +179,14 @@ export function extractModelGridAxes(model: StructuralModel): {
     };
   });
 
-  const yAxes: GridAxisDef[] = yAxisCoords.map((coord, idx) => {
+  const yAxes: GridAxisDef[] = yCoords.map((coord, idx) => {
     const id = `Y${idx + 1}`;
     const frameIds = model.frames
       .filter((f) => {
         const nI = nodeMap.get(f.nodeI);
         const nJ = nodeMap.get(f.nodeJ);
         if (!nI || !nJ) return false;
-        return Math.abs(nI.x - coord) <= GRID_TOL_M && Math.abs(nJ.x - coord) <= GRID_TOL_M;
+        return Math.abs(nI.y - coord) <= GRID_TOL_M && Math.abs(nJ.y - coord) <= GRID_TOL_M;
       })
       .map((f) => f.id);
     return {
@@ -380,19 +323,19 @@ export function buildDrawingCatalog(
     let sortCoord = perpOffset;
 
     if (Math.abs(uy) < 0.08) {
-      // Runs along X (constant Y => lies on an X-grid line X1..Xm)
-      const matchedX = findNearestAxis(midY, xAxes);
-      const qCoord = matchedX ? matchedX.coord : Math.round(midY * 2) / 2;
-      lineKey = `HORIZ_X:${qCoord.toFixed(2)}`;
-      axisLabel = matchedX ? `${matchedX.id} 軸` : `Y=${qCoord.toFixed(1)}m`;
+      // Runs along X (constant Y => lies on a Y-grid line)
+      const matchedY = findNearestAxis(midY, yAxes);
+      const qCoord = matchedY ? matchedY.coord : Math.round(midY * 2) / 2;
+      lineKey = `HORIZ_Y:${qCoord.toFixed(2)}`;
+      axisLabel = matchedY ? `${matchedY.id} 軸` : `Y=${qCoord.toFixed(1)}m`;
       sortDir = 0;
       sortCoord = qCoord;
     } else if (Math.abs(ux) < 0.08) {
-      // Runs along Y (constant X => lies on a Y-grid line Y1..Yn)
-      const matchedY = findNearestAxis(midX, yAxes);
-      const qCoord = matchedY ? matchedY.coord : Math.round(midX * 2) / 2;
-      lineKey = `VERT_Y:${qCoord.toFixed(2)}`;
-      axisLabel = matchedY ? `${matchedY.id} 軸` : `X=${qCoord.toFixed(1)}m`;
+      // Runs along Y (constant X => lies on an X-grid line)
+      const matchedX = findNearestAxis(midX, xAxes);
+      const qCoord = matchedX ? matchedX.coord : Math.round(midX * 2) / 2;
+      lineKey = `VERT_X:${qCoord.toFixed(2)}`;
+      axisLabel = matchedX ? `${matchedX.id} 軸` : `X=${qCoord.toFixed(1)}m`;
       sortDir = 1;
       sortCoord = qCoord;
     } else {
@@ -588,11 +531,11 @@ export function buildDrawingCatalog(
 
   const allStacks: ColumnStackEntry[] = colClusters
     .map((cl, idx) => {
-      const axY = findNearestAxis(cl.x, yAxes);
-      const axX = findNearestAxis(cl.y, xAxes);
+      const axX = findNearestAxis(cl.x, xAxes);
+      const axY = findNearestAxis(cl.y, yAxes);
       const gridTag =
-        axY && axX
-          ? `${axY.id}-${axX.id}`
+        axX && axY
+          ? `${axX.id}-${axY.id}`
           : `(${cl.x.toFixed(1)},${cl.y.toFixed(1)})`;
       const byStory: Record<string, { frame: FrameDef; design: ColumnRebarDesignResult }> = {};
 

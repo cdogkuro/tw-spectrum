@@ -1,4 +1,5 @@
 import {
+  deleteProjectFromDb,
   getSavedProject,
   listSavedProjects,
   saveProjectToDb,
@@ -80,4 +81,8 @@ export async function savePostCadRecord(record: SavedPostCadRecord): Promise<voi
       record.project.updatedAt || new Date(record.updatedAt || Date.now()).toISOString(),
   };
   await saveProjectToDb(project);
+}
+
+export async function deletePostCadRecord(id: string): Promise<void> {
+  await deleteProjectFromDb(id);
 }

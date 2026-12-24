@@ -83,6 +83,7 @@ export interface PortalHomeProps {
   savedSteelRecords: SavedSteelRecord[];
   savedPipeRecords: SavedPipeRecord[];
   savedPostCadRecords: SavedPostCadRecord[];
+  onDeleteLocalRecord: (moduleId: ModuleId, recordId: string, recordName: string) => Promise<void>;
   cloudDocsCount: number;
   cloudSyncTimeMap: Map<string, number>;
   cloudSyncBusy: boolean;
@@ -133,6 +134,7 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   savedSteelRecords,
   savedPipeRecords,
   savedPostCadRecords,
+  onDeleteLocalRecord,
   cloudDocsCount,
   cloudSyncTimeMap,
   cloudSyncBusy,
@@ -155,6 +157,8 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
   const [savingDescription, setSavingDescription] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [confirmResetSingle, setConfirmResetSingle] = useState(false);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [deletingRecordKey, setDeletingRecordKey] = useState<string | null>(null);
 
   const effectiveAdminView = isAdmin && !previewAsUser;
   const awaitingUserVisibility = !isAdmin && !moduleVisibilityReady;
@@ -1438,9 +1442,12 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-[#212c3d]">
                   {recentRecords.map((rec) => {
-                    const cloudTime = cloudSyncTimeMap.get(`${rec.moduleId}:${rec.id}`);
+                    const rowKey = `${rec.moduleId}:${rec.id}`;
+                    const cloudTime = cloudSyncTimeMap.get(rowKey);
                     const isSynced = cloudTime !== undefined && rec.updatedAt <= cloudTime + 1000;
                     const isOutdated = cloudTime !== undefined && rec.updatedAt > cloudTime + 1000;
+                    const isConfirmingDelete = confirmDeleteKey === rowKey;
+                    const isDeleting = deletingRecordKey === rowKey;
                     return (
                     <tr
                       key={`${rec.moduleId}-${rec.id}`}
@@ -1487,14 +1494,69 @@ export const PortalHome: React.FC<PortalHomeProps> = ({
                         {formatDate(rec.updatedAt)}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onSelectModule(rec.moduleId, rec.id)}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-[4px] px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50 dark:text-[#38bdf8] dark:hover:bg-[#2563eb]/20 whitespace-nowrap"
-                        >
-                          <span>開啟</span>
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {isConfirmingDelete ? (
+                            <div className="inline-flex items-center gap-1 rounded-[4px] border border-rose-200 bg-rose-50 px-2 py-1 dark:border-rose-500/35 dark:bg-rose-950/50">
+                              <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300 whitespace-nowrap">
+                                刪除本機紀錄？
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDeletingRecordKey(rowKey);
+                                  void onDeleteLocalRecord(rec.moduleId, rec.id, rec.name)
+                                    .catch(() => {
+                                      // Toast is handled by parent
+                                    })
+                                    .finally(() => {
+                                      setDeletingRecordKey((prev) => (prev === rowKey ? null : prev));
+                                      setConfirmDeleteKey((prev) => (prev === rowKey ? null : prev));
+                                    });
+                                }}
+                                className="rounded bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-50 whitespace-nowrap"
+                              >
+                                {isDeleting ? '刪除中…' : '確認刪除'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteKey(null);
+                                }}
+                                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-600 transition-colors hover:bg-white/70 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onSelectModule(rec.moduleId, rec.id)}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-[4px] px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50 dark:text-[#38bdf8] dark:hover:bg-[#2563eb]/20 whitespace-nowrap"
+                              >
+                                <span>開啟</span>
+                                <ArrowRight className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title={`刪除本機專案「${rec.name}」`}
+                                aria-label={`刪除本機專案 ${rec.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteKey(rowKey);
+                                }}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-[4px] px-2 py-1 text-xs font-medium text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 whitespace-nowrap"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>刪除</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </td>
                     </tr>
                     );

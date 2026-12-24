@@ -506,94 +506,45 @@ function drawTaiwanBeamElevationRowToDxf(
   dxf.line(hookR1, yTop1, hookR1, yTop1 - hookDrop1, 'REBAR');
 
   const allTopL2 = spans.every(
-    (s) =>
-      s.zones.left.topLayers[1] > 0 &&
-      s.zones.mid.topLayers[1] > 0 &&
-      s.zones.right.topLayers[1] > 0 &&
-      s.zones.left.topCount === s.zones.mid.topCount &&
-      s.zones.mid.topCount === s.zones.right.topCount
+    (s) => s.zones.left.topLayers[1] > 0 && s.zones.mid.topLayers[1] > 0 && s.zones.right.topLayers[1] > 0
   );
-  const spanCutoffs = spans.map((s) => {
-    const lnCm = Math.max(s.lengthCm, 100);
-    const cutoffCm = Math.ceil(lnCm / 3 / 5) * 5;
-    return {
-      cutoffCm,
-      hasLeftTopCut: s.zones.left.topCount > s.zones.mid.topCount,
-      hasRightTopCut: s.zones.right.topCount > s.zones.mid.topCount,
-      hasLeftBotCut: s.zones.mid.botCount > s.zones.left.botCount,
-      hasRightBotCut: s.zones.mid.botCount > s.zones.right.botCount,
-    };
-  });
-
   if (allTopL2) {
     dxf.line(hookL2, yTop2 - hookDrop2, hookL2, yTop2, 'REBAR');
     dxf.line(hookL2, yTop2, hookR2, yTop2, 'REBAR');
     dxf.line(hookR2, yTop2, hookR2, yTop2 - hookDrop2, 'REBAR');
   } else {
-    if (spanCutoffs[0].hasLeftTopCut || spans[0].zones.left.topLayers[1] > 0) {
-      const cutX = spanCutoffs[0].hasLeftTopCut
-        ? spanStarts[0] + Math.min(spanCutoffs[0].cutoffCm, spans[0].lengthCm * 0.42)
-        : spanStarts[0] + spans[0].lengthCm;
+    if (
+      spans[0].zones.left.topLayers[1] > 0 ||
+      spans[0].zones.left.topCount > spans[0].zones.mid.topCount
+    ) {
       dxf.line(hookL2, yTop2 - hookDrop2, hookL2, yTop2, 'REBAR');
-      dxf.line(hookL2, yTop2, cutX, yTop2, 'REBAR');
-      if (spanCutoffs[0].hasLeftTopCut) {
-        dxf.line(cutX, yTop2, cutX + 8, yTop2 - 7, 'REBAR');
-      }
+      dxf.line(hookL2, yTop2, spanStarts[0] + spans[0].lengthCm * 0.3, yTop2, 'REBAR');
     }
     const lastSp = spans[nSpans - 1];
-    const lastCut = spanCutoffs[nSpans - 1];
-    if (lastCut.hasRightTopCut || lastSp.zones.right.topLayers[1] > 0) {
-      const cutX = lastCut.hasRightTopCut
-        ? spanStarts[nSpans - 1] + lastSp.lengthCm - Math.min(lastCut.cutoffCm, lastSp.lengthCm * 0.42)
-        : spanStarts[nSpans - 1];
-      if (lastCut.hasRightTopCut) {
-        dxf.line(cutX - 8, yTop2 - 7, cutX, yTop2, 'REBAR');
-      }
-      dxf.line(cutX, yTop2, hookR2, yTop2, 'REBAR');
+    if (
+      lastSp.zones.right.topLayers[1] > 0 ||
+      lastSp.zones.right.topCount > lastSp.zones.mid.topCount
+    ) {
+      dxf.line(spanStarts[nSpans - 1] + lastSp.lengthCm * 0.7, yTop2, hookR2, yTop2, 'REBAR');
       dxf.line(hookR2, yTop2, hookR2, yTop2 - hookDrop2, 'REBAR');
     }
     for (let i = 0; i < nSpans - 1; i++) {
       if (!supports[i + 1]) continue;
-      const cL = spanCutoffs[i];
-      const cR = spanCutoffs[i + 1];
       if (
-        cL.hasRightTopCut ||
-        cR.hasLeftTopCut ||
         spans[i].zones.right.topLayers[1] > 0 ||
-        spans[i + 1].zones.left.topLayers[1] > 0
+        spans[i + 1].zones.left.topLayers[1] > 0 ||
+        spans[i].zones.right.topCount > spans[i].zones.mid.topCount ||
+        spans[i + 1].zones.left.topCount > spans[i + 1].zones.mid.topCount
       ) {
-        const xL = cL.hasRightTopCut
-          ? spanStarts[i] + spans[i].lengthCm - Math.min(cL.cutoffCm, spans[i].lengthCm * 0.42)
-          : spanStarts[i] + spans[i].lengthCm;
-        const xR = cR.hasLeftTopCut
-          ? spanStarts[i + 1] + Math.min(cR.cutoffCm, spans[i + 1].lengthCm * 0.42)
-          : spanStarts[i + 1];
-        if (cL.hasRightTopCut) dxf.line(xL - 8, yTop2 - 7, xL, yTop2, 'REBAR');
-        dxf.line(xL, yTop2, xR, yTop2, 'REBAR');
-        if (cR.hasLeftTopCut) dxf.line(xR, yTop2, xR + 8, yTop2 - 7, 'REBAR');
+        dxf.line(
+          spanStarts[i] + spans[i].lengthCm * 0.7,
+          yTop2,
+          spanStarts[i + 1] + spans[i + 1].lengthCm * 0.3,
+          yTop2,
+          'REBAR'
+        );
       }
     }
-  }
-
-  // Green top bar cutoff distance dimensions above beam (matching Taiwan CAD)
-  for (let i = 0; i < nSpans; i++) {
-    const cut = spanCutoffs[i];
-    if (!cut.hasLeftTopCut && !cut.hasRightTopCut) continue;
-    const sp = spans[i];
-    const cutLen = Math.min(cut.cutoffCm, sp.lengthCm * 0.42);
-    const yExtBot = beamTopY + 26 * textScale;
-    const yDim = beamTopY + 38 * textScale;
-    const yExtTop = beamTopY + 44 * textScale;
-    const drawCutDim = (xa: number, xb: number) => {
-      dxf.line(xa, yExtBot, xa, yExtTop, 'DIM');
-      dxf.line(xb, yExtBot, xb, yExtTop, 'DIM');
-      dxf.line(xa, yDim, xb, yDim, 'DIM');
-      dxf.circle(xa, yDim, 2.2 * textScale, 'DIM');
-      dxf.circle(xb, yDim, 2.2 * textScale, 'DIM');
-      dxf.text((xa + xb) / 2, yDim + 4 * textScale, 8.5 * textScale, String(cut.cutoffCm), 'DIM', 'center');
-    };
-    if (cut.hasLeftTopCut) drawCutDim(spanStarts[i], spanStarts[i] + cutLen);
-    if (cut.hasRightTopCut) drawCutDim(spanStarts[i] + sp.lengthCm - cutLen, spanStarts[i] + sp.lengthCm);
   }
 
   // Bottom Layer 1 continuous anchored into exterior columns
@@ -602,30 +553,25 @@ function drawTaiwanBeamElevationRowToDxf(
   dxf.line(botL, yBot1, botR, yBot1, 'REBAR');
 
   const allBotL2 = spans.every(
-    (s) =>
-      s.zones.left.botLayers[1] > 0 &&
-      s.zones.mid.botLayers[1] > 0 &&
-      s.zones.right.botLayers[1] > 0 &&
-      s.zones.left.botCount === s.zones.mid.botCount &&
-      s.zones.mid.botCount === s.zones.right.botCount
+    (s) => s.zones.left.botLayers[1] > 0 && s.zones.mid.botLayers[1] > 0 && s.zones.right.botLayers[1] > 0
   );
   if (allBotL2) {
     dxf.line(botL, yBot2, botR, yBot2, 'REBAR');
   } else {
     for (let i = 0; i < nSpans; i++) {
       const sp = spans[i];
-      const cut = spanCutoffs[i];
       if (
-        cut.hasLeftBotCut ||
-        cut.hasRightBotCut ||
-        sp.zones.mid.botLayers[1] > 0
+        sp.zones.mid.botLayers[1] > 0 ||
+        sp.zones.mid.botCount > sp.zones.left.botCount
       ) {
         const spYBot2 = beamTopY - sp.h + barCover + layerGap;
-        const xStart = cut.hasLeftBotCut ? spanStarts[i] + sp.lengthCm * 0.14 : spanStarts[i];
-        const xEnd = cut.hasRightBotCut ? spanStarts[i] + sp.lengthCm * 0.86 : spanStarts[i] + sp.lengthCm;
-        if (cut.hasLeftBotCut) dxf.line(xStart - 7, spYBot2 + 6, xStart, spYBot2, 'REBAR');
-        dxf.line(xStart, spYBot2, xEnd, spYBot2, 'REBAR');
-        if (cut.hasRightBotCut) dxf.line(xEnd, spYBot2, xEnd + 7, spYBot2 + 6, 'REBAR');
+        dxf.line(
+          spanStarts[i] + sp.lengthCm * 0.14,
+          spYBot2,
+          spanStarts[i] + sp.lengthCm * 0.86,
+          spYBot2,
+          'REBAR'
+        );
       }
     }
   }

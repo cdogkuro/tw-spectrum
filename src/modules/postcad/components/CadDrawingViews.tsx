@@ -297,8 +297,8 @@ export const StructuralPlanCadView: React.FC<{
 
   // Plan bounding box
   const bounds = useMemo(() => {
-    const xs: number[] = catalog.yAxes.map((a) => a.coord);
-    const ys: number[] = catalog.xAxes.map((a) => a.coord);
+    const xs: number[] = catalog.xAxes.map((a) => a.coord);
+    const ys: number[] = catalog.yAxes.map((a) => a.coord);
     for (const f of [...storyBeams, ...storyCols]) {
       const nI = nodeMap.get(f.nodeI);
       const nJ = nodeMap.get(f.nodeJ);
@@ -389,14 +389,14 @@ export const StructuralPlanCadView: React.FC<{
         <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto block select-none bg-black">
           <rect x="0" y="0" width={svgW} height={svgH} fill="#000000" />
 
-          {/* Grid Lines & Bubbles: Y1..Yn (vertical lines, constant X) */}
-          {catalog.yAxes.map((ax, i) => {
+          {/* Grid Lines & Bubbles: X1..Xn (vertical lines) */}
+          {catalog.xAxes.map((ax, i) => {
             const gx = toX(ax.coord);
             const yTop = padT - 30;
             const yBot = svgH - padB + 26;
-            const nextAx = catalog.yAxes[i + 1];
+            const nextAx = catalog.xAxes[i + 1];
             return (
-              <g key={`gy-${ax.id}`}>
+              <g key={`gx-${ax.id}`}>
                 <line
                   x1={gx}
                   y1={yTop + 14}
@@ -444,14 +444,14 @@ export const StructuralPlanCadView: React.FC<{
             );
           })}
 
-          {/* Grid Lines & Bubbles: X1..Xm (horizontal lines, constant Y) */}
-          {catalog.xAxes.map((ax, i) => {
+          {/* Grid Lines & Bubbles: Y1..Ym (horizontal lines) */}
+          {catalog.yAxes.map((ax, i) => {
             const gy = toY(ax.coord);
             const xLeft = padL - 56;
             const xRight = svgW - padR + 24;
-            const nextAx = catalog.xAxes[i + 1];
+            const nextAx = catalog.yAxes[i + 1];
             return (
-              <g key={`gx-${ax.id}`}>
+              <g key={`gy-${ax.id}`}>
                 <line
                   x1={xLeft + 14}
                   y1={gy}
@@ -684,9 +684,7 @@ export const FrameElevationCadView: React.FC<{
     [model.nodes]
   );
 
-  // Axis frames:
-  // - direction === 'X' (X1..Xm, constant Y, running along X): horizontal coordinate is X, perpAxes = Y1..Yn
-  // - direction === 'Y' (Y1..Yn, constant X, running along Y): horizontal coordinate is Y, perpAxes = X1..Xm
+  // Axis frames: if direction === 'X' (constant X), horizontal coordinate is Y; if direction === 'Y' (constant Y), horizontal coordinate is X
   const axisFrames = useMemo(() => {
     return model.frames.filter((f) => {
       const nI = nodeMap.get(f.nodeI);
@@ -694,19 +692,19 @@ export const FrameElevationCadView: React.FC<{
       if (!nI || !nJ) return false;
       if (elevation.direction === 'X') {
         return (
-          Math.abs(nI.y - elevation.coord) <= GRID_MATCH_TOL &&
-          Math.abs(nJ.y - elevation.coord) <= GRID_MATCH_TOL
+          Math.abs(nI.x - elevation.coord) <= GRID_MATCH_TOL &&
+          Math.abs(nJ.x - elevation.coord) <= GRID_MATCH_TOL
         );
       }
       return (
-        Math.abs(nI.x - elevation.coord) <= GRID_MATCH_TOL &&
-        Math.abs(nJ.x - elevation.coord) <= GRID_MATCH_TOL
+        Math.abs(nI.y - elevation.coord) <= GRID_MATCH_TOL &&
+        Math.abs(nJ.y - elevation.coord) <= GRID_MATCH_TOL
       );
     });
   }, [model.frames, nodeMap, elevation]);
 
   const perpAxes = elevation.direction === 'X' ? catalog.yAxes : catalog.xAxes;
-  const getHoriz = (n: NodeDef) => (elevation.direction === 'X' ? n.x : n.y);
+  const getHoriz = (n: NodeDef) => (elevation.direction === 'X' ? n.y : n.x);
 
   const bounds = useMemo(() => {
     const hs: number[] = perpAxes.map((a) => a.coord);

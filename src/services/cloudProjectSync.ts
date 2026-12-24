@@ -25,46 +25,55 @@ import {
 } from '../firebase';
 import type { ModuleId } from '../modules/registry';
 import {
+  deleteSpectrumRecord,
   listSpectrumRecords,
   saveSpectrumRecord,
 } from '../modules/seismic/storage/spectrumStorage';
 import type { SavedSpectrumRecord } from '../modules/seismic/types/spectrum';
 import {
+  deleteWindRecord,
   listWindRecords,
   saveWindRecord,
 } from '../modules/wind/storage/windStorage';
 import type { SavedWindRecord } from '../modules/wind/types/wind';
 import {
+  deleteFrameRecord,
   listFrameRecords,
   saveFrameRecord,
 } from '../modules/frame/storage/frameStorage';
 import type { SavedFrameRecord } from '../modules/frame/types/frame';
 import {
+  deleteFem3DRecord,
   listFem3DRecords,
   saveFem3DRecord,
 } from '../modules/fem3d/storage/fem3dStorage';
 import type { SavedFem3DRecord } from '../modules/fem3d/types/fem3d';
 import {
+  deleteDynamicsRecord,
   listDynamicsRecords,
   saveDynamicsRecord,
 } from '../modules/dynamics/storage/dynamicsStorage';
 import type { SavedDynamicsRecord } from '../modules/dynamics/types/dynamics';
 import {
+  deleteShearWallRecord,
   listShearWallRecords,
   saveShearWallRecord,
 } from '../modules/shearwall/storage/shearwallStorage';
 import type { SavedShearWallRecord } from '../modules/shearwall/types/shearwall';
 import {
+  deleteSteelRecord,
   listSteelRecords,
   saveSteelRecord,
 } from '../modules/steel/storage/steelStorage';
 import type { SavedSteelRecord } from '../modules/steel/types/steel';
 import {
+  deletePipeRecord,
   listPipeRecords,
   savePipeRecord,
 } from '../modules/pipe/storage/pipeStorage';
 import type { SavedPipeRecord } from '../modules/pipe/types/pipe';
 import {
+  deletePostCadRecord,
   listPostCadRecords,
   savePostCadRecord,
   type SavedPostCadRecord,
@@ -436,6 +445,39 @@ export async function restoreCloudProjectToLocal(cloudDoc: CloudProjectDoc): Pro
       break;
     case 'postcad':
       await savePostCadRecord(restored as SavedPostCadRecord);
+      break;
+  }
+}
+
+export async function deleteLocalProject(moduleId: ModuleId, recordId: string): Promise<void> {
+  if (!recordId) return;
+  switch (moduleId) {
+    case 'seismic':
+      await deleteSpectrumRecord(recordId);
+      break;
+    case 'wind':
+      await deleteWindRecord(recordId);
+      break;
+    case 'frame':
+      await deleteFrameRecord(recordId);
+      break;
+    case 'fem3d':
+      await deleteFem3DRecord(recordId);
+      break;
+    case 'dynamics':
+      await deleteDynamicsRecord(recordId);
+      break;
+    case 'shearwall':
+      await deleteShearWallRecord(recordId);
+      break;
+    case 'steel':
+      await deleteSteelRecord(recordId);
+      break;
+    case 'pipe':
+      deletePipeRecord(recordId);
+      break;
+    case 'postcad':
+      await deletePostCadRecord(recordId);
       break;
   }
 }

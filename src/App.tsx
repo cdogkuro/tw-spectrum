@@ -36,6 +36,7 @@ import { exportUserManualDocx } from './utils/userManualDocx';
 import { logSessionLoginOnce, logUsageEvent } from './utils/usageLogger';
 import {
   deleteCloudProject,
+  deleteLocalProject,
   exportUnifiedBackupFile,
   importUnifiedBackupFile,
   listCloudProjects,
@@ -250,6 +251,21 @@ export default function App() {
     setToast(msg);
     window.setTimeout(() => setToast(null), 2800);
   }, []);
+
+  const handleDeleteLocalRecord = useCallback(
+    async (moduleId: ModuleId, recordId: string, recordName: string) => {
+      try {
+        await deleteLocalProject(moduleId, recordId);
+        await refreshLocalRecords();
+        showToast(`已刪除本機專案「${recordName}」`);
+      } catch (err) {
+        console.error('[App] Failed to delete local project:', err);
+        showToast(`刪除本機專案「${recordName}」失敗，請重試`);
+        throw err;
+      }
+    },
+    [refreshLocalRecords, showToast]
+  );
 
   // Log one login event per browser tab session once authorized
   useEffect(() => {
@@ -788,6 +804,7 @@ export default function App() {
           savedSteelRecords={savedSteelRecords}
           savedPipeRecords={savedPipeRecords}
           savedPostCadRecords={savedPostCadRecords}
+          onDeleteLocalRecord={handleDeleteLocalRecord}
           cloudDocsCount={cloudDocs.filter((d) => visibleModuleIdsForSync.has(d.moduleId)).length}
           cloudSyncTimeMap={cloudSyncKeySet}
           cloudSyncBusy={syncBusy || loadingCloud}

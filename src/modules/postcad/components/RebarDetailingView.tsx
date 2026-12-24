@@ -32,12 +32,10 @@ import {
   buildStackedBeamElevationRows,
   ColumnRebarDesignResult,
   ConcreteDesignParams,
-  DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM,
   designMemberRebar,
   findContinuousBeamChain,
   getGoverningEnvelopeResults,
   isTopRoofStory,
-  STIRRUP_SPACING_CANDIDATES_CM,
 } from '../utils/twConcreteCode';
 import {
   ColumnScheduleCadView,
@@ -1539,91 +1537,6 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
             </button>
           </div>
         </div>
-
-        {/* Conservative Construction Stirrup Spacing Selector Bar */}
-        {(() => {
-          const allowed = params.allowedStirrupSpacings ?? DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM;
-          const isRawMode = allowed.length === 0;
-          const toggleSpacing = (sp: number) => {
-            setParams((p) => {
-              const cur = p.allowedStirrupSpacings ?? DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM;
-              const exists = cur.includes(sp);
-              const next = exists
-                ? cur.filter((v) => v !== sp)
-                : [...cur, sp].sort((a, b) => a - b);
-              return { ...p, allowedStirrupSpacings: next };
-            });
-          };
-          return (
-            <div className="rounded-lg bg-[#111827] border border-slate-800/90 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-slate-200 whitespace-nowrap">
-                  箍筋施工間距 (cm)
-                </span>
-                <span className="text-[11px] text-slate-400 hidden sm:inline">
-                  取保守值向下歸整（例：23→20、13→12）
-                </span>
-                <div className="flex flex-wrap items-center gap-1">
-                  {STIRRUP_SPACING_CANDIDATES_CM.map((sp) => {
-                    const active = allowed.includes(sp);
-                    return (
-                      <button
-                        key={sp}
-                        type="button"
-                        onClick={() => toggleSpacing(sp)}
-                        className={`px-2 py-0.5 rounded font-mono text-[11px] border transition-colors ${
-                          active
-                            ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 font-semibold'
-                            : 'bg-[#090d16] border-slate-800 text-slate-500 hover:text-slate-300 hover:border-slate-700'
-                        }`}
-                      >
-                        @{sp}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setParams((p) => ({
-                      ...p,
-                      allowedStirrupSpacings: [...DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM],
-                    }))
-                  }
-                  className="px-2 py-0.5 rounded bg-[#090d16] border border-slate-700 text-slate-300 hover:text-sky-300 hover:border-sky-500/50 transition-colors"
-                >
-                  慣用 (10/12/15/20/25)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setParams((p) => ({
-                      ...p,
-                      allowedStirrupSpacings: [7.5, 10, 12.5, 15, 17.5, 20, 25],
-                    }))
-                  }
-                  className="px-2 py-0.5 rounded bg-[#090d16] border border-slate-700 text-slate-300 hover:text-sky-300 hover:border-sky-500/50 transition-colors"
-                >
-                  2.5cm 級距
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setParams((p) => ({ ...p, allowedStirrupSpacings: [] }))}
-                  className={`px-2 py-0.5 rounded border transition-colors ${
-                    isRawMode
-                      ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-semibold'
-                      : 'bg-[#090d16] border-slate-700 text-slate-400 hover:text-amber-300'
-                  }`}
-                >
-                  不歸整 (原值)
-                </button>
-              </div>
-            </div>
-          );
-        })()}
 
         {/* Main 2-Column Engineering Layout */}
         <div className="grid grid-cols-1 xl:grid-cols-[320px_1fr] gap-5 items-start">

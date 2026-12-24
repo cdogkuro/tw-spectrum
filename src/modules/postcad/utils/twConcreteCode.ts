@@ -29,36 +29,6 @@ export const CNS_REBAR_TABLE: RebarSpec[] = [
   { size: '#11', metricName: 'D36', db: 3.58, area: 10.06 },
 ];
 
-export const STIRRUP_SPACING_CANDIDATES_CM = [7.5, 10, 12, 12.5, 15, 17.5, 20, 25, 30] as const;
-
-export const DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM: number[] = [10, 12, 15, 20, 25];
-
-/**
- * Conservatively snap a computed/imported stirrup spacing (cm) down to the largest
- * standard construction spacing <= rawCm (e.g., Midas Gen 23 cm -> 20 cm, 13 cm -> 12 cm).
- * When allowedSpacings is empty, returns the raw spacing unchanged.
- */
-export function snapConservativeStirrupSpacing(
-  rawCm: number,
-  allowedSpacings?: number[]
-): number {
-  const raw = Math.max(5, Number(rawCm) || 15);
-  if (!allowedSpacings || allowedSpacings.length === 0) {
-    return Number(raw.toFixed(1));
-  }
-  const sorted = [...allowedSpacings].filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
-  if (sorted.length === 0) return Number(raw.toFixed(1));
-  let chosen = sorted[0];
-  for (const s of sorted) {
-    if (s <= raw + 1e-6) {
-      chosen = s;
-    } else {
-      break;
-    }
-  }
-  return chosen;
-}
-
 export interface ConcreteDesignParams {
   fc: number; // kgf/cm^2 (e.g. 280, 350, 420)
   fy: number; // kgf/cm^2 (e.g. 4200 for SD420W)
@@ -68,8 +38,6 @@ export interface ConcreteDesignParams {
   preferredBeamBar: string; // e.g. '#8'
   preferredColBar: string; // e.g. '#8'
   preferredStirrup: string; // e.g. '#4'
-  /** User-configured standard construction stirrup spacings (cm); empty = keep raw Midas/code values */
-  allowedStirrupSpacings?: number[];
   overrideB?: number; // optional manual section width override (cm)
   overrideH?: number; // optional manual section depth override (cm)
 }
@@ -83,7 +51,6 @@ export const DEFAULT_CONCRETE_PARAMS: ConcreteDesignParams = {
   preferredBeamBar: '#8',
   preferredColBar: '#8',
   preferredStirrup: '#4',
-  allowedStirrupSpacings: [...DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM],
 };
 
 export interface CodeCheckItem {
@@ -490,13 +457,9 @@ export function designConcreteBeam(
       ? Math.min(d / 4, 6 * mainBar.db, 15, 10)
       : Math.min(d / 4, 8 * mainBar.db, 15);
   const sReqEnd = vsReqKgf > 1 ? (av * params.fyt * d) / vsReqKgf : 25;
-  const rawEndCm = Math.max(
+  const stirrupSpacingEndCm = Math.max(
     7.5,
     Math.min(Math.floor(Math.min(sMaxEndCode, sReqEnd) * 2) / 2, 15)
-  );
-  const stirrupSpacingEndCm = snapConservativeStirrupSpacing(
-    rawEndCm,
-    params.allowedStirrupSpacings
   );
 
   // Mid-span spacing <= d/2 (uses interior bay shear envelope to safely resist secondary-beam point loads)
@@ -506,13 +469,9 @@ export function designConcreteBeam(
       : vuMaxKn * 0.55;
   const vsMidReqKgf = Math.max(0, (vuMidKn * KN_TO_KGF) / phiV - vcKgfFull);
   const sReqMid = vsMidReqKgf > 1 ? (av * params.fyt * d) / vsMidReqKgf : 25;
-  const rawMidCm = Math.max(
+  const stirrupSpacingMidCm = Math.max(
     10,
-    Math.min(Math.floor(Math.min(d / 2, 25, sReqMid)), 25)
-  );
-  const stirrupSpacingMidCm = snapConservativeStirrupSpacing(
-    rawMidCm,
-    params.allowedStirrupSpacings
+    Math.min(Math.floor(Math.min(d / 2, 20, sReqMid)), 20)
   );
 
   const vsProvEndKgf = (av * params.fyt * d) / stirrupSpacingEndCm;
@@ -957,16 +916,8 @@ function buildBeamFromMidasRebar(
   const stMid = midas.mSection.mainStirrup || stEnd;
   const stirrupBar = getRebarSpecByName(stEnd?.rebarName || params.preferredStirrup);
   const stirrupLegs = Math.max(2, stEnd?.number || 2);
-  const rawEndSpacingCm = stEnd?.spacingCm || 15;
-  const rawMidSpacingCm = stMid?.spacingCm || rawEndSpacingCm;
-  const stirrupSpacingEndCm = snapConservativeStirrupSpacing(
-    rawEndSpacingCm,
-    params.allowedStirrupSpacings
-  );
-  const stirrupSpacingMidCm = snapConservativeStirrupSpacing(
-    rawMidSpacingCm,
-    params.allowedStirrupSpacings
-  );
+  const stirrupSpacingEndCm = stEnd?.spacingCm || 15;
+  const stirrupSpacingMidCm = stMid?.spacingCm || stirrupSpacingEndCm;
 
   // Midas TopCovering is typically centroid-to-edge (e.g. 6.35cm), so d ≈ h - TopCovering
   const coverEff = Math.min(Math.max(midas.coverTopCm, 4.0), h * 0.22);
@@ -1192,14 +1143,8 @@ function buildColumnFromMidasRebar(
     Math.max(midas.lcrEndICm || 0, midas.lcrEndJCm || 0, lengthCm / 6, Math.max(b, h), 50)
   );
 
-  const stirrupSpacingEndCm = snapConservativeStirrupSpacing(
-    stEnd?.spacingCm || 10,
-    params.allowedStirrupSpacings
-  );
-  const stirrupSpacingMidCm = snapConservativeStirrupSpacing(
-    stMid?.spacingCm || 15,
-    params.allowedStirrupSpacings
-  );
+  const stirrupSpacingEndCm = stEnd?.spacingCm || 10;
+  const stirrupSpacingMidCm = stMid?.spacingCm || 15;
   const s0Formula = Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3));
   const sMaxEnd = Math.min(Math.min(b, h) / 4, 6 * mainBar.db, s0Formula, 15);
 
