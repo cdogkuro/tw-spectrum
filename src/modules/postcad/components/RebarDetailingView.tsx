@@ -1,8 +1,27 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Crosshair, Download, Eye, Layers, Maximize2, RotateCcw } from 'lucide-react';
+import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Download,
+  Eye,
+  Folder,
+  FolderOpen,
+  Layers,
+  LayoutGrid,
+  ListTree,
+  Maximize2,
+  Minus,
+  Plus,
+  Rows3,
+  Search,
+  Table2,
+} from 'lucide-react';
 import { FrameDef, StructuralModel } from '../types/structural';
 import { downloadTextFile } from '../utils/etabsBridge';
 import { generateBatchRebarDxf, generateSingleMemberDxf } from '../utils/dxfGenerator';
+import { buildDrawingCatalog } from '../utils/drawingCatalog';
 import {
   BeamElevationRowData,
   BeamRebarDesignResult,
@@ -11,15 +30,19 @@ import {
   buildMergedStoryBeamDesigns,
   buildRebarDesignFromMidas,
   buildStackedBeamElevationRows,
-  CNS_REBAR_TABLE,
   ColumnRebarDesignResult,
   ConcreteDesignParams,
-  DEFAULT_CONCRETE_PARAMS,
   designMemberRebar,
   findContinuousBeamChain,
   getGoverningEnvelopeResults,
   isTopRoofStory,
 } from '../utils/twConcreteCode';
+import {
+  ColumnScheduleCadView,
+  FrameElevationCadView,
+  GeneralNotesCadView,
+  StructuralPlanCadView,
+} from './CadDrawingViews';
 import {
   buildBeamSectionSheets,
   CadSheetEdits,
@@ -947,6 +970,18 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   rebarSourceMode,
   onChangeRebarSourceMode: setRebarSourceMode,
 }) => {
+  const [sidebarMode, setSidebarMode] = useState<'tree' | 'member'>('tree');
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string>('');
+  const [expandedFolders, setExpandedFolders] = useState<{
+    plans: boolean;
+    elevations: boolean;
+    members: boolean;
+  }>({
+    plans: true,
+    elevations: true,
+    members: true,
+  });
+
   const [memberFilter, setMemberFilter] = useState<'beam' | 'column'>(() => {
     const initial = selectedFrameId ? model.frames.find((f) => f.id === selectedFrameId) : null;
     return initial?.type === 'column' ? 'column' : 'beam';
@@ -978,6 +1013,70 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
 
   const activeResults = useMemo(() => getGoverningEnvelopeResults(model), [model]);
 
+  // Complete Taiwan CAD Drawing Tree Catalog (一般事項 / 平面圖 / 立面圖 / 構件列表)
+  const drawingCatalog = useMemo(
+    () => buildDrawingCatalog(model, activeResults, rebarSourceMode, params),
+    [model, activeResults, rebarSourceMode, params]
+  );
+
+  // Ensure selectedDrawingId always points to a valid node in the current model's catalog
+  const validDrawingIds = useMemo(() => {
+    const ids = new Set<string>(['general']);
+    drawingCatalog.plans.forEach((p) => ids.add(p.id));
+    drawingCatalog.elevations.forEach((e) => ids.add(e.id));
+    drawingCatalog.girderSheets.forEach((g) => ids.add(g.id));
+    drawingCatalog.secondaryBeamSheets.forEach((s) => ids.add(s.id));
+    drawingCatalog.columnSheets.forEach((c) => ids.add(c.id));
+    return ids;
+  }, [drawingCatalog]);
+
+  const effectiveDrawingId = useMemo(() => {
+    if (selectedDrawingId && validDrawingIds.has(selectedDrawingId)) {
+      return selectedDrawingId;
+    }
+    return (
+      drawingCatalog.girderSheets[0]?.id ||
+      drawingCatalog.columnSheets[0]?.id ||
+      drawingCatalog.plans[0]?.id ||
+      'general'
+    );
+  }, [selectedDrawingId, validDrawingIds, drawingCatalog]);
+
+  const activePlanSheet = useMemo(
+    () =>
+      sidebarMode === 'tree'
+        ? drawingCatalog.plans.find((p) => p.id === effectiveDrawingId) || null
+        : null,
+    [sidebarMode, drawingCatalog.plans, effectiveDrawingId]
+  );
+
+  const activeElevationSheet = useMemo(
+    () =>
+      sidebarMode === 'tree'
+        ? drawingCatalog.elevations.find((e) => e.id === effectiveDrawingId) || null
+        : null,
+    [sidebarMode, drawingCatalog.elevations, effectiveDrawingId]
+  );
+
+  const activeBeamScheduleSheet = useMemo(() => {
+    if (sidebarMode !== 'tree') return null;
+    return (
+      drawingCatalog.girderSheets.find((g) => g.id === effectiveDrawingId) ||
+      drawingCatalog.secondaryBeamSheets.find((s) => s.id === effectiveDrawingId) ||
+      null
+    );
+  }, [sidebarMode, drawingCatalog.girderSheets, drawingCatalog.secondaryBeamSheets, effectiveDrawingId]);
+
+  const activeColumnScheduleSheet = useMemo(
+    () =>
+      sidebarMode === 'tree'
+        ? drawingCatalog.columnSheets.find((c) => c.id === effectiveDrawingId) || null
+        : null,
+    [sidebarMode, drawingCatalog.columnSheets, effectiveDrawingId]
+  );
+
+  const isGeneralNotesView = sidebarMode === 'tree' && effectiveDrawingId === 'general';
+
   const eligibleFrames: FrameDef[] = useMemo(() => {
     return model.frames.filter((f) => {
       if (f.type !== memberFilter) return false;
@@ -987,12 +1086,60 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   }, [model.frames, memberFilter, storyFilter]);
 
   const activeFrame = useMemo(() => {
+    // In tree mode, keep activeFrame strictly synchronized with the selected girder/secondary/column sheet
+    if (sidebarMode === 'tree' && activeBeamScheduleSheet) {
+      const sheetFrameIds = new Set<string>();
+      for (const row of activeBeamScheduleSheet.rows) {
+        for (const sp of row.spans) {
+          sheetFrameIds.add(sp.frameId);
+          sp.mergedFrameIds?.forEach((id) => sheetFrameIds.add(id));
+        }
+      }
+      if (selectedFrameId && sheetFrameIds.has(selectedFrameId)) {
+        const match = model.frames.find((f) => f.id === selectedFrameId && f.type === 'beam');
+        if (match) return match;
+      }
+      if (activeBeamScheduleSheet.primaryFrameId) {
+        const primary = model.frames.find((f) => f.id === activeBeamScheduleSheet.primaryFrameId);
+        if (primary) return primary;
+      }
+    }
+    if (sidebarMode === 'tree' && activeColumnScheduleSheet) {
+      const colFrameIds = new Set<string>();
+      for (const st of activeColumnScheduleSheet.stacks) {
+        Object.values(st.byStory).forEach((entry) => colFrameIds.add(entry.frame.id));
+      }
+      if (selectedFrameId && colFrameIds.has(selectedFrameId)) {
+        const match = model.frames.find((f) => f.id === selectedFrameId && f.type === 'column');
+        if (match) return match;
+      }
+      if (activeColumnScheduleSheet.primaryFrameId) {
+        const primary = model.frames.find((f) => f.id === activeColumnScheduleSheet.primaryFrameId);
+        if (primary) return primary;
+      }
+    }
+
     if (selectedFrameId) {
       const exact = model.frames.find((f) => f.id === selectedFrameId && f.type !== 'brace');
-      if (exact && exact.type === memberFilter) return exact;
+      if (
+        exact &&
+        exact.type === memberFilter &&
+        (storyFilter === 'ALL' || exact.story === storyFilter)
+      ) {
+        return exact;
+      }
     }
     return eligibleFrames[0] || model.frames.find((f) => f.type !== 'brace') || null;
-  }, [selectedFrameId, model.frames, memberFilter, eligibleFrames]);
+  }, [
+    sidebarMode,
+    activeBeamScheduleSheet,
+    activeColumnScheduleSheet,
+    selectedFrameId,
+    model.frames,
+    memberFilter,
+    storyFilter,
+    eligibleFrames,
+  ]);
 
   const activeForce = activeFrame && activeResults ? activeResults.frameForces[activeFrame.id] : null;
   const activeMidasRebar = activeFrame ? model.midasRebarByFrame?.[activeFrame.id] || null : null;
@@ -1045,23 +1192,46 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
 
   const storyOrder = useMemo(() => model.stories.map((s) => s.name), [model.stories]);
 
-  // Multi-story stacked continuous beam elevation rows along the same grid axis (top-story-first, e.g. RF -> 4F -> 3F)
+  // Multi-story stacked continuous beam elevation rows:
+  // - In tree mode on a girder/secondary schedule sheet, strictly use that sheet's exact rows.
+  // - In member search mode, when a specific story is selected, strictly display THAT exact story (no +1 offset).
   const stackedElevationRows = useMemo<BeamElevationRowData[] | undefined>(() => {
+    if (sidebarMode === 'tree' && activeBeamScheduleSheet) {
+      return activeBeamScheduleSheet.rows.length > 0 ? activeBeamScheduleSheet.rows : undefined;
+    }
     if (!activeFrame || activeFrame.type !== 'beam') return undefined;
+    if (storyFilter !== 'ALL') {
+      const exactRow = buildStackedBeamElevationRows(
+        model,
+        activeFrame,
+        activeResults,
+        rebarSourceMode,
+        params,
+        1
+      );
+      const onlyFiltered = exactRow.filter((r) => r.story === storyFilter);
+      if (onlyFiltered.length > 0) return onlyFiltered;
+      return exactRow.length > 0 ? exactRow : undefined;
+    }
     const allAxisRows = buildStackedBeamElevationRows(
       model,
       activeFrame,
       activeResults,
       rebarSourceMode,
       params,
-      storyFilter === 'ALL' ? 3 : 1
+      3
     );
-    if (storyFilter !== 'ALL') {
-      const onlyFiltered = allAxisRows.filter((r) => r.story === storyFilter);
-      if (onlyFiltered.length > 0) return onlyFiltered;
-    }
     return allAxisRows.length > 0 ? allAxisRows : undefined;
-  }, [activeFrame, model, activeResults, rebarSourceMode, params, storyFilter]);
+  }, [
+    sidebarMode,
+    activeBeamScheduleSheet,
+    activeFrame,
+    model,
+    activeResults,
+    rebarSourceMode,
+    params,
+    storyFilter,
+  ]);
 
   // All beam designs in the active story scope, merged per column-to-column bay & consolidated onto section sheets
   const allBeamDesigns = useMemo<BeamRebarDesignResult[]>(() => {
@@ -1206,6 +1376,82 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const toggleFolder = (key: 'plans' | 'elevations' | 'members') => {
+    setExpandedFolders((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleSelectTreeDrawing = (drawingId: string) => {
+    setSidebarMode('tree');
+    setSelectedDrawingId(drawingId);
+    const girder = drawingCatalog.girderSheets.find((g) => g.id === drawingId);
+    if (girder) {
+      setMemberFilter('beam');
+      setInlineBeamStyle('girder');
+      setBeamViewMode('elevation');
+      if (girder.primaryFrameId) onSelectFrame(girder.primaryFrameId);
+      return;
+    }
+    const sec = drawingCatalog.secondaryBeamSheets.find((s) => s.id === drawingId);
+    if (sec) {
+      setMemberFilter('beam');
+      setInlineBeamStyle('secondary');
+      setBeamViewMode('elevation');
+      if (sec.primaryFrameId) onSelectFrame(sec.primaryFrameId);
+      return;
+    }
+    const colSheet = drawingCatalog.columnSheets.find((c) => c.id === drawingId);
+    if (colSheet) {
+      setMemberFilter('column');
+      if (colSheet.primaryFrameId) onSelectFrame(colSheet.primaryFrameId);
+    }
+  };
+
+  const handleInspectFrameFromPlanOrElev = (frame: FrameDef) => {
+    onSelectFrame(frame.id);
+    if (frame.type === 'column') {
+      setMemberFilter('column');
+      const foundCol = drawingCatalog.columnSheets.find((cs) =>
+        cs.stacks.some((st) => Object.values(st.byStory).some((e) => e.frame.id === frame.id))
+      );
+      if (foundCol) {
+        setSidebarMode('tree');
+        setSelectedDrawingId(foundCol.id);
+        return;
+      }
+    } else if (frame.type === 'beam') {
+      setMemberFilter('beam');
+      const foundBeamSheet = [...drawingCatalog.girderSheets, ...drawingCatalog.secondaryBeamSheets].find(
+        (bs) =>
+          bs.rows.some((r) =>
+            r.spans.some(
+              (sp) => sp.frameId === frame.id || Boolean(sp.mergedFrameIds?.includes(frame.id))
+            )
+          )
+      );
+      if (foundBeamSheet) {
+        setSidebarMode('tree');
+        setSelectedDrawingId(foundBeamSheet.id);
+        setInlineBeamStyle(foundBeamSheet.kind);
+        setBeamViewMode('elevation');
+        return;
+      }
+    }
+    setSidebarMode('member');
+    setStoryFilter(frame.story);
+  };
+
+  const handleStoryFilterChange = (nextStory: string) => {
+    setStoryFilter(nextStory);
+    if (nextStory !== 'ALL') {
+      const matching = model.frames.find(
+        (f) => f.type === memberFilter && f.story === nextStory
+      );
+      if (matching) {
+        onSelectFrame(matching.id);
+      }
+    }
+  };
+
   return (
     <div className="h-full overflow-y-auto bg-[#090d16]">
       <div className="max-w-[1440px] mx-auto px-6 py-6 space-y-5">
@@ -1294,102 +1540,460 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
 
         {/* Main 2-Column Engineering Layout */}
         <div className="grid grid-cols-1 xl:grid-cols-[320px_1fr] gap-5 items-start">
-          {/* Left Panel: Member Selector */}
+          {/* Left Panel: 設計圖列表 (Taiwan RC CAD Drawing Tree) + 構件檢索 */}
           <div className="space-y-4">
-            {/* Member Selector List */}
             <div className="rounded-lg bg-[#111827] border border-slate-800/90 overflow-hidden">
-              <div className="p-3 border-b border-slate-800 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1 rounded bg-[#090d16] p-0.5 border border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMemberFilter('beam');
-                        setParams((p) => ({ ...p, overrideB: undefined, overrideH: undefined }));
-                      }}
-                      className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
-                        memberFilter === 'beam'
-                          ? 'bg-sky-500/20 text-sky-300'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      梁配筋
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMemberFilter('column');
-                        setParams((p) => ({ ...p, overrideB: undefined, overrideH: undefined }));
-                      }}
-                      className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
-                        memberFilter === 'column'
-                          ? 'bg-sky-500/20 text-sky-300'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      柱配筋
-                    </button>
-                  </div>
-
-                  <select
-                    aria-label="選擇樓層"
-                    value={storyFilter}
-                    onChange={(e) => setStoryFilter(e.target.value)}
-                    className="bg-[#090d16] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-slate-200"
+              {/* Top Panel Title & Mode Toggle */}
+              <div className="px-3 py-2.5 border-b border-slate-800 bg-[#0d1422] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                  <ListTree className="w-3.5 h-3.5 text-sky-400" />
+                  <span>設計圖列表</span>
+                </div>
+                <div className="flex items-center gap-0.5 rounded bg-[#090d16] p-0.5 border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setSidebarMode('tree')}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                      sidebarMode === 'tree'
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
                   >
-                    <option value="ALL">全部樓層</option>
-                    {[...model.stories].reverse().map((st) => (
-                      <option key={st.name} value={st.name}>
-                        {st.name}
-                      </option>
-                    ))}
-                  </select>
+                    <ListTree className="w-3 h-3" />
+                    <span>圖面分類</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarMode('member')}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                      sidebarMode === 'member'
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Search className="w-3 h-3" />
+                    <span>構件檢索</span>
+                  </button>
                 </div>
               </div>
 
-              <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-800/60">
-                {eligibleFrames.slice(0, 120).map((fr) => {
-                  const force = activeResults?.frameForces[fr.id];
-                  const mRebar = model.midasRebarByFrame?.[fr.id];
-                  const isSel = activeFrame?.id === fr.id;
-                  return (
-                    <button
-                      key={fr.id}
-                      type="button"
-                      onClick={() => onSelectFrame(fr.id)}
-                      className={`w-full text-left px-3.5 py-2.5 transition-colors flex items-center justify-between gap-2 ${
-                        isSel ? 'bg-sky-500/15' : 'hover:bg-slate-800/45'
+              {sidebarMode === 'tree' ? (
+                /* Taiwan RC CAD Classic Hierarchical Tree (設計圖列表) */
+                <div className="max-h-[680px] overflow-y-auto py-2 px-2 text-xs select-none font-sans">
+                  {/* Root Leaf: 一般事項 */}
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTreeDrawing('general')}
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-left transition-colors ${
+                      effectiveDrawingId === 'general'
+                        ? 'bg-[#0078d7] text-white font-medium'
+                        : 'text-slate-200 hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span className="w-3.5 h-3.5 inline-flex items-center justify-center shrink-0" />
+                    <BookOpen
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        effectiveDrawingId === 'general' ? 'text-white' : 'text-fuchsia-400'
                       }`}
+                    />
+                    <span className="truncate">一般事項</span>
+                  </button>
+
+                  {/* Folder 1: 平面圖 */}
+                  <div className="mt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleFolder('plans')}
+                      className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded text-left text-slate-200 hover:bg-slate-800/60 transition-colors"
                     >
-                      <div className="min-w-0">
-                        <div className="text-xs font-mono font-semibold text-slate-100 truncate">
-                          {fr.label}{' '}
-                          <span className="font-normal text-slate-400">· {fr.section}</span>
-                        </div>
-                        <div className="text-[11px] font-mono tabular-nums text-slate-400 mt-0.5 truncate">
-                          {mRebar && Math.abs(force?.maxM3 ?? 0) < 0.1
-                            ? mRebar.summaryText
-                            : `M3=${Math.abs(force?.maxM3 ?? 0).toFixed(0)} kN·m · V2=${Math.abs(force?.maxV2 ?? 0).toFixed(0)} kN`}
-                        </div>
-                      </div>
-                      <span className="text-[11px] font-mono text-sky-300 shrink-0">
-                        {fr.story}
+                      <span className="w-3.5 h-3.5 inline-flex items-center justify-center border border-slate-600 rounded-[2px] text-slate-400 bg-[#090d16] shrink-0">
+                        {expandedFolders.plans ? (
+                          <Minus className="w-2.5 h-2.5" />
+                        ) : (
+                          <Plus className="w-2.5 h-2.5" />
+                        )}
+                      </span>
+                      {expandedFolders.plans ? (
+                        <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      ) : (
+                        <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      )}
+                      <span className="font-medium truncate">平面圖</span>
+                      <span className="ml-auto text-[10px] font-mono text-slate-500">
+                        {drawingCatalog.plans.length}
                       </span>
                     </button>
-                  );
-                })}
-              </div>
+
+                    {expandedFolders.plans && (
+                      <div className="ml-3.5 pl-3 border-l border-dotted border-slate-700/90 space-y-0.5 mt-0.5">
+                        {drawingCatalog.plans.map((pl) => {
+                          const isSel = effectiveDrawingId === pl.id;
+                          return (
+                            <button
+                              key={pl.id}
+                              type="button"
+                              onClick={() => handleSelectTreeDrawing(pl.id)}
+                              className={`w-full flex items-center gap-2 px-2 py-1 rounded text-left transition-colors ${
+                                isSel
+                                  ? 'bg-[#0078d7] text-white font-medium'
+                                  : 'text-slate-300 hover:bg-slate-800/60'
+                              }`}
+                            >
+                              <LayoutGrid
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isSel ? 'text-white' : 'text-sky-400'
+                                }`}
+                              />
+                              <span className="truncate">{pl.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Folder 2: 立面圖 */}
+                  <div className="mt-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleFolder('elevations')}
+                      className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded text-left text-slate-200 hover:bg-slate-800/60 transition-colors"
+                    >
+                      <span className="w-3.5 h-3.5 inline-flex items-center justify-center border border-slate-600 rounded-[2px] text-slate-400 bg-[#090d16] shrink-0">
+                        {expandedFolders.elevations ? (
+                          <Minus className="w-2.5 h-2.5" />
+                        ) : (
+                          <Plus className="w-2.5 h-2.5" />
+                        )}
+                      </span>
+                      {expandedFolders.elevations ? (
+                        <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      ) : (
+                        <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      )}
+                      <span className="font-medium truncate">立面圖</span>
+                      <span className="ml-auto text-[10px] font-mono text-slate-500">
+                        {drawingCatalog.elevations.length}
+                      </span>
+                    </button>
+
+                    {expandedFolders.elevations && (
+                      <div className="ml-3.5 pl-3 border-l border-dotted border-slate-700/90 space-y-0.5 mt-0.5">
+                        {drawingCatalog.elevations.map((el) => {
+                          const isSel = effectiveDrawingId === el.id;
+                          return (
+                            <button
+                              key={el.id}
+                              type="button"
+                              onClick={() => handleSelectTreeDrawing(el.id)}
+                              className={`w-full flex items-center gap-2 px-2 py-1 rounded text-left transition-colors ${
+                                isSel
+                                  ? 'bg-[#0078d7] text-white font-medium'
+                                  : 'text-slate-300 hover:bg-slate-800/60'
+                              }`}
+                            >
+                              <Rows3
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isSel ? 'text-white' : 'text-pink-400'
+                                }`}
+                              />
+                              <span className="truncate">{el.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Folder 3: 構件列表 */}
+                  <div className="mt-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleFolder('members')}
+                      className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded text-left text-slate-200 hover:bg-slate-800/60 transition-colors"
+                    >
+                      <span className="w-3.5 h-3.5 inline-flex items-center justify-center border border-slate-600 rounded-[2px] text-slate-400 bg-[#090d16] shrink-0">
+                        {expandedFolders.members ? (
+                          <Minus className="w-2.5 h-2.5" />
+                        ) : (
+                          <Plus className="w-2.5 h-2.5" />
+                        )}
+                      </span>
+                      {expandedFolders.members ? (
+                        <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      ) : (
+                        <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      )}
+                      <span className="font-medium truncate">構件列表</span>
+                      <span className="ml-auto text-[10px] font-mono text-slate-500">
+                        {drawingCatalog.girderSheets.length +
+                          drawingCatalog.secondaryBeamSheets.length +
+                          drawingCatalog.columnSheets.length}
+                      </span>
+                    </button>
+
+                    {expandedFolders.members && (
+                      <div className="ml-3.5 pl-3 border-l border-dotted border-slate-700/90 space-y-0.5 mt-0.5">
+                        {/* 大梁縱向配筋表 (g-p) */}
+                        {drawingCatalog.girderSheets.map((gs) => {
+                          const isSel = effectiveDrawingId === gs.id;
+                          return (
+                            <button
+                              key={gs.id}
+                              type="button"
+                              title={`${gs.label} (${gs.axisSummary})`}
+                              onClick={() => handleSelectTreeDrawing(gs.id)}
+                              className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded text-left transition-colors ${
+                                isSel
+                                  ? 'bg-[#0078d7] text-white font-medium'
+                                  : 'text-slate-300 hover:bg-slate-800/60'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <Table2
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    isSel ? 'text-white' : 'text-cyan-400'
+                                  }`}
+                                />
+                                <span className="truncate">{gs.label}</span>
+                              </span>
+                              <span
+                                className={`text-[10px] font-mono shrink-0 ${
+                                  isSel ? 'text-sky-100' : 'text-slate-500'
+                                }`}
+                              >
+                                {gs.axisSummary.split(' · ')[0]}
+                              </span>
+                            </button>
+                          );
+                        })}
+
+                        {/* 小梁縱向配筋表 (g-p) */}
+                        {drawingCatalog.secondaryBeamSheets.map((ss) => {
+                          const isSel = effectiveDrawingId === ss.id;
+                          return (
+                            <button
+                              key={ss.id}
+                              type="button"
+                              title={`${ss.label} (${ss.axisSummary})`}
+                              onClick={() => handleSelectTreeDrawing(ss.id)}
+                              className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded text-left transition-colors ${
+                                isSel
+                                  ? 'bg-[#0078d7] text-white font-medium'
+                                  : 'text-slate-300 hover:bg-slate-800/60'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <Table2
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    isSel ? 'text-white' : 'text-emerald-400'
+                                  }`}
+                                />
+                                <span className="truncate">{ss.label}</span>
+                              </span>
+                              {ss.rows.length === 0 && (
+                                <span
+                                  className={`text-[10px] font-mono shrink-0 ${
+                                    isSel ? 'text-sky-100' : 'text-slate-500'
+                                  }`}
+                                >
+                                  0
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+
+                        {/* 柱斷面表 (1), (2), ... */}
+                        {drawingCatalog.columnSheets.map((cs) => {
+                          const isSel = effectiveDrawingId === cs.id;
+                          return (
+                            <button
+                              key={cs.id}
+                              type="button"
+                              title={`${cs.label} (${cs.rangeSummary})`}
+                              onClick={() => handleSelectTreeDrawing(cs.id)}
+                              className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded text-left transition-colors ${
+                                isSel
+                                  ? 'bg-[#0078d7] text-white font-medium'
+                                  : 'text-slate-300 hover:bg-slate-800/60'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <Table2
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    isSel ? 'text-white' : 'text-amber-300'
+                                  }`}
+                                />
+                                <span className="truncate">{cs.label}</span>
+                              </span>
+                              <span
+                                className={`text-[10px] font-mono shrink-0 ${
+                                  isSel ? 'text-sky-100' : 'text-slate-500'
+                                }`}
+                              >
+                                {cs.rangeSummary}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                /* Individual Member Search Panel (with fixed story synchronization) */
+                <>
+                  <div className="p-3 border-b border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 rounded bg-[#090d16] p-0.5 border border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMemberFilter('beam');
+                            setParams((p) => ({ ...p, overrideB: undefined, overrideH: undefined }));
+                          }}
+                          className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
+                            memberFilter === 'beam'
+                              ? 'bg-sky-500/20 text-sky-300'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          梁配筋
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMemberFilter('column');
+                            setParams((p) => ({ ...p, overrideB: undefined, overrideH: undefined }));
+                          }}
+                          className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
+                            memberFilter === 'column'
+                              ? 'bg-sky-500/20 text-sky-300'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          柱配筋
+                        </button>
+                      </div>
+
+                      <select
+                        aria-label="選擇樓層"
+                        value={storyFilter}
+                        onChange={(e) => handleStoryFilterChange(e.target.value)}
+                        className="bg-[#090d16] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-slate-200"
+                      >
+                        <option value="ALL">全部樓層</option>
+                        {drawingCatalog.storiesTopDown.map((st) => (
+                          <option key={st.name} value={st.name}>
+                            {st.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="max-h-[560px] overflow-y-auto divide-y divide-slate-800/60">
+                    {eligibleFrames.slice(0, 120).map((fr) => {
+                      const force = activeResults?.frameForces[fr.id];
+                      const mRebar = model.midasRebarByFrame?.[fr.id];
+                      const isSel = activeFrame?.id === fr.id;
+                      return (
+                        <button
+                          key={fr.id}
+                          type="button"
+                          onClick={() => onSelectFrame(fr.id)}
+                          className={`w-full text-left px-3.5 py-2.5 transition-colors flex items-center justify-between gap-2 ${
+                            isSel ? 'bg-sky-500/15' : 'hover:bg-slate-800/45'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-mono font-semibold text-slate-100 truncate">
+                              {fr.label}{' '}
+                              <span className="font-normal text-slate-400">· {fr.section}</span>
+                            </div>
+                            <div className="text-[11px] font-mono tabular-nums text-slate-400 mt-0.5 truncate">
+                              {mRebar && Math.abs(force?.maxM3 ?? 0) < 0.1
+                                ? mRebar.summaryText
+                                : `M3=${Math.abs(force?.maxM3 ?? 0).toFixed(0)} kN·m · V2=${Math.abs(force?.maxV2 ?? 0).toFixed(0)} kN`}
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-mono text-sky-300 shrink-0">
+                            {fr.story}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
-          {/* Right Panel: CAD Drawing Sheet & Code Verification Table */}
+          {/* Right Panel: Selected Drawing View / CAD Rebar Sheet & Code Verification Table */}
           <div className="space-y-5">
-            {activeDesign && activeFrame ? (
+            {isGeneralNotesView ? (
+              <GeneralNotesCadView
+                model={model}
+                catalog={drawingCatalog}
+                params={params}
+                onChangeParams={setParams}
+              />
+            ) : activePlanSheet ? (
+              <StructuralPlanCadView
+                model={model}
+                catalog={drawingCatalog}
+                plan={activePlanSheet}
+                onInspectFrame={handleInspectFrameFromPlanOrElev}
+                onLocateIn3D={onLocateIn3D}
+              />
+            ) : activeElevationSheet ? (
+              <FrameElevationCadView
+                model={model}
+                catalog={drawingCatalog}
+                elevation={activeElevationSheet}
+                onInspectFrame={handleInspectFrameFromPlanOrElev}
+                onLocateIn3D={onLocateIn3D}
+              />
+            ) : activeBeamScheduleSheet && activeBeamScheduleSheet.rows.length === 0 ? (
+              <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-10 text-center space-y-3">
+                <div className="text-sm font-semibold text-slate-200">
+                  {activeBeamScheduleSheet.label} — 目前模型無獨立小梁構件
+                </div>
+                <p className="text-xs text-slate-400 max-w-md mx-auto">
+                  本結構模型所有梁構件均直接支承於柱位，已完整歸類於「大梁縱向配筋表」。當匯入含有柱間次梁（小梁）之 ETABS / Midas 模型時，系統將自動分類顯示於此。
+                </p>
+                {drawingCatalog.girderSheets[0] && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTreeDrawing(drawingCatalog.girderSheets[0].id)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-sky-500 text-slate-950 hover:bg-sky-400 transition-colors"
+                  >
+                    <span>切換至 {drawingCatalog.girderSheets[0].label}</span>
+                  </button>
+                )}
+              </div>
+            ) : activeDesign && activeFrame ? (
               <>
+                {/* Column Cross-Section Schedule Matrix when 柱斷面表 is active */}
+                {activeColumnScheduleSheet && (
+                  <ColumnScheduleCadView
+                    sheet={activeColumnScheduleSheet}
+                    selectedFrameId={activeFrame.id}
+                    params={params}
+                    onSelectColumnFrame={(fid) => onSelectFrame(fid)}
+                  />
+                )}
+
                 {/* CAD Layer Bar & Member Actions */}
                 <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-4 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      {activeBeamScheduleSheet && (
+                        <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-xs font-semibold text-sky-300">
+                          {activeBeamScheduleSheet.label} · {activeBeamScheduleSheet.axisSummary}
+                        </span>
+                      )}
                       <span className="text-sm font-semibold font-mono text-slate-100">
                         {activeDesign.label}
                       </span>

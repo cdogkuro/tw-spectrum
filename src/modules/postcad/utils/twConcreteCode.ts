@@ -2302,7 +2302,7 @@ export function buildStackedBeamElevationRows(
     });
   }
 
-  if (allRows.length <= maxRows) {
+  if (maxRows <= 0 || allRows.length <= maxRows) {
     return allRows;
   }
 
@@ -2310,8 +2310,12 @@ export function buildStackedBeamElevationRows(
     0,
     allRows.findIndex((r) => r.isActiveStory)
   );
-  // Keep active story visible along with adjacent upper/lower story (e.g. Roof + 4F + 3F)
-  let start = Math.max(0, activeIdx - 1);
+  if (maxRows === 1) {
+    return [allRows[activeIdx]];
+  }
+  // Keep active story visible along with adjacent upper/lower stories (e.g. Roof + 4F + 3F)
+  const upperBefore = Math.floor((maxRows - 1) / 2);
+  let start = Math.max(0, activeIdx - upperBefore);
   if (start + maxRows > allRows.length) {
     start = Math.max(0, allRows.length - maxRows);
   }

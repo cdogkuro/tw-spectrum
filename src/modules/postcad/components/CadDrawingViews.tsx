@@ -1,0 +1,1326 @@
+import React, { useMemo, useState } from 'react';
+import { Crosshair, RotateCcw } from 'lucide-react';
+import { FrameDef, NodeDef, StructuralModel } from '../types/structural';
+import {
+  ColumnScheduleSheetItem,
+  DrawingCatalog,
+  ElevationSheetItem,
+  PlanSheetItem,
+} from '../utils/drawingCatalog';
+import {
+  CNS_REBAR_TABLE,
+  ConcreteDesignParams,
+  DEFAULT_CONCRETE_PARAMS,
+  getActualMemberSectionCm,
+} from '../utils/twConcreteCode';
+
+const GRID_MATCH_TOL = 0.35;
+
+/**
+ * 1. 一般事項 (General Notes & RC Design Criteria Sheet)
+ */
+export const GeneralNotesCadView: React.FC<{
+  model: StructuralModel;
+  catalog: DrawingCatalog;
+  params: ConcreteDesignParams;
+  onChangeParams: React.Dispatch<React.SetStateAction<ConcreteDesignParams>>;
+}> = ({ model, catalog, params, onChangeParams }) => {
+  const beamCount = model.frames.filter((f) => f.type === 'beam').length;
+  const colCount = model.frames.filter((f) => f.type === 'column').length;
+
+  return (
+    <div className="space-y-4">
+      {/* Editable Taiwan 112 RC Design Criteria Bar */}
+      <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-100">
+              結構設計一般事項 · 混凝土與鋼筋材料參數設定
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              修改下列規範參數將即時套用至所有大梁、小梁及柱配筋詳圖與檢核計算
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onChangeParams({ ...DEFAULT_CONCRETE_PARAMS })}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded bg-slate-800 border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-700 transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>重設預設值</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <label className="space-y-1">
+            <span className="block text-[11px] text-slate-400">混凝土強度 f&apos;c (kgf/cm²)</span>
+            <select
+              value={params.fc}
+              onChange={(e) => onChangeParams((p) => ({ ...p, fc: Number(e.target.value) }))}
+              className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+            >
+              {[210, 280, 350, 420, 490].map((v) => (
+                <option key={v} value={v}>
+                  {v} kgf/cm²
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="block text-[11px] text-slate-400">主筋降伏強度 fy (kgf/cm²)</span>
+            <select
+              value={params.fy}
+              onChange={(e) => onChangeParams((p) => ({ ...p, fy: Number(e.target.value) }))}
+              className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+            >
+              <option value={2800}>SD280W (2800)</option>
+              <option value={4200}>SD420W (4200)</option>
+              <option value={4900}>SD490 (4900)</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="block text-[11px] text-slate-400">箍筋降伏強度 fyt (kgf/cm²)</span>
+            <select
+              value={params.fyt}
+              onChange={(e) => onChangeParams((p) => ({ ...p, fyt: Number(e.target.value) }))}
+              className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+            >
+              <option value={2800}>SD280W (2800)</option>
+              <option value={4200}>SD420W (4200)</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="block text-[11px] text-slate-400">耐震構架等級</span>
+            <select
+              value={params.seismicClass}
+              onChange={(e) =>
+                onChangeParams((p) => ({
+                  ...p,
+                  seismicClass: e.target.value as 'SMRF' | 'IMRF',
+                }))
+              }
+              className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+            >
+              <option value="SMRF">SMRF 特別抗彎矩構架</option>
+              <option value="IMRF">IMRF 中度抗彎矩構架</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="block text-[11px] text-slate-400">梁主筋優先號數</span>
+            <select
+              value={params.preferredBeamBar}
+              onChange={(e) =>
+                onChangeParams((p) => ({ ...p, preferredBeamBar: e.target.value }))
+              }
+              className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+            >
+              {CNS_REBAR_TABLE.slice(2).map((r) => (
+                <option key={r.size} value={r.size}>
+                  {r.metricName} ({r.size})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="block text-[11px] text-slate-400">柱主筋優先號數</span>
+            <select
+              value={params.preferredColBar}
+              onChange={(e) =>
+                onChangeParams((p) => ({ ...p, preferredColBar: e.target.value }))
+              }
+              className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+            >
+              {CNS_REBAR_TABLE.slice(3).map((r) => (
+                <option key={r.size} value={r.size}>
+                  {r.metricName} ({r.size})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="block text-[11px] text-slate-400">箍筋優先號數</span>
+            <select
+              value={params.preferredStirrup}
+              onChange={(e) =>
+                onChangeParams((p) => ({ ...p, preferredStirrup: e.target.value }))
+              }
+              className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+            >
+              {CNS_REBAR_TABLE.slice(0, 3).map((r) => (
+                <option key={r.size} value={r.size}>
+                  {r.metricName} ({r.size})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="block text-[11px] text-slate-400">保護層厚度 cover (cm)</span>
+            <input
+              type="number"
+              min={2}
+              max={8}
+              step={0.5}
+              value={params.cover}
+              onChange={(e) =>
+                onChangeParams((p) => ({
+                  ...p,
+                  cover: Math.max(2, Math.min(8, Number(e.target.value) || 4)),
+                }))
+              }
+              className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* Black CAD General Notes Sheet */}
+      <div className="rounded-lg bg-black border border-slate-800/90 p-5 font-mono text-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-cyan-500/40">
+          <span className="text-base font-bold text-[#00ffff] tracking-wide">
+            結構設計一般事項與施工標準說明 (GENERAL STRUCTURAL NOTES)
+          </span>
+          <span className="text-[11px] text-[#ffff00]">
+            {model.metadata.name} · {catalog.storiesTopDown.length} 層 · {beamCount} 支梁 · {colCount} 支柱
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 leading-relaxed">
+          <div className="space-y-3">
+            <div>
+              <div className="text-[#ffff00] font-semibold mb-1">一、設計規範與載重基準</div>
+              <ul className="space-y-1 text-[#00ff00] text-[11.5px] pl-3">
+                <li>1. 內政部《建築物混凝土結構設計規範》（民國 112 年修訂版）。</li>
+                <li>2. 內政部《建築物耐震設計規範及解說》，本構架採 {params.seismicClass} 耐震標準配筋。</li>
+                <li>3. 設計來源：{model.metadata.designCode}（共 {model.loadCases.length} 組載重組合）。</li>
+              </ul>
+            </div>
+
+            <div>
+              <div className="text-[#ffff00] font-semibold mb-1">二、構造材料規定</div>
+              <ul className="space-y-1 text-[#00ff00] text-[11.5px] pl-3">
+                <li>1. 混凝土 28 天設計抗壓強度：f&apos;c = {params.fc} kgf/cm²。</li>
+                <li>2. 竹節鋼筋符合 CNS 560 規定：主筋 fy = {params.fy} kgf/cm²、箍筋 fyt = {params.fyt} kgf/cm²。</li>
+                <li>3. 梁柱淨保護層厚度除圖面另有註明外，採 {params.cover.toFixed(1)} cm（接觸土壤處採 7.5 cm）。</li>
+              </ul>
+            </div>
+
+            <div>
+              <div className="text-[#ffff00] font-semibold mb-1">三、耐震配筋細則與彎鉤</div>
+              <ul className="space-y-1 text-[#00ff00] text-[11.5px] pl-3">
+                <li>1. 梁端 2h 範圍內為耐震圍束塑鉸區，第一支箍筋距柱面 5 cm 處配置。</li>
+                <li>2. 梁柱閉合箍筋與繫筋兩端均須設 135° 標準耐震彎鉤，延伸長度 ≥ max(6db, 7.5 cm)。</li>
+                <li>3. 梁頂層主筋錨定於邊柱時須設 90° 向下標準彎鉤，伸入柱核心區並滿足 Ldh 規定。</li>
+                <li>4. 柱端圍束區 lo = max(Ln/6, 柱大邊, 50 cm)，水平支撐間距 hx ≤ 35 cm。</li>
+              </ul>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="text-[#ffff00] font-semibold">四、CNS 560 竹節鋼筋規格對照表</div>
+            <div className="overflow-x-auto border border-emerald-500/40 rounded">
+              <table className="w-full text-left border-collapse text-[11px]">
+                <thead>
+                  <tr className="border-b border-emerald-500/40 text-[#00ffff]">
+                    <th className="py-1.5 px-2.5">公制標稱</th>
+                    <th className="py-1.5 px-2.5">英制號數</th>
+                    <th className="py-1.5 px-2.5 text-right">標稱直徑 db (cm)</th>
+                    <th className="py-1.5 px-2.5 text-right">斷面積 Ab (cm²)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-emerald-900/60 text-[#00ff00]">
+                  {CNS_REBAR_TABLE.map((bar) => (
+                    <tr key={bar.size}>
+                      <td className="py-1 px-2.5 font-semibold">{bar.metricName}</td>
+                      <td className="py-1 px-2.5 text-slate-300">{bar.size}</td>
+                      <td className="py-1 px-2.5 text-right tabular-nums">{bar.db.toFixed(3)}</td>
+                      <td className="py-1 px-2.5 text-right tabular-nums">{bar.area.toFixed(3)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="pt-1 text-[11px] text-[#00ffff]">
+              圖集清單統計：平面圖 {catalog.plans.length} 張 · 立面圖 {catalog.elevations.length} 張 ·
+              大梁縱向配筋表 {catalog.girderSheets.length} 張 · 柱斷面表 {catalog.columnSheets.length} 張
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * 2. 平面圖 (CAD Structural Framing Plan per Story)
+ */
+export const StructuralPlanCadView: React.FC<{
+  model: StructuralModel;
+  catalog: DrawingCatalog;
+  plan: PlanSheetItem;
+  onInspectFrame: (frame: FrameDef) => void;
+  onLocateIn3D: (frameId: string) => void;
+}> = ({ model, catalog, plan, onInspectFrame, onLocateIn3D }) => {
+  const [hoveredFrameId, setHoveredFrameId] = useState<string | null>(null);
+  const [pickedFrameId, setPickedFrameId] = useState<string | null>(null);
+
+  const nodeMap = useMemo(
+    () => new Map<string, NodeDef>(model.nodes.map((n) => [n.id, n])),
+    [model.nodes]
+  );
+
+  const storyBeams = useMemo(
+    () => model.frames.filter((f) => f.type === 'beam' && f.story === plan.story),
+    [model.frames, plan.story]
+  );
+  const storyCols = useMemo(
+    () => model.frames.filter((f) => f.type === 'column' && f.story === plan.story),
+    [model.frames, plan.story]
+  );
+
+  const pickedFrame = useMemo(
+    () =>
+      pickedFrameId
+        ? storyBeams.find((f) => f.id === pickedFrameId) ||
+          storyCols.find((f) => f.id === pickedFrameId) ||
+          null
+        : null,
+    [pickedFrameId, storyBeams, storyCols]
+  );
+
+  // Plan bounding box
+  const bounds = useMemo(() => {
+    const xs: number[] = catalog.xAxes.map((a) => a.coord);
+    const ys: number[] = catalog.yAxes.map((a) => a.coord);
+    for (const f of [...storyBeams, ...storyCols]) {
+      const nI = nodeMap.get(f.nodeI);
+      const nJ = nodeMap.get(f.nodeJ);
+      if (nI) {
+        xs.push(nI.x);
+        ys.push(nI.y);
+      }
+      if (nJ) {
+        xs.push(nJ.x);
+        ys.push(nJ.y);
+      }
+    }
+    const minX = xs.length ? Math.min(...xs) : 0;
+    const maxX = xs.length ? Math.max(...xs) : 20;
+    const minY = ys.length ? Math.min(...ys) : 0;
+    const maxY = ys.length ? Math.max(...ys) : 16;
+    return {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      spanX: Math.max(maxX - minX, 4),
+      spanY: Math.max(maxY - minY, 4),
+    };
+  }, [catalog.xAxes, catalog.yAxes, storyBeams, storyCols, nodeMap]);
+
+  const svgW = 1120;
+  const svgH = 720;
+  const padL = 110;
+  const padR = 70;
+  const padT = 95;
+  const padB = 90;
+  const drawW = svgW - padL - padR;
+  const drawH = svgH - padT - padB;
+  const scale = Math.min(drawW / bounds.spanX, drawH / bounds.spanY);
+  const offX = padL + (drawW - bounds.spanX * scale) / 2;
+  const offY = padT + (drawH - bounds.spanY * scale) / 2;
+
+  const toX = (x: number) => offX + (x - bounds.minX) * scale;
+  // Architectural plan: Y increases upward on screen
+  const toY = (y: number) => offY + (bounds.maxY - y) * scale;
+
+  const colNodeCoordKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of storyCols) {
+      const nI = nodeMap.get(c.nodeI);
+      const nJ = nodeMap.get(c.nodeJ);
+      if (nI) set.add(`${Math.round(nI.x * 2)}:${Math.round(nI.y * 2)}`);
+      if (nJ) set.add(`${Math.round(nJ.x * 2)}:${Math.round(nJ.y * 2)}`);
+    }
+    return set;
+  }, [storyCols, nodeMap]);
+
+  return (
+    <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="text-sm font-semibold text-slate-100">{plan.label}</span>
+          <span className="text-xs font-mono text-slate-400">
+            EL. +{plan.elevation.toFixed(2)}m · 層高 {plan.height.toFixed(2)}m · 梁 {storyBeams.length} 支 · 柱 {storyCols.length} 支
+          </span>
+        </div>
+        {pickedFrame && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-mono text-cyan-300">
+              已選：{pickedFrame.label} ({pickedFrame.section})
+            </span>
+            <button
+              type="button"
+              onClick={() => onInspectFrame(pickedFrame)}
+              className="px-2.5 py-1 text-xs font-semibold rounded bg-sky-500 text-slate-950 hover:bg-sky-400 transition-colors"
+            >
+              檢視配筋詳圖
+            </button>
+            <button
+              type="button"
+              onClick={() => onLocateIn3D(pickedFrame.id)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded bg-slate-800 text-slate-200 hover:bg-slate-700"
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+              <span>3D</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="rounded-md bg-black border border-slate-800 overflow-hidden">
+        <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto block select-none bg-black">
+          <rect x="0" y="0" width={svgW} height={svgH} fill="#000000" />
+
+          {/* Grid Lines & Bubbles: X1..Xn (vertical lines) */}
+          {catalog.xAxes.map((ax, i) => {
+            const gx = toX(ax.coord);
+            const yTop = padT - 30;
+            const yBot = svgH - padB + 26;
+            const nextAx = catalog.xAxes[i + 1];
+            return (
+              <g key={`gx-${ax.id}`}>
+                <line
+                  x1={gx}
+                  y1={yTop + 14}
+                  x2={gx}
+                  y2={yBot}
+                  stroke="#334155"
+                  strokeWidth="0.9"
+                  strokeDasharray="8 4 2 4"
+                />
+                <circle cx={gx} cy={yTop} r={14} fill="#000000" stroke="#00ffff" strokeWidth="1.2" />
+                <text
+                  x={gx}
+                  y={yTop + 4}
+                  textAnchor="middle"
+                  fill="#00ffff"
+                  fontSize="11.5"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {ax.id}
+                </text>
+                {nextAx && (
+                  <g>
+                    <line
+                      x1={gx}
+                      y1={padT - 8}
+                      x2={toX(nextAx.coord)}
+                      y2={padT - 8}
+                      stroke="#ffff00"
+                      strokeWidth="0.85"
+                    />
+                    <text
+                      x={(gx + toX(nextAx.coord)) / 2}
+                      y={padT - 13}
+                      textAnchor="middle"
+                      fill="#ffff00"
+                      fontSize="10.5"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      {Math.round((nextAx.coord - ax.coord) * 100)}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Grid Lines & Bubbles: Y1..Ym (horizontal lines) */}
+          {catalog.yAxes.map((ax, i) => {
+            const gy = toY(ax.coord);
+            const xLeft = padL - 56;
+            const xRight = svgW - padR + 24;
+            const nextAx = catalog.yAxes[i + 1];
+            return (
+              <g key={`gy-${ax.id}`}>
+                <line
+                  x1={xLeft + 14}
+                  y1={gy}
+                  x2={xRight}
+                  y2={gy}
+                  stroke="#334155"
+                  strokeWidth="0.9"
+                  strokeDasharray="8 4 2 4"
+                />
+                <circle cx={xLeft} cy={gy} r={14} fill="#000000" stroke="#00ffff" strokeWidth="1.2" />
+                <text
+                  x={xLeft}
+                  y={gy + 4}
+                  textAnchor="middle"
+                  fill="#00ffff"
+                  fontSize="11.5"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {ax.id}
+                </text>
+                {nextAx && (
+                  <g>
+                    <line
+                      x1={padL - 26}
+                      y1={gy}
+                      x2={padL - 26}
+                      y2={toY(nextAx.coord)}
+                      stroke="#ffff00"
+                      strokeWidth="0.85"
+                    />
+                    <text
+                      x={padL - 31}
+                      y={(gy + toY(nextAx.coord)) / 2 + 4}
+                      textAnchor="end"
+                      fill="#ffff00"
+                      fontSize="10.5"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      {Math.round((nextAx.coord - ax.coord) * 100)}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Beams (Magenta = Girder, Cyan = Secondary Beam) */}
+          {storyBeams.map((bf) => {
+            const nI = nodeMap.get(bf.nodeI);
+            const nJ = nodeMap.get(bf.nodeJ);
+            if (!nI || !nJ) return null;
+            const x1 = toX(nI.x);
+            const y1 = toY(nI.y);
+            const x2 = toX(nJ.x);
+            const y2 = toY(nJ.y);
+            const mx = (x1 + x2) / 2;
+            const my = (y1 + y2) / 2;
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const len = Math.hypot(dx, dy);
+            if (len < 1) return null;
+            const sec = getActualMemberSectionCm(bf);
+            const halfW = Math.max(2.5, Math.min(7, (sec.b / 100) * scale * 0.5));
+            const nx = (-dy / len) * halfW;
+            const ny = (dx / len) * halfW;
+
+            const touchesCol =
+              colNodeCoordKeys.has(`${Math.round(nI.x * 2)}:${Math.round(nI.y * 2)}`) ||
+              colNodeCoordKeys.has(`${Math.round(nJ.x * 2)}:${Math.round(nJ.y * 2)}`);
+            const isSel = pickedFrameId === bf.id;
+            const isHov = hoveredFrameId === bf.id;
+            const strokeColor = isSel
+              ? '#00ff00'
+              : isHov
+                ? '#ffffff'
+                : touchesCol
+                  ? '#ff00ff'
+                  : '#00ffff';
+
+            let angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+            if (angleDeg > 90) angleDeg -= 180;
+            if (angleDeg < -90) angleDeg += 180;
+            const shortLbl = bf.label.replace(new RegExp(`^${plan.story}-`, 'i'), '');
+
+            return (
+              <g
+                key={bf.id}
+                className="cursor-pointer"
+                onMouseEnter={() => setHoveredFrameId(bf.id)}
+                onMouseLeave={() => setHoveredFrameId(null)}
+                onClick={() => setPickedFrameId(bf.id)}
+                onDoubleClick={() => onInspectFrame(bf)}
+              >
+                {/* Beam twin outline */}
+                <line
+                  x1={x1 + nx}
+                  y1={y1 + ny}
+                  x2={x2 + nx}
+                  y2={y2 + ny}
+                  stroke={strokeColor}
+                  strokeWidth={isSel || isHov ? 2.1 : 1.25}
+                />
+                <line
+                  x1={x1 - nx}
+                  y1={y1 - ny}
+                  x2={x2 - nx}
+                  y2={y2 - ny}
+                  stroke={strokeColor}
+                  strokeWidth={isSel || isHov ? 2.1 : 1.25}
+                />
+                {/* Invisible wider hit target */}
+                <line
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                  stroke="transparent"
+                  strokeWidth="14"
+                />
+                {len > 55 && (
+                  <text
+                    x={mx}
+                    y={my - halfW - 4}
+                    textAnchor="middle"
+                    fill={isSel ? '#00ff00' : '#00ff00'}
+                    fontSize="9.5"
+                    fontFamily="JetBrains Mono, monospace"
+                    transform={`rotate(${angleDeg.toFixed(1)}, ${mx}, ${my})`}
+                  >
+                    {shortLbl} ({sec.b}x{sec.h})
+                  </text>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Columns (Yellow solid/outlined squares) */}
+          {storyCols.map((cf) => {
+            const nI = nodeMap.get(cf.nodeI);
+            const nJ = nodeMap.get(cf.nodeJ);
+            if (!nI || !nJ) return null;
+            const cx = toX((nI.x + nJ.x) / 2);
+            const cy = toY((nI.y + nJ.y) / 2);
+            const sec = getActualMemberSectionCm(cf);
+            const cw = Math.max(10, Math.min(24, (sec.b / 100) * scale));
+            const ch = Math.max(10, Math.min(24, (sec.h / 100) * scale));
+            const isSel = pickedFrameId === cf.id;
+            const isHov = hoveredFrameId === cf.id;
+            const shortLbl = cf.label.replace(new RegExp(`^${plan.story}-`, 'i'), '');
+
+            return (
+              <g
+                key={cf.id}
+                className="cursor-pointer"
+                onMouseEnter={() => setHoveredFrameId(cf.id)}
+                onMouseLeave={() => setHoveredFrameId(null)}
+                onClick={() => setPickedFrameId(cf.id)}
+                onDoubleClick={() => onInspectFrame(cf)}
+              >
+                <rect
+                  x={cx - cw / 2}
+                  y={cy - ch / 2}
+                  width={cw}
+                  height={ch}
+                  fill={isSel ? '#00ff00' : '#ffff00'}
+                  fillOpacity={isSel ? 0.5 : 0.28}
+                  stroke={isSel ? '#00ff00' : isHov ? '#ffffff' : '#ffff00'}
+                  strokeWidth={isSel || isHov ? 2.2 : 1.4}
+                />
+                <text
+                  x={cx + cw / 2 + 4}
+                  y={cy + ch / 2 + 10}
+                  textAnchor="start"
+                  fill="#ffff00"
+                  fontSize="9.5"
+                  fontWeight="600"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {shortLbl}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Bottom Centered Cyan Underlined Drawing Title */}
+          <text
+            x={svgW / 2}
+            y={svgH - 28}
+            textAnchor="middle"
+            fill="#00ffff"
+            fontSize="18"
+            fontWeight="600"
+            fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+          >
+            {plan.label} (EL. +{plan.elevation.toFixed(2)}m)
+          </text>
+          <line
+            x1={svgW / 2 - 140}
+            y1={svgH - 22}
+            x2={svgW / 2 + 140}
+            y2={svgH - 22}
+            stroke="#00ffff"
+            strokeWidth="1.2"
+          />
+        </svg>
+      </div>
+      <div className="text-[11px] text-slate-400">
+        提示：單擊平面圖上任一梁或柱即可檢視構件資訊，雙擊可直接跳轉至該構件之配筋詳圖。
+      </div>
+    </div>
+  );
+};
+
+/**
+ * 3. 立面圖 (CAD Column-Line Frame Elevation View)
+ */
+export const FrameElevationCadView: React.FC<{
+  model: StructuralModel;
+  catalog: DrawingCatalog;
+  elevation: ElevationSheetItem;
+  onInspectFrame: (frame: FrameDef) => void;
+  onLocateIn3D: (frameId: string) => void;
+}> = ({ model, catalog, elevation, onInspectFrame, onLocateIn3D }) => {
+  const [pickedFrameId, setPickedFrameId] = useState<string | null>(null);
+  const [hoveredFrameId, setHoveredFrameId] = useState<string | null>(null);
+
+  const nodeMap = useMemo(
+    () => new Map<string, NodeDef>(model.nodes.map((n) => [n.id, n])),
+    [model.nodes]
+  );
+
+  // Axis frames: if direction === 'X' (constant X), horizontal coordinate is Y; if direction === 'Y' (constant Y), horizontal coordinate is X
+  const axisFrames = useMemo(() => {
+    return model.frames.filter((f) => {
+      const nI = nodeMap.get(f.nodeI);
+      const nJ = nodeMap.get(f.nodeJ);
+      if (!nI || !nJ) return false;
+      if (elevation.direction === 'X') {
+        return (
+          Math.abs(nI.x - elevation.coord) <= GRID_MATCH_TOL &&
+          Math.abs(nJ.x - elevation.coord) <= GRID_MATCH_TOL
+        );
+      }
+      return (
+        Math.abs(nI.y - elevation.coord) <= GRID_MATCH_TOL &&
+        Math.abs(nJ.y - elevation.coord) <= GRID_MATCH_TOL
+      );
+    });
+  }, [model.frames, nodeMap, elevation]);
+
+  const perpAxes = elevation.direction === 'X' ? catalog.yAxes : catalog.xAxes;
+  const getHoriz = (n: NodeDef) => (elevation.direction === 'X' ? n.y : n.x);
+
+  const bounds = useMemo(() => {
+    const hs: number[] = perpAxes.map((a) => a.coord);
+    const zs: number[] = [0, ...catalog.storiesTopDown.map((s) => s.elevation)];
+    for (const f of axisFrames) {
+      const nI = nodeMap.get(f.nodeI);
+      const nJ = nodeMap.get(f.nodeJ);
+      if (nI) {
+        hs.push(getHoriz(nI));
+        zs.push(nI.z);
+      }
+      if (nJ) {
+        hs.push(getHoriz(nJ));
+        zs.push(nJ.z);
+      }
+    }
+    const minH = hs.length ? Math.min(...hs) : 0;
+    const maxH = hs.length ? Math.max(...hs) : 20;
+    const minZ = zs.length ? Math.min(...zs) : 0;
+    const maxZ = zs.length ? Math.max(...zs) : 20;
+    return {
+      minH,
+      maxH,
+      minZ,
+      maxZ,
+      spanH: Math.max(maxH - minH, 4),
+      spanZ: Math.max(maxZ - minZ, 4),
+    };
+  }, [perpAxes, catalog.storiesTopDown, axisFrames, nodeMap, elevation.direction]);
+
+  const svgW = 1120;
+  const svgH = 720;
+  const padL = 128;
+  const padR = 70;
+  const padT = 82;
+  const padB = 90;
+  const drawW = svgW - padL - padR;
+  const drawH = svgH - padT - padB;
+  const scale = Math.min(drawW / bounds.spanH, drawH / bounds.spanZ);
+  const offX = padL + (drawW - bounds.spanH * scale) / 2;
+  const offY = padT + (drawH - bounds.spanZ * scale) / 2;
+
+  const toX = (h: number) => offX + (h - bounds.minH) * scale;
+  const toY = (z: number) => offY + (bounds.maxZ - z) * scale;
+
+  const pickedFrame = useMemo(
+    () => (pickedFrameId ? axisFrames.find((f) => f.id === pickedFrameId) || null : null),
+    [pickedFrameId, axisFrames]
+  );
+
+  const beamFrames = axisFrames.filter((f) => f.type === 'beam');
+  const colFrames = axisFrames.filter((f) => f.type === 'column');
+
+  return (
+    <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="text-sm font-semibold text-slate-100">{elevation.label}</span>
+          <span className="text-xs font-mono text-slate-400">
+            {elevation.direction} = {elevation.coord.toFixed(2)}m · 梁 {beamFrames.length} 支 · 柱 {colFrames.length} 支
+          </span>
+        </div>
+        {pickedFrame && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-mono text-cyan-300">
+              已選：{pickedFrame.story} {pickedFrame.label} ({pickedFrame.section})
+            </span>
+            <button
+              type="button"
+              onClick={() => onInspectFrame(pickedFrame)}
+              className="px-2.5 py-1 text-xs font-semibold rounded bg-sky-500 text-slate-950 hover:bg-sky-400 transition-colors"
+            >
+              檢視配筋詳圖
+            </button>
+            <button
+              type="button"
+              onClick={() => onLocateIn3D(pickedFrame.id)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded bg-slate-800 text-slate-200 hover:bg-slate-700"
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+              <span>3D</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="rounded-md bg-black border border-slate-800 overflow-hidden">
+        <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto block select-none bg-black">
+          <rect x="0" y="0" width={svgW} height={svgH} fill="#000000" />
+
+          {/* Vertical Grid Lines & Top Bubbles */}
+          {perpAxes.map((ax) => {
+            const gx = toX(ax.coord);
+            return (
+              <g key={`el-gx-${ax.id}`}>
+                <line
+                  x1={gx}
+                  y1={padT - 12}
+                  x2={gx}
+                  y2={toY(bounds.minZ) + 14}
+                  stroke="#334155"
+                  strokeWidth="0.9"
+                  strokeDasharray="8 4 2 4"
+                />
+                <circle cx={gx} cy={padT - 28} r={14} fill="#000000" stroke="#00ffff" strokeWidth="1.2" />
+                <text
+                  x={gx}
+                  y={padT - 24}
+                  textAnchor="middle"
+                  fill="#00ffff"
+                  fontSize="11.5"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {ax.id}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Horizontal Story Elevation Lines & Story Heights */}
+          {catalog.storiesTopDown.map((st) => {
+            const sy = toY(st.elevation);
+            return (
+              <g key={`el-st-${st.name}`}>
+                <line
+                  x1={padL - 36}
+                  y1={sy}
+                  x2={svgW - padR + 18}
+                  y2={sy}
+                  stroke="#1e293b"
+                  strokeWidth="0.8"
+                  strokeDasharray="6 4"
+                />
+                <text
+                  x={padL - 44}
+                  y={sy + 4}
+                  textAnchor="end"
+                  fill="#00ffff"
+                  fontSize="11.5"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {st.name}
+                </text>
+                <text
+                  x={padL - 44}
+                  y={sy + 15}
+                  textAnchor="end"
+                  fill="#64748b"
+                  fontSize="9"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  +{st.elevation.toFixed(1)}m
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Ground / Base Line */}
+          <g>
+            <line
+              x1={padL - 36}
+              y1={toY(bounds.minZ)}
+              x2={svgW - padR + 24}
+              y2={toY(bounds.minZ)}
+              stroke="#ffff00"
+              strokeWidth="1.4"
+            />
+            <text
+              x={padL - 44}
+              y={toY(bounds.minZ) + 4}
+              textAnchor="end"
+              fill="#ffff00"
+              fontSize="11"
+              fontWeight="600"
+              fontFamily="JetBrains Mono, monospace"
+            >
+              GL / BASE
+            </text>
+          </g>
+
+          {/* Columns (Yellow) */}
+          {colFrames.map((cf) => {
+            const nI = nodeMap.get(cf.nodeI);
+            const nJ = nodeMap.get(cf.nodeJ);
+            if (!nI || !nJ) return null;
+            const x = toX((getHoriz(nI) + getHoriz(nJ)) / 2);
+            const yTop = toY(Math.max(nI.z, nJ.z));
+            const yBot = toY(Math.min(nI.z, nJ.z));
+            const sec = getActualMemberSectionCm(cf);
+            const wPx = Math.max(8, Math.min(20, (sec.b / 100) * scale));
+            const isSel = pickedFrameId === cf.id;
+            const isHov = hoveredFrameId === cf.id;
+            return (
+              <g
+                key={cf.id}
+                className="cursor-pointer"
+                onMouseEnter={() => setHoveredFrameId(cf.id)}
+                onMouseLeave={() => setHoveredFrameId(null)}
+                onClick={() => setPickedFrameId(cf.id)}
+                onDoubleClick={() => onInspectFrame(cf)}
+              >
+                <rect
+                  x={x - wPx / 2}
+                  y={yTop}
+                  width={wPx}
+                  height={Math.max(4, yBot - yTop)}
+                  fill={isSel ? '#00ff00' : '#ffff00'}
+                  fillOpacity={isSel ? 0.3 : 0.14}
+                  stroke={isSel ? '#00ff00' : isHov ? '#ffffff' : '#ffff00'}
+                  strokeWidth={isSel || isHov ? 2 : 1.2}
+                />
+                {yBot - yTop > 28 && (
+                  <text
+                    x={x + wPx / 2 + 4}
+                    y={(yTop + yBot) / 2 + 3}
+                    textAnchor="start"
+                    fill="#ffff00"
+                    fontSize="8.8"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {cf.section}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Beams (Magenta) */}
+          {beamFrames.map((bf) => {
+            const nI = nodeMap.get(bf.nodeI);
+            const nJ = nodeMap.get(bf.nodeJ);
+            if (!nI || !nJ) return null;
+            const x1 = toX(Math.min(getHoriz(nI), getHoriz(nJ)));
+            const x2 = toX(Math.max(getHoriz(nI), getHoriz(nJ)));
+            const yTop = toY((nI.z + nJ.z) / 2);
+            const sec = getActualMemberSectionCm(bf);
+            const hPx = Math.max(7, Math.min(18, (sec.h / 100) * scale));
+            const isSel = pickedFrameId === bf.id;
+            const isHov = hoveredFrameId === bf.id;
+            const shortLbl = bf.label.replace(new RegExp(`^${bf.story}-`, 'i'), '');
+
+            return (
+              <g
+                key={bf.id}
+                className="cursor-pointer"
+                onMouseEnter={() => setHoveredFrameId(bf.id)}
+                onMouseLeave={() => setHoveredFrameId(null)}
+                onClick={() => setPickedFrameId(bf.id)}
+                onDoubleClick={() => onInspectFrame(bf)}
+              >
+                <rect
+                  x={x1}
+                  y={yTop}
+                  width={Math.max(4, x2 - x1)}
+                  height={hPx}
+                  fill={isSel ? '#00ff00' : '#ff00ff'}
+                  fillOpacity={isSel ? 0.35 : 0.18}
+                  stroke={isSel ? '#00ff00' : isHov ? '#ffffff' : '#ff00ff'}
+                  strokeWidth={isSel || isHov ? 2 : 1.25}
+                />
+                {x2 - x1 > 58 && (
+                  <text
+                    x={(x1 + x2) / 2}
+                    y={yTop - 4}
+                    textAnchor="middle"
+                    fill="#00ff00"
+                    fontSize="9"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {shortLbl} ({sec.b}x{sec.h})
+                  </text>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Bottom Centered Cyan Underlined Drawing Title */}
+          <text
+            x={svgW / 2}
+            y={svgH - 28}
+            textAnchor="middle"
+            fill="#00ffff"
+            fontSize="18"
+            fontWeight="600"
+            fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+          >
+            {elevation.label} ({elevation.direction}={elevation.coord.toFixed(1)}m)
+          </text>
+          <line
+            x1={svgW / 2 - 140}
+            y1={svgH - 22}
+            x2={svgW / 2 + 140}
+            y2={svgH - 22}
+            stroke="#00ffff"
+            strokeWidth="1.2"
+          />
+        </svg>
+      </div>
+      <div className="text-[11px] text-slate-400">
+        提示：單擊立面圖上任一梁或柱即可檢視構件資訊，雙擊可直接開啟該構件配筋詳圖。
+      </div>
+    </div>
+  );
+};
+
+/**
+ * 4. 柱斷面表 (Taiwan RC Column Cross-Section Schedule Sheet)
+ */
+export const ColumnScheduleCadView: React.FC<{
+  sheet: ColumnScheduleSheetItem;
+  selectedFrameId: string | null;
+  params: ConcreteDesignParams;
+  onSelectColumnFrame: (frameId: string) => void;
+}> = ({ sheet, selectedFrameId, params, onSelectColumnFrame }) => {
+  const numCols = Math.max(sheet.stacks.length, 1);
+  const numRows = Math.max(sheet.stories.length, 1);
+  const storyColW = 92;
+  const colW = 200;
+  const headerH = 54;
+  const rowH = 148;
+  const pad = 24;
+  const svgW = pad * 2 + storyColW + numCols * colW;
+  const svgH = pad * 2 + headerH + numRows * rowH + 56;
+
+  return (
+    <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="text-sm font-semibold text-slate-100">{sheet.label}</span>
+          <span className="text-xs font-mono text-slate-400">
+            柱編號 {sheet.rangeSummary} · 共 {sheet.stories.length} 層 · 點擊任一柱斷面檢視 P-M 曲線與規範檢核
+          </span>
+        </div>
+        <span className="text-[11px] font-mono text-emerald-400">
+          f&apos;c={params.fc} · fy={params.fy} · {params.seismicClass}
+        </span>
+      </div>
+
+      <div className="rounded-md bg-black border border-slate-800 overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${svgW} ${svgH}`}
+          className="w-full min-w-[760px] h-auto block select-none bg-black"
+        >
+          <rect x="0" y="0" width={svgW} height={svgH} fill="#000000" />
+
+          {/* Outer table border */}
+          <rect
+            x={pad}
+            y={pad}
+            width={storyColW + numCols * colW}
+            height={headerH + numRows * rowH}
+            fill="none"
+            stroke="#00ff00"
+            strokeWidth="1.5"
+          />
+
+          {/* Header row separator */}
+          <line
+            x1={pad}
+            y1={pad + headerH}
+            x2={pad + storyColW + numCols * colW}
+            y2={pad + headerH}
+            stroke="#00ff00"
+            strokeWidth="1.3"
+          />
+
+          {/* Story column vertical separator */}
+          <line
+            x1={pad + storyColW}
+            y1={pad}
+            x2={pad + storyColW}
+            y2={pad + headerH + numRows * rowH}
+            stroke="#00ff00"
+            strokeWidth="1.2"
+          />
+
+          <text
+            x={pad + storyColW / 2}
+            y={pad + headerH / 2 + 5}
+            textAnchor="middle"
+            fill="#00ffff"
+            fontSize="14"
+            fontWeight="700"
+            fontFamily="'Noto Sans TC', sans-serif"
+          >
+            樓層 \ 柱號
+          </text>
+
+          {/* Column stack headers */}
+          {sheet.stacks.map((stack, ci) => {
+            const x0 = pad + storyColW + ci * colW;
+            return (
+              <g key={`ch-${stack.stackId}`}>
+                {ci > 0 && (
+                  <line
+                    x1={x0}
+                    y1={pad}
+                    x2={x0}
+                    y2={pad + headerH + numRows * rowH}
+                    stroke="#00ff00"
+                    strokeWidth="0.95"
+                  />
+                )}
+                <text
+                  x={x0 + colW / 2}
+                  y={pad + 23}
+                  textAnchor="middle"
+                  fill="#00ffff"
+                  fontSize="15"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {stack.stackId}
+                </text>
+                <text
+                  x={x0 + colW / 2}
+                  y={pad + 42}
+                  textAnchor="middle"
+                  fill="#ffff00"
+                  fontSize="11"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  柱線 {stack.gridTag}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Story rows & Column section cells */}
+          {sheet.stories.map((storyName, ri) => {
+            const y0 = pad + headerH + ri * rowH;
+            return (
+              <g key={`cr-${storyName}`}>
+                {ri > 0 && (
+                  <line
+                    x1={pad}
+                    y1={y0}
+                    x2={pad + storyColW + numCols * colW}
+                    y2={y0}
+                    stroke="#00ff00"
+                    strokeWidth="0.95"
+                  />
+                )}
+                <text
+                  x={pad + storyColW / 2}
+                  y={y0 + rowH / 2 + 5}
+                  textAnchor="middle"
+                  fill="#00ffff"
+                  fontSize="15"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {storyName}
+                </text>
+
+                {sheet.stacks.map((stack, ci) => {
+                  const x0 = pad + storyColW + ci * colW;
+                  const cell = stack.byStory[storyName];
+                  if (!cell) {
+                    return (
+                      <text
+                        key={`empty-${ci}`}
+                        x={x0 + colW / 2}
+                        y={y0 + rowH / 2 + 4}
+                        textAnchor="middle"
+                        fill="#475569"
+                        fontSize="12"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        —
+                      </text>
+                    );
+                  }
+
+                  const { frame, design } = cell;
+                  const isSel = selectedFrameId === frame.id;
+                  const maxDim = Math.max(design.b, design.h, 60);
+                  const secScale = 64 / maxDim;
+                  const dw = design.b * secScale;
+                  const dh = design.h * secScale;
+                  const sx = x0 + (colW - dw) / 2;
+                  const sy = y0 + 16 + (68 - dh) / 2;
+                  const inset = Math.max(3, (params.cover + design.stirrupBar.db / 2) * secScale);
+                  const barR = Math.max(1.8, (design.mainBar.db / 2) * secScale);
+
+                  return (
+                    <g
+                      key={`cell-${frame.id}`}
+                      className="cursor-pointer"
+                      onClick={() => onSelectColumnFrame(frame.id)}
+                    >
+                      <rect
+                        x={x0 + 2}
+                        y={y0 + 2}
+                        width={colW - 4}
+                        height={rowH - 4}
+                        fill={isSel ? '#0284c7' : 'transparent'}
+                        fillOpacity={isSel ? 0.22 : 0}
+                        stroke={isSel ? '#38bdf8' : 'none'}
+                        strokeWidth={isSel ? 1.5 : 0}
+                      />
+                      {/* Concrete outline (Yellow) */}
+                      <rect
+                        x={sx}
+                        y={sy}
+                        width={dw}
+                        height={dh}
+                        fill="none"
+                        stroke="#ffff00"
+                        strokeWidth="1.25"
+                      />
+                      {/* Seismic hoop + crossties (Green) */}
+                      <rect
+                        x={sx + inset}
+                        y={sy + inset}
+                        width={Math.max(4, dw - inset * 2)}
+                        height={Math.max(4, dh - inset * 2)}
+                        rx="2"
+                        fill="none"
+                        stroke="#00ff00"
+                        strokeWidth="0.95"
+                      />
+                      {design.legsX >= 3 && (
+                        <line
+                          x1={sx + inset}
+                          y1={sy + dh / 2}
+                          x2={sx + dw - inset}
+                          y2={sy + dh / 2}
+                          stroke="#00ff00"
+                          strokeWidth="0.85"
+                        />
+                      )}
+                      {design.legsY >= 3 && (
+                        <line
+                          x1={sx + dw / 2}
+                          y1={sy + inset}
+                          x2={sx + dw / 2}
+                          y2={sy + dh - inset}
+                          stroke="#00ff00"
+                          strokeWidth="0.85"
+                        />
+                      )}
+                      {/* Main longitudinal bars (Red) */}
+                      {design.barCoords.map((pt, bi) => (
+                        <circle
+                          key={bi}
+                          cx={sx + pt.x * secScale}
+                          cy={sy + (design.h - pt.y) * secScale}
+                          r={barR}
+                          fill="#ff0000"
+                        />
+                      ))}
+
+                      {/* Metric CAD Callouts */}
+                      <text
+                        x={x0 + colW / 2}
+                        y={y0 + 102}
+                        textAnchor="middle"
+                        fill="#00ffff"
+                        fontSize="11.5"
+                        fontWeight="600"
+                        fontFamily="'Times New Roman', JetBrains Mono, serif"
+                      >
+                        {design.b}x{design.h} · {design.totalBars}-{design.mainBar.metricName}
+                      </text>
+                      <text
+                        x={x0 + colW / 2}
+                        y={y0 + 119}
+                        textAnchor="middle"
+                        fill="#00ff00"
+                        fontSize="10.8"
+                        fontFamily="'Times New Roman', JetBrains Mono, serif"
+                      >
+                        箍筋 {design.stirrupBar.metricName}@{design.stirrupSpacingEndCm}/{design.stirrupSpacingMidCm} ({design.legsX}x{design.legsY}肢)
+                      </text>
+                      <text
+                        x={x0 + colW / 2}
+                        y={y0 + 135}
+                        textAnchor="middle"
+                        fill={design.allPassed ? '#94a3b8' : '#ef4444'}
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        ρ={(design.rhoG * 100).toFixed(2)}% · D/C={design.pmUtilization.toFixed(2)}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })}
+
+          {/* Sheet Title */}
+          <text
+            x={svgW / 2}
+            y={svgH - 22}
+            textAnchor="middle"
+            fill="#00ffff"
+            fontSize="18"
+            fontWeight="600"
+            fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+          >
+            {sheet.label} ({sheet.rangeSummary})
+          </text>
+          <line
+            x1={svgW / 2 - 120}
+            y1={svgH - 16}
+            x2={svgW / 2 + 120}
+            y2={svgH - 16}
+            stroke="#00ffff"
+            strokeWidth="1.2"
+          />
+        </svg>
+      </div>
+    </div>
+  );
+};
