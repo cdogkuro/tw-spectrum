@@ -66,6 +66,7 @@ function deriveInitialConcreteParams(
     fc: snappedFc,
     fy,
     fyt,
+    allowedStirrupSpacings: nextModel.midasRebarByFrame ? undefined : base.allowedStirrupSpacings,
     overrideB: undefined,
     overrideH: undefined,
   };
