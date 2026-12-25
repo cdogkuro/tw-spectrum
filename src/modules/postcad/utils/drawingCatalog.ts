@@ -781,6 +781,8 @@ export function buildDrawingCatalog(
       jointSupports: merged.jointSupports,
       jointLabels: merged.jointLabels,
       jointWidthsCm: merged.jointWidthsCm,
+      leftContinues: merged.leftContinues,
+      rightContinues: merged.rightContinues,
     };
 
     let entry = lineMap.get(lineKey);

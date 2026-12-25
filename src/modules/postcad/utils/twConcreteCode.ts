@@ -83,7 +83,8 @@ export const DEFAULT_CONCRETE_PARAMS: ConcreteDesignParams = {
   preferredBeamBar: '#8',
   preferredColBar: '#8',
   preferredStirrup: '#4',
-  allowedStirrupSpacings: [...DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM],
+  // undefined = auto: preserve exact Midas Gen spacing in 'midas' mode, snap to DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM in 'recalc' mode
+  allowedStirrupSpacings: undefined,
 };
 
 export interface CodeCheckItem {
@@ -102,10 +103,14 @@ export interface BeamZoneRebar {
   asBotReq: number; // cm^2
   topCount: number;
   topBar: RebarSpec;
+  /** Optional distinct bar spec for top Layer 2 when Midas Gen specifies different diameter */
+  topBar2?: RebarSpec;
   topLayers: [number, number]; // [outer row, inner row]
   topProvided: number; // cm^2
   botCount: number;
   botBar: RebarSpec;
+  /** Optional distinct bar spec for bottom Layer 2 when Midas Gen specifies different diameter */
+  botBar2?: RebarSpec;
   botLayers: [number, number];
   botProvided: number; // cm^2
   phiMnTopKnm: number;
@@ -134,8 +139,10 @@ export interface BeamRebarDesignResult {
   };
   stirrupBar: RebarSpec;
   stirrupLegs: number;
-  endZoneLengthCm: number; // 2h confinement length
-  stirrupSpacingEndCm: number; // s0
+  endZoneLengthCm: number; // 2h (or max(2h, Ln/4) in Midas Gen) confinement length
+  stirrupSpacingEndCm: number; // s0 (governing end spacing)
+  stirrupSpacingLeftCm?: number; // optional distinct left-end spacing (Midas Gen End I)
+  stirrupSpacingRightCm?: number; // optional distinct right-end spacing (Midas Gen End J)
   stirrupSpacingMidCm: number; // s_mid
   vuMaxKnm: number; // actually kN
   vcKn: number;
@@ -152,6 +159,10 @@ export interface BeamRebarDesignResult {
   leftColWidthCm?: number;
   /** Actual right support column width along beam axis (cm) */
   rightColWidthCm?: number;
+  /** True when another beam continues past the left support column (interior support condition) */
+  leftContinues?: boolean;
+  /** True when another beam continues past the right support column (interior support condition) */
+  rightContinues?: boolean;
   /** Constituent sub-element frame IDs when merged across intermediate secondary beam(s) */
   mergedFrameIds?: string[];
   /** Constituent sub-element labels when merged across intermediate secondary beam(s) */
@@ -500,9 +511,13 @@ export function designConcreteBeam(
     7.5,
     Math.min(Math.floor(Math.min(sMaxEndCode, sReqEnd) * 2) / 2, 15)
   );
+  const codeAllowedSpacings =
+    params.allowedStirrupSpacings !== undefined
+      ? params.allowedStirrupSpacings
+      : DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM;
   const stirrupSpacingEndCm = snapConservativeStirrupSpacing(
     rawEndCm,
-    params.allowedStirrupSpacings
+    codeAllowedSpacings
   );
 
   // Mid-span spacing <= d/2 (uses interior bay shear envelope to safely resist secondary-beam point loads)
@@ -518,7 +533,7 @@ export function designConcreteBeam(
   );
   const stirrupSpacingMidCm = snapConservativeStirrupSpacing(
     rawMidCm,
-    params.allowedStirrupSpacings
+    codeAllowedSpacings
   );
 
   const vsProvEndKgf = (av * params.fyt * d) / stirrupSpacingEndCm;
@@ -959,16 +974,23 @@ function buildBeamFromMidasRebar(
   const rhoTensionCtrl = 0.85 * beta1 * (params.fc / params.fy) * (0.003 / (0.003 + 0.005));
   const rhoMax = Math.min(params.seismicClass === 'SMRF' ? 0.025 : 0.03, rhoTensionCtrl);
 
-  const stEnd = midas.iSection.mainStirrup || midas.jSection.mainStirrup || midas.mSection.mainStirrup;
-  const stMid = midas.mSection.mainStirrup || stEnd;
-  const stirrupBar = getRebarSpecByName(stEnd?.rebarName || params.preferredStirrup);
-  const stirrupLegs = Math.max(2, stEnd?.number || 2);
-  const rawEndSpacingCm = stEnd?.spacingCm || 15;
-  const rawMidSpacingCm = stMid?.spacingCm || rawEndSpacingCm;
-  const stirrupSpacingEndCm = snapConservativeStirrupSpacing(
-    rawEndSpacingCm,
+  const stLeft = midas.iSection.mainStirrup || midas.jSection.mainStirrup || midas.mSection.mainStirrup;
+  const stRight = midas.jSection.mainStirrup || stLeft;
+  const stMid = midas.mSection.mainStirrup || stLeft;
+  const stirrupBar = getRebarSpecByName(stLeft?.rebarName || params.preferredStirrup);
+  const stirrupLegs = Math.max(2, stLeft?.number || stRight?.number || 2);
+  const rawLeftSpacingCm = stLeft?.spacingCm || 15;
+  const rawRightSpacingCm = stRight?.spacingCm || rawLeftSpacingCm;
+  const rawMidSpacingCm = stMid?.spacingCm || Math.min(rawLeftSpacingCm, rawRightSpacingCm);
+  const stirrupSpacingLeftCm = snapConservativeStirrupSpacing(
+    rawLeftSpacingCm,
     params.allowedStirrupSpacings
   );
+  const stirrupSpacingRightCm = snapConservativeStirrupSpacing(
+    rawRightSpacingCm,
+    params.allowedStirrupSpacings
+  );
+  const stirrupSpacingEndCm = Math.min(stirrupSpacingLeftCm, stirrupSpacingRightCm);
   const stirrupSpacingMidCm = snapConservativeStirrupSpacing(
     rawMidSpacingCm,
     params.allowedStirrupSpacings
@@ -990,17 +1012,29 @@ function buildBeamFromMidasRebar(
     muPos: number
   ): BeamZoneRebar => {
     const topAll = [...sec.topCornerBars, ...sec.topMiddleBars];
-    const topBar = getRebarSpecByName(topAll[0]?.rebarName || params.preferredBeamBar);
-    const topL1 = topAll.filter((x) => x.layer <= 1).reduce((s, x) => s + x.number, 0);
-    const topL2 = topAll.filter((x) => x.layer >= 2).reduce((s, x) => s + x.number, 0);
+    const topL1Bars = topAll.filter((x) => x.layer <= 1);
+    const topL2Bars = topAll.filter((x) => x.layer >= 2);
+    const topBar = getRebarSpecByName(
+      topL1Bars[0]?.rebarName || topAll[0]?.rebarName || params.preferredBeamBar
+    );
+    const topBar2 =
+      topL2Bars.length > 0 ? getRebarSpecByName(topL2Bars[0].rebarName) : undefined;
+    const topL1 = topL1Bars.reduce((s, x) => s + x.number, 0);
+    const topL2 = topL2Bars.reduce((s, x) => s + x.number, 0);
     const topCount = Math.max(2, topL1 + topL2);
     const topProvided = Number(
       topAll.reduce((s, x) => s + x.number * getRebarSpecByName(x.rebarName).area, 0).toFixed(2)
     );
 
-    const botBar = getRebarSpecByName(sec.bottomBars[0]?.rebarName || topBar.metricName);
-    const botL1 = sec.bottomBars.filter((x) => x.layer <= 1).reduce((s, x) => s + x.number, 0);
-    const botL2 = sec.bottomBars.filter((x) => x.layer >= 2).reduce((s, x) => s + x.number, 0);
+    const botL1Bars = sec.bottomBars.filter((x) => x.layer <= 1);
+    const botL2Bars = sec.bottomBars.filter((x) => x.layer >= 2);
+    const botBar = getRebarSpecByName(
+      botL1Bars[0]?.rebarName || sec.bottomBars[0]?.rebarName || topBar.metricName
+    );
+    const botBar2 =
+      botL2Bars.length > 0 ? getRebarSpecByName(botL2Bars[0].rebarName) : undefined;
+    const botL1 = botL1Bars.reduce((s, x) => s + x.number, 0);
+    const botL2 = botL2Bars.reduce((s, x) => s + x.number, 0);
     const botCount = Math.max(2, botL1 + botL2);
     const botProvided = Number(
       sec.bottomBars.reduce((s, x) => s + x.number * getRebarSpecByName(x.rebarName).area, 0).toFixed(2)
@@ -1030,10 +1064,12 @@ function buildBeamFromMidasRebar(
       asBotReq: Number(asBotReq.toFixed(2)),
       topCount,
       topBar,
+      topBar2,
       topLayers: [Math.max(2, topL1), topL2],
       topProvided: topProvided > 0 ? topProvided : Number((topCount * topBar.area).toFixed(2)),
       botCount,
       botBar,
+      botBar2,
       botLayers: [Math.max(2, botL1), botL2],
       botProvided: botProvided > 0 ? botProvided : Number((botCount * botBar.area).toFixed(2)),
       phiMnTopKnm: calcPhiMnKnm(topProvided || topCount * topBar.area, b, dTop, params.fc, params.fy),
@@ -1055,7 +1091,11 @@ function buildBeamFromMidasRebar(
   const vsProvEndKgf = (av * params.fyt * d) / Math.max(stirrupSpacingEndCm, 1);
   const phiVnEndKn = Number(((phiV * (vcEndKgf + vsProvEndKgf)) / KN_TO_KGF).toFixed(1));
   const vsReqKgf = Math.max(0, (vuMaxKn * KN_TO_KGF) / phiV - vcEndKgf);
-  const endZoneLengthCm = Math.min(Math.round(2 * h), Math.round(lengthCm * 0.35));
+  // Midas Gen I/M/J beam shear design partitions end zone to max(2h, Ln/4)
+  const endZoneLengthCm = Math.min(
+    Math.round(Math.max(2 * h, lengthCm * 0.25)),
+    Math.round(lengthCm * 0.35)
+  );
 
   const maxRho = Math.max(left.rhoTop, left.rhoBot, mid.rhoTop, mid.rhoBot, right.rhoTop, right.rhoBot);
   const minRho = Math.min(left.rhoTop, left.rhoBot, mid.rhoTop, mid.rhoBot, right.rhoTop, right.rhoBot);
@@ -1130,6 +1170,8 @@ function buildBeamFromMidasRebar(
     stirrupLegs,
     endZoneLengthCm,
     stirrupSpacingEndCm,
+    stirrupSpacingLeftCm,
+    stirrupSpacingRightCm,
     stirrupSpacingMidCm,
     vuMaxKnm: Number(vuMaxKn.toFixed(1)),
     vcKn: Number((vcEndKgf / KN_TO_KGF).toFixed(1)),
@@ -1848,6 +1890,10 @@ export interface ColumnToColumnBeamChainResult {
   jointLabels: Array<string | null>;
   /** Actual support column widths along the beam axis in cm (length = bays.length + 1) */
   jointWidthsCm: number[];
+  /** True when another beam continues past the chain's leftmost column (e.g., skewed/stepped continuation) */
+  leftContinues: boolean;
+  /** True when another beam continues past the chain's rightmost column (e.g., skewed/stepped continuation) */
+  rightContinues: boolean;
 }
 
 /**
@@ -1874,11 +1920,62 @@ export function buildColumnToColumnBeamChain(
       jointSupports: [],
       jointLabels: [],
       jointWidthsCm: [],
+      leftContinues: false,
+      rightContinues: false,
     };
   }
 
   const rawJointCols = getContinuousBeamJointColumns(model, chain);
-  const { reversedFlags } = reconstructOrderedChainNodes(model, chain);
+  const { jointNodes, reversedFlags, ux, uy } = reconstructOrderedChainNodes(model, chain);
+
+  // Detect whether another beam continues past the chain's outermost left/right column
+  // (e.g., an angled/skewed or slightly eccentric continuation not merged into this straight axis)
+  const nodeMap = new Map(model.nodes.map((nd) => [nd.id, nd]));
+  const chainIdSet = new Set(chain.map((f) => f.id));
+  const checkEndContinuation = (
+    endPt: { id: string; x: number; y: number; z: number } | null,
+    colWidthCm: number,
+    dirSign: 1 | -1
+  ): boolean => {
+    if (!endPt) return false;
+    const tol = Math.max(0.35, (colWidthCm / 100) * 0.65);
+    for (const f of model.frames) {
+      if (f.type !== 'beam' || chainIdSet.has(f.id)) continue;
+      const nI = nodeMap.get(f.nodeI);
+      const nJ = nodeMap.get(f.nodeJ);
+      if (!nI || !nJ) continue;
+      if (Math.abs((nI.z + nJ.z) / 2 - endPt.z) > 0.35) continue;
+      const dI = Math.hypot(nI.x - endPt.x, nI.y - endPt.y, nI.z - endPt.z);
+      const dJ = Math.hypot(nJ.x - endPt.x, nJ.y - endPt.y, nJ.z - endPt.z);
+      let nearPt: typeof nI | null = null;
+      let farPt: typeof nI | null = null;
+      if (dI <= tol && dI <= dJ) {
+        nearPt = nI;
+        farPt = nJ;
+      } else if (dJ <= tol) {
+        nearPt = nJ;
+        farPt = nI;
+      }
+      if (!nearPt || !farPt) continue;
+      const vx = farPt.x - nearPt.x;
+      const vy = farPt.y - nearPt.y;
+      const vLen = Math.hypot(vx, vy);
+      if (vLen < 0.25) continue;
+      const dot = (vx / vLen) * (ux * dirSign) + (vy / vLen) * (uy * dirSign);
+      if (dot >= 0.55) return true;
+    }
+    return false;
+  };
+  const chainLeftContinues = checkEndContinuation(
+    jointNodes[0],
+    rawJointCols[0]?.columnWidthCm || 60,
+    -1
+  );
+  const chainRightContinues = checkEndContinuation(
+    jointNodes[chain.length],
+    rawJointCols[chain.length]?.columnWidthCm || 60,
+    1
+  );
 
   // Partition chain into column-to-column bays (merging across interior non-column / secondary-beam joints)
   const rawBays: Array<{
@@ -1967,18 +2064,34 @@ export function buildColumnToColumnBeamChain(
         const leftSec = first.rev ? first.midas.jSection : first.midas.iSection;
         const rightSec = last.rev ? last.midas.iSection : last.midas.jSection;
 
-        const interiorSecs: MidasBeamSectionRebar[] = [];
-        for (let idx = 0; idx < validMidasPairs.length; idx++) {
-          const item = validMidasPairs[idx];
-          interiorSecs.push(item.midas.mSection);
-          if (idx > 0) {
-            interiorSecs.push(item.rev ? item.midas.jSection : item.midas.iSection);
+        // CRITICAL: When consecutive FE sub-elements (e.g., G1-19 & G1-20 split by a secondary beam)
+        // belong to the SAME Midas BeamMember (identical memberId), each sub-element references the
+        // full-member MidasBeamRebarDesign (End I / Center M / End J). Never push End(I)/End(J) into
+        // interiorSecs across an internal split of the same member, or End rebar pollutes Center!
+        const allSameMember = validMidasPairs.every(
+          (p) => p.midas.memberId === first.midas.memberId
+        );
+
+        let mergedMidSec: MidasBeamSectionRebar;
+        if (allSameMember) {
+          mergedMidSec = first.midas.mSection;
+        } else {
+          const interiorSecs: MidasBeamSectionRebar[] = [];
+          for (let idx = 0; idx < validMidasPairs.length; idx++) {
+            const item = validMidasPairs[idx];
+            interiorSecs.push(item.midas.mSection);
+            if (idx > 0 && validMidasPairs[idx - 1].midas.memberId !== item.midas.memberId) {
+              interiorSecs.push(item.rev ? item.midas.jSection : item.midas.iSection);
+            }
+            if (
+              idx < validMidasPairs.length - 1 &&
+              validMidasPairs[idx + 1].midas.memberId !== item.midas.memberId
+            ) {
+              interiorSecs.push(item.rev ? item.midas.iSection : item.midas.jSection);
+            }
           }
-          if (idx < validMidasPairs.length - 1) {
-            interiorSecs.push(item.rev ? item.midas.iSection : item.midas.jSection);
-          }
+          mergedMidSec = mergeMidasMidSections(interiorSecs);
         }
-        const mergedMidSec = mergeMidasMidSections(interiorSecs);
 
         const mergedMidas: MidasBeamRebarDesign = {
           ...first.midas,
@@ -2018,7 +2131,7 @@ export function buildColumnToColumnBeamChain(
           params
         );
         const endZoneLengthCm = Math.min(
-          Math.round(2 * rawMidasDesign.h),
+          Math.round(Math.max(2 * rawMidasDesign.h, clearSpanCm * 0.25)),
           Math.round(clearSpanCm * 0.35)
         );
         bayDesign = {
@@ -2030,6 +2143,8 @@ export function buildColumnToColumnBeamChain(
           centerToCenterCm,
           leftColWidthCm: leftColW,
           rightColWidthCm: rightColW,
+          leftContinues: bi > 0 || chainLeftContinues,
+          rightContinues: bi < rawBays.length - 1 || chainRightContinues,
           endZoneLengthCm,
           mergedFrameIds,
           mergedLabels,
@@ -2151,6 +2266,11 @@ export function buildColumnToColumnBeamChain(
     }
 
     if (bayDesign) {
+      bayDesign = {
+        ...bayDesign,
+        leftContinues: bayDesign.leftContinues ?? (bi > 0 || chainLeftContinues),
+        rightContinues: bayDesign.rightContinues ?? (bi < rawBays.length - 1 || chainRightContinues),
+      };
       if (jointSupports.length === 0) {
         jointSupports.push(bay.leftJoint.hasColumn);
         jointLabels.push(bay.leftJoint.columnLabel);
@@ -2176,6 +2296,8 @@ export function buildColumnToColumnBeamChain(
     jointSupports,
     jointLabels,
     jointWidthsCm,
+    leftContinues: chainLeftContinues,
+    rightContinues: chainRightContinues,
   };
 }
 
@@ -2229,6 +2351,10 @@ export interface BeamElevationRowData {
   jointSupports: boolean[];
   jointLabels: Array<string | null>;
   jointWidthsCm: number[];
+  /** True when another beam continues beyond the leftmost displayed column */
+  leftContinues?: boolean;
+  /** True when another beam continues beyond the rightmost displayed column */
+  rightContinues?: boolean;
 }
 
 export function isTopRoofStory(story: string, storyOrder?: string[]): boolean {
@@ -2361,6 +2487,8 @@ export function buildStackedBeamElevationRows(
       jointSupports: merged.jointSupports,
       jointLabels: merged.jointLabels,
       jointWidthsCm: merged.jointWidthsCm,
+      leftContinues: merged.leftContinues,
+      rightContinues: merged.rightContinues,
     });
   }
 
@@ -2410,43 +2538,54 @@ export interface GirderSpanCutoffPlan {
   lnCm: number;
   ldTopCm: number;
   ldBotCm: number;
-  // Top rebar counts & cutoff geometry (RC05 大梁鋼筋配置參考圖)
+  // Top rebar counts & cutoff geometry (MIDAS Gen / DShop + RC05 大梁鋼筋配置參考圖)
   topContCount: number;
   topLeftExtraCount: number;
   topRightExtraCount: number;
   hasLeftTopCut: boolean;
   hasRightTopCut: boolean;
+  /** Draw curved downward cutoff hook on Top Layer 1 (yTop1) when L1 bar count or diameter reduces toward midspan */
+  hasLeftTopL1Hook: boolean;
+  hasRightTopL1Hook: boolean;
+  /** Physical 2nd top layer presence strictly matching MIDAS Gen / design zone layers[1] > 0 */
+  leftHasTopL2: boolean;
+  midHasTopLayer2: boolean;
+  rightHasTopL2: boolean;
   /** If true, left & right top cutoff bars meet in short span -> run continuously across span */
   topEndMergedAcrossSpan: boolean;
-  /** Distance from left column face to top-left cutoff point (cm): max(0.25 Ln, ld) ext / max(0.30 Ln1, 0.30 Ln2, ld) int */
+  /** Distance from left column face to top-left cutoff point (cm): max(0.30 Ln, 0.30 adjLn, ldTop) */
   topLeftCutCm: number;
   /** Distance from right column face to top-right cutoff point (cm) */
   topRightCutCm: number;
-  /** Whether midspan itself has 2 physical top layers (requiring continuous 2nd layer track) */
-  midHasTopLayer2: boolean;
-  // Bottom rebar counts & cutoff geometry (RC05 大梁鋼筋配置參考圖)
+  // Bottom rebar counts & cutoff geometry (MIDAS Gen / DShop + RC05 大梁鋼筋配置參考圖)
   botContCount: number;
-  /** Midspan extra positive-moment bars (mid > end), cut off at 0.20 Ln from column face */
+  /** Midspan extra positive-moment bars (mid > end), cut off at 0.125 Ln (ext) / 0.20 Ln (int) from column face */
   botMidExtraLeftCount: number;
   botMidExtraRightCount: number;
   hasLeftBotMidCut: boolean;
   hasRightBotMidCut: boolean;
-  /** Distance from left column face to midspan bottom cutoff point (cm, RC05: 0.2 Ln respecting ld from midspan) */
+  hasLeftBotMidL1Hook: boolean;
+  hasRightBotMidL1Hook: boolean;
+  /** Distance from left column face to midspan bottom cutoff point (cm) */
   botMidLeftCutFromColCm: number;
-  /** Distance from right column face to midspan bottom cutoff point (cm, RC05: 0.2 Ln respecting ld from midspan) */
+  /** Distance from right column face to midspan bottom cutoff point (cm) */
   botMidRightCutFromColCm: number;
-  /** Seismic end extra bottom bars (end > mid), cut off like top end bars */
+  /** End extra bottom bars (end > mid by count, area, bar size, or layer 2), cut off at 0.125 Ln (ext) / 0.20 Ln (int) */
   botEndExtraLeftCount: number;
   botEndExtraRightCount: number;
   hasLeftBotEndCut: boolean;
   hasRightBotEndCut: boolean;
+  hasLeftBotEndL1Hook: boolean;
+  hasRightBotEndL1Hook: boolean;
   botEndMergedAcrossSpan: boolean;
   botEndLeftCutCm: number;
   botEndRightCutCm: number;
-  /** Whether continuous bottom bar itself has 2 physical layers across ends & midspan */
-  endHasBotLayer2: boolean;
+  /** Physical 2nd bottom layer presence strictly matching MIDAS Gen / design zone layers[1] > 0 */
+  leftHasBotL2: boolean;
   midHasBotLayer2: boolean;
-  // Formatted longitudinal elevation leader flag labels (conserving continuous + cutoff bar counts)
+  rightHasBotL2: boolean;
+  endHasBotLayer2: boolean;
+  // Formatted longitudinal elevation leader flag labels (strictly matching physical layers from MIDAS Gen / design)
   topLeftLabels: string[];
   topMidLabels: string[];
   topRightLabels: string[];
@@ -2458,46 +2597,29 @@ export interface GirderSpanCutoffPlan {
 }
 
 /**
- * Formats elevation leader-flag labels for a beam zone so that when end vs. midspan bar counts differ,
- * the stacked metric labels (e.g. ['3-D25', '2-D25']) clearly identify continuous bars + curtailed bars
- * (summing to the exact zone total), while keeping existing physical 2-layer labels when both layers exist.
+ * Formats elevation leader-flag labels strictly faithful to the zone's actual physical layers
+ * (e.g. MIDAS Gen End(I) Top 5-D25 L2=0 -> ['5-D25']; End(J) Top 5-D22 + 2-D22 -> ['5-D22', '2-D22']).
  */
-function formatElevationZoneLabels(
-  zone: BeamZoneRebar,
-  side: 'top' | 'bot',
-  contCount: number,
-  extraCount: number
-): string[] {
-  const barName = side === 'top' ? zone.topBar.metricName : zone.botBar.metricName;
+function formatPhysicalZoneLabels(zone: BeamZoneRebar, side: 'top' | 'bot'): string[] {
+  const bar1 = side === 'top' ? zone.topBar : zone.botBar;
+  const bar2 = (side === 'top' ? zone.topBar2 : zone.botBar2) || bar1;
   const layers = side === 'top' ? zone.topLayers : zone.botLayers;
   const totalCount = side === 'top' ? zone.topCount : zone.botCount;
-  if (extraCount > 0 && contCount > 0 && contCount + extraCount === totalCount) {
-    // If zone itself is 1 physical layer (e.g. 5-D25 with 3 continuous + 2 cutoff), split into
-    // [continuous, cutoff] matching the 2 drawn rebar tracks in elevation.
-    if (layers[1] <= 0) {
-      return [`${contCount}-${barName}`, `${extraCount}-${barName}`];
-    }
-    // If zone has 2 physical layers and extraCount differs from layers[1] (e.g. [4,2] with 3 cont + 3 cut),
-    // show [contCount, extraCount] when continuous portion is 1 layer so each drawn red line matches its label.
-    if (contCount <= layers[0]) {
-      return [`${contCount}-${barName}`, `${extraCount}-${barName}`];
-    }
-    return [`${layers[0]}-${barName}`, `${layers[1]}-${barName}`];
-  }
   if (layers && layers[1] > 0) {
-    return [`${layers[0]}-${barName}`, `${layers[1]}-${barName}`];
+    return [`${layers[0]}-${bar1.metricName}`, `${layers[1]}-${bar2.metricName}`];
   }
-  return [`${totalCount}-${barName}`];
+  return [`${totalCount}-${bar1.metricName}`];
 }
 
 /**
- * Computes exact RC05_V4.2_R1.dwg (大梁鋼筋配置參考圖) bar cutoff lengths, continuity splits,
- * and longitudinal elevation leader labels for every span in a continuous girder chain.
+ * Computes girder bar cutoff lengths, physical Layer-1/Layer-2 tracks, curved cutoff hooks,
+ * and longitudinal elevation leader labels based on MIDAS Gen rebar data and RC05 / DShop detailing rules.
  */
 export function computeGirderCutoffPlan(
   spans: BeamRebarDesignResult[],
   jointSupports: boolean[],
-  params?: Pick<ConcreteDesignParams, 'fc' | 'fy'>
+  params?: Pick<ConcreteDesignParams, 'fc' | 'fy'>,
+  continuations?: { leftContinues?: boolean; rightContinues?: boolean }
 ): GirderSpanCutoffPlan[] {
   const nSpans = spans.length;
   const fc = params?.fc ?? 350;
@@ -2507,128 +2629,145 @@ export function computeGirderCutoffPlan(
     const lnCm = Math.max(sp.lengthCm, 100);
     const prevLnCm = i > 0 ? Math.max(spans[i - 1].lengthCm, 100) : lnCm;
     const nextLnCm = i < nSpans - 1 ? Math.max(spans[i + 1].lengthCm, 100) : lnCm;
-    const leftIsInterior = i > 0 && Boolean(jointSupports[i] ?? true);
-    const rightIsInterior = i < nSpans - 1 && Boolean(jointSupports[i + 1] ?? true);
+    const leftIsInterior =
+      (i > 0 && Boolean(jointSupports[i] ?? true)) ||
+      (i === 0 && Boolean(continuations?.leftContinues ?? sp.leftContinues));
+    const rightIsInterior =
+      (i < nSpans - 1 && Boolean(jointSupports[i + 1] ?? true)) ||
+      (i === nSpans - 1 && Boolean(continuations?.rightContinues ?? sp.rightContinues));
 
-    const ldTopCm = calcTensionDevLengthCm(sp.zones.left.topBar.db, fc, fy, true);
-    const ldBotCm = calcTensionDevLengthCm(sp.zones.mid.botBar.db, fc, fy, false);
+    const maxTopDb = Math.max(sp.zones.left.topBar.db, sp.zones.right.topBar.db);
+    const maxBotDb = Math.max(sp.zones.left.botBar.db, sp.zones.mid.botBar.db, sp.zones.right.botBar.db);
+    const ldTopCm = calcTensionDevLengthCm(maxTopDb, fc, fy, true);
+    const ldBotCm = calcTensionDevLengthCm(maxBotDb, fc, fy, false);
 
     const L = sp.zones.left;
     const M = sp.zones.mid;
     const R = sp.zones.right;
 
+    // Physical Layer-2 presence directly from MIDAS Gen / zone definition
+    const leftHasTopL2 = L.topLayers[1] > 0;
+    const midHasTopLayer2 = M.topLayers[1] > 0;
+    const rightHasTopL2 = R.topLayers[1] > 0;
+    const leftHasBotL2 = L.botLayers[1] > 0;
+    const midHasBotLayer2 = M.botLayers[1] > 0;
+    const rightHasBotL2 = R.botLayers[1] > 0;
+
     // --- TOP BARS (Negative moment ends vs. midspan continuous) ---
     const topContCount = Math.min(L.topCount, M.topCount, R.topCount);
     const topLeftExtraCount = Math.max(0, L.topCount - M.topCount);
     const topRightExtraCount = Math.max(0, R.topCount - M.topCount);
-    const rawHasLeftTop = topLeftExtraCount > 0;
-    const rawHasRightTop = topRightExtraCount > 0;
 
-    // RC05 大梁鋼筋配置參考圖：
-    // 外柱端：max(0.25 Ln, ld) ；內柱端：max(0.30 Ln1, 0.30 Ln2, ld)
+    // Detect end > mid by bar count, provided steel area (e.g. D25 vs D22), bar size, OR Layer 2
+    const leftTopExceedsMid =
+      L.topCount > M.topCount ||
+      L.topProvided > M.topProvided + 0.05 ||
+      L.topLayers[1] > M.topLayers[1];
+    const rightTopExceedsMid =
+      R.topCount > M.topCount ||
+      R.topProvided > M.topProvided + 0.05 ||
+      R.topLayers[1] > M.topLayers[1];
+
+    // MIDAS DShop / RC05 top negative bar cutoff: max(0.30 Ln, 0.30 adjLn if interior, ldTop), rounded up to 5 cm
     const rawTopLeftCut = leftIsInterior
       ? Math.max(0.3 * prevLnCm, 0.3 * lnCm, ldTopCm)
-      : Math.max(0.25 * lnCm, ldTopCm);
+      : Math.max(0.3 * lnCm, ldTopCm);
     const rawTopRightCut = rightIsInterior
       ? Math.max(0.3 * lnCm, 0.3 * nextLnCm, ldTopCm)
-      : Math.max(0.25 * lnCm, ldTopCm);
+      : Math.max(0.3 * lnCm, ldTopCm);
 
     let topLeftCutCm = Math.ceil(rawTopLeftCut / 5) * 5;
     let topRightCutCm = Math.ceil(rawTopRightCut / 5) * 5;
 
-    // Prevent cutoff overlap in short spans: if both ends cut & meet (>86% of span), merge continuously
+    // Prevent cutoff overlap in very short spans
     let topEndMergedAcrossSpan = false;
-    if (rawHasLeftTop && rawHasRightTop && topLeftCutCm + topRightCutCm >= lnCm * 0.86) {
+    if (leftTopExceedsMid && rightTopExceedsMid && topLeftCutCm + topRightCutCm >= lnCm * 0.86) {
       topEndMergedAcrossSpan = true;
-    } else if (rawHasLeftTop && !rawHasRightTop && topLeftCutCm >= lnCm * 0.8) {
+    } else if (leftTopExceedsMid && !rightTopExceedsMid && topLeftCutCm >= lnCm * 0.8) {
       topEndMergedAcrossSpan = true;
-    } else if (!rawHasLeftTop && rawHasRightTop && topRightCutCm >= lnCm * 0.8) {
+    } else if (!leftTopExceedsMid && rightTopExceedsMid && topRightCutCm >= lnCm * 0.8) {
       topEndMergedAcrossSpan = true;
     }
 
-    const maxSingleSideCut = Math.max(25, Math.floor((lnCm * 0.42) / 5) * 5);
+    const maxSingleSideCut = Math.max(25, Math.floor((lnCm * 0.44) / 5) * 5);
     topLeftCutCm = Math.min(topLeftCutCm, maxSingleSideCut);
     topRightCutCm = Math.min(topRightCutCm, maxSingleSideCut);
 
-    const hasLeftTopCut = rawHasLeftTop && !topEndMergedAcrossSpan;
-    const hasRightTopCut = rawHasRightTop && !topEndMergedAcrossSpan;
+    const hasLeftTopCut = leftTopExceedsMid && !topEndMergedAcrossSpan;
+    const hasRightTopCut = rightTopExceedsMid && !topEndMergedAcrossSpan;
+    const hasLeftTopL1Hook =
+      hasLeftTopCut && (L.topLayers[0] > M.topLayers[0] || L.topBar.area > M.topBar.area + 0.05);
+    const hasRightTopL1Hook =
+      hasRightTopCut && (R.topLayers[0] > M.topLayers[0] || R.topBar.area > M.topBar.area + 0.05);
 
     // --- BOTTOM BARS ---
     const botContCount = Math.min(L.botCount, M.botCount, R.botCount);
 
-    // Case A: Midspan bottom bars > End bottom bars (RC05 standard positive-moment cutoff at 0.20 Ln)
+    // Case A: Midspan bottom bars > End bottom bars (positive-moment extra midspan bars)
     const botMidExtraLeftCount = Math.max(0, M.botCount - L.botCount);
     const botMidExtraRightCount = Math.max(0, M.botCount - R.botCount);
-    // RC05: cut at 0.2 Ln from column face, while ensuring midspan-to-cutoff >= ldBot
-    const maxOffsetFromColForLd = Math.max(0, lnCm * 0.5 - ldBotCm);
-    const rawBotMidCutFromCol = Math.min(0.2 * lnCm, maxOffsetFromColForLd);
-    const botMidCutCm = Math.floor(rawBotMidCutFromCol / 5) * 5;
-    const canCutBotMid = botMidCutCm >= 20;
-    const hasLeftBotMidCut = botMidExtraLeftCount > 0 && canCutBotMid;
-    const hasRightBotMidCut = botMidExtraRightCount > 0 && canCutBotMid;
-    const botMidLeftCutFromColCm = hasLeftBotMidCut ? botMidCutCm : 0;
-    const botMidRightCutFromColCm = hasRightBotMidCut ? botMidCutCm : 0;
+    const midBotExceedsLeft =
+      M.botCount > L.botCount ||
+      M.botProvided > L.botProvided + 0.05 ||
+      M.botLayers[1] > L.botLayers[1];
+    const midBotExceedsRight =
+      M.botCount > R.botCount ||
+      M.botProvided > R.botProvided + 0.05 ||
+      M.botLayers[1] > R.botLayers[1];
 
-    // Case B: End bottom bars > Midspan bottom bars (seismic reversal end bottom reinforcement)
+    const maxOffsetFromColForLd = Math.max(0, lnCm * 0.5 - ldBotCm);
+    const geomBotLeftCut = Math.ceil((leftIsInterior ? 0.2 * lnCm : 0.125 * lnCm) / 5) * 5;
+    const geomBotRightCut = Math.ceil((rightIsInterior ? 0.2 * lnCm : 0.125 * lnCm) / 5) * 5;
+    const botMidLeftCutCm = Math.min(geomBotLeftCut, Math.floor(maxOffsetFromColForLd / 5) * 5);
+    const botMidRightCutCm = Math.min(geomBotRightCut, Math.floor(maxOffsetFromColForLd / 5) * 5);
+
+    const hasLeftBotMidCut = midBotExceedsLeft && botMidLeftCutCm >= 20;
+    const hasRightBotMidCut = midBotExceedsRight && botMidRightCutCm >= 20;
+    const botMidLeftCutFromColCm = hasLeftBotMidCut ? botMidLeftCutCm : 0;
+    const botMidRightCutFromColCm = hasRightBotMidCut ? botMidRightCutCm : 0;
+    const hasLeftBotMidL1Hook =
+      hasLeftBotMidCut && (M.botLayers[0] > L.botLayers[0] || M.botBar.area > L.botBar.area + 0.05);
+    const hasRightBotMidL1Hook =
+      hasRightBotMidCut && (M.botLayers[0] > R.botLayers[0] || M.botBar.area > R.botBar.area + 0.05);
+
+    // Case B: End bottom bars > Midspan bottom bars (e.g. 3-D25 ends vs 3-D22 center, or extra seismic end bars)
     const botEndExtraLeftCount = Math.max(0, L.botCount - M.botCount);
     const botEndExtraRightCount = Math.max(0, R.botCount - M.botCount);
-    const rawHasLeftBotEnd = botEndExtraLeftCount > 0;
-    const rawHasRightBotEnd = botEndExtraRightCount > 0;
-    const rawBotEndLeftCut = leftIsInterior
-      ? Math.max(0.3 * prevLnCm, 0.3 * lnCm, ldBotCm)
-      : Math.max(0.25 * lnCm, ldBotCm);
-    const rawBotEndRightCut = rightIsInterior
-      ? Math.max(0.3 * lnCm, 0.3 * nextLnCm, ldBotCm)
-      : Math.max(0.25 * lnCm, ldBotCm);
+    const leftBotExceedsMid =
+      !hasLeftBotMidCut &&
+      (L.botCount > M.botCount ||
+        L.botProvided > M.botProvided + 0.05 ||
+        L.botLayers[1] > M.botLayers[1]);
+    const rightBotExceedsMid =
+      !hasRightBotMidCut &&
+      (R.botCount > M.botCount ||
+        R.botProvided > M.botProvided + 0.05 ||
+        R.botLayers[1] > M.botLayers[1]);
 
-    let botEndLeftCutCm = Math.ceil(rawBotEndLeftCut / 5) * 5;
-    let botEndRightCutCm = Math.ceil(rawBotEndRightCut / 5) * 5;
+    // MIDAS DShop / RC05 bottom end cutoff: 0.125 Ln (Ln/8) at exterior support, 0.20 Ln (Ln/5) at interior/continuing support
+    let botEndLeftCutCm = Math.ceil(Math.max(leftIsInterior ? 0.2 * lnCm : 0.125 * lnCm, 30) / 5) * 5;
+    let botEndRightCutCm = Math.ceil(Math.max(rightIsInterior ? 0.2 * lnCm : 0.125 * lnCm, 30) / 5) * 5;
     let botEndMergedAcrossSpan = false;
-    if (rawHasLeftBotEnd && rawHasRightBotEnd && botEndLeftCutCm + botEndRightCutCm >= lnCm * 0.86) {
+    if (leftBotExceedsMid && rightBotExceedsMid && botEndLeftCutCm + botEndRightCutCm >= lnCm * 0.86) {
       botEndMergedAcrossSpan = true;
     }
     botEndLeftCutCm = Math.min(botEndLeftCutCm, maxSingleSideCut);
     botEndRightCutCm = Math.min(botEndRightCutCm, maxSingleSideCut);
-    const hasLeftBotEndCut = rawHasLeftBotEnd && !botEndMergedAcrossSpan;
-    const hasRightBotEndCut = rawHasRightBotEnd && !botEndMergedAcrossSpan;
 
-    // Leader flag labels
-    const topLeftLabels = formatElevationZoneLabels(
-      L,
-      'top',
-      hasLeftTopCut ? M.topCount : topContCount,
-      hasLeftTopCut ? topLeftExtraCount : 0
-    );
-    const topMidLabels = formatElevationZoneLabels(M, 'top', M.topCount, 0);
-    const topRightLabels = formatElevationZoneLabels(
-      R,
-      'top',
-      hasRightTopCut ? M.topCount : topContCount,
-      hasRightTopCut ? topRightExtraCount : 0
-    );
+    const hasLeftBotEndCut = leftBotExceedsMid && !botEndMergedAcrossSpan;
+    const hasRightBotEndCut = rightBotExceedsMid && !botEndMergedAcrossSpan;
+    const hasLeftBotEndL1Hook =
+      hasLeftBotEndCut && (L.botLayers[0] > M.botLayers[0] || L.botBar.area > M.botBar.area + 0.05);
+    const hasRightBotEndL1Hook =
+      hasRightBotEndCut && (R.botLayers[0] > M.botLayers[0] || R.botBar.area > M.botBar.area + 0.05);
 
-    const botMidExtraMax = Math.max(
-      hasLeftBotMidCut ? botMidExtraLeftCount : 0,
-      hasRightBotMidCut ? botMidExtraRightCount : 0
-    );
-    const botLeftLabels = formatElevationZoneLabels(
-      L,
-      'bot',
-      hasLeftBotEndCut ? M.botCount : L.botCount,
-      hasLeftBotEndCut ? botEndExtraLeftCount : 0
-    );
-    const botMidLabels = formatElevationZoneLabels(
-      M,
-      'bot',
-      botMidExtraMax > 0 ? M.botCount - botMidExtraMax : M.botCount,
-      botMidExtraMax
-    );
-    const botRightLabels = formatElevationZoneLabels(
-      R,
-      'bot',
-      hasRightBotEndCut ? M.botCount : R.botCount,
-      hasRightBotEndCut ? botEndExtraRightCount : 0
-    );
+    // Leader flag labels strictly matching MIDAS Gen physical layers
+    const topLeftLabels = formatPhysicalZoneLabels(L, 'top');
+    const topMidLabels = formatPhysicalZoneLabels(M, 'top');
+    const topRightLabels = formatPhysicalZoneLabels(R, 'top');
+    const botLeftLabels = formatPhysicalZoneLabels(L, 'bot');
+    const botMidLabels = formatPhysicalZoneLabels(M, 'bot');
+    const botRightLabels = formatPhysicalZoneLabels(R, 'bot');
 
     const topUniform =
       L.topCount === M.topCount &&
@@ -2650,26 +2789,36 @@ export function computeGirderCutoffPlan(
       topRightExtraCount,
       hasLeftTopCut,
       hasRightTopCut,
+      hasLeftTopL1Hook,
+      hasRightTopL1Hook,
+      leftHasTopL2,
+      midHasTopLayer2,
+      rightHasTopL2,
       topEndMergedAcrossSpan,
       topLeftCutCm,
       topRightCutCm,
-      midHasTopLayer2: M.topLayers[1] > 0,
       botContCount,
       botMidExtraLeftCount,
       botMidExtraRightCount,
       hasLeftBotMidCut,
       hasRightBotMidCut,
+      hasLeftBotMidL1Hook,
+      hasRightBotMidL1Hook,
       botMidLeftCutFromColCm,
       botMidRightCutFromColCm,
       botEndExtraLeftCount,
       botEndExtraRightCount,
       hasLeftBotEndCut,
       hasRightBotEndCut,
+      hasLeftBotEndL1Hook,
+      hasRightBotEndL1Hook,
       botEndMergedAcrossSpan,
       botEndLeftCutCm,
       botEndRightCutCm,
-      endHasBotLayer2: L.botLayers[1] > 0 && R.botLayers[1] > 0,
-      midHasBotLayer2: M.botLayers[1] > 0,
+      leftHasBotL2,
+      midHasBotLayer2,
+      rightHasBotL2,
+      endHasBotLayer2: leftHasBotL2 && rightHasBotL2,
       topLeftLabels,
       topMidLabels,
       topRightLabels,

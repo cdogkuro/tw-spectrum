@@ -1419,6 +1419,8 @@ function buildFallbackElevationRows(
       jointSupports,
       jointLabels,
       jointWidthsCm,
+      leftContinues: spans[0]?.leftContinues,
+      rightContinues: spans[nSpans - 1]?.rightContinues,
     },
   ];
 }
@@ -1592,7 +1594,23 @@ const CadZigzagBreakH: React.FC<{
   return <path d={d} fill="none" stroke={stroke} strokeWidth="1.2" strokeLinejoin="miter" />;
 };
 
-/** Green vertical leader stem with dot(s) on red bars and right-pointing metric bar flags */
+/** Crisp vertical magenta zigzag break-line matching AutoCAD continuing beam cut style */
+const CadZigzagBreakV: React.FC<{
+  x: number;
+  y1: number;
+  y2: number;
+  stroke: string;
+}> = ({ x, y1, y2, stroke }) => {
+  const mid = (y1 + y2) / 2;
+  const h = Math.max(12, y2 - y1);
+  const ext = Math.min(6, Math.max(3.5, h * 0.12));
+  const halfZig = Math.min(4.0, Math.max(2.2, h * 0.085));
+  const z = 4.0;
+  const d = `M ${x} ${y1 - ext} L ${x} ${mid - halfZig * 1.5} L ${x - z} ${mid - halfZig * 0.6} L ${x + z} ${mid + halfZig * 0.6} L ${x} ${mid + halfZig * 1.5} L ${x} ${y2 + ext}`;
+  return <path d={d} fill="none" stroke={stroke} strokeWidth="1.25" strokeLinejoin="miter" />;
+};
+
+/** Green vertical leader stem with dot(s) on red bars and metric bar flags (right- or left-pointing) */
 const RebarLeaderFlag: React.FC<{
   x: number;
   barYs: number[];
@@ -1601,10 +1619,12 @@ const RebarLeaderFlag: React.FC<{
   beamEdgeY: number;
   color: string;
   fontSize: number;
-}> = ({ x, barYs, labels, direction, beamEdgeY, color, fontSize }) => {
+  align?: 'right' | 'left';
+}> = ({ x, barYs, labels, direction, beamEdgeY, color, fontSize, align = 'right' }) => {
   if (labels.length === 0) return null;
   const tickLen = Math.max(7, fontSize * 0.85);
   const rowStep = fontSize + 2.5;
+  const sign = align === 'left' ? -1 : 1;
   const tickYs =
     direction === 'up'
       ? labels.map((_, i) => beamEdgeY - 12 - (labels.length - 1 - i) * rowStep)
@@ -1627,16 +1647,16 @@ const RebarLeaderFlag: React.FC<{
       {barYs.map((by, idx) => (
         <circle key={`dot-${idx}`} cx={x} cy={by} r={1.85} fill={color} stroke="none" />
       ))}
-      {/* Right-pointing horizontal tick + green metric text per layer */}
+      {/* Horizontal tick + green metric text per physical layer */}
       {labels.map((lbl, idx) => {
         const ty = tickYs[idx];
         return (
           <g key={`lbl-${idx}`}>
-            <line x1={x} y1={ty} x2={x + tickLen} y2={ty} stroke={color} strokeWidth="1.05" />
+            <line x1={x} y1={ty} x2={x + sign * tickLen} y2={ty} stroke={color} strokeWidth="1.05" />
             <text
-              x={x + tickLen + 2}
+              x={x + sign * (tickLen + 2)}
               y={ty + fontSize * 0.34}
-              textAnchor="start"
+              textAnchor={align === 'left' ? 'end' : 'start'}
               fill={color}
               fontSize={fontSize}
               fontWeight="500"
@@ -1945,14 +1965,17 @@ const Rc05BeamContent: React.FC<{
         const nSpans = spanGeom.length;
         const leftCol = joints[0];
         const rightCol = joints[nSpans];
+        const rowLeftContinues = Boolean(row.leftContinues ?? row.spans[0]?.leftContinues);
+        const rowRightContinues = Boolean(row.rightContinues ?? row.spans[nSpans - 1]?.rightContinues);
+        const contStubPx = Math.max(10, Math.min(16, Math.min(leftCol.w, rightCol.w) * 0.28));
+        const leftContX = leftCol.x - contStubPx;
+        const rightContX = rightCol.x + rightCol.w + contStubPx;
 
         // Vertical rebar tracks inside beam depth
         const barCoverPx = Math.max(4.5, Math.min(7.5, minBeamPxH * 0.11));
         const layerGapPx = Math.max(3.5, Math.min(5.0, minBeamPxH * 0.085));
-        const cutSubGapPx = Math.max(2.8, layerGapPx * 0.78);
         const yTop1 = beamTopY + barCoverPx;
         const yTop2 = yTop1 + layerGapPx;
-        const yTop3 = yTop2 + cutSubGapPx;
         const yBot1Base = beamTopY + minBeamPxH - barCoverPx;
         const yBot2Base = yBot1Base - layerGapPx;
 
@@ -1968,42 +1991,25 @@ const Rc05BeamContent: React.FC<{
         const botHookRise1 = Math.min(minBeamPxH * 0.44, 19);
         const botHookRise2 = Math.max(9, botHookRise1 - 3.5);
 
-        // Determine if continuous 2nd layer exists with uniform bar counts across entire chain
-        const allTopL2 = spanGeom.every(
-          (g) =>
-            g.span.zones.left.topLayers[1] > 0 &&
-            g.span.zones.mid.topLayers[1] > 0 &&
-            g.span.zones.right.topLayers[1] > 0 &&
-            g.span.zones.left.topCount === g.span.zones.mid.topCount &&
-            g.span.zones.mid.topCount === g.span.zones.right.topCount
-        );
-        const allBotL2 = spanGeom.every(
-          (g) =>
-            g.span.zones.left.botLayers[1] > 0 &&
-            g.span.zones.mid.botLayers[1] > 0 &&
-            g.span.zones.right.botLayers[1] > 0 &&
-            g.span.zones.left.botCount === g.span.zones.mid.botCount &&
-            g.span.zones.mid.botCount === g.span.zones.right.botCount
-        );
-
-        // Compute exact RC05_V4.2_R1.dwg (大梁鋼筋配置參考圖) cutoff plan per span
+        // Compute MIDAS Gen / DShop + RC05 cutoff plan per span (respecting continuing end supports)
         const cutoffPlans = computeGirderCutoffPlan(
           row.spans,
           joints.map((j) => j.hasCol),
-          params
+          params,
+          { leftContinues: rowLeftContinues, rightContinues: rowRightContinues }
         );
         const spanCutoffs = spanGeom.map((g, si) => {
           const plan = cutoffPlans[si];
-          const topLeftCutPx = g.w * Math.min(Math.max(plan.topLeftCutCm / plan.lnCm, 0.22), 0.44);
-          const topRightCutPx = g.w * Math.min(Math.max(plan.topRightCutCm / plan.lnCm, 0.22), 0.44);
+          const topLeftCutPx = g.w * Math.min(Math.max(plan.topLeftCutCm / plan.lnCm, 0.12), 0.44);
+          const topRightCutPx = g.w * Math.min(Math.max(plan.topRightCutCm / plan.lnCm, 0.12), 0.44);
           const botMidLeftCutPx =
-            g.w * Math.min(Math.max(plan.botMidLeftCutFromColCm / plan.lnCm, 0.14), 0.26);
+            g.w * Math.min(Math.max(plan.botMidLeftCutFromColCm / plan.lnCm, 0.10), 0.30);
           const botMidRightCutPx =
-            g.w * Math.min(Math.max(plan.botMidRightCutFromColCm / plan.lnCm, 0.14), 0.26);
+            g.w * Math.min(Math.max(plan.botMidRightCutFromColCm / plan.lnCm, 0.10), 0.30);
           const botEndLeftCutPx =
-            g.w * Math.min(Math.max(plan.botEndLeftCutCm / plan.lnCm, 0.22), 0.44);
+            g.w * Math.min(Math.max(plan.botEndLeftCutCm / plan.lnCm, 0.10), 0.44);
           const botEndRightCutPx =
-            g.w * Math.min(Math.max(plan.botEndRightCutCm / plan.lnCm, 0.22), 0.44);
+            g.w * Math.min(Math.max(plan.botEndRightCutCm / plan.lnCm, 0.10), 0.44);
           return {
             plan,
             topLeftCutPx,
@@ -2015,6 +2021,33 @@ const Rc05BeamContent: React.FC<{
           };
         });
 
+        // Physical continuous 2nd layer exists everywhere only if ALL zones physically have layers[1] > 0
+        const allTopL2 = cutoffPlans.every(
+          (p) => p.leftHasTopL2 && p.midHasTopLayer2 && p.rightHasTopL2
+        );
+        const allBotL2 = cutoffPlans.every(
+          (p) => p.leftHasBotL2 && p.midHasBotLayer2 && p.rightHasBotL2
+        );
+
+        // Smooth curved cutoff hook branching off Layer 1 (matches MIDAS DShop curved hooks)
+        const renderCurvedHook = (
+          xCut: number,
+          yBar: number,
+          dirX: 1 | -1,
+          dirY: 1 | -1,
+          key: string
+        ) => {
+          const dx = 9.5;
+          const dy = 4.6;
+          return (
+            <path
+              key={key}
+              strokeWidth="1.25"
+              d={`M ${xCut} ${yBar} Q ${xCut + dirX * dx * 0.55} ${yBar} ${xCut + dirX * dx} ${yBar + dirY * dy}`}
+            />
+          );
+        };
+
         const anyBottomCutDim = spanCutoffs.some(
           (c) =>
             c.plan.hasLeftBotMidCut ||
@@ -2025,7 +2058,7 @@ const Rc05BeamContent: React.FC<{
 
         return (
           <g key={`elev-row-${row.story}-${rIdx}`}>
-            {/* === 1. YELLOW COLUMNS WITH ZIGZAG BREAK LINES (Roof stops flush at beamTopY) === */}
+            {/* === 1. YELLOW COLUMNS WITH ZIGZAG BREAK LINES (Roof stops flush at beamTopY; continuing outer faces stay open) === */}
             {layers.conc && (
               <g stroke={elevColors.col} fill="none" strokeWidth="1.25">
                 {joints.map((jg, ci) => {
@@ -2054,9 +2087,11 @@ const Rc05BeamContent: React.FC<{
                       <line x1={jg.x + jg.w} y1={jointBotY} x2={jg.x + jg.w} y2={lowerY} />
                       <CadZigzagBreakH x1={jg.x} x2={jg.x + jg.w} y={lowerY} stroke={elevColors.col} />
 
-                      {/* Continuous outer vertical face at exterior left & right columns */}
-                      {isFirst && <line x1={jg.x} y1={beamTopY} x2={jg.x} y2={jointBotY} />}
-                      {isLast && (
+                      {/* Continuous outer vertical face ONLY on true exterior (non-continuing) end columns */}
+                      {isFirst && !rowLeftContinues && (
+                        <line x1={jg.x} y1={beamTopY} x2={jg.x} y2={jointBotY} />
+                      )}
+                      {isLast && !rowRightContinues && (
                         <line x1={jg.x + jg.w} y1={beamTopY} x2={jg.x + jg.w} y2={jointBotY} />
                       )}
                     </g>
@@ -2065,27 +2100,74 @@ const Rc05BeamContent: React.FC<{
               </g>
             )}
 
-            {/* === 2. MAGENTA BEAM TOP & BOTTOM CONCRETE OUTLINES === */}
+            {/* === 2. MAGENTA BEAM TOP & BOTTOM CONCRETE OUTLINES + CONTINUING BREAK LINES === */}
             {layers.conc && (
               <g stroke={elevColors.beam} fill="none" strokeWidth="1.3">
                 {/* Roof top edge runs unbroken across all columns; lower stories terminate at column faces */}
                 {row.isTopStory ? (
                   <line
-                    x1={leftCol.x}
+                    x1={rowLeftContinues ? leftContX : leftCol.x}
                     y1={beamTopY}
-                    x2={rightCol.x + rightCol.w}
+                    x2={rowRightContinues ? rightContX : rightCol.x + rightCol.w}
                     y2={beamTopY}
                   />
                 ) : (
-                  spanGeom.map((g, si) => (
+                  <>
+                    {spanGeom.map((g, si) => (
+                      <line
+                        key={`bt-${rIdx}-${si}`}
+                        x1={g.x}
+                        y1={beamTopY}
+                        x2={g.x + g.w}
+                        y2={beamTopY}
+                      />
+                    ))}
+                    {rowLeftContinues && (
+                      <line x1={leftContX} y1={beamTopY} x2={leftCol.x} y2={beamTopY} />
+                    )}
+                    {rowRightContinues && (
+                      <line
+                        x1={rightCol.x + rightCol.w}
+                        y1={beamTopY}
+                        x2={rightContX}
+                        y2={beamTopY}
+                      />
+                    )}
+                  </>
+                )}
+
+                {/* Continuing beam soffit stubs + magenta vertical zigzag break lines at interior continuing supports */}
+                {rowLeftContinues && (
+                  <g>
                     <line
-                      key={`bt-${rIdx}-${si}`}
-                      x1={g.x}
-                      y1={beamTopY}
-                      x2={g.x + g.w}
-                      y2={beamTopY}
+                      x1={leftContX}
+                      y1={beamTopY + spanGeom[0].hPx}
+                      x2={leftCol.x}
+                      y2={beamTopY + spanGeom[0].hPx}
                     />
-                  ))
+                    <CadZigzagBreakV
+                      x={leftContX}
+                      y1={beamTopY}
+                      y2={beamTopY + spanGeom[0].hPx}
+                      stroke={elevColors.beam}
+                    />
+                  </g>
+                )}
+                {rowRightContinues && (
+                  <g>
+                    <line
+                      x1={rightCol.x + rightCol.w}
+                      y1={beamTopY + spanGeom[nSpans - 1].hPx}
+                      x2={rightContX}
+                      y2={beamTopY + spanGeom[nSpans - 1].hPx}
+                    />
+                    <CadZigzagBreakV
+                      x={rightContX}
+                      y1={beamTopY}
+                      y2={beamTopY + spanGeom[nSpans - 1].hPx}
+                      stroke={elevColors.beam}
+                    />
+                  </g>
                 )}
 
                 {/* Beam soffit lines between column faces */}
@@ -2122,49 +2204,73 @@ const Rc05BeamContent: React.FC<{
               </g>
             )}
 
-            {/* === 3. RED LONGITUDINAL MAIN BARS + NESTED 90° HOOKS + RC05 CUTOFF TICKS === */}
+            {/* === 3. RED LONGITUDINAL MAIN BARS + 90° HOOKS + CURVED CUTOFF HOOKS + PHYSICAL LAYER-2 BARS === */}
             {layers.rebar && (
               <g stroke={elevColors.rebar} fill="none" strokeLinecap="round" strokeLinejoin="round">
-                {/* Top Layer 1 Continuous Bar with 90° downward hooks at exterior columns */}
+                {/* Top Layer 1 Continuous Bar (90° downward hooks at exterior ends, straight to break line when continuing) */}
                 <path
                   strokeWidth="1.35"
-                  d={`M ${hookXLeft1} ${yTop1 + hookDrop1}
-                      L ${hookXLeft1} ${yTop1 + 3}
-                      Q ${hookXLeft1} ${yTop1} ${hookXLeft1 + 3} ${yTop1}
-                      L ${hookXRight1 - 3} ${yTop1}
-                      Q ${hookXRight1} ${yTop1} ${hookXRight1} ${yTop1 + 3}
-                      L ${hookXRight1} ${yTop1 + hookDrop1}`}
+                  d={`${
+                    rowLeftContinues
+                      ? `M ${leftContX} ${yTop1}`
+                      : `M ${hookXLeft1} ${yTop1 + hookDrop1} L ${hookXLeft1} ${yTop1 + 3} Q ${hookXLeft1} ${yTop1} ${hookXLeft1 + 3} ${yTop1}`
+                  } L ${rowRightContinues ? rightContX : hookXRight1 - 3} ${yTop1}${
+                    rowRightContinues
+                      ? ''
+                      : ` Q ${hookXRight1} ${yTop1} ${hookXRight1} ${yTop1 + 3} L ${hookXRight1} ${yTop1 + hookDrop1}`
+                  }`}
                 />
 
-                {/* Top Layer 2 / Extra Top Cutoff Bars (RC05 45° downward-inward cutoff ticks) */}
+                {/* Smooth curved cutoff hooks on Top Layer 1 (yTop1) when L1 bar count or diameter drops toward midspan */}
+                {spanGeom.map((g, si) => {
+                  const cut = spanCutoffs[si];
+                  const { plan } = cut;
+                  return (
+                    <g key={`tl1-hooks-${rIdx}-${si}`}>
+                      {plan.hasLeftTopL1Hook &&
+                        renderCurvedHook(g.x + cut.topLeftCutPx, yTop1, 1, 1, `tl1h-l-${rIdx}-${si}`)}
+                      {plan.hasRightTopL1Hook &&
+                        renderCurvedHook(g.x + g.w - cut.topRightCutPx, yTop1, -1, 1, `tl1h-r-${rIdx}-${si}`)}
+                    </g>
+                  );
+                })}
+
+                {/* Physical Top Layer 2 Bars (yTop2) — drawn ONLY in zones where MIDAS/design actually has layers[1] > 0 */}
                 {allTopL2 ? (
                   <path
                     strokeWidth="1.25"
-                    d={`M ${hookXLeft2} ${yTop2 + hookDrop2}
-                        L ${hookXLeft2} ${yTop2 + 2.5}
-                        Q ${hookXLeft2} ${yTop2} ${hookXLeft2 + 2.5} ${yTop2}
-                        L ${hookXRight2 - 2.5} ${yTop2}
-                        Q ${hookXRight2} ${yTop2} ${hookXRight2} ${yTop2 + 2.5}
-                        L ${hookXRight2} ${yTop2 + hookDrop2}`}
+                    d={`${
+                      rowLeftContinues
+                        ? `M ${leftContX} ${yTop2}`
+                        : `M ${hookXLeft2} ${yTop2 + hookDrop2} L ${hookXLeft2} ${yTop2 + 2.5} Q ${hookXLeft2} ${yTop2} ${hookXLeft2 + 2.5} ${yTop2}`
+                    } L ${rowRightContinues ? rightContX : hookXRight2 - 2.5} ${yTop2}${
+                      rowRightContinues
+                        ? ''
+                        : ` Q ${hookXRight2} ${yTop2} ${hookXRight2} ${yTop2 + 2.5} L ${hookXRight2} ${yTop2 + hookDrop2}`
+                    }`}
                   />
                 ) : (
                   <>
-                    {/* Continuous midspan 2nd-layer top bars for spans whose midspan has 2 layers or merged short-span ends */}
+                    {/* Spans where midspan physically has Top Layer 2 (or merged short span with L2) */}
                     {spanGeom.map((g, si) => {
                       const { plan } = spanCutoffs[si];
-                      if (!plan.midHasTopLayer2 && !plan.topEndMergedAcrossSpan) return null;
-                      const xL = si === 0 ? hookXLeft2 : g.x;
-                      const xR = si === nSpans - 1 ? hookXRight2 : g.x + g.w;
+                      const spanContinuousL2 =
+                        plan.midHasTopLayer2 ||
+                        (plan.topEndMergedAcrossSpan && (plan.leftHasTopL2 || plan.rightHasTopL2));
+                      if (!spanContinuousL2) return null;
+                      const xL = si === 0 ? (rowLeftContinues ? leftContX : hookXLeft2) : g.x;
+                      const xR =
+                        si === nSpans - 1 ? (rowRightContinues ? rightContX : hookXRight2) : g.x + g.w;
                       return (
                         <path
                           key={`tl2-cont-${rIdx}-${si}`}
                           strokeWidth="1.25"
                           d={`${
-                            si === 0
+                            si === 0 && !rowLeftContinues
                               ? `M ${hookXLeft2} ${yTop2 + hookDrop2} L ${hookXLeft2} ${yTop2 + 2.5} Q ${hookXLeft2} ${yTop2} ${hookXLeft2 + 2.5} ${yTop2}`
                               : `M ${xL} ${yTop2}`
-                          } L ${si === nSpans - 1 ? hookXRight2 - 2.5 : xR} ${yTop2}${
-                            si === nSpans - 1
+                          } L ${si === nSpans - 1 && !rowRightContinues ? hookXRight2 - 2.5 : xR} ${yTop2}${
+                            si === nSpans - 1 && !rowRightContinues
                               ? ` Q ${hookXRight2} ${yTop2} ${hookXRight2} ${yTop2 + 2.5} L ${hookXRight2} ${yTop2 + hookDrop2}`
                               : ''
                           }`}
@@ -2172,74 +2278,63 @@ const Rc05BeamContent: React.FC<{
                       );
                     })}
 
-                    {/* Exterior Left Top Extra / Cutoff Bar with nested 90° downward hook + 45° cutoff tick */}
-                    {(spanCutoffs[0].plan.hasLeftTopCut ||
-                      (!spanCutoffs[0].plan.midHasTopLayer2 &&
-                        !spanCutoffs[0].plan.topEndMergedAcrossSpan &&
-                        spanGeom[0].span.zones.left.topLayers[1] > 0)) && (() => {
+                    {/* Leftmost Top Layer 2 Bar (ONLY when leftmost end physically has topLayers[1] > 0) */}
+                    {!spanCutoffs[0].plan.midHasTopLayer2 &&
+                      !spanCutoffs[0].plan.topEndMergedAcrossSpan &&
+                      spanCutoffs[0].plan.leftHasTopL2 && (() => {
                       const cut = spanCutoffs[0];
-                      const yTrack = cut.plan.midHasTopLayer2 ? yTop3 : yTop2;
                       const cutRightX = cut.plan.hasLeftTopCut
                         ? spanGeom[0].x + cut.topLeftCutPx
                         : spanGeom[0].x + spanGeom[0].w;
                       return (
                         <path
                           strokeWidth="1.25"
-                          d={`M ${hookXLeft2} ${yTrack + hookDrop2}
-                              L ${hookXLeft2} ${yTrack + 2.5}
-                              Q ${hookXLeft2} ${yTrack} ${hookXLeft2 + 2.5} ${yTrack}
-                              L ${cutRightX} ${yTrack}${
-                                cut.plan.hasLeftTopCut ? ` L ${cutRightX + 4.4} ${yTrack + 4.2}` : ''
-                              }`}
+                          d={`${
+                            rowLeftContinues
+                              ? `M ${leftContX} ${yTop2}`
+                              : `M ${hookXLeft2} ${yTop2 + hookDrop2} L ${hookXLeft2} ${yTop2 + 2.5} Q ${hookXLeft2} ${yTop2} ${hookXLeft2 + 2.5} ${yTop2}`
+                          } L ${cutRightX} ${yTop2}`}
                         />
                       );
                     })()}
 
-                    {/* Exterior Right Top Extra / Cutoff Bar with 45° cutoff tick + nested 90° downward hook */}
-                    {(spanCutoffs[nSpans - 1].plan.hasRightTopCut ||
-                      (!spanCutoffs[nSpans - 1].plan.midHasTopLayer2 &&
-                        !spanCutoffs[nSpans - 1].plan.topEndMergedAcrossSpan &&
-                        spanGeom[nSpans - 1].span.zones.right.topLayers[1] > 0)) && (() => {
+                    {/* Rightmost Top Layer 2 Bar (ONLY when rightmost end physically has topLayers[1] > 0, e.g. 2-D22) */}
+                    {!spanCutoffs[nSpans - 1].plan.midHasTopLayer2 &&
+                      !spanCutoffs[nSpans - 1].plan.topEndMergedAcrossSpan &&
+                      spanCutoffs[nSpans - 1].plan.rightHasTopL2 && (() => {
                       const lastG = spanGeom[nSpans - 1];
                       const cut = spanCutoffs[nSpans - 1];
-                      const yTrack = cut.plan.midHasTopLayer2 ? yTop3 : yTop2;
                       const cutLeftX = cut.plan.hasRightTopCut
                         ? lastG.x + lastG.w - cut.topRightCutPx
                         : lastG.x;
                       return (
                         <path
                           strokeWidth="1.25"
-                          d={`${
-                            cut.plan.hasRightTopCut
-                              ? `M ${cutLeftX - 4.4} ${yTrack + 4.2} L ${cutLeftX} ${yTrack}`
-                              : `M ${cutLeftX} ${yTrack}`
-                          } L ${hookXRight2 - 2.5} ${yTrack}
-                              Q ${hookXRight2} ${yTrack} ${hookXRight2} ${yTrack + 2.5}
-                              L ${hookXRight2} ${yTrack + hookDrop2}`}
+                          d={`M ${cutLeftX} ${yTop2} L ${rowRightContinues ? rightContX : hookXRight2 - 2.5} ${yTop2}${
+                            rowRightContinues
+                              ? ''
+                              : ` Q ${hookXRight2} ${yTop2} ${hookXRight2} ${yTop2 + 2.5} L ${hookXRight2} ${yTop2 + hookDrop2}`
+                          }`}
                         />
                       );
                     })()}
 
-                    {/* Interior support negative cutoff bars (crossing column into adjacent spans with 45° ticks or far-face hook per RC05 Note 5) */}
+                    {/* Interior support physical Top Layer 2 bars (crossing column into adjacent spans with L2 > 0) */}
                     {spanGeom.map((g, si) => {
                       if (si === 0 || !joints[si].hasCol) return null;
                       const prevSpan = spanGeom[si - 1];
                       const prevCut = spanCutoffs[si - 1];
                       const curCut = spanCutoffs[si];
                       const needLeft =
-                        prevCut.plan.hasRightTopCut ||
-                        (!prevCut.plan.midHasTopLayer2 &&
-                          !prevCut.plan.topEndMergedAcrossSpan &&
-                          prevSpan.span.zones.right.topLayers[1] > 0);
+                        !prevCut.plan.midHasTopLayer2 &&
+                        !prevCut.plan.topEndMergedAcrossSpan &&
+                        prevCut.plan.rightHasTopL2;
                       const needRight =
-                        curCut.plan.hasLeftTopCut ||
-                        (!curCut.plan.midHasTopLayer2 &&
-                          !curCut.plan.topEndMergedAcrossSpan &&
-                          g.span.zones.left.topLayers[1] > 0);
+                        !curCut.plan.midHasTopLayer2 &&
+                        !curCut.plan.topEndMergedAcrossSpan &&
+                        curCut.plan.leftHasTopL2;
                       if (!needLeft && !needRight) return null;
 
-                      const yTrack =
-                        prevCut.plan.midHasTopLayer2 || curCut.plan.midHasTopLayer2 ? yTop3 : yTop2;
                       const col = joints[si];
                       const colInset = Math.max(4, Math.min(7, col.w * 0.18));
 
@@ -2252,13 +2347,7 @@ const Rc05BeamContent: React.FC<{
                           <path
                             key={`tl2-int-${rIdx}-${si}`}
                             strokeWidth="1.25"
-                            d={`${
-                              prevCut.plan.hasRightTopCut
-                                ? `M ${xL - 4.4} ${yTrack + 4.2} L ${xL} ${yTrack}`
-                                : `M ${xL} ${yTrack}`
-                            } L ${xR} ${yTrack}${
-                              curCut.plan.hasLeftTopCut ? ` L ${xR + 4.4} ${yTrack + 4.2}` : ''
-                            }`}
+                            d={`M ${xL} ${yTop2} L ${xR} ${yTop2}`}
                           />
                         );
                       }
@@ -2271,11 +2360,7 @@ const Rc05BeamContent: React.FC<{
                           <path
                             key={`tl2-intL-${rIdx}-${si}`}
                             strokeWidth="1.25"
-                            d={`${
-                              prevCut.plan.hasRightTopCut
-                                ? `M ${xL - 4.4} ${yTrack + 4.2} L ${xL} ${yTrack}`
-                                : `M ${xL} ${yTrack}`
-                            } L ${xAnchor - 2} ${yTrack} Q ${xAnchor} ${yTrack} ${xAnchor} ${yTrack + 2} L ${xAnchor} ${yTrack + hookDrop2 * 0.75}`}
+                            d={`M ${xL} ${yTop2} L ${xAnchor - 2} ${yTop2} Q ${xAnchor} ${yTop2} ${xAnchor} ${yTop2 + 2} L ${xAnchor} ${yTop2 + hookDrop2 * 0.75}`}
                           />
                         );
                       }
@@ -2285,36 +2370,59 @@ const Rc05BeamContent: React.FC<{
                         <path
                           key={`tl2-intR-${rIdx}-${si}`}
                           strokeWidth="1.25"
-                          d={`M ${xAnchor} ${yTrack + hookDrop2 * 0.75} L ${xAnchor} ${yTrack + 2} Q ${xAnchor} ${yTrack} ${xAnchor + 2} ${yTrack} L ${xR} ${yTrack}${
-                            curCut.plan.hasLeftTopCut ? ` L ${xR + 4.4} ${yTrack + 4.2}` : ''
-                          }`}
+                          d={`M ${xAnchor} ${yTop2 + hookDrop2 * 0.75} L ${xAnchor} ${yTop2 + 2} Q ${xAnchor} ${yTop2} ${xAnchor + 2} ${yTop2} L ${xR} ${yTop2}`}
                         />
                       );
                     })}
                   </>
                 )}
 
-                {/* Bottom Layer 1 Continuous Bar with 90° UPWARD hooks at exterior columns (RC05 大梁參考圖) */}
+                {/* Bottom Layer 1 Continuous Bar (90° upward hooks at exterior ends, straight to break line when continuing) */}
                 <path
                   strokeWidth="1.35"
-                  d={`M ${hookXLeft1} ${yBot1Base - botHookRise1}
-                      L ${hookXLeft1} ${yBot1Base - 3}
-                      Q ${hookXLeft1} ${yBot1Base} ${hookXLeft1 + 3} ${yBot1Base}
-                      L ${hookXRight1 - 3} ${yBot1Base}
-                      Q ${hookXRight1} ${yBot1Base} ${hookXRight1} ${yBot1Base - 3}
-                      L ${hookXRight1} ${yBot1Base - botHookRise1}`}
+                  d={`${
+                    rowLeftContinues
+                      ? `M ${leftContX} ${yBot1Base}`
+                      : `M ${hookXLeft1} ${yBot1Base - botHookRise1} L ${hookXLeft1} ${yBot1Base - 3} Q ${hookXLeft1} ${yBot1Base} ${hookXLeft1 + 3} ${yBot1Base}`
+                  } L ${rowRightContinues ? rightContX : hookXRight1 - 3} ${yBot1Base}${
+                    rowRightContinues
+                      ? ''
+                      : ` Q ${hookXRight1} ${yBot1Base} ${hookXRight1} ${yBot1Base - 3} L ${hookXRight1} ${yBot1Base - botHookRise1}`
+                  }`}
                 />
 
-                {/* Bottom Layer 2 Continuous, Midspan Positive-Moment Cutoffs (0.2 Ln), or Seismic End Cutoffs */}
+                {/* Smooth curved cutoff hooks on Bottom Layer 1 (yBot1) for both End>Mid (e.g. 3-D25 vs 3-D22) and Mid>End */}
+                {spanGeom.map((g, si) => {
+                  const cut = spanCutoffs[si];
+                  const { plan } = cut;
+                  const yB1 = beamTopY + g.hPx - barCoverPx;
+                  return (
+                    <g key={`bl1-hooks-${rIdx}-${si}`}>
+                      {plan.hasLeftBotEndL1Hook &&
+                        renderCurvedHook(g.x + cut.botEndLeftCutPx, yB1, 1, -1, `bl1h-el-${rIdx}-${si}`)}
+                      {plan.hasRightBotEndL1Hook &&
+                        renderCurvedHook(g.x + g.w - cut.botEndRightCutPx, yB1, -1, -1, `bl1h-er-${rIdx}-${si}`)}
+                      {plan.hasLeftBotMidL1Hook &&
+                        renderCurvedHook(g.x + cut.botMidLeftCutPx, yB1, -1, -1, `bl1h-ml-${rIdx}-${si}`)}
+                      {plan.hasRightBotMidL1Hook &&
+                        renderCurvedHook(g.x + g.w - cut.botMidRightCutPx, yB1, 1, -1, `bl1h-mr-${rIdx}-${si}`)}
+                    </g>
+                  );
+                })}
+
+                {/* Physical Bottom Layer 2 Bars (yBot2) — drawn ONLY where MIDAS/design actually has botLayers[1] > 0 */}
                 {allBotL2 ? (
                   <path
                     strokeWidth="1.25"
-                    d={`M ${hookXLeft2} ${yBot2Base - botHookRise2}
-                        L ${hookXLeft2} ${yBot2Base - 2.5}
-                        Q ${hookXLeft2} ${yBot2Base} ${hookXLeft2 + 2.5} ${yBot2Base}
-                        L ${hookXRight2 - 2.5} ${yBot2Base}
-                        Q ${hookXRight2} ${yBot2Base} ${hookXRight2} ${yBot2Base - 2.5}
-                        L ${hookXRight2} ${yBot2Base - botHookRise2}`}
+                    d={`${
+                      rowLeftContinues
+                        ? `M ${leftContX} ${yBot2Base}`
+                        : `M ${hookXLeft2} ${yBot2Base - botHookRise2} L ${hookXLeft2} ${yBot2Base - 2.5} Q ${hookXLeft2} ${yBot2Base} ${hookXLeft2 + 2.5} ${yBot2Base}`
+                    } L ${rowRightContinues ? rightContX : hookXRight2 - 2.5} ${yBot2Base}${
+                      rowRightContinues
+                        ? ''
+                        : ` Q ${hookXRight2} ${yBot2Base} ${hookXRight2} ${yBot2Base - 2.5} L ${hookXRight2} ${yBot2Base - botHookRise2}`
+                    }`}
                   />
                 ) : (
                   spanGeom.map((g, si) => {
@@ -2322,92 +2430,94 @@ const Rc05BeamContent: React.FC<{
                     const { plan } = cut;
                     const yB1 = beamTopY + g.hPx - barCoverPx;
                     const yB2 = yB1 - layerGapPx;
-                    const yB3 = yB2 - cutSubGapPx;
-                    const hasMidCut = plan.hasLeftBotMidCut || plan.hasRightBotMidCut;
-                    const hasEndCut = plan.hasLeftBotEndCut || plan.hasRightBotEndCut;
-                    const needContinuousL2 =
-                      (plan.endHasBotLayer2 && !hasEndCut) ||
-                      plan.botEndMergedAcrossSpan ||
-                      (!hasMidCut && !hasEndCut && plan.midHasBotLayer2);
-                    const yMidCutTrack = needContinuousL2 ? yB3 : yB2;
-                    const yEndCutTrack = plan.midHasBotLayer2 && !hasMidCut ? yB3 : yB2;
+                    const spanHasFullBotL2 =
+                      (plan.leftHasBotL2 && plan.midHasBotLayer2 && plan.rightHasBotL2) ||
+                      (plan.botEndMergedAcrossSpan && (plan.leftHasBotL2 || plan.rightHasBotL2));
 
                     return (
                       <g key={`bl2-${rIdx}-${si}`}>
-                        {needContinuousL2 && (
+                        {spanHasFullBotL2 ? (
                           <path
                             strokeWidth="1.25"
                             d={`${
-                              si === 0
+                              si === 0 && !rowLeftContinues
                                 ? `M ${hookXLeft2} ${yB2 - botHookRise2} L ${hookXLeft2} ${yB2 - 2.5} Q ${hookXLeft2} ${yB2} ${hookXLeft2 + 2.5} ${yB2}`
-                                : `M ${g.x} ${yB2}`
-                            } L ${si === nSpans - 1 ? hookXRight2 - 2.5 : g.x + g.w} ${yB2}${
-                              si === nSpans - 1
+                                : `M ${si === 0 ? leftContX : g.x} ${yB2}`
+                            } L ${si === nSpans - 1 && !rowRightContinues ? hookXRight2 - 2.5 : si === nSpans - 1 ? rightContX : g.x + g.w} ${yB2}${
+                              si === nSpans - 1 && !rowRightContinues
                                 ? ` Q ${hookXRight2} ${yB2} ${hookXRight2} ${yB2 - 2.5} L ${hookXRight2} ${yB2 - botHookRise2}`
                                 : ''
                             }`}
                           />
-                        )}
-
-                        {/* RC05 Standard Midspan Extra Positive-Moment Cutoff Bar (45° upward-outward ticks at 0.2 Ln) */}
-                        {hasMidCut && (() => {
-                          const xStart = plan.hasLeftBotMidCut
-                            ? g.x + cut.botMidLeftCutPx
-                            : si === 0
-                              ? hookXLeft2
-                              : g.x;
-                          const xEnd = plan.hasRightBotMidCut
-                            ? g.x + g.w - cut.botMidRightCutPx
-                            : si === nSpans - 1
-                              ? hookXRight2
-                              : g.x + g.w;
-                          return (
-                            <path
-                              strokeWidth="1.25"
-                              d={`${
-                                plan.hasLeftBotMidCut
-                                  ? `M ${xStart - 4.4} ${yMidCutTrack - 4.2} L ${xStart} ${yMidCutTrack}`
+                        ) : (
+                          <>
+                            {/* Midspan physical Layer 2 bottom bar (when mid has L2 > 0) */}
+                            {plan.midHasBotLayer2 && (() => {
+                              const xStart =
+                                !plan.leftHasBotL2 && plan.hasLeftBotMidCut
+                                  ? g.x + cut.botMidLeftCutPx
                                   : si === 0
-                                    ? `M ${hookXLeft2} ${yMidCutTrack - botHookRise2} L ${hookXLeft2} ${yMidCutTrack - 2} Q ${hookXLeft2} ${yMidCutTrack} ${hookXLeft2 + 2} ${yMidCutTrack}`
-                                    : `M ${xStart} ${yMidCutTrack}`
-                              } L ${!plan.hasRightBotMidCut && si === nSpans - 1 ? hookXRight2 - 2 : xEnd} ${yMidCutTrack}${
-                                plan.hasRightBotMidCut
-                                  ? ` L ${xEnd + 4.4} ${yMidCutTrack - 4.2}`
+                                    ? rowLeftContinues
+                                      ? leftContX
+                                      : hookXLeft2
+                                    : g.x;
+                              const xEnd =
+                                !plan.rightHasBotL2 && plan.hasRightBotMidCut
+                                  ? g.x + g.w - cut.botMidRightCutPx
                                   : si === nSpans - 1
-                                    ? ` Q ${hookXRight2} ${yMidCutTrack} ${hookXRight2} ${yMidCutTrack - 2} L ${hookXRight2} ${yMidCutTrack - botHookRise2}`
-                                    : ''
-                              }`}
-                            />
-                          );
-                        })()}
+                                    ? rowRightContinues
+                                      ? rightContX
+                                      : hookXRight2
+                                    : g.x + g.w;
+                              const hookL = !plan.hasLeftBotMidCut && plan.leftHasBotL2 && si === 0 && !rowLeftContinues;
+                              const hookR = !plan.hasRightBotMidCut && plan.rightHasBotL2 && si === nSpans - 1 && !rowRightContinues;
+                              return (
+                                <path
+                                  strokeWidth="1.25"
+                                  d={`${
+                                    hookL
+                                      ? `M ${hookXLeft2} ${yB2 - botHookRise2} L ${hookXLeft2} ${yB2 - 2} Q ${hookXLeft2} ${yB2} ${hookXLeft2 + 2} ${yB2}`
+                                      : `M ${xStart} ${yB2}`
+                                  } L ${hookR ? hookXRight2 - 2 : xEnd} ${yB2}${
+                                    hookR
+                                      ? ` Q ${hookXRight2} ${yB2} ${hookXRight2} ${yB2 - 2} L ${hookXRight2} ${yB2 - botHookRise2}`
+                                      : ''
+                                  }`}
+                                />
+                              );
+                            })()}
 
-                        {/* Seismic End Extra Bottom Cutoff Bar (when End bottom bars > Midspan bottom bars) */}
-                        {plan.hasLeftBotEndCut && (() => {
-                          const cutX = g.x + cut.botEndLeftCutPx;
-                          return (
-                            <path
-                              strokeWidth="1.25"
-                              d={`${
-                                si === 0
-                                  ? `M ${hookXLeft2} ${yEndCutTrack - botHookRise2} L ${hookXLeft2} ${yEndCutTrack - 2} Q ${hookXLeft2} ${yEndCutTrack} ${hookXLeft2 + 2} ${yEndCutTrack}`
-                                  : `M ${g.x - Math.min(joints[si].w * 0.5, 14)} ${yEndCutTrack}`
-                              } L ${cutX} ${yEndCutTrack} L ${cutX + 4.4} ${yEndCutTrack - 4.2}`}
-                            />
-                          );
-                        })()}
-                        {plan.hasRightBotEndCut && (() => {
-                          const cutX = g.x + g.w - cut.botEndRightCutPx;
-                          return (
-                            <path
-                              strokeWidth="1.25"
-                              d={`M ${cutX - 4.4} ${yEndCutTrack - 4.2} L ${cutX} ${yEndCutTrack} L ${
-                                si === nSpans - 1
-                                  ? `${hookXRight2 - 2} ${yEndCutTrack} Q ${hookXRight2} ${yEndCutTrack} ${hookXRight2} ${yEndCutTrack - 2} L ${hookXRight2} ${yEndCutTrack - botHookRise2}`
-                                  : `${g.x + g.w + Math.min(joints[si + 1].w * 0.5, 14)} ${yEndCutTrack}`
-                              }`}
-                            />
-                          );
-                        })()}
+                            {/* Left-end physical Layer 2 bottom bar (ONLY if leftHasBotL2 && !midHasBotLayer2) */}
+                            {plan.leftHasBotL2 && !plan.midHasBotLayer2 && (() => {
+                              const cutX = plan.hasLeftBotEndCut ? g.x + cut.botEndLeftCutPx : g.x + g.w;
+                              return (
+                                <path
+                                  strokeWidth="1.25"
+                                  d={`${
+                                    si === 0 && !rowLeftContinues
+                                      ? `M ${hookXLeft2} ${yB2 - botHookRise2} L ${hookXLeft2} ${yB2 - 2} Q ${hookXLeft2} ${yB2} ${hookXLeft2 + 2} ${yB2}`
+                                      : `M ${si === 0 ? leftContX : g.x - Math.min(joints[si].w * 0.5, 14)} ${yB2}`
+                                  } L ${cutX} ${yB2}`}
+                                />
+                              );
+                            })()}
+
+                            {/* Right-end physical Layer 2 bottom bar (ONLY if rightHasBotL2 && !midHasBotLayer2) */}
+                            {plan.rightHasBotL2 && !plan.midHasBotLayer2 && (() => {
+                              const cutX = plan.hasRightBotEndCut ? g.x + g.w - cut.botEndRightCutPx : g.x;
+                              return (
+                                <path
+                                  strokeWidth="1.25"
+                                  d={`M ${cutX} ${yB2} L ${
+                                    si === nSpans - 1 && !rowRightContinues
+                                      ? `${hookXRight2 - 2} ${yB2} Q ${hookXRight2} ${yB2} ${hookXRight2} ${yB2 - 2} L ${hookXRight2} ${yB2 - botHookRise2}`
+                                      : `${si === nSpans - 1 ? rightContX : g.x + g.w + Math.min(joints[si + 1].w * 0.5, 14)} ${yB2}`
+                                  }`}
+                                />
+                              );
+                            })()}
+                          </>
+                        )}
                       </g>
                     );
                   })
@@ -2415,7 +2525,7 @@ const Rc05BeamContent: React.FC<{
               </g>
             )}
 
-            {/* === 3B. GREEN TOP & BOTTOM CUTOFF DISTANCE DIMENSIONS (RC05 0.25Ln/0.30Ln/ld & 0.20Ln) === */}
+            {/* === 3B. GREEN TOP & BOTTOM CUTOFF DISTANCE DIMENSIONS (MIDAS DShop / RC05) === */}
             {(layers.dim || layers.text) &&
               spanGeom.map((g, si) => {
                 const cut = spanCutoffs[si];
@@ -2428,7 +2538,7 @@ const Rc05BeamContent: React.FC<{
                   plan.hasRightBotEndCut;
                 if (!hasAnyTopCut && !hasAnyBotCut) return null;
 
-                const dimFs = g.w < 170 ? 8.5 : 10.2;
+                const dimFs = g.w < 170 ? 8.8 : 10.5;
                 const maxTopRows = Math.max(
                   plan.topLeftLabels.length,
                   plan.topMidLabels.length,
@@ -2439,24 +2549,24 @@ const Rc05BeamContent: React.FC<{
                   plan.botMidLabels.length,
                   plan.botRightLabels.length
                 );
-                const yTopDim = beamTopY - (maxTopRows >= 2 ? 40 : 29);
-                const yTopExtBot = yTopDim + 8;
-                const yTopExtTop = yTopDim - 4;
+                const yTopDim = beamTopY - (maxTopRows >= 2 ? 42 : 30);
+                const yTopExtBot = yTopDim + 10;
+                const yTopExtTop = yTopDim;
 
                 const beamBotY = beamTopY + g.hPx;
-                const yBotDim = beamBotY + (maxBotRows >= 2 ? 41 : 30);
-                const yBotExtTop = yBotDim - 8;
-                const yBotExtBot = yBotDim + 4;
+                const yBotDim = beamBotY + (maxBotRows >= 2 ? 44 : 33);
+                const yBotExtTop = yBotDim - 11;
+                const yBotExtBot = yBotDim;
 
                 const renderTopCutDim = (xa: number, xb: number, valCm: number, key: string) => {
                   const midX = (xa + xb) / 2;
                   return (
                     <g key={key}>
-                      <line x1={xa} y1={yTopExtBot} x2={xa} y2={yTopExtTop} stroke={elevColors.stirrup} strokeWidth="0.85" />
-                      <line x1={xb} y1={yTopExtBot} x2={xb} y2={yTopExtTop} stroke={elevColors.stirrup} strokeWidth="0.85" />
-                      <line x1={xa} y1={yTopDim} x2={xb} y2={yTopDim} stroke={elevColors.stirrup} strokeWidth="0.9" />
-                      <circle cx={xa} cy={yTopDim} r={1.8} fill={elevColors.stirrup} />
-                      <circle cx={xb} cy={yTopDim} r={1.8} fill={elevColors.stirrup} />
+                      <line x1={xa} y1={yTopExtBot} x2={xa} y2={yTopExtTop} stroke={elevColors.stirrup} strokeWidth="0.9" />
+                      <line x1={xb} y1={yTopExtBot} x2={xb} y2={yTopExtTop} stroke={elevColors.stirrup} strokeWidth="0.9" />
+                      <line x1={xa} y1={yTopDim} x2={xb} y2={yTopDim} stroke={elevColors.stirrup} strokeWidth="0.95" />
+                      <circle cx={xa} cy={yTopDim} r={1.85} fill={elevColors.stirrup} />
+                      <circle cx={xb} cy={yTopDim} r={1.85} fill={elevColors.stirrup} />
                       <text
                         x={midX}
                         y={yTopDim - 3.5}
@@ -2476,14 +2586,14 @@ const Rc05BeamContent: React.FC<{
                   const midX = (xa + xb) / 2;
                   return (
                     <g key={key}>
-                      <line x1={xa} y1={yBotExtTop} x2={xa} y2={yBotExtBot} stroke={elevColors.stirrup} strokeWidth="0.85" />
-                      <line x1={xb} y1={yBotExtTop} x2={xb} y2={yBotExtBot} stroke={elevColors.stirrup} strokeWidth="0.85" />
-                      <line x1={xa} y1={yBotDim} x2={xb} y2={yBotDim} stroke={elevColors.stirrup} strokeWidth="0.9" />
-                      <circle cx={xa} cy={yBotDim} r={1.8} fill={elevColors.stirrup} />
-                      <circle cx={xb} cy={yBotDim} r={1.8} fill={elevColors.stirrup} />
+                      <line x1={xa} y1={yBotExtTop} x2={xa} y2={yBotExtBot} stroke={elevColors.stirrup} strokeWidth="0.9" />
+                      <line x1={xb} y1={yBotExtTop} x2={xb} y2={yBotExtBot} stroke={elevColors.stirrup} strokeWidth="0.9" />
+                      <line x1={xa} y1={yBotDim} x2={xb} y2={yBotDim} stroke={elevColors.stirrup} strokeWidth="0.95" />
+                      <circle cx={xa} cy={yBotDim} r={1.85} fill={elevColors.stirrup} />
+                      <circle cx={xb} cy={yBotDim} r={1.85} fill={elevColors.stirrup} />
                       <text
                         x={midX}
-                        y={yBotDim + dimFs + 1}
+                        y={yBotDim - 3.5}
                         textAnchor="middle"
                         fill={elevColors.stirrup}
                         fontSize={dimFs}
@@ -2551,14 +2661,16 @@ const Rc05BeamContent: React.FC<{
                 const yMid = (yDivTop + yDivBot) / 2;
 
                 const dMetric = g.span.stirrupBar.metricName;
-                const sEnd = Math.max(1, g.span.stirrupSpacingEndCm);
+                const sLeft = Math.max(1, g.span.stirrupSpacingLeftCm ?? g.span.stirrupSpacingEndCm);
+                const sRight = Math.max(1, g.span.stirrupSpacingRightCm ?? g.span.stirrupSpacingEndCm);
                 const sMid = Math.max(1, g.span.stirrupSpacingMidCm);
-                const nEnd = Math.max(1, Math.floor(Math.max(0, g.endCm - 5) / sEnd) + 1);
+                const nLeft = Math.max(1, Math.ceil(Math.max(0, g.endCm - 5) / sLeft) + 1);
+                const nRight = Math.max(1, Math.ceil(Math.max(0, g.endCm - 5) / sRight) + 1);
 
                 const zones: Array<{ xa: number; xb: number; label: string }> = [
-                  { xa: x0, xb: x1, label: `${nEnd}-${dMetric}@${sEnd}` },
+                  { xa: x0, xb: x1, label: `${nLeft}-${dMetric}@${sLeft}` },
                   { xa: x1, xb: x2, label: `${dMetric}@${sMid}` },
-                  { xa: x2, xb: x3, label: `${nEnd}-${dMetric}@${sEnd}` },
+                  { xa: x2, xb: x3, label: `${nRight}-${dMetric}@${sRight}` },
                 ];
 
                 const dividerXs = [x0, x1, x2, x3];
@@ -2658,34 +2770,15 @@ const Rc05BeamContent: React.FC<{
                 const compactEndFs = g.w < 175 ? 8.5 : Math.min(flagFs, 11);
                 const yBotSpan1 = beamTopY + g.hPx - barCoverPx;
                 const yBotSpan2 = yBotSpan1 - layerGapPx;
-                const yBotSpan3 = yBotSpan2 - cutSubGapPx;
 
-                const topEndBarYs = (hasCut: boolean, labels: string[]) => {
-                  if (hasCut && plan.midHasTopLayer2) return [yTop1, yTop2, yTop3];
-                  if (hasCut || labels.length >= 2 || allTopL2 || plan.topEndMergedAcrossSpan) {
-                    return [yTop1, yTop2];
-                  }
-                  return [yTop1];
-                };
-                const topMidBarYs =
-                  plan.midHasTopLayer2 || allTopL2 || plan.topEndMergedAcrossSpan || topM.length >= 2
-                    ? [yTop1, yTop2]
-                    : [yTop1];
+                // Dots strictly match actual physical layers drawn in each zone (no phantom 2nd dot)
+                const topLeftBarYs = plan.leftHasTopL2 || allTopL2 ? [yTop1, yTop2] : [yTop1];
+                const topMidBarYs = plan.midHasTopLayer2 || allTopL2 ? [yTop1, yTop2] : [yTop1];
+                const topRightBarYs = plan.rightHasTopL2 || allTopL2 ? [yTop1, yTop2] : [yTop1];
 
-                const botEndBarYs = (hasEndCut: boolean, labels: string[]) => {
-                  if (hasEndCut && plan.midHasBotLayer2) return [yBotSpan1, yBotSpan2, yBotSpan3];
-                  if (hasEndCut || labels.length >= 2 || allBotL2 || plan.endHasBotLayer2 || plan.botEndMergedAcrossSpan) {
-                    return [yBotSpan1, yBotSpan2];
-                  }
-                  return [yBotSpan1];
-                };
-                const hasBotMidCut = plan.hasLeftBotMidCut || plan.hasRightBotMidCut;
-                const botMidBarYs =
-                  hasBotMidCut && plan.endHasBotLayer2
-                    ? [yBotSpan1, yBotSpan2, yBotSpan3]
-                    : hasBotMidCut || plan.midHasBotLayer2 || allBotL2 || plan.botEndMergedAcrossSpan || botM.length >= 2
-                      ? [yBotSpan1, yBotSpan2]
-                      : [yBotSpan1];
+                const botLeftBarYs = plan.leftHasBotL2 || allBotL2 ? [yBotSpan1, yBotSpan2] : [yBotSpan1];
+                const botMidBarYs = plan.midHasBotLayer2 || allBotL2 ? [yBotSpan1, yBotSpan2] : [yBotSpan1];
+                const botRightBarYs = plan.rightHasBotL2 || allBotL2 ? [yBotSpan1, yBotSpan2] : [yBotSpan1];
 
                 // Cyan underlined span title centered below beam
                 const titleText = `${g.span.story} ${g.span.label} (${g.span.b}x${g.span.h})`;
@@ -2700,9 +2793,9 @@ const Rc05BeamContent: React.FC<{
                   titleExtraOffset;
                 const approxTitleW = Math.min(g.w * 0.94, titleText.length * titleFs * 0.54 + 10);
 
-                const leftFlagX = g.x + Math.max(8, Math.min(g.endPx * 0.32, g.w * 0.11));
+                const leftFlagX = g.x + Math.max(10, Math.min(g.endPx * 0.22, g.w * 0.06));
                 const midFlagX = g.x + g.w * 0.46;
-                const rightFlagX = g.x + g.w - Math.max(36, Math.min(g.endPx * 0.78, g.w * 0.26));
+                const rightFlagX = g.x + g.w - Math.max(10, Math.min(g.endPx * 0.22, g.w * 0.06));
 
                 return (
                   <g key={`flags-${rIdx}-${si}`}>
@@ -2721,12 +2814,13 @@ const Rc05BeamContent: React.FC<{
                       <>
                         <RebarLeaderFlag
                           x={leftFlagX}
-                          barYs={topEndBarYs(plan.hasLeftTopCut, topL)}
+                          barYs={topLeftBarYs}
                           labels={topL}
                           direction="up"
                           beamEdgeY={beamTopY}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          align="right"
                         />
                         <RebarLeaderFlag
                           x={midFlagX}
@@ -2736,15 +2830,17 @@ const Rc05BeamContent: React.FC<{
                           beamEdgeY={beamTopY}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          align="right"
                         />
                         <RebarLeaderFlag
                           x={rightFlagX}
-                          barYs={topEndBarYs(plan.hasRightTopCut, topR)}
+                          barYs={topRightBarYs}
                           labels={topR}
                           direction="up"
                           beamEdgeY={beamTopY}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          align="left"
                         />
                       </>
                     )}
@@ -2764,12 +2860,13 @@ const Rc05BeamContent: React.FC<{
                       <>
                         <RebarLeaderFlag
                           x={leftFlagX}
-                          barYs={botEndBarYs(plan.hasLeftBotEndCut, botL)}
+                          barYs={botLeftBarYs}
                           labels={botL}
                           direction="down"
                           beamEdgeY={beamTopY + g.hPx}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          align="right"
                         />
                         <RebarLeaderFlag
                           x={midFlagX}
@@ -2779,15 +2876,17 @@ const Rc05BeamContent: React.FC<{
                           beamEdgeY={beamTopY + g.hPx}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          align="right"
                         />
                         <RebarLeaderFlag
                           x={rightFlagX}
-                          barYs={botEndBarYs(plan.hasRightBotEndCut, botR)}
+                          barYs={botRightBarYs}
                           labels={botR}
                           direction="down"
                           beamEdgeY={beamTopY + g.hPx}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          align="left"
                         />
                       </>
                     )}
