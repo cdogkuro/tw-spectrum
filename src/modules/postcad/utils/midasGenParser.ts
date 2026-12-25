@@ -442,7 +442,11 @@ class MgnXmlReader {
     if (!pairs) return [];
     const out: Array<{ id: number; value: XmlNode }> = [];
     for (const pair of xmlFindAll(pairs, 'Pair')) {
-      const keyStr = xmlText(pair, 'Key/Value') || xmlText(pair, 'Key');
+      const keyNode = xmlFind(pair, 'Key');
+      const keyStr =
+        xmlText(pair, 'Key/Value') ||
+        xmlText(pair, 'Key') ||
+        (keyNode?.children[0] ? xmlText(keyNode.children[0], 'Value') || keyNode.children[0].text.trim() : '');
       const val = xmlFind(pair, 'Value');
       if (!keyStr || !val) continue;
       const id = parseInt(keyStr, 10);
@@ -1080,7 +1084,13 @@ export function parseMidasFileToModel(
   ];
   for (const [tableName, mType] of memberSpecs) {
     for (const { id: memberId, value } of reader.iterRecords('ModelDB', tableName)) {
-      const elemKeyNodes = xmlFindAll(value, 'ElementKeys/S_Element_K/Value');
+      let elemKeyNodes = xmlFindAll(value, 'ElementKeys/S_Element_K/Value');
+      if (elemKeyNodes.length === 0) {
+        const keysContainer = xmlFind(value, 'ElementKeys') || xmlFind(value, 'ElemKeys');
+        if (keysContainer) {
+          elemKeyNodes = keysContainer.children.map((ch) => xmlFind(ch, 'Value') || ch);
+        }
+      }
       const eids = elemKeyNodes
         .map((n) => parseInt(n.text.trim(), 10))
         .filter((n) => Number.isFinite(n) && n > 0);
@@ -1197,20 +1207,25 @@ export function parseMidasFileToModel(
     };
     frames.push(frame);
 
-    // Match DesignDB rebar record: Member ID -> Element ID -> Section ID fallback
-    const rebarMatch =
+    // Match DesignDB rebar record:
+    // Midas Gen "Design by Property" / Modify Rebar Data & MIDAS DShop read RcDesignBeamSectTable /
+    // RcDesignColumnSectTable (unified governing rebar per Section ID) first, falling back to
+    // per-member RcDesignBeamTable / RcDesignColumnTable when no section record exists.
+    const rawRebarMatch =
       mType === 'column'
-        ? colRebarByMember.get(memberIdNum) ||
-          colRebarByMember.get(elemId) ||
-          colRebarBySection.get(sectId)
+        ? colRebarBySection.get(sectId) ||
+          colRebarByMember.get(memberIdNum) ||
+          colRebarByMember.get(elemId)
         : mType === 'beam'
-          ? beamRebarByMember.get(memberIdNum) ||
-            beamRebarByMember.get(elemId) ||
-            beamRebarBySection.get(sectId)
+          ? beamRebarBySection.get(sectId) ||
+            beamRebarByMember.get(memberIdNum) ||
+            beamRebarByMember.get(elemId)
           : undefined;
 
-    if (rebarMatch) {
-      midasRebarByFrame[frameId] = rebarMatch;
+    if (rawRebarMatch) {
+      // Preserve actual BeamMember/ColumnMember ID so sub-elements of the same member
+      // stay grouped cleanly during column-to-column bay merging (no midspan pollution).
+      midasRebarByFrame[frameId] = { ...rawRebarMatch, memberId: memberIdNum };
       rebarMatchedFrames++;
     }
   }
