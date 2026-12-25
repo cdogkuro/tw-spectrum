@@ -781,6 +781,8 @@ export function buildDrawingCatalog(
       jointSupports: merged.jointSupports,
       jointLabels: merged.jointLabels,
       jointWidthsCm: merged.jointWidthsCm,
+      jointLowerSlopes: merged.jointLowerSlopes,
+      jointUpperSlopes: merged.jointUpperSlopes,
       leftContinues: merged.leftContinues,
       rightContinues: merged.rightContinues,
     };

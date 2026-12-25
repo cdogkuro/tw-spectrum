@@ -529,19 +529,34 @@ const DEFAULT_COVER_M = 0.0635;
 
 function parseSingleBarNode(
   barElem: XmlNode | undefined,
-  defaultLayer = 1
+  defaultLayer = 1,
+  minLayer = 1
 ): MidasBarLayer | null {
   if (!barElem) return null;
   const rebarName = xmlText(barElem, 'RebarName');
   const number = xmlInt(barElem, 'Number', 0);
   if (!rebarName || number <= 0) return null;
   const explicitLayer = xmlInt(barElem, 'Layer', 0);
+  const resolvedLayer = explicitLayer > 0 ? explicitLayer : defaultLayer;
   return {
     rebarName,
     number,
     diameterMm: extractRebarDiameterMm(rebarName),
-    layer: explicitLayer > 0 ? explicitLayer : defaultLayer,
+    layer: Math.max(minLayer, resolvedLayer),
   };
+}
+
+function collectBarEntriesFromContainer(container: XmlNode | undefined): XmlNode[] {
+  if (!container) return [];
+  const structNodes = xmlFindAll(container, 'S_REBAR_NUMBERTYPE_D');
+  if (structNodes.length > 0) return structNodes;
+  // Fallback: direct <RebarName>/<Number> children or alternate wrapper element names
+  if (xmlText(container, 'RebarName') || xmlInt(container, 'Number', 0) > 0) {
+    return [container];
+  }
+  return container.children.filter(
+    (ch) => Boolean(xmlText(ch, 'RebarName')) && xmlInt(ch, 'Number', 0) > 0
+  );
 }
 
 function parseLayeredBars(
@@ -552,15 +567,15 @@ function parseLayeredBars(
   if (!secElem) return [];
   const bars: MidasBarLayer[] = [];
 
-  const primaryNodes = xmlFindAll(secElem, `${primaryTag}/S_REBAR_NUMBERTYPE_D`);
+  const primaryNodes = collectBarEntriesFromContainer(xmlFind(secElem, primaryTag));
   primaryNodes.forEach((node, idx) => {
-    const parsed = parseSingleBarNode(node, idx + 1);
+    const parsed = parseSingleBarNode(node, idx + 1, idx + 1);
     if (parsed) bars.push(parsed);
   });
 
-  const secondaryNodes = xmlFindAll(secElem, `${secondaryTag}/S_REBAR_NUMBERTYPE_D`);
+  const secondaryNodes = collectBarEntriesFromContainer(xmlFind(secElem, secondaryTag));
   secondaryNodes.forEach((node, idx) => {
-    const parsed = parseSingleBarNode(node, idx + 2);
+    const parsed = parseSingleBarNode(node, idx + 2, idx + 2);
     if (parsed) bars.push(parsed);
   });
 
@@ -583,9 +598,15 @@ function parseStirrupNode(stirrupElem: XmlNode | undefined): MidasStirrupInfo | 
 }
 
 function parseBeamSectionNode(secElem: XmlNode | undefined): MidasBeamSectionRebar {
-  const topCornerBars = parseLayeredBars(secElem, 'TopCornerBar', 'TopCornerBar2');
+  let topCornerBars = parseLayeredBars(secElem, 'TopCornerBar', 'TopCornerBar2');
   const topMiddleBars = parseLayeredBars(secElem, 'TopMiddleBar', 'TopMiddleBar2');
-  const bottomBars = parseLayeredBars(secElem, 'BottomBar', 'BottomBar2');
+  if (topCornerBars.length === 0 && topMiddleBars.length === 0) {
+    topCornerBars = parseLayeredBars(secElem, 'TopBar', 'TopBar2');
+  }
+  let bottomBars = parseLayeredBars(secElem, 'BottomBar', 'BottomBar2');
+  if (bottomBars.length === 0) {
+    bottomBars = parseLayeredBars(secElem, 'BotBar', 'BotBar2');
+  }
 
   const sideNode = xmlFind(secElem, 'SideBar');
   const sideParsed = parseSingleBarNode(sideNode, 1);

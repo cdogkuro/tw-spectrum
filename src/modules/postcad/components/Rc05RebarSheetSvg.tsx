@@ -440,9 +440,9 @@ const Rc05BeamSectionDetail: React.FC<{
   const yBot2 = yBot1 - Math.max(9, zone.botBar.db * 2.1 * scale);
 
   const top1Xs = getRowXs(zone.topLayers[0], zone.topBar.db);
-  const top2Xs = getRowXs(zone.topLayers[1], zone.topBar.db);
+  const top2Xs = getRowXs(zone.topLayers[1], (zone.topBar2 || zone.topBar).db);
   const bot1Xs = getRowXs(zone.botLayers[0], zone.botBar.db);
-  const bot2Xs = getRowXs(zone.botLayers[1], zone.botBar.db);
+  const bot2Xs = getRowXs(zone.botLayers[1], (zone.botBar2 || zone.botBar).db);
   const hasWaistBars = h > 90;
 
   // Alternating crosstie x positions (every other interior bar, per RC05 剖面附註 2)
@@ -580,8 +580,15 @@ const Rc05BeamSectionDetail: React.FC<{
           textAnchor="middle"
         >
           <text x={cx} y={oy + drawH + 88} fill={pal.rebar} fontWeight="600">
-            上 {zone.topCount}-{zone.topBar.size} ({zone.topProvided.toFixed(1)}cm²) · 下{' '}
-            {zone.botCount}-{zone.botBar.size} ({zone.botProvided.toFixed(1)}cm²)
+            上{' '}
+            {zone.topLayers[1] > 0
+              ? `${zone.topLayers[0]}-${zone.topBar.metricName}/${zone.topLayers[1]}-${(zone.topBar2 || zone.topBar).metricName}`
+              : `${zone.topCount}-${zone.topBar.metricName}`}{' '}
+            ({zone.topProvided.toFixed(1)}cm²) · 下{' '}
+            {zone.botLayers[1] > 0
+              ? `${zone.botLayers[0]}-${zone.botBar.metricName}/${zone.botLayers[1]}-${(zone.botBar2 || zone.botBar).metricName}`
+              : `${zone.botCount}-${zone.botBar.metricName}`}{' '}
+            ({zone.botProvided.toFixed(1)}cm²)
           </text>
           <text x={cx} y={oy + drawH + 106} fill={pal.textSub} fontSize="11">
             箍筋 {stirrupNote}
@@ -1337,6 +1344,10 @@ interface ComputedJointGeom {
   wCm: number;
   hasCol: boolean;
   label: string | null;
+  /** Clamped visual slope (dx px per downward dy px) for lower column */
+  lowerSlope: number;
+  /** Clamped visual slope (dx px per upward dy px) for upper column */
+  upperSlope: number;
 }
 
 interface ComputedSpanGeom {
@@ -1409,6 +1420,17 @@ function buildFallbackElevationRows(
     return defaultColW;
   });
 
+  const jointLowerSlopes = Array.from({ length: nSpans + 1 }, (_, i) => {
+    if (i < nSpans && spans[i].leftColLowerSlope) return spans[i].leftColLowerSlope!;
+    if (i > 0 && spans[i - 1].rightColLowerSlope) return spans[i - 1].rightColLowerSlope!;
+    return 0;
+  });
+  const jointUpperSlopes = Array.from({ length: nSpans + 1 }, (_, i) => {
+    if (i < nSpans && spans[i].leftColUpperSlope) return spans[i].leftColUpperSlope!;
+    if (i > 0 && spans[i - 1].rightColUpperSlope) return spans[i - 1].rightColUpperSlope!;
+    return 0;
+  });
+
   return [
     {
       story: design.story,
@@ -1419,6 +1441,8 @@ function buildFallbackElevationRows(
       jointSupports,
       jointLabels,
       jointWidthsCm,
+      jointLowerSlopes,
+      jointUpperSlopes,
       leftContinues: spans[0]?.leftContinues,
       rightContinues: spans[nSpans - 1]?.rightContinues,
     },
@@ -1515,9 +1539,53 @@ function computeBeamElevationLayout(
         : usableTop + rowPitch * (rowIdx + 0.5) - 6;
     const beamTopY = Math.round(slotCenterY - maxBeamPxH / 2);
 
+    const resolveJointSlope = (idx: number, which: 'lower' | 'upper'): number => {
+      const arr = which === 'lower' ? row.jointLowerSlopes : row.jointUpperSlopes;
+      let raw = arr && arr[idx] !== undefined ? arr[idx] : 0;
+      if (!raw) {
+        if (idx < nSpans) {
+          raw =
+            (which === 'lower' ? row.spans[idx].leftColLowerSlope : row.spans[idx].leftColUpperSlope) ||
+            0;
+        }
+        if (!raw && idx > 0) {
+          raw =
+            (which === 'lower'
+              ? row.spans[idx - 1].rightColLowerSlope
+              : row.spans[idx - 1].rightColUpperSlope) || 0;
+        }
+      }
+      if (!raw || Math.abs(raw) < 0.015) return 0;
+      const colWpx = jointWidthsPx[idx] || 24;
+      const maxSafeSlope = Math.min(1.1, (colWpx * 0.85) / Math.max(maxBeamPxH, 36));
+      return Math.max(-maxSafeSlope, Math.min(maxSafeSlope, raw));
+    };
+
+    const jointLowerSlopesDraw = Array.from({ length: nSpans + 1 }, (_, i) =>
+      jointSupports[i] ? resolveJointSlope(i, 'lower') : 0
+    );
+    const jointUpperSlopesDraw = Array.from({ length: nSpans + 1 }, (_, i) =>
+      jointSupports[i] ? resolveJointSlope(i, 'upper') : 0
+    );
+
+    // Shift row slightly inward if leftmost/rightmost slanted column stub extends near frame border
+    const leftSlantOverhang =
+      Math.max(0, -jointLowerSlopesDraw[0] * stubPx, -jointUpperSlopesDraw[0] * stubPx);
+    const rightSlantOverhang =
+      Math.max(0, jointLowerSlopesDraw[nSpans] * stubPx, jointUpperSlopesDraw[nSpans] * stubPx);
+    let adjustedLeftX = totalLeftX;
+    if (adjustedLeftX - leftSlantOverhang < innerInset + 22) {
+      adjustedLeftX = innerInset + 22 + leftSlantOverhang;
+    } else if (adjustedLeftX + totalW + rightSlantOverhang > 1400 - innerInset - 22) {
+      adjustedLeftX = Math.max(
+        innerInset + 22 + leftSlantOverhang,
+        1400 - innerInset - 22 - totalW - rightSlantOverhang
+      );
+    }
+
     const joints: ComputedJointGeom[] = [];
     const spans: ComputedSpanGeom[] = [];
-    let cursorX = totalLeftX;
+    let cursorX = adjustedLeftX;
     for (let i = 0; i < nSpans; i++) {
       const hasCol = jointSupports[i];
       const jw = jointWidthsPx[i];
@@ -1527,6 +1595,8 @@ function computeBeamElevationLayout(
         wCm: jointWidthsCm[i],
         hasCol,
         label: row.jointLabels[i] ?? null,
+        lowerSlope: jointLowerSlopesDraw[i],
+        upperSlope: jointUpperSlopesDraw[i],
       });
       cursorX += jw;
 
@@ -1560,6 +1630,8 @@ function computeBeamElevationLayout(
       wCm: jointWidthsCm[nSpans],
       hasCol: true,
       label: row.jointLabels[nSpans] ?? null,
+      lowerSlope: jointLowerSlopesDraw[nSpans],
+      upperSlope: jointUpperSlopesDraw[nSpans],
     });
 
     return {
@@ -1570,7 +1642,7 @@ function computeBeamElevationLayout(
       stubPx,
       joints,
       spans,
-      totalLeftX,
+      totalLeftX: adjustedLeftX,
       totalW,
     };
   });
@@ -1979,17 +2051,88 @@ const Rc05BeamContent: React.FC<{
         const yBot1Base = beamTopY + minBeamPxH - barCoverPx;
         const yBot2Base = yBot1Base - layerGapPx;
 
-        // Exterior hook positions inside left & right exterior columns (RC05: 5~9cm from outer col face)
+        // Slanted column geometry helper per joint (reduces identically to vertical when slope === 0)
+        const getJointColGeom = (ci: number) => {
+          const jg = joints[ci];
+          const leftH = ci > 0 ? spanGeom[ci - 1].hPx : spanGeom[0].hPx;
+          const rightH = ci < nSpans ? spanGeom[ci].hPx : spanGeom[nSpans - 1].hPx;
+          const jointH = Math.max(leftH, rightH);
+          const jointBotY = beamTopY + jointH;
+          const upperY = beamTopY - stubPx;
+          const lowerY = jointBotY + stubPx;
+          const sLo = jg.lowerSlope || 0;
+          const sUp = jg.upperSlope || 0;
+          const botL = jg.x;
+          const botR = jg.x + jg.w;
+          const topL = botL - jointH * sLo;
+          const topR = botR - jointH * sLo;
+          const loStubL = botL + stubPx * sLo;
+          const loStubR = botR + stubPx * sLo;
+          const upStubL = topL + stubPx * sUp;
+          const upStubR = topR + stubPx * sUp;
+          return { jointH, jointBotY, upperY, lowerY, sLo, sUp, botL, botR, topL, topR, loStubL, loStubR, upStubL, upStubR };
+        };
+        const leftColGeom = getJointColGeom(0);
+        const rightColGeom = getJointColGeom(nSpans);
+        const sLeft = leftColGeom.sLo;
+        const sRight = rightColGeom.sLo;
+        const lenLeft = Math.hypot(sLeft, 1);
+        const lenRight = Math.hypot(sRight, 1);
+        const colLeftOuterX = (y: number) => leftColGeom.botL + (y - leftColGeom.jointBotY) * sLeft;
+        const colRightOuterX = (y: number) => rightColGeom.botR + (y - rightColGeom.jointBotY) * sRight;
+
+        // Exterior hook positions & slanted anchorage helpers (parallel to slanted column outer face)
         const hookInsetL = Math.max(4.5, Math.min(9, leftCol.w * 0.16));
         const hookInsetR = Math.max(4.5, Math.min(9, rightCol.w * 0.16));
-        const hookXLeft1 = leftCol.x + hookInsetL;
-        const hookXLeft2 = hookXLeft1 + Math.max(3.8, Math.min(5.2, leftCol.w * 0.11));
-        const hookXRight1 = rightCol.x + rightCol.w - hookInsetR;
-        const hookXRight2 = hookXRight1 - Math.max(3.8, Math.min(5.2, rightCol.w * 0.11));
+        const layerStepL = Math.max(3.4, Math.min(4.8, leftCol.w * 0.105));
+        const layerStepR = Math.max(3.4, Math.min(4.8, rightCol.w * 0.105));
+        // When column is slanted, offset top hooks one slot inward from bottom hook so all 3 slanted legs read cleanly
+        const topInsetL1 = Math.abs(sLeft) > 0.01 ? hookInsetL + 2.8 : hookInsetL;
+        const topInsetL2 = topInsetL1 + layerStepL;
+        const botInsetL1 = hookInsetL;
+        const botInsetL2 = botInsetL1 + layerStepL;
+        const topInsetR1 = Math.abs(sRight) > 0.01 ? hookInsetR + 2.8 : hookInsetR;
+        const topInsetR2 = topInsetR1 + layerStepR;
+        const botInsetR1 = hookInsetR;
+        const botInsetR2 = botInsetR1 + layerStepR;
+
         const hookDrop1 = Math.min(minBeamPxH * 0.46, 21);
         const hookDrop2 = Math.max(10, hookDrop1 - 3.5);
         const botHookRise1 = Math.min(minBeamPxH * 0.44, 19);
         const botHookRise2 = Math.max(9, botHookRise1 - 3.5);
+
+        const buildLeftTopHookStart = (yBar: number, inset: number, dropY: number, r = 3.0): string => {
+          const cx = colLeftOuterX(yBar) + inset * lenLeft;
+          const tx = cx + dropY * sLeft;
+          const ty = yBar + dropY;
+          const p1x = cx + (r * sLeft) / lenLeft;
+          const p1y = yBar + r / lenLeft;
+          return `M ${tx} ${ty} L ${p1x} ${p1y} Q ${cx} ${yBar} ${cx + r} ${yBar}`;
+        };
+        const buildRightTopHookEnd = (yBar: number, inset: number, dropY: number, r = 3.0): string => {
+          const cx = colRightOuterX(yBar) - inset * lenRight;
+          const tx = cx + dropY * sRight;
+          const ty = yBar + dropY;
+          const p2x = cx + (r * sRight) / lenRight;
+          const p2y = yBar + r / lenRight;
+          return `L ${cx - r} ${yBar} Q ${cx} ${yBar} ${p2x} ${p2y} L ${tx} ${ty}`;
+        };
+        const buildLeftBotHookStart = (yBar: number, inset: number, riseY: number, r = 3.0): string => {
+          const cx = colLeftOuterX(yBar) + inset * lenLeft;
+          const tx = cx - riseY * sLeft;
+          const ty = yBar - riseY;
+          const p1x = cx - (r * sLeft) / lenLeft;
+          const p1y = yBar - r / lenLeft;
+          return `M ${tx} ${ty} L ${p1x} ${p1y} Q ${cx} ${yBar} ${cx + r} ${yBar}`;
+        };
+        const buildRightBotHookEnd = (yBar: number, inset: number, riseY: number, r = 3.0): string => {
+          const cx = colRightOuterX(yBar) - inset * lenRight;
+          const tx = cx - riseY * sRight;
+          const ty = yBar - riseY;
+          const p2x = cx - (r * sRight) / lenRight;
+          const p2y = yBar - r / lenRight;
+          return `L ${cx - r} ${yBar} Q ${cx} ${yBar} ${p2x} ${p2y} L ${tx} ${ty}`;
+        };
 
         // Compute MIDAS Gen / DShop + RC05 cutoff plan per span (respecting continuing end supports)
         const cutoffPlans = computeGirderCutoffPlan(
@@ -2058,41 +2201,37 @@ const Rc05BeamContent: React.FC<{
 
         return (
           <g key={`elev-row-${row.story}-${rIdx}`}>
-            {/* === 1. YELLOW COLUMNS WITH ZIGZAG BREAK LINES (Roof stops flush at beamTopY; continuing outer faces stay open) === */}
+            {/* === 1. YELLOW COLUMNS WITH ZIGZAG BREAK LINES (True slanted geometry when column is inclined) === */}
             {layers.conc && (
               <g stroke={elevColors.col} fill="none" strokeWidth="1.25">
                 {joints.map((jg, ci) => {
                   if (!jg.hasCol) return null;
                   const isFirst = ci === 0;
                   const isLast = ci === nSpans;
-                  const leftH = ci > 0 ? spanGeom[ci - 1].hPx : spanGeom[0].hPx;
-                  const rightH = ci < nSpans ? spanGeom[ci].hPx : spanGeom[nSpans - 1].hPx;
-                  const jointBotY = beamTopY + Math.max(leftH, rightH);
-                  const upperY = beamTopY - stubPx;
-                  const lowerY = jointBotY + stubPx;
+                  const cg = getJointColGeom(ci);
 
                   return (
                     <g key={`col-${rIdx}-${ci}`}>
-                      {/* Upper column stub (omitted on Roof / top story) */}
+                      {/* Upper column stub (omitted on Roof / top story; slanted when upper column leans) */}
                       {!row.isTopStory && (
                         <>
-                          <line x1={jg.x} y1={upperY} x2={jg.x} y2={beamTopY} />
-                          <line x1={jg.x + jg.w} y1={upperY} x2={jg.x + jg.w} y2={beamTopY} />
-                          <CadZigzagBreakH x1={jg.x} x2={jg.x + jg.w} y={upperY} stroke={elevColors.col} />
+                          <line x1={cg.upStubL} y1={cg.upperY} x2={cg.topL} y2={beamTopY} />
+                          <line x1={cg.upStubR} y1={cg.upperY} x2={cg.topR} y2={beamTopY} />
+                          <CadZigzagBreakH x1={cg.upStubL} x2={cg.upStubR} y={cg.upperY} stroke={elevColors.col} />
                         </>
                       )}
 
-                      {/* Lower column stub (always present below beam soffit) */}
-                      <line x1={jg.x} y1={jointBotY} x2={jg.x} y2={lowerY} />
-                      <line x1={jg.x + jg.w} y1={jointBotY} x2={jg.x + jg.w} y2={lowerY} />
-                      <CadZigzagBreakH x1={jg.x} x2={jg.x + jg.w} y={lowerY} stroke={elevColors.col} />
+                      {/* Lower column stub (always present below beam soffit; slanted when lower column leans) */}
+                      <line x1={cg.botL} y1={cg.jointBotY} x2={cg.loStubL} y2={cg.lowerY} />
+                      <line x1={cg.botR} y1={cg.jointBotY} x2={cg.loStubR} y2={cg.lowerY} />
+                      <CadZigzagBreakH x1={cg.loStubL} x2={cg.loStubR} y={cg.lowerY} stroke={elevColors.col} />
 
-                      {/* Continuous outer vertical face ONLY on true exterior (non-continuing) end columns */}
+                      {/* Continuous outer column face ONLY on true exterior (non-continuing) end columns */}
                       {isFirst && !rowLeftContinues && (
-                        <line x1={jg.x} y1={beamTopY} x2={jg.x} y2={jointBotY} />
+                        <line x1={cg.topL} y1={beamTopY} x2={cg.botL} y2={cg.jointBotY} />
                       )}
                       {isLast && !rowRightContinues && (
-                        <line x1={jg.x + jg.w} y1={beamTopY} x2={jg.x + jg.w} y2={jointBotY} />
+                        <line x1={cg.topR} y1={beamTopY} x2={cg.botR} y2={cg.jointBotY} />
                       )}
                     </g>
                   );
@@ -2103,31 +2242,35 @@ const Rc05BeamContent: React.FC<{
             {/* === 2. MAGENTA BEAM TOP & BOTTOM CONCRETE OUTLINES + CONTINUING BREAK LINES === */}
             {layers.conc && (
               <g stroke={elevColors.beam} fill="none" strokeWidth="1.3">
-                {/* Roof top edge runs unbroken across all columns; lower stories terminate at column faces */}
+                {/* Roof top edge runs unbroken across all columns (meeting slanted outer faces cleanly) */}
                 {row.isTopStory ? (
                   <line
-                    x1={rowLeftContinues ? leftContX : leftCol.x}
+                    x1={rowLeftContinues ? leftContX : leftColGeom.topL}
                     y1={beamTopY}
-                    x2={rowRightContinues ? rightContX : rightCol.x + rightCol.w}
+                    x2={rowRightContinues ? rightContX : rightColGeom.topR}
                     y2={beamTopY}
                   />
                 ) : (
                   <>
-                    {spanGeom.map((g, si) => (
-                      <line
-                        key={`bt-${rIdx}-${si}`}
-                        x1={g.x}
-                        y1={beamTopY}
-                        x2={g.x + g.w}
-                        y2={beamTopY}
-                      />
-                    ))}
+                    {spanGeom.map((g, si) => {
+                      const leftTopX = joints[si].hasCol ? getJointColGeom(si).topR : g.x;
+                      const rightTopX = joints[si + 1].hasCol ? getJointColGeom(si + 1).topL : g.x + g.w;
+                      return (
+                        <line
+                          key={`bt-${rIdx}-${si}`}
+                          x1={leftTopX}
+                          y1={beamTopY}
+                          x2={rightTopX}
+                          y2={beamTopY}
+                        />
+                      );
+                    })}
                     {rowLeftContinues && (
-                      <line x1={leftContX} y1={beamTopY} x2={leftCol.x} y2={beamTopY} />
+                      <line x1={leftContX} y1={beamTopY} x2={leftColGeom.topL} y2={beamTopY} />
                     )}
                     {rowRightContinues && (
                       <line
-                        x1={rightCol.x + rightCol.w}
+                        x1={rightColGeom.topR}
                         y1={beamTopY}
                         x2={rightContX}
                         y2={beamTopY}
@@ -2142,7 +2285,7 @@ const Rc05BeamContent: React.FC<{
                     <line
                       x1={leftContX}
                       y1={beamTopY + spanGeom[0].hPx}
-                      x2={leftCol.x}
+                      x2={leftColGeom.botL}
                       y2={beamTopY + spanGeom[0].hPx}
                     />
                     <CadZigzagBreakV
@@ -2156,7 +2299,7 @@ const Rc05BeamContent: React.FC<{
                 {rowRightContinues && (
                   <g>
                     <line
-                      x1={rightCol.x + rightCol.w}
+                      x1={rightColGeom.botR}
                       y1={beamTopY + spanGeom[nSpans - 1].hPx}
                       x2={rightContX}
                       y2={beamTopY + spanGeom[nSpans - 1].hPx}
@@ -2204,20 +2347,20 @@ const Rc05BeamContent: React.FC<{
               </g>
             )}
 
-            {/* === 3. RED LONGITUDINAL MAIN BARS + 90° HOOKS + CURVED CUTOFF HOOKS + PHYSICAL LAYER-2 BARS === */}
+            {/* === 3. RED LONGITUDINAL MAIN BARS + SLANTED/90° HOOKS + CURVED CUTOFF HOOKS + PHYSICAL LAYER-2 BARS === */}
             {layers.rebar && (
               <g stroke={elevColors.rebar} fill="none" strokeLinecap="round" strokeLinejoin="round">
-                {/* Top Layer 1 Continuous Bar (90° downward hooks at exterior ends, straight to break line when continuing) */}
+                {/* Top Layer 1 Continuous Bar (parallel slanted/90° downward hooks at exterior ends) */}
                 <path
                   strokeWidth="1.35"
                   d={`${
                     rowLeftContinues
                       ? `M ${leftContX} ${yTop1}`
-                      : `M ${hookXLeft1} ${yTop1 + hookDrop1} L ${hookXLeft1} ${yTop1 + 3} Q ${hookXLeft1} ${yTop1} ${hookXLeft1 + 3} ${yTop1}`
-                  } L ${rowRightContinues ? rightContX : hookXRight1 - 3} ${yTop1}${
+                      : buildLeftTopHookStart(yTop1, topInsetL1, hookDrop1, 3.0)
+                  } ${
                     rowRightContinues
-                      ? ''
-                      : ` Q ${hookXRight1} ${yTop1} ${hookXRight1} ${yTop1 + 3} L ${hookXRight1} ${yTop1 + hookDrop1}`
+                      ? `L ${rightContX} ${yTop1}`
+                      : buildRightTopHookEnd(yTop1, topInsetR1, hookDrop1, 3.0)
                   }`}
                 />
 
@@ -2242,11 +2385,11 @@ const Rc05BeamContent: React.FC<{
                     d={`${
                       rowLeftContinues
                         ? `M ${leftContX} ${yTop2}`
-                        : `M ${hookXLeft2} ${yTop2 + hookDrop2} L ${hookXLeft2} ${yTop2 + 2.5} Q ${hookXLeft2} ${yTop2} ${hookXLeft2 + 2.5} ${yTop2}`
-                    } L ${rowRightContinues ? rightContX : hookXRight2 - 2.5} ${yTop2}${
+                        : buildLeftTopHookStart(yTop2, topInsetL2, hookDrop2, 2.5)
+                    } ${
                       rowRightContinues
-                        ? ''
-                        : ` Q ${hookXRight2} ${yTop2} ${hookXRight2} ${yTop2 + 2.5} L ${hookXRight2} ${yTop2 + hookDrop2}`
+                        ? `L ${rightContX} ${yTop2}`
+                        : buildRightTopHookEnd(yTop2, topInsetR2, hookDrop2, 2.5)
                     }`}
                   />
                 ) : (
@@ -2258,21 +2401,20 @@ const Rc05BeamContent: React.FC<{
                         plan.midHasTopLayer2 ||
                         (plan.topEndMergedAcrossSpan && (plan.leftHasTopL2 || plan.rightHasTopL2));
                       if (!spanContinuousL2) return null;
-                      const xL = si === 0 ? (rowLeftContinues ? leftContX : hookXLeft2) : g.x;
-                      const xR =
-                        si === nSpans - 1 ? (rowRightContinues ? rightContX : hookXRight2) : g.x + g.w;
+                      const xL = si === 0 ? leftContX : g.x;
+                      const xR = si === nSpans - 1 ? rightContX : g.x + g.w;
                       return (
                         <path
                           key={`tl2-cont-${rIdx}-${si}`}
                           strokeWidth="1.25"
                           d={`${
                             si === 0 && !rowLeftContinues
-                              ? `M ${hookXLeft2} ${yTop2 + hookDrop2} L ${hookXLeft2} ${yTop2 + 2.5} Q ${hookXLeft2} ${yTop2} ${hookXLeft2 + 2.5} ${yTop2}`
+                              ? buildLeftTopHookStart(yTop2, topInsetL2, hookDrop2, 2.5)
                               : `M ${xL} ${yTop2}`
-                          } L ${si === nSpans - 1 && !rowRightContinues ? hookXRight2 - 2.5 : xR} ${yTop2}${
+                          } ${
                             si === nSpans - 1 && !rowRightContinues
-                              ? ` Q ${hookXRight2} ${yTop2} ${hookXRight2} ${yTop2 + 2.5} L ${hookXRight2} ${yTop2 + hookDrop2}`
-                              : ''
+                              ? buildRightTopHookEnd(yTop2, topInsetR2, hookDrop2, 2.5)
+                              : `L ${xR} ${yTop2}`
                           }`}
                         />
                       );
@@ -2292,7 +2434,7 @@ const Rc05BeamContent: React.FC<{
                           d={`${
                             rowLeftContinues
                               ? `M ${leftContX} ${yTop2}`
-                              : `M ${hookXLeft2} ${yTop2 + hookDrop2} L ${hookXLeft2} ${yTop2 + 2.5} Q ${hookXLeft2} ${yTop2} ${hookXLeft2 + 2.5} ${yTop2}`
+                              : buildLeftTopHookStart(yTop2, topInsetL2, hookDrop2, 2.5)
                           } L ${cutRightX} ${yTop2}`}
                         />
                       );
@@ -2310,10 +2452,10 @@ const Rc05BeamContent: React.FC<{
                       return (
                         <path
                           strokeWidth="1.25"
-                          d={`M ${cutLeftX} ${yTop2} L ${rowRightContinues ? rightContX : hookXRight2 - 2.5} ${yTop2}${
+                          d={`M ${cutLeftX} ${yTop2} ${
                             rowRightContinues
-                              ? ''
-                              : ` Q ${hookXRight2} ${yTop2} ${hookXRight2} ${yTop2 + 2.5} L ${hookXRight2} ${yTop2 + hookDrop2}`
+                              ? `L ${rightContX} ${yTop2}`
+                              : buildRightTopHookEnd(yTop2, topInsetR2, hookDrop2, 2.5)
                           }`}
                         />
                       );
@@ -2377,17 +2519,17 @@ const Rc05BeamContent: React.FC<{
                   </>
                 )}
 
-                {/* Bottom Layer 1 Continuous Bar (90° upward hooks at exterior ends, straight to break line when continuing) */}
+                {/* Bottom Layer 1 Continuous Bar (parallel slanted/90° upward hooks at exterior ends) */}
                 <path
                   strokeWidth="1.35"
                   d={`${
                     rowLeftContinues
                       ? `M ${leftContX} ${yBot1Base}`
-                      : `M ${hookXLeft1} ${yBot1Base - botHookRise1} L ${hookXLeft1} ${yBot1Base - 3} Q ${hookXLeft1} ${yBot1Base} ${hookXLeft1 + 3} ${yBot1Base}`
-                  } L ${rowRightContinues ? rightContX : hookXRight1 - 3} ${yBot1Base}${
+                      : buildLeftBotHookStart(yBot1Base, botInsetL1, botHookRise1, 3.0)
+                  } ${
                     rowRightContinues
-                      ? ''
-                      : ` Q ${hookXRight1} ${yBot1Base} ${hookXRight1} ${yBot1Base - 3} L ${hookXRight1} ${yBot1Base - botHookRise1}`
+                      ? `L ${rightContX} ${yBot1Base}`
+                      : buildRightBotHookEnd(yBot1Base, botInsetR1, botHookRise1, 3.0)
                   }`}
                 />
 
@@ -2417,11 +2559,11 @@ const Rc05BeamContent: React.FC<{
                     d={`${
                       rowLeftContinues
                         ? `M ${leftContX} ${yBot2Base}`
-                        : `M ${hookXLeft2} ${yBot2Base - botHookRise2} L ${hookXLeft2} ${yBot2Base - 2.5} Q ${hookXLeft2} ${yBot2Base} ${hookXLeft2 + 2.5} ${yBot2Base}`
-                    } L ${rowRightContinues ? rightContX : hookXRight2 - 2.5} ${yBot2Base}${
+                        : buildLeftBotHookStart(yBot2Base, botInsetL2, botHookRise2, 2.5)
+                    } ${
                       rowRightContinues
-                        ? ''
-                        : ` Q ${hookXRight2} ${yBot2Base} ${hookXRight2} ${yBot2Base - 2.5} L ${hookXRight2} ${yBot2Base - botHookRise2}`
+                        ? `L ${rightContX} ${yBot2Base}`
+                        : buildRightBotHookEnd(yBot2Base, botInsetR2, botHookRise2, 2.5)
                     }`}
                   />
                 ) : (
@@ -2441,12 +2583,12 @@ const Rc05BeamContent: React.FC<{
                             strokeWidth="1.25"
                             d={`${
                               si === 0 && !rowLeftContinues
-                                ? `M ${hookXLeft2} ${yB2 - botHookRise2} L ${hookXLeft2} ${yB2 - 2.5} Q ${hookXLeft2} ${yB2} ${hookXLeft2 + 2.5} ${yB2}`
+                                ? buildLeftBotHookStart(yB2, botInsetL2, botHookRise2, 2.5)
                                 : `M ${si === 0 ? leftContX : g.x} ${yB2}`
-                            } L ${si === nSpans - 1 && !rowRightContinues ? hookXRight2 - 2.5 : si === nSpans - 1 ? rightContX : g.x + g.w} ${yB2}${
+                            } ${
                               si === nSpans - 1 && !rowRightContinues
-                                ? ` Q ${hookXRight2} ${yB2} ${hookXRight2} ${yB2 - 2.5} L ${hookXRight2} ${yB2 - botHookRise2}`
-                                : ''
+                                ? buildRightBotHookEnd(yB2, botInsetR2, botHookRise2, 2.5)
+                                : `L ${si === nSpans - 1 ? rightContX : g.x + g.w} ${yB2}`
                             }`}
                           />
                         ) : (
@@ -2459,7 +2601,7 @@ const Rc05BeamContent: React.FC<{
                                   : si === 0
                                     ? rowLeftContinues
                                       ? leftContX
-                                      : hookXLeft2
+                                      : colLeftOuterX(yB2) + botInsetL2 * lenLeft
                                     : g.x;
                               const xEnd =
                                 !plan.rightHasBotL2 && plan.hasRightBotMidCut
@@ -2467,7 +2609,7 @@ const Rc05BeamContent: React.FC<{
                                   : si === nSpans - 1
                                     ? rowRightContinues
                                       ? rightContX
-                                      : hookXRight2
+                                      : colRightOuterX(yB2) - botInsetR2 * lenRight
                                     : g.x + g.w;
                               const hookL = !plan.hasLeftBotMidCut && plan.leftHasBotL2 && si === 0 && !rowLeftContinues;
                               const hookR = !plan.hasRightBotMidCut && plan.rightHasBotL2 && si === nSpans - 1 && !rowRightContinues;
@@ -2476,12 +2618,12 @@ const Rc05BeamContent: React.FC<{
                                   strokeWidth="1.25"
                                   d={`${
                                     hookL
-                                      ? `M ${hookXLeft2} ${yB2 - botHookRise2} L ${hookXLeft2} ${yB2 - 2} Q ${hookXLeft2} ${yB2} ${hookXLeft2 + 2} ${yB2}`
+                                      ? buildLeftBotHookStart(yB2, botInsetL2, botHookRise2, 2.2)
                                       : `M ${xStart} ${yB2}`
-                                  } L ${hookR ? hookXRight2 - 2 : xEnd} ${yB2}${
+                                  } ${
                                     hookR
-                                      ? ` Q ${hookXRight2} ${yB2} ${hookXRight2} ${yB2 - 2} L ${hookXRight2} ${yB2 - botHookRise2}`
-                                      : ''
+                                      ? buildRightBotHookEnd(yB2, botInsetR2, botHookRise2, 2.2)
+                                      : `L ${xEnd} ${yB2}`
                                   }`}
                                 />
                               );
@@ -2495,7 +2637,7 @@ const Rc05BeamContent: React.FC<{
                                   strokeWidth="1.25"
                                   d={`${
                                     si === 0 && !rowLeftContinues
-                                      ? `M ${hookXLeft2} ${yB2 - botHookRise2} L ${hookXLeft2} ${yB2 - 2} Q ${hookXLeft2} ${yB2} ${hookXLeft2 + 2} ${yB2}`
+                                      ? buildLeftBotHookStart(yB2, botInsetL2, botHookRise2, 2.2)
                                       : `M ${si === 0 ? leftContX : g.x - Math.min(joints[si].w * 0.5, 14)} ${yB2}`
                                   } L ${cutX} ${yB2}`}
                                 />
@@ -2508,10 +2650,10 @@ const Rc05BeamContent: React.FC<{
                               return (
                                 <path
                                   strokeWidth="1.25"
-                                  d={`M ${cutX} ${yB2} L ${
+                                  d={`M ${cutX} ${yB2} ${
                                     si === nSpans - 1 && !rowRightContinues
-                                      ? `${hookXRight2 - 2} ${yB2} Q ${hookXRight2} ${yB2} ${hookXRight2} ${yB2 - 2} L ${hookXRight2} ${yB2 - botHookRise2}`
-                                      : `${si === nSpans - 1 ? rightContX : g.x + g.w + Math.min(joints[si + 1].w * 0.5, 14)} ${yB2}`
+                                      ? buildRightBotHookEnd(yB2, botInsetR2, botHookRise2, 2.2)
+                                      : `L ${si === nSpans - 1 ? rightContX : g.x + g.w + Math.min(joints[si + 1].w * 0.5, 14)} ${yB2}`
                                   }`}
                                 />
                               );

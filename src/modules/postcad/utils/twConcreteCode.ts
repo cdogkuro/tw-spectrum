@@ -159,6 +159,14 @@ export interface BeamRebarDesignResult {
   leftColWidthCm?: number;
   /** Actual right support column width along beam axis (cm) */
   rightColWidthCm?: number;
+  /** In-plane lower column slope (dx along beam axis per downward dz; 0 = vertical) */
+  leftColLowerSlope?: number;
+  /** In-plane upper column slope (dx along beam axis per upward dz; 0 = vertical) */
+  leftColUpperSlope?: number;
+  /** In-plane lower column slope at right support */
+  rightColLowerSlope?: number;
+  /** In-plane upper column slope at right support */
+  rightColUpperSlope?: number;
   /** True when another beam continues past the left support column (interior support condition) */
   leftContinues?: boolean;
   /** True when another beam continues past the right support column (interior support condition) */
@@ -1005,6 +1013,34 @@ function buildBeamFromMidasRebar(
   const mMid = Math.abs(stations[Math.floor(stations.length / 2)]?.m3 ?? (force?.maxM3 ?? 0) * 0.5);
   const mRight = Math.abs(stations[stations.length - 1]?.m3 ?? force?.maxM3 ?? 0);
 
+  // Split Midas Gen beam bars into 2 physical layers when either explicitly defined in XML
+  // (layer >= 2) or when Layer-1 count exceeds single-row spacing capacity for beam width b
+  // (e.g., 6-D22 in a 40x60 beam -> 4-D22 Layer 1 + 2-D22 Layer 2, matching Midas Gen detailing).
+  const splitMidasBarsIntoLayers = (
+    l1Count: number,
+    l2Count: number,
+    barDb: number
+  ): [number, number] => {
+    if (l2Count > 0) {
+      return [Math.max(2, l1Count), l2Count];
+    }
+    const total = Math.max(2, l1Count);
+    const sideCov = Math.max(midas.coverSideCm || 6.35, params.cover + stirrupBar.db + barDb / 2);
+    const ctcAvail = b - 2 * sideCov;
+    const minCtc = Math.max(2.5 * barDb, barDb + 4.0);
+    const maxPerRow = ctcAvail > minCtc ? Math.max(2, Math.floor(ctcAvail / minCtc) + 1) : 2;
+    if (total <= maxPerRow) {
+      return [total, 0];
+    }
+    // Always place at least 2 symmetric bars on Layer 2 when wrapping to a second row
+    const layer2 = Math.max(2, total - maxPerRow);
+    const layer1 = total - layer2;
+    if (layer1 >= 2) {
+      return [layer1, layer2];
+    }
+    return [total, 0];
+  };
+
   const buildZoneFromMidas = (
     zoneName: string,
     sec: MidasBeamSectionRebar,
@@ -1017,11 +1053,16 @@ function buildBeamFromMidasRebar(
     const topBar = getRebarSpecByName(
       topL1Bars[0]?.rebarName || topAll[0]?.rebarName || params.preferredBeamBar
     );
+    const rawTopL1 = topL1Bars.reduce((s, x) => s + x.number, 0);
+    const rawTopL2 = topL2Bars.reduce((s, x) => s + x.number, 0);
+    const topLayers = splitMidasBarsIntoLayers(rawTopL1, rawTopL2, topBar.db);
     const topBar2 =
-      topL2Bars.length > 0 ? getRebarSpecByName(topL2Bars[0].rebarName) : undefined;
-    const topL1 = topL1Bars.reduce((s, x) => s + x.number, 0);
-    const topL2 = topL2Bars.reduce((s, x) => s + x.number, 0);
-    const topCount = Math.max(2, topL1 + topL2);
+      topL2Bars.length > 0
+        ? getRebarSpecByName(topL2Bars[0].rebarName)
+        : topLayers[1] > 0
+          ? topBar
+          : undefined;
+    const topCount = Math.max(2, topLayers[0] + topLayers[1]);
     const topProvided = Number(
       topAll.reduce((s, x) => s + x.number * getRebarSpecByName(x.rebarName).area, 0).toFixed(2)
     );
@@ -1031,17 +1072,22 @@ function buildBeamFromMidasRebar(
     const botBar = getRebarSpecByName(
       botL1Bars[0]?.rebarName || sec.bottomBars[0]?.rebarName || topBar.metricName
     );
+    const rawBotL1 = botL1Bars.reduce((s, x) => s + x.number, 0);
+    const rawBotL2 = botL2Bars.reduce((s, x) => s + x.number, 0);
+    const botLayers = splitMidasBarsIntoLayers(rawBotL1, rawBotL2, botBar.db);
     const botBar2 =
-      botL2Bars.length > 0 ? getRebarSpecByName(botL2Bars[0].rebarName) : undefined;
-    const botL1 = botL1Bars.reduce((s, x) => s + x.number, 0);
-    const botL2 = botL2Bars.reduce((s, x) => s + x.number, 0);
-    const botCount = Math.max(2, botL1 + botL2);
+      botL2Bars.length > 0
+        ? getRebarSpecByName(botL2Bars[0].rebarName)
+        : botLayers[1] > 0
+          ? botBar
+          : undefined;
+    const botCount = Math.max(2, botLayers[0] + botLayers[1]);
     const botProvided = Number(
       sec.bottomBars.reduce((s, x) => s + x.number * getRebarSpecByName(x.rebarName).area, 0).toFixed(2)
     );
 
-    const dTop = topL2 > 0 ? d - 2.5 : d;
-    const dBot = botL2 > 0 ? d - 2.5 : d;
+    const dTop = topLayers[1] > 0 ? d - 2.5 : d;
+    const dBot = botLayers[1] > 0 ? d - 2.5 : d;
     const reqTopMidas = (sec.reqAsTopCornerCm2 || 0) + (sec.reqAsTopMiddleCm2 || 0);
     const asTopReq =
       reqTopMidas > 0
@@ -1065,12 +1111,12 @@ function buildBeamFromMidasRebar(
       topCount,
       topBar,
       topBar2,
-      topLayers: [Math.max(2, topL1), topL2],
+      topLayers,
       topProvided: topProvided > 0 ? topProvided : Number((topCount * topBar.area).toFixed(2)),
       botCount,
       botBar,
       botBar2,
-      botLayers: [Math.max(2, botL1), botL2],
+      botLayers,
       botProvided: botProvided > 0 ? botProvided : Number((botCount * botBar.area).toFixed(2)),
       phiMnTopKnm: calcPhiMnKnm(topProvided || topCount * topBar.area, b, dTop, params.fc, params.fy),
       phiMnBotKnm: calcPhiMnKnm(botProvided || botCount * botBar.area, b, dBot, params.fc, params.fy),
@@ -1517,6 +1563,10 @@ export interface BeamJointColumnInfo {
   columnSectionLabel?: string | null;
   /** True when an interior joint has no column and connects to a framing secondary beam */
   isSecondaryBeamJoint?: boolean;
+  /** In-plane slope of the lower column (dx along beam axis per unit downward vertical drop; 0 = vertical) */
+  lowerColSlopeDxPerDz?: number;
+  /** In-plane slope of the upper column (dx along beam axis per unit upward vertical rise; 0 = vertical) */
+  upperColSlopeDxPerDz?: number;
 }
 
 /**
@@ -1710,28 +1760,52 @@ export function getContinuousBeamJointColumns(
 
   const seedStory = chain[0].story;
 
-  // First pass: check actual column connections at every joint
+  // First pass: check actual column connections at every joint (including lower & upper slanted column slopes)
+  const calcColInPlaneSlope = (
+    pt: { id: string; x: number; y: number; z: number },
+    ce: { nI: { id: string; x: number; y: number; z: number }; nJ: { id: string; x: number; y: number; z: number } } | undefined,
+    dir: 'down' | 'up'
+  ): number => {
+    if (!ce) return 0;
+    const far = nodesNear(pt, ce.nI, 0.25) ? ce.nJ : ce.nI;
+    const dz = dir === 'down' ? pt.z - far.z : far.z - pt.z;
+    if (dz <= 0.1) return 0;
+    const dAlong = (far.x - pt.x) * ux + (far.y - pt.y) * uy;
+    const raw = dAlong / dz;
+    return Math.abs(raw) < 0.015 ? 0 : Number(raw.toFixed(4));
+  };
+
   const rawResults: Array<{
     pt: { id: string; x: number; y: number; z: number } | null;
     colFrame: FrameDef | null;
+    lowerSlope: number;
+    upperSlope: number;
     perpBeam: FrameDef | null;
   }> = jointNodes.map((pt) => {
-    if (!pt) return { pt: null, colFrame: null, perpBeam: null };
+    if (!pt) return { pt: null, colFrame: null, lowerSlope: 0, upperSlope: 0, perpBeam: null };
     const connected = colEntries.filter(
       (ce) => nodesNear(pt, ce.nI, 0.25) || nodesNear(pt, ce.nJ, 0.25)
     );
     const perpBeam = findPerpBeamAt(pt);
     if (connected.length === 0) {
-      return { pt, colFrame: null, perpBeam };
+      return { pt, colFrame: null, lowerSlope: 0, upperSlope: 0, perpBeam };
     }
-    const chosen =
+    const lowerCol =
       connected.find(
         (ce) => ce.frame.story === seedStory && Math.min(ce.nI.z, ce.nJ.z) < pt.z - 0.1
-      ) ||
-      connected.find((ce) => Math.min(ce.nI.z, ce.nJ.z) < pt.z - 0.1) ||
+      ) || connected.find((ce) => Math.min(ce.nI.z, ce.nJ.z) < pt.z - 0.1);
+    const upperCol = connected.find((ce) => Math.max(ce.nI.z, ce.nJ.z) > pt.z + 0.1);
+    const chosen =
+      lowerCol ||
       connected.find((ce) => ce.frame.story === seedStory) ||
       connected[0];
-    return { pt, colFrame: chosen.frame, perpBeam };
+    return {
+      pt,
+      colFrame: chosen.frame,
+      lowerSlope: calcColInPlaneSlope(pt, lowerCol, 'down'),
+      upperSlope: calcColInPlaneSlope(pt, upperCol, 'up'),
+      perpBeam,
+    };
   });
 
   const chainHasAnyColumn = rawResults.some((r) => r.colFrame !== null);
@@ -1744,6 +1818,8 @@ export function getContinuousBeamJointColumns(
         columnLabel: null,
         columnWidthCm: isExterior ? fallbackColWidthCm : 0,
         isSecondaryBeamJoint: false,
+        lowerColSlopeDxPerDz: 0,
+        upperColSlopeDxPerDz: 0,
       };
     }
 
@@ -1757,6 +1833,8 @@ export function getContinuousBeamJointColumns(
         columnWidthCm: colW,
         columnSectionLabel: `${colSec.b}×${colSec.h}`,
         isSecondaryBeamJoint: false,
+        lowerColSlopeDxPerDz: r.lowerSlope,
+        upperColSlopeDxPerDz: r.upperSlope,
       };
     }
 
@@ -1890,6 +1968,10 @@ export interface ColumnToColumnBeamChainResult {
   jointLabels: Array<string | null>;
   /** Actual support column widths along the beam axis in cm (length = bays.length + 1) */
   jointWidthsCm: number[];
+  /** In-plane lower column slope (dx/dz downward) at each bay boundary (length = bays.length + 1; 0 = vertical) */
+  jointLowerSlopes: number[];
+  /** In-plane upper column slope (dx/dz upward) at each bay boundary (length = bays.length + 1; 0 = vertical) */
+  jointUpperSlopes: number[];
   /** True when another beam continues past the chain's leftmost column (e.g., skewed/stepped continuation) */
   leftContinues: boolean;
   /** True when another beam continues past the chain's rightmost column (e.g., skewed/stepped continuation) */
@@ -1920,6 +2002,8 @@ export function buildColumnToColumnBeamChain(
       jointSupports: [],
       jointLabels: [],
       jointWidthsCm: [],
+      jointLowerSlopes: [],
+      jointUpperSlopes: [],
       leftContinues: false,
       rightContinues: false,
     };
@@ -2005,6 +2089,8 @@ export function buildColumnToColumnBeamChain(
   const jointSupports: boolean[] = [];
   const jointLabels: Array<string | null> = [];
   const jointWidthsCm: number[] = [];
+  const jointLowerSlopes: number[] = [];
+  const jointUpperSlopes: number[] = [];
 
   for (let bi = 0; bi < rawBays.length; bi++) {
     const bay = rawBays[bi];
@@ -2266,8 +2352,16 @@ export function buildColumnToColumnBeamChain(
     }
 
     if (bayDesign) {
+      const leftLowerSlope = bay.leftJoint.lowerColSlopeDxPerDz ?? 0;
+      const leftUpperSlope = bay.leftJoint.upperColSlopeDxPerDz ?? 0;
+      const rightLowerSlope = bay.rightJoint.lowerColSlopeDxPerDz ?? 0;
+      const rightUpperSlope = bay.rightJoint.upperColSlopeDxPerDz ?? 0;
       bayDesign = {
         ...bayDesign,
+        leftColLowerSlope: leftLowerSlope,
+        leftColUpperSlope: leftUpperSlope,
+        rightColLowerSlope: rightLowerSlope,
+        rightColUpperSlope: rightUpperSlope,
         leftContinues: bayDesign.leftContinues ?? (bi > 0 || chainLeftContinues),
         rightContinues: bayDesign.rightContinues ?? (bi < rawBays.length - 1 || chainRightContinues),
       };
@@ -2275,11 +2369,15 @@ export function buildColumnToColumnBeamChain(
         jointSupports.push(bay.leftJoint.hasColumn);
         jointLabels.push(bay.leftJoint.columnLabel);
         jointWidthsCm.push(leftColW);
+        jointLowerSlopes.push(leftLowerSlope);
+        jointUpperSlopes.push(leftUpperSlope);
       }
       bays.push(bayDesign);
       jointSupports.push(bay.rightJoint.hasColumn);
       jointLabels.push(bay.rightJoint.columnLabel);
       jointWidthsCm.push(rightColW);
+      jointLowerSlopes.push(rightLowerSlope);
+      jointUpperSlopes.push(rightUpperSlope);
     }
   }
 
@@ -2296,6 +2394,8 @@ export function buildColumnToColumnBeamChain(
     jointSupports,
     jointLabels,
     jointWidthsCm,
+    jointLowerSlopes,
+    jointUpperSlopes,
     leftContinues: chainLeftContinues,
     rightContinues: chainRightContinues,
   };
@@ -2351,6 +2451,10 @@ export interface BeamElevationRowData {
   jointSupports: boolean[];
   jointLabels: Array<string | null>;
   jointWidthsCm: number[];
+  /** In-plane lower column slopes (dx/dz downward) per joint; 0 = vertical */
+  jointLowerSlopes?: number[];
+  /** In-plane upper column slopes (dx/dz upward) per joint; 0 = vertical */
+  jointUpperSlopes?: number[];
   /** True when another beam continues beyond the leftmost displayed column */
   leftContinues?: boolean;
   /** True when another beam continues beyond the rightmost displayed column */
@@ -2487,6 +2591,8 @@ export function buildStackedBeamElevationRows(
       jointSupports: merged.jointSupports,
       jointLabels: merged.jointLabels,
       jointWidthsCm: merged.jointWidthsCm,
+      jointLowerSlopes: merged.jointLowerSlopes,
+      jointUpperSlopes: merged.jointUpperSlopes,
       leftContinues: merged.leftContinues,
       rightContinues: merged.rightContinues,
     });
