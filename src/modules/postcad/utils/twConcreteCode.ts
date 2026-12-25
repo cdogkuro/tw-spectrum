@@ -424,15 +424,21 @@ export function designConcreteBeam(
 
   const rawTopLeft = Math.max(asMin, calcFlexuralAsReq(leftNeg, b, d, params.fc, params.fy));
   const rawTopRight = Math.max(asMin, calcFlexuralAsReq(rightNeg, b, d, params.fc, params.fy));
+  const rawBotMid = Math.max(asMin, calcFlexuralAsReq(midPos, b, d, params.fc, params.fy));
   const maxEndAs = Math.max(rawTopLeft, rawTopRight);
 
-  // 規範 18.6.3.2: 梁端正彎矩強度 >= 負彎矩強度之 50%，且任一斷面上下筋皆 >= 最大梁端鋼筋量之 25%
+  // 規範 18.6.3.2 & RC05 大梁鋼筋配置參考圖：
+  // - 梁端正彎矩強度 >= 負彎矩強度之 50% (SMRF) / 33% (IMRF)
+  // - 任一斷面上下筋 >= 最大梁端鋼筋量之 25%
+  // - RC05 上層連續貫通筋 >= -As/3 (左右兩端取大者)
+  // - RC05 下層連續貫通筋 >= +As/2 (跨中正彎矩鋼筋之一半)
   const smrfMinRatio = params.seismicClass === 'SMRF' ? 0.5 : 0.33;
   const buildZone = (zoneName: string, muNeg: number, muPos: number, isEnd: boolean): BeamZoneRebar => {
-    let asTopReq = Math.max(asMin, calcFlexuralAsReq(muNeg, b, d, params.fc, params.fy), maxEndAs * 0.25);
+    const minTopContinuous = isEnd ? maxEndAs * 0.25 : maxEndAs / 3;
+    let asTopReq = Math.max(asMin, calcFlexuralAsReq(muNeg, b, d, params.fc, params.fy), minTopContinuous);
     let asBotReq = Math.max(asMin, calcFlexuralAsReq(muPos, b, d, params.fc, params.fy), maxEndAs * 0.25);
     if (isEnd) {
-      asBotReq = Math.max(asBotReq, asTopReq * smrfMinRatio);
+      asBotReq = Math.max(asBotReq, asTopReq * smrfMinRatio, rawBotMid * 0.5);
     }
 
     const topCount = Math.max(2, Math.ceil(asTopReq / mainBar.area));
@@ -2377,4 +2383,303 @@ export function buildStackedBeamElevationRows(
   }
   return allRows.slice(start, start + maxRows);
 }
+
+/**
+ * Computes Taiwan 112 Concrete Code (表 25.4.2.2) straight tension development length ld (cm),
+ * rounded up to nearest 5 cm.
+ * - Top bars (casting depth > 30 cm): psi_t = 1.3
+ * - Bottom bars: psi_t = 1.0
+ * - #6 (D19) and smaller: 0.15 * fy * psi_t / sqrt(fc') * db
+ * - #7 (D22) and larger:  0.19 * fy * psi_t / sqrt(fc') * db
+ */
+export function calcTensionDevLengthCm(
+  dbCm: number,
+  fcKgfCm2: number,
+  fyKgfCm2: number,
+  isTopBar: boolean
+): number {
+  const fc = Math.max(210, fcKgfCm2 || 350);
+  const fy = Math.max(2800, fyKgfCm2 || 4200);
+  const psiT = isTopBar ? 1.3 : 1.0;
+  const coeff = dbCm <= 1.92 ? 0.15 : 0.19;
+  const raw = Math.max(30, ((coeff * fy * psiT) / Math.sqrt(fc)) * dbCm);
+  return Math.ceil(raw / 5) * 5;
+}
+
+export interface GirderSpanCutoffPlan {
+  lnCm: number;
+  ldTopCm: number;
+  ldBotCm: number;
+  // Top rebar counts & cutoff geometry (RC05 大梁鋼筋配置參考圖)
+  topContCount: number;
+  topLeftExtraCount: number;
+  topRightExtraCount: number;
+  hasLeftTopCut: boolean;
+  hasRightTopCut: boolean;
+  /** If true, left & right top cutoff bars meet in short span -> run continuously across span */
+  topEndMergedAcrossSpan: boolean;
+  /** Distance from left column face to top-left cutoff point (cm): max(0.25 Ln, ld) ext / max(0.30 Ln1, 0.30 Ln2, ld) int */
+  topLeftCutCm: number;
+  /** Distance from right column face to top-right cutoff point (cm) */
+  topRightCutCm: number;
+  /** Whether midspan itself has 2 physical top layers (requiring continuous 2nd layer track) */
+  midHasTopLayer2: boolean;
+  // Bottom rebar counts & cutoff geometry (RC05 大梁鋼筋配置參考圖)
+  botContCount: number;
+  /** Midspan extra positive-moment bars (mid > end), cut off at 0.20 Ln from column face */
+  botMidExtraLeftCount: number;
+  botMidExtraRightCount: number;
+  hasLeftBotMidCut: boolean;
+  hasRightBotMidCut: boolean;
+  /** Distance from left column face to midspan bottom cutoff point (cm, RC05: 0.2 Ln respecting ld from midspan) */
+  botMidLeftCutFromColCm: number;
+  /** Distance from right column face to midspan bottom cutoff point (cm, RC05: 0.2 Ln respecting ld from midspan) */
+  botMidRightCutFromColCm: number;
+  /** Seismic end extra bottom bars (end > mid), cut off like top end bars */
+  botEndExtraLeftCount: number;
+  botEndExtraRightCount: number;
+  hasLeftBotEndCut: boolean;
+  hasRightBotEndCut: boolean;
+  botEndMergedAcrossSpan: boolean;
+  botEndLeftCutCm: number;
+  botEndRightCutCm: number;
+  /** Whether continuous bottom bar itself has 2 physical layers across ends & midspan */
+  endHasBotLayer2: boolean;
+  midHasBotLayer2: boolean;
+  // Formatted longitudinal elevation leader flag labels (conserving continuous + cutoff bar counts)
+  topLeftLabels: string[];
+  topMidLabels: string[];
+  topRightLabels: string[];
+  botLeftLabels: string[];
+  botMidLabels: string[];
+  botRightLabels: string[];
+  topUniform: boolean;
+  botUniform: boolean;
+}
+
+/**
+ * Formats elevation leader-flag labels for a beam zone so that when end vs. midspan bar counts differ,
+ * the stacked metric labels (e.g. ['3-D25', '2-D25']) clearly identify continuous bars + curtailed bars
+ * (summing to the exact zone total), while keeping existing physical 2-layer labels when both layers exist.
+ */
+function formatElevationZoneLabels(
+  zone: BeamZoneRebar,
+  side: 'top' | 'bot',
+  contCount: number,
+  extraCount: number
+): string[] {
+  const barName = side === 'top' ? zone.topBar.metricName : zone.botBar.metricName;
+  const layers = side === 'top' ? zone.topLayers : zone.botLayers;
+  const totalCount = side === 'top' ? zone.topCount : zone.botCount;
+  if (extraCount > 0 && contCount > 0 && contCount + extraCount === totalCount) {
+    // If zone itself is 1 physical layer (e.g. 5-D25 with 3 continuous + 2 cutoff), split into
+    // [continuous, cutoff] matching the 2 drawn rebar tracks in elevation.
+    if (layers[1] <= 0) {
+      return [`${contCount}-${barName}`, `${extraCount}-${barName}`];
+    }
+    // If zone has 2 physical layers and extraCount differs from layers[1] (e.g. [4,2] with 3 cont + 3 cut),
+    // show [contCount, extraCount] when continuous portion is 1 layer so each drawn red line matches its label.
+    if (contCount <= layers[0]) {
+      return [`${contCount}-${barName}`, `${extraCount}-${barName}`];
+    }
+    return [`${layers[0]}-${barName}`, `${layers[1]}-${barName}`];
+  }
+  if (layers && layers[1] > 0) {
+    return [`${layers[0]}-${barName}`, `${layers[1]}-${barName}`];
+  }
+  return [`${totalCount}-${barName}`];
+}
+
+/**
+ * Computes exact RC05_V4.2_R1.dwg (大梁鋼筋配置參考圖) bar cutoff lengths, continuity splits,
+ * and longitudinal elevation leader labels for every span in a continuous girder chain.
+ */
+export function computeGirderCutoffPlan(
+  spans: BeamRebarDesignResult[],
+  jointSupports: boolean[],
+  params?: Pick<ConcreteDesignParams, 'fc' | 'fy'>
+): GirderSpanCutoffPlan[] {
+  const nSpans = spans.length;
+  const fc = params?.fc ?? 350;
+  const fy = params?.fy ?? 4200;
+
+  return spans.map((sp, i) => {
+    const lnCm = Math.max(sp.lengthCm, 100);
+    const prevLnCm = i > 0 ? Math.max(spans[i - 1].lengthCm, 100) : lnCm;
+    const nextLnCm = i < nSpans - 1 ? Math.max(spans[i + 1].lengthCm, 100) : lnCm;
+    const leftIsInterior = i > 0 && Boolean(jointSupports[i] ?? true);
+    const rightIsInterior = i < nSpans - 1 && Boolean(jointSupports[i + 1] ?? true);
+
+    const ldTopCm = calcTensionDevLengthCm(sp.zones.left.topBar.db, fc, fy, true);
+    const ldBotCm = calcTensionDevLengthCm(sp.zones.mid.botBar.db, fc, fy, false);
+
+    const L = sp.zones.left;
+    const M = sp.zones.mid;
+    const R = sp.zones.right;
+
+    // --- TOP BARS (Negative moment ends vs. midspan continuous) ---
+    const topContCount = Math.min(L.topCount, M.topCount, R.topCount);
+    const topLeftExtraCount = Math.max(0, L.topCount - M.topCount);
+    const topRightExtraCount = Math.max(0, R.topCount - M.topCount);
+    const rawHasLeftTop = topLeftExtraCount > 0;
+    const rawHasRightTop = topRightExtraCount > 0;
+
+    // RC05 大梁鋼筋配置參考圖：
+    // 外柱端：max(0.25 Ln, ld) ；內柱端：max(0.30 Ln1, 0.30 Ln2, ld)
+    const rawTopLeftCut = leftIsInterior
+      ? Math.max(0.3 * prevLnCm, 0.3 * lnCm, ldTopCm)
+      : Math.max(0.25 * lnCm, ldTopCm);
+    const rawTopRightCut = rightIsInterior
+      ? Math.max(0.3 * lnCm, 0.3 * nextLnCm, ldTopCm)
+      : Math.max(0.25 * lnCm, ldTopCm);
+
+    let topLeftCutCm = Math.ceil(rawTopLeftCut / 5) * 5;
+    let topRightCutCm = Math.ceil(rawTopRightCut / 5) * 5;
+
+    // Prevent cutoff overlap in short spans: if both ends cut & meet (>86% of span), merge continuously
+    let topEndMergedAcrossSpan = false;
+    if (rawHasLeftTop && rawHasRightTop && topLeftCutCm + topRightCutCm >= lnCm * 0.86) {
+      topEndMergedAcrossSpan = true;
+    } else if (rawHasLeftTop && !rawHasRightTop && topLeftCutCm >= lnCm * 0.8) {
+      topEndMergedAcrossSpan = true;
+    } else if (!rawHasLeftTop && rawHasRightTop && topRightCutCm >= lnCm * 0.8) {
+      topEndMergedAcrossSpan = true;
+    }
+
+    const maxSingleSideCut = Math.max(25, Math.floor((lnCm * 0.42) / 5) * 5);
+    topLeftCutCm = Math.min(topLeftCutCm, maxSingleSideCut);
+    topRightCutCm = Math.min(topRightCutCm, maxSingleSideCut);
+
+    const hasLeftTopCut = rawHasLeftTop && !topEndMergedAcrossSpan;
+    const hasRightTopCut = rawHasRightTop && !topEndMergedAcrossSpan;
+
+    // --- BOTTOM BARS ---
+    const botContCount = Math.min(L.botCount, M.botCount, R.botCount);
+
+    // Case A: Midspan bottom bars > End bottom bars (RC05 standard positive-moment cutoff at 0.20 Ln)
+    const botMidExtraLeftCount = Math.max(0, M.botCount - L.botCount);
+    const botMidExtraRightCount = Math.max(0, M.botCount - R.botCount);
+    // RC05: cut at 0.2 Ln from column face, while ensuring midspan-to-cutoff >= ldBot
+    const maxOffsetFromColForLd = Math.max(0, lnCm * 0.5 - ldBotCm);
+    const rawBotMidCutFromCol = Math.min(0.2 * lnCm, maxOffsetFromColForLd);
+    const botMidCutCm = Math.floor(rawBotMidCutFromCol / 5) * 5;
+    const canCutBotMid = botMidCutCm >= 20;
+    const hasLeftBotMidCut = botMidExtraLeftCount > 0 && canCutBotMid;
+    const hasRightBotMidCut = botMidExtraRightCount > 0 && canCutBotMid;
+    const botMidLeftCutFromColCm = hasLeftBotMidCut ? botMidCutCm : 0;
+    const botMidRightCutFromColCm = hasRightBotMidCut ? botMidCutCm : 0;
+
+    // Case B: End bottom bars > Midspan bottom bars (seismic reversal end bottom reinforcement)
+    const botEndExtraLeftCount = Math.max(0, L.botCount - M.botCount);
+    const botEndExtraRightCount = Math.max(0, R.botCount - M.botCount);
+    const rawHasLeftBotEnd = botEndExtraLeftCount > 0;
+    const rawHasRightBotEnd = botEndExtraRightCount > 0;
+    const rawBotEndLeftCut = leftIsInterior
+      ? Math.max(0.3 * prevLnCm, 0.3 * lnCm, ldBotCm)
+      : Math.max(0.25 * lnCm, ldBotCm);
+    const rawBotEndRightCut = rightIsInterior
+      ? Math.max(0.3 * lnCm, 0.3 * nextLnCm, ldBotCm)
+      : Math.max(0.25 * lnCm, ldBotCm);
+
+    let botEndLeftCutCm = Math.ceil(rawBotEndLeftCut / 5) * 5;
+    let botEndRightCutCm = Math.ceil(rawBotEndRightCut / 5) * 5;
+    let botEndMergedAcrossSpan = false;
+    if (rawHasLeftBotEnd && rawHasRightBotEnd && botEndLeftCutCm + botEndRightCutCm >= lnCm * 0.86) {
+      botEndMergedAcrossSpan = true;
+    }
+    botEndLeftCutCm = Math.min(botEndLeftCutCm, maxSingleSideCut);
+    botEndRightCutCm = Math.min(botEndRightCutCm, maxSingleSideCut);
+    const hasLeftBotEndCut = rawHasLeftBotEnd && !botEndMergedAcrossSpan;
+    const hasRightBotEndCut = rawHasRightBotEnd && !botEndMergedAcrossSpan;
+
+    // Leader flag labels
+    const topLeftLabels = formatElevationZoneLabels(
+      L,
+      'top',
+      hasLeftTopCut ? M.topCount : topContCount,
+      hasLeftTopCut ? topLeftExtraCount : 0
+    );
+    const topMidLabels = formatElevationZoneLabels(M, 'top', M.topCount, 0);
+    const topRightLabels = formatElevationZoneLabels(
+      R,
+      'top',
+      hasRightTopCut ? M.topCount : topContCount,
+      hasRightTopCut ? topRightExtraCount : 0
+    );
+
+    const botMidExtraMax = Math.max(
+      hasLeftBotMidCut ? botMidExtraLeftCount : 0,
+      hasRightBotMidCut ? botMidExtraRightCount : 0
+    );
+    const botLeftLabels = formatElevationZoneLabels(
+      L,
+      'bot',
+      hasLeftBotEndCut ? M.botCount : L.botCount,
+      hasLeftBotEndCut ? botEndExtraLeftCount : 0
+    );
+    const botMidLabels = formatElevationZoneLabels(
+      M,
+      'bot',
+      botMidExtraMax > 0 ? M.botCount - botMidExtraMax : M.botCount,
+      botMidExtraMax
+    );
+    const botRightLabels = formatElevationZoneLabels(
+      R,
+      'bot',
+      hasRightBotEndCut ? M.botCount : R.botCount,
+      hasRightBotEndCut ? botEndExtraRightCount : 0
+    );
+
+    const topUniform =
+      L.topCount === M.topCount &&
+      M.topCount === R.topCount &&
+      topLeftLabels.join('|') === topMidLabels.join('|') &&
+      topMidLabels.join('|') === topRightLabels.join('|');
+    const botUniform =
+      L.botCount === M.botCount &&
+      M.botCount === R.botCount &&
+      botLeftLabels.join('|') === botMidLabels.join('|') &&
+      botMidLabels.join('|') === botRightLabels.join('|');
+
+    return {
+      lnCm,
+      ldTopCm,
+      ldBotCm,
+      topContCount,
+      topLeftExtraCount,
+      topRightExtraCount,
+      hasLeftTopCut,
+      hasRightTopCut,
+      topEndMergedAcrossSpan,
+      topLeftCutCm,
+      topRightCutCm,
+      midHasTopLayer2: M.topLayers[1] > 0,
+      botContCount,
+      botMidExtraLeftCount,
+      botMidExtraRightCount,
+      hasLeftBotMidCut,
+      hasRightBotMidCut,
+      botMidLeftCutFromColCm,
+      botMidRightCutFromColCm,
+      botEndExtraLeftCount,
+      botEndExtraRightCount,
+      hasLeftBotEndCut,
+      hasRightBotEndCut,
+      botEndMergedAcrossSpan,
+      botEndLeftCutCm,
+      botEndRightCutCm,
+      endHasBotLayer2: L.botLayers[1] > 0 && R.botLayers[1] > 0,
+      midHasBotLayer2: M.botLayers[1] > 0,
+      topLeftLabels,
+      topMidLabels,
+      topRightLabels,
+      botLeftLabels,
+      botMidLabels,
+      botRightLabels,
+      topUniform,
+      botUniform,
+    };
+  });
+}
+
 
