@@ -5,7 +5,11 @@ import {
   ColumnScheduleSheetItem,
   DrawingCatalog,
   ElevationSheetItem,
+  GRID_TOL_M,
+  intersectGridAxes,
   PlanSheetItem,
+  pointDistToAxis,
+  projectPointOnAxis,
 } from '../utils/drawingCatalog';
 import {
   CNS_REBAR_TABLE,
@@ -13,8 +17,6 @@ import {
   DEFAULT_CONCRETE_PARAMS,
   getActualMemberSectionCm,
 } from '../utils/twConcreteCode';
-
-const GRID_MATCH_TOL = 0.35;
 
 /**
  * 1. 一般事項 (General Notes & RC Design Criteria Sheet)
@@ -295,10 +297,27 @@ export const StructuralPlanCadView: React.FC<{
     [pickedFrameId, storyBeams, storyCols]
   );
 
-  // Plan bounding box
+  const orthoXAxes = useMemo(
+    () => catalog.xAxes.filter((a) => !a.isSkewed),
+    [catalog.xAxes]
+  );
+  const orthoYAxes = useMemo(
+    () => catalog.yAxes.filter((a) => !a.isSkewed),
+    [catalog.yAxes]
+  );
+  const skewedAxes = useMemo(
+    () => [...catalog.xAxes, ...catalog.yAxes].filter((a) => a.isSkewed),
+    [catalog.xAxes, catalog.yAxes]
+  );
+
+  // Plan bounding box (orthogonal axes + skewed axis extents + story frames)
   const bounds = useMemo(() => {
-    const xs: number[] = catalog.xAxes.map((a) => a.coord);
-    const ys: number[] = catalog.yAxes.map((a) => a.coord);
+    const xs: number[] = orthoXAxes.map((a) => a.coord);
+    const ys: number[] = orthoYAxes.map((a) => a.coord);
+    for (const sk of skewedAxes) {
+      xs.push(sk.originX + sk.sMin * sk.dirX, sk.originX + sk.sMax * sk.dirX);
+      ys.push(sk.originY + sk.sMin * sk.dirY, sk.originY + sk.sMax * sk.dirY);
+    }
     for (const f of [...storyBeams, ...storyCols]) {
       const nI = nodeMap.get(f.nodeI);
       const nJ = nodeMap.get(f.nodeJ);
@@ -323,14 +342,14 @@ export const StructuralPlanCadView: React.FC<{
       spanX: Math.max(maxX - minX, 4),
       spanY: Math.max(maxY - minY, 4),
     };
-  }, [catalog.xAxes, catalog.yAxes, storyBeams, storyCols, nodeMap]);
+  }, [orthoXAxes, orthoYAxes, skewedAxes, storyBeams, storyCols, nodeMap]);
 
   const svgW = 1120;
-  const svgH = 720;
+  const svgH = 740;
   const padL = 110;
-  const padR = 70;
-  const padT = 95;
-  const padB = 90;
+  const padR = 96;
+  const padT = 110;
+  const padB = 88;
   const drawW = svgW - padL - padR;
   const drawH = svgH - padT - padB;
   const scale = Math.min(drawW / bounds.spanX, drawH / bounds.spanY);
@@ -351,6 +370,22 @@ export const StructuralPlanCadView: React.FC<{
     }
     return set;
   }, [storyCols, nodeMap]);
+
+  // Precompute top X-bubble layout so closely spaced axes (e.g. X1/X2 at 120cm) stagger cleanly
+  const xBubbleLayout = useMemo(() => {
+    const baseY = padT - 34;
+    let prevRightX = -Infinity;
+    let prevStaggered = false;
+    return orthoXAxes.map((ax) => {
+      const gx = toX(ax.coord);
+      const r = 13;
+      const needsStagger = !prevStaggered && gx - r < prevRightX + 4;
+      const cy = needsStagger ? baseY - 24 : baseY;
+      prevStaggered = needsStagger;
+      prevRightX = gx + r;
+      return { ax, gx, cy, r };
+    });
+  }, [orthoXAxes, bounds.minX, offX, scale]);
 
   return (
     <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-4 space-y-3">
@@ -389,54 +424,62 @@ export const StructuralPlanCadView: React.FC<{
         <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto block select-none bg-black">
           <rect x="0" y="0" width={svgW} height={svgH} fill="#000000" />
 
-          {/* Grid Lines & Bubbles: X1..Xn (vertical lines) */}
-          {catalog.xAxes.map((ax, i) => {
-            const gx = toX(ax.coord);
-            const yTop = padT - 30;
-            const yBot = svgH - padB + 26;
-            const nextAx = catalog.xAxes[i + 1];
+          {/* Grid Lines & Bubbles: Orthogonal X1..Xn (vertical lines) */}
+          {xBubbleLayout.map(({ ax, gx, cy, r }, i) => {
+            const yBot = svgH - padB + 22;
+            const nextItem = xBubbleLayout[i + 1];
+            const bayPx = nextItem ? nextItem.gx - gx : 0;
             return (
               <g key={`gx-${ax.id}`}>
                 <line
                   x1={gx}
-                  y1={yTop + 14}
+                  y1={cy + r}
                   x2={gx}
                   y2={yBot}
                   stroke="#334155"
                   strokeWidth="0.9"
                   strokeDasharray="8 4 2 4"
                 />
-                <circle cx={gx} cy={yTop} r={14} fill="#000000" stroke="#00ffff" strokeWidth="1.2" />
+                <circle cx={gx} cy={cy} r={r} fill="#000000" stroke="#00ffff" strokeWidth="1.2" />
                 <text
                   x={gx}
-                  y={yTop + 4}
+                  y={cy + 4}
                   textAnchor="middle"
                   fill="#00ffff"
-                  fontSize="11.5"
+                  fontSize="11"
                   fontWeight="700"
                   fontFamily="JetBrains Mono, monospace"
                 >
                   {ax.id}
                 </text>
-                {nextAx && (
+                {nextItem && (
                   <g>
                     <line
                       x1={gx}
-                      y1={padT - 8}
-                      x2={toX(nextAx.coord)}
-                      y2={padT - 8}
+                      y1={padT - 10}
+                      x2={nextItem.gx}
+                      y2={padT - 10}
+                      stroke="#ffff00"
+                      strokeWidth="0.85"
+                    />
+                    <line x1={gx} y1={padT - 14} x2={gx} y2={padT - 6} stroke="#ffff00" strokeWidth="0.85" />
+                    <line
+                      x1={nextItem.gx}
+                      y1={padT - 14}
+                      x2={nextItem.gx}
+                      y2={padT - 6}
                       stroke="#ffff00"
                       strokeWidth="0.85"
                     />
                     <text
-                      x={(gx + toX(nextAx.coord)) / 2}
-                      y={padT - 13}
+                      x={(gx + nextItem.gx) / 2}
+                      y={padT - 15}
                       textAnchor="middle"
                       fill="#ffff00"
-                      fontSize="10.5"
+                      fontSize={bayPx < 36 ? '9' : '10.5'}
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      {Math.round((nextAx.coord - ax.coord) * 100)}
+                      {Math.round((nextItem.ax.coord - ax.coord) * 100)}
                     </text>
                   </g>
                 )}
@@ -444,12 +487,12 @@ export const StructuralPlanCadView: React.FC<{
             );
           })}
 
-          {/* Grid Lines & Bubbles: Y1..Ym (horizontal lines) */}
-          {catalog.yAxes.map((ax, i) => {
+          {/* Grid Lines & Bubbles: Orthogonal Y1..Yk (horizontal lines) */}
+          {orthoYAxes.map((ax, i) => {
             const gy = toY(ax.coord);
             const xLeft = padL - 56;
             const xRight = svgW - padR + 24;
-            const nextAx = catalog.yAxes[i + 1];
+            const nextAx = orthoYAxes[i + 1];
             return (
               <g key={`gy-${ax.id}`}>
                 <line
@@ -461,13 +504,13 @@ export const StructuralPlanCadView: React.FC<{
                   strokeWidth="0.9"
                   strokeDasharray="8 4 2 4"
                 />
-                <circle cx={xLeft} cy={gy} r={14} fill="#000000" stroke="#00ffff" strokeWidth="1.2" />
+                <circle cx={xLeft} cy={gy} r={13} fill="#000000" stroke="#00ffff" strokeWidth="1.2" />
                 <text
                   x={xLeft}
                   y={gy + 4}
                   textAnchor="middle"
                   fill="#00ffff"
-                  fontSize="11.5"
+                  fontSize="11"
                   fontWeight="700"
                   fontFamily="JetBrains Mono, monospace"
                 >
@@ -479,6 +522,15 @@ export const StructuralPlanCadView: React.FC<{
                       x1={padL - 26}
                       y1={gy}
                       x2={padL - 26}
+                      y2={toY(nextAx.coord)}
+                      stroke="#ffff00"
+                      strokeWidth="0.85"
+                    />
+                    <line x1={padL - 30} y1={gy} x2={padL - 22} y2={gy} stroke="#ffff00" strokeWidth="0.85" />
+                    <line
+                      x1={padL - 30}
+                      y1={toY(nextAx.coord)}
+                      x2={padL - 22}
                       y2={toY(nextAx.coord)}
                       stroke="#ffff00"
                       strokeWidth="0.85"
@@ -495,6 +547,43 @@ export const StructuralPlanCadView: React.FC<{
                     </text>
                   </g>
                 )}
+              </g>
+            );
+          })}
+
+          {/* Skewed Grid Lines & Bubbles (e.g. Y5, Y6 sloped axes) */}
+          {skewedAxes.map((ax) => {
+            const extStart = 0.8;
+            const extEnd = 1.9;
+            const sx1 = toX(ax.originX + (ax.sMin - extStart) * ax.dirX);
+            const sy1 = toY(ax.originY + (ax.sMin - extStart) * ax.dirY);
+            const sx2 = toX(ax.originX + (ax.sMax + extEnd) * ax.dirX);
+            const sy2 = toY(ax.originY + (ax.sMax + extEnd) * ax.dirY);
+            const bCx = Math.max(24, Math.min(svgW - 22, sx2));
+            const bCy = Math.max(24, Math.min(svgH - 42, sy2));
+            return (
+              <g key={`gskew-${ax.id}`}>
+                <line
+                  x1={sx1}
+                  y1={sy1}
+                  x2={bCx}
+                  y2={bCy}
+                  stroke="#0e7490"
+                  strokeWidth="1"
+                  strokeDasharray="8 4 2 4"
+                />
+                <circle cx={bCx} cy={bCy} r={13} fill="#000000" stroke="#22d3ee" strokeWidth="1.25" />
+                <text
+                  x={bCx}
+                  y={bCy + 4}
+                  textAnchor="middle"
+                  fill="#22d3ee"
+                  fontSize="11"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {ax.id}
+                </text>
               </g>
             );
           })}
@@ -577,7 +666,7 @@ export const StructuralPlanCadView: React.FC<{
                     x={mx}
                     y={my - halfW - 4}
                     textAnchor="middle"
-                    fill={isSel ? '#00ff00' : '#00ff00'}
+                    fill="#00ff00"
                     fontSize="9.5"
                     fontFamily="JetBrains Mono, monospace"
                     transform={`rotate(${angleDeg.toFixed(1)}, ${mx}, ${my})`}
@@ -589,13 +678,18 @@ export const StructuralPlanCadView: React.FC<{
             );
           })}
 
-          {/* Columns (Yellow solid/outlined squares) */}
+          {/* Columns (Yellow solid/outlined squares; slanted columns anchored at top slab node with dashed lean line) */}
           {storyCols.map((cf) => {
             const nI = nodeMap.get(cf.nodeI);
             const nJ = nodeMap.get(cf.nodeJ);
             if (!nI || !nJ) return null;
-            const cx = toX((nI.x + nJ.x) / 2);
-            const cy = toY((nI.y + nJ.y) / 2);
+            const nTop = nI.z >= nJ.z ? nI : nJ;
+            const nBot = nI.z >= nJ.z ? nJ : nI;
+            const isSlanted = Math.hypot(nTop.x - nBot.x, nTop.y - nBot.y) > 0.05;
+            const cx = toX(nTop.x);
+            const cy = toY(nTop.y);
+            const bx = toX(nBot.x);
+            const by = toY(nBot.y);
             const sec = getActualMemberSectionCm(cf);
             const cw = Math.max(10, Math.min(24, (sec.b / 100) * scale));
             const ch = Math.max(10, Math.min(24, (sec.h / 100) * scale));
@@ -612,6 +706,29 @@ export const StructuralPlanCadView: React.FC<{
                 onClick={() => setPickedFrameId(cf.id)}
                 onDoubleClick={() => onInspectFrame(cf)}
               >
+                {isSlanted && (
+                  <>
+                    <line
+                      x1={bx}
+                      y1={by}
+                      x2={cx}
+                      y2={cy}
+                      stroke="#f59e0b"
+                      strokeWidth="1.4"
+                      strokeDasharray="4 3"
+                    />
+                    <rect
+                      x={bx - cw / 2}
+                      y={by - ch / 2}
+                      width={cw}
+                      height={ch}
+                      fill="none"
+                      stroke="#f59e0b"
+                      strokeWidth="1"
+                      strokeDasharray="3 2"
+                    />
+                  </>
+                )}
                 <rect
                   x={cx - cw / 2}
                   y={cy - ch / 2}
@@ -631,7 +748,7 @@ export const StructuralPlanCadView: React.FC<{
                   fontWeight="600"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  {shortLbl}
+                  {isSlanted ? `${shortLbl}(斜)` : shortLbl}
                 </text>
               </g>
             );
@@ -684,47 +801,90 @@ export const FrameElevationCadView: React.FC<{
     [model.nodes]
   );
 
-  // Axis frames: if direction === 'X' (constant X), horizontal coordinate is Y; if direction === 'Y' (constant Y), horizontal coordinate is X
+  // Frames belonging to this grid line (computed accurately in extractModelGridAxes, incl. sloped axes & slanted columns)
   const axisFrames = useMemo(() => {
+    if (elevation.frameIds && elevation.frameIds.length > 0) {
+      const idSet = new Set(elevation.frameIds);
+      return model.frames.filter((f) => idSet.has(f.id));
+    }
     return model.frames.filter((f) => {
       const nI = nodeMap.get(f.nodeI);
       const nJ = nodeMap.get(f.nodeJ);
       if (!nI || !nJ) return false;
-      if (elevation.direction === 'X') {
-        return (
-          Math.abs(nI.x - elevation.coord) <= GRID_MATCH_TOL &&
-          Math.abs(nJ.x - elevation.coord) <= GRID_MATCH_TOL
-        );
-      }
       return (
-        Math.abs(nI.y - elevation.coord) <= GRID_MATCH_TOL &&
-        Math.abs(nJ.y - elevation.coord) <= GRID_MATCH_TOL
+        pointDistToAxis(nI.x, nI.y, elevation) <= GRID_TOL_M &&
+        pointDistToAxis(nJ.x, nJ.y, elevation) <= GRID_TOL_M
       );
     });
   }, [model.frames, nodeMap, elevation]);
 
-  const perpAxes = elevation.direction === 'X' ? catalog.yAxes : catalog.xAxes;
-  const getHoriz = (n: NodeDef) => (elevation.direction === 'X' ? n.y : n.x);
+  const getHoriz = (n: NodeDef) => projectPointOnAxis(n.x, n.y, elevation);
+
+  // Intersect this elevation axis with all perpendicular/crossing axes (incl. sloped Y5/Y6!)
+  // and keep only grid lines that actually intersect within this elevation's span.
+  const perpMarkers = useMemo(() => {
+    const otherAxes = elevation.direction === 'X' ? catalog.yAxes : catalog.xAxes;
+    const frameHs: number[] = [];
+    for (const f of axisFrames) {
+      const nI = nodeMap.get(f.nodeI);
+      const nJ = nodeMap.get(f.nodeJ);
+      if (nI) frameHs.push(projectPointOnAxis(nI.x, nI.y, elevation));
+      if (nJ) frameHs.push(projectPointOnAxis(nJ.x, nJ.y, elevation));
+    }
+    const hasFrames = frameHs.length > 0;
+    const fMin = hasFrames ? Math.min(...frameHs) : elevation.sMin;
+    const fMax = hasFrames ? Math.max(...frameHs) : elevation.sMax;
+
+    const rawHits: Array<{ s: number; id: string; isSkewed: boolean }> = [];
+    for (const oax of otherAxes) {
+      const hit = intersectGridAxes(elevation, oax);
+      if (!hit) continue;
+      const onOtherSpan = hit.s2 >= oax.sMin - 0.6 && hit.s2 <= oax.sMax + 0.6;
+      const onThisSpan = !hasFrames || (hit.s1 >= fMin - 0.6 && hit.s1 <= fMax + 0.6);
+      if (onOtherSpan && onThisSpan) {
+        rawHits.push({ s: hit.s1, id: oax.id, isSkewed: Boolean(oax.isSkewed) });
+      }
+    }
+
+    rawHits.sort((a, b) => a.s - b.s);
+
+    // Merge coincident intersections (e.g. Y1/Y5 at X3, Y2/Y6 at X4)
+    const merged: Array<{ s: number; ids: string[]; label: string; isSkewed: boolean }> = [];
+    for (const h of rawHits) {
+      const last = merged[merged.length - 1];
+      if (last && Math.abs(h.s - last.s) <= 0.25) {
+        if (!last.ids.includes(h.id)) {
+          last.ids.push(h.id);
+          last.label = last.ids.join('/');
+          last.isSkewed = last.isSkewed || h.isSkewed;
+        }
+      } else {
+        merged.push({ s: h.s, ids: [h.id], label: h.id, isSkewed: h.isSkewed });
+      }
+    }
+    return merged;
+  }, [elevation, catalog.xAxes, catalog.yAxes, axisFrames, nodeMap]);
 
   const bounds = useMemo(() => {
-    const hs: number[] = perpAxes.map((a) => a.coord);
-    const zs: number[] = [0, ...catalog.storiesTopDown.map((s) => s.elevation)];
+    const hs: number[] = perpMarkers.map((m) => m.s);
+    const zs: number[] = catalog.storiesTopDown.map((s) => s.elevation);
     for (const f of axisFrames) {
       const nI = nodeMap.get(f.nodeI);
       const nJ = nodeMap.get(f.nodeJ);
       if (nI) {
-        hs.push(getHoriz(nI));
+        hs.push(projectPointOnAxis(nI.x, nI.y, elevation));
         zs.push(nI.z);
       }
       if (nJ) {
-        hs.push(getHoriz(nJ));
+        hs.push(projectPointOnAxis(nJ.x, nJ.y, elevation));
         zs.push(nJ.z);
       }
     }
+    if (zs.length === 0) zs.push(0);
     const minH = hs.length ? Math.min(...hs) : 0;
     const maxH = hs.length ? Math.max(...hs) : 20;
-    const minZ = zs.length ? Math.min(...zs) : 0;
-    const maxZ = zs.length ? Math.max(...zs) : 20;
+    const minZ = Math.min(...zs);
+    const maxZ = Math.max(...zs);
     return {
       minH,
       maxH,
@@ -733,14 +893,14 @@ export const FrameElevationCadView: React.FC<{
       spanH: Math.max(maxH - minH, 4),
       spanZ: Math.max(maxZ - minZ, 4),
     };
-  }, [perpAxes, catalog.storiesTopDown, axisFrames, nodeMap, elevation.direction]);
+  }, [perpMarkers, catalog.storiesTopDown, axisFrames, nodeMap, elevation]);
 
   const svgW = 1120;
-  const svgH = 720;
-  const padL = 128;
-  const padR = 70;
-  const padT = 82;
-  const padB = 90;
+  const svgH = 740;
+  const padL = 136;
+  const padR = 72;
+  const padT = 112;
+  const padB = 84;
   const drawW = svgW - padL - padR;
   const drawH = svgH - padT - padB;
   const scale = Math.min(drawW / bounds.spanH, drawH / bounds.spanZ);
@@ -750,6 +910,28 @@ export const FrameElevationCadView: React.FC<{
   const toX = (h: number) => offX + (h - bounds.minH) * scale;
   const toY = (z: number) => offY + (bounds.maxZ - z) * scale;
 
+  // Precompute top bubble layout with smart staggering for narrow bays (e.g. X1/X2 at 120cm)
+  const bubbleLayout = useMemo(() => {
+    const baseY = padT - 34;
+    let prevRightX = -Infinity;
+    let prevStaggered = false;
+    return perpMarkers.map((m) => {
+      const gx = toX(m.s);
+      const w = m.ids.length > 1 ? Math.max(32, m.label.length * 7.2 + 12) : 26;
+      const halfW = w / 2;
+      const needsStagger = !prevStaggered && gx - halfW < prevRightX + 5;
+      const cy = needsStagger ? baseY - 24 : baseY;
+      prevStaggered = needsStagger;
+      prevRightX = gx + halfW;
+      return { marker: m, gx, cy, w, halfW };
+    });
+  }, [perpMarkers, bounds.minH, offX, scale]);
+
+  const hasStoryAtBase = useMemo(
+    () => catalog.storiesTopDown.some((st) => Math.abs(st.elevation - bounds.minZ) < 0.05),
+    [catalog.storiesTopDown, bounds.minZ]
+  );
+
   const pickedFrame = useMemo(
     () => (pickedFrameId ? axisFrames.find((f) => f.id === pickedFrameId) || null : null),
     [pickedFrameId, axisFrames]
@@ -758,14 +940,20 @@ export const FrameElevationCadView: React.FC<{
   const beamFrames = axisFrames.filter((f) => f.type === 'beam');
   const colFrames = axisFrames.filter((f) => f.type === 'column');
 
+  const axisSubtitle = elevation.isSkewed
+    ? `斜軸 ${elevation.angleDeg?.toFixed(1) ?? '0.0'}° · 投影長 ${(elevation.sMax - elevation.sMin).toFixed(2)}m · 梁 ${beamFrames.length} 支 · 柱 ${colFrames.length} 支`
+    : `${elevation.direction} = ${elevation.coord.toFixed(2)}m · 梁 ${beamFrames.length} 支 · 柱 ${colFrames.length} 支`;
+
+  const bottomTitle = elevation.isSkewed
+    ? elevation.label
+    : `${elevation.label} (${elevation.direction}=${elevation.coord.toFixed(2)}m)`;
+
   return (
     <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="text-sm font-semibold text-slate-100">{elevation.label}</span>
-          <span className="text-xs font-mono text-slate-400">
-            {elevation.direction} = {elevation.coord.toFixed(2)}m · 梁 {beamFrames.length} 支 · 柱 {colFrames.length} 支
-          </span>
+          <span className="text-xs font-mono text-slate-400">{axisSubtitle}</span>
         </div>
         {pickedFrame && (
           <div className="flex items-center gap-2">
@@ -795,43 +983,100 @@ export const FrameElevationCadView: React.FC<{
         <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto block select-none bg-black">
           <rect x="0" y="0" width={svgW} height={svgH} fill="#000000" />
 
-          {/* Vertical Grid Lines & Top Bubbles */}
-          {perpAxes.map((ax) => {
-            const gx = toX(ax.coord);
+          {/* Vertical Grid Lines, Crossing Bubbles & Bay Spacing Dimensions */}
+          {bubbleLayout.map(({ marker, gx, cy, w, halfW }, idx) => {
+            const nextItem = bubbleLayout[idx + 1];
+            const bayPx = nextItem ? nextItem.gx - gx : 0;
+            const bayCm = nextItem ? Math.round((nextItem.marker.s - marker.s) * 100) : 0;
+            const strokeColor = marker.isSkewed ? '#22d3ee' : '#00ffff';
             return (
-              <g key={`el-gx-${ax.id}`}>
+              <g key={`el-gx-${marker.label}-${idx}`}>
                 <line
                   x1={gx}
-                  y1={padT - 12}
+                  y1={cy + 13}
                   x2={gx}
                   y2={toY(bounds.minZ) + 14}
                   stroke="#334155"
                   strokeWidth="0.9"
                   strokeDasharray="8 4 2 4"
                 />
-                <circle cx={gx} cy={padT - 28} r={14} fill="#000000" stroke="#00ffff" strokeWidth="1.2" />
+                {marker.ids.length > 1 ? (
+                  <rect
+                    x={gx - halfW}
+                    y={cy - 13}
+                    width={w}
+                    height={26}
+                    rx={13}
+                    fill="#000000"
+                    stroke={strokeColor}
+                    strokeWidth="1.2"
+                  />
+                ) : (
+                  <circle
+                    cx={gx}
+                    cy={cy}
+                    r={13}
+                    fill="#000000"
+                    stroke={strokeColor}
+                    strokeWidth="1.2"
+                  />
+                )}
                 <text
                   x={gx}
-                  y={padT - 24}
+                  y={cy + 4}
                   textAnchor="middle"
-                  fill="#00ffff"
-                  fontSize="11.5"
+                  fill={strokeColor}
+                  fontSize={marker.ids.length > 1 ? '10' : '11'}
                   fontWeight="700"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  {ax.id}
+                  {marker.label}
                 </text>
+                {nextItem && bayCm > 0 && (
+                  <g>
+                    <line
+                      x1={gx}
+                      y1={padT - 10}
+                      x2={nextItem.gx}
+                      y2={padT - 10}
+                      stroke="#ffff00"
+                      strokeWidth="0.85"
+                    />
+                    <line x1={gx} y1={padT - 14} x2={gx} y2={padT - 6} stroke="#ffff00" strokeWidth="0.85" />
+                    <line
+                      x1={nextItem.gx}
+                      y1={padT - 14}
+                      x2={nextItem.gx}
+                      y2={padT - 6}
+                      stroke="#ffff00"
+                      strokeWidth="0.85"
+                    />
+                    <text
+                      x={(gx + nextItem.gx) / 2}
+                      y={padT - 15}
+                      textAnchor="middle"
+                      fill="#ffff00"
+                      fontSize={bayPx < 36 ? '9' : '10.5'}
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      {bayCm}
+                    </text>
+                  </g>
+                )}
               </g>
             );
           })}
 
-          {/* Horizontal Story Elevation Lines & Story Heights */}
-          {catalog.storiesTopDown.map((st) => {
+          {/* Horizontal Story Elevation Lines & Vertical Story Height Dimensions */}
+          {catalog.storiesTopDown.map((st, idx) => {
             const sy = toY(st.elevation);
+            const nextSt = catalog.storiesTopDown[idx + 1];
+            const storyHcm = nextSt ? Math.round((st.elevation - nextSt.elevation) * 100) : 0;
+            const nextSy = nextSt ? toY(nextSt.elevation) : sy;
             return (
               <g key={`el-st-${st.name}`}>
                 <line
-                  x1={padL - 36}
+                  x1={padL - 38}
                   y1={sy}
                   x2={svgW - padR + 18}
                   y2={sy}
@@ -840,8 +1085,8 @@ export const FrameElevationCadView: React.FC<{
                   strokeDasharray="6 4"
                 />
                 <text
-                  x={padL - 44}
-                  y={sy + 4}
+                  x={padL - 52}
+                  y={sy + 3}
                   textAnchor="end"
                   fill="#00ffff"
                   fontSize="11.5"
@@ -851,8 +1096,8 @@ export const FrameElevationCadView: React.FC<{
                   {st.name}
                 </text>
                 <text
-                  x={padL - 44}
-                  y={sy + 15}
+                  x={padL - 52}
+                  y={sy + 14}
                   textAnchor="end"
                   fill="#64748b"
                   fontSize="9"
@@ -860,45 +1105,94 @@ export const FrameElevationCadView: React.FC<{
                 >
                   +{st.elevation.toFixed(1)}m
                 </text>
+                {nextSt && storyHcm > 0 && (
+                  <g>
+                    <line
+                      x1={padL - 22}
+                      y1={sy}
+                      x2={padL - 22}
+                      y2={nextSy}
+                      stroke="#ffff00"
+                      strokeWidth="0.8"
+                    />
+                    <line x1={padL - 26} y1={sy} x2={padL - 18} y2={sy} stroke="#ffff00" strokeWidth="0.8" />
+                    <line
+                      x1={padL - 26}
+                      y1={nextSy}
+                      x2={padL - 18}
+                      y2={nextSy}
+                      stroke="#ffff00"
+                      strokeWidth="0.8"
+                    />
+                    <text
+                      x={padL - 27}
+                      y={(sy + nextSy) / 2 + 3.5}
+                      textAnchor="end"
+                      fill="#ffff00"
+                      fontSize="9.5"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      {storyHcm}
+                    </text>
+                  </g>
+                )}
               </g>
             );
           })}
 
-          {/* Ground / Base Line */}
+          {/* Ground / Base Line (avoid colliding GL / BASE label with an existing story at minZ) */}
           <g>
             <line
-              x1={padL - 36}
+              x1={padL - 38}
               y1={toY(bounds.minZ)}
               x2={svgW - padR + 24}
               y2={toY(bounds.minZ)}
               stroke="#ffff00"
               strokeWidth="1.4"
             />
-            <text
-              x={padL - 44}
-              y={toY(bounds.minZ) + 4}
-              textAnchor="end"
-              fill="#ffff00"
-              fontSize="11"
-              fontWeight="600"
-              fontFamily="JetBrains Mono, monospace"
-            >
-              GL / BASE
-            </text>
+            {!hasStoryAtBase && (
+              <text
+                x={padL - 52}
+                y={toY(bounds.minZ) + 4}
+                textAnchor="end"
+                fill="#ffff00"
+                fontSize="11"
+                fontWeight="600"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                GL / BASE
+              </text>
+            )}
           </g>
 
-          {/* Columns (Yellow) */}
+          {/* Columns (Yellow; true slanted polygon for in-plane slanted cols, dashed amber for out-of-plane slanted cols) */}
           {colFrames.map((cf) => {
             const nI = nodeMap.get(cf.nodeI);
             const nJ = nodeMap.get(cf.nodeJ);
             if (!nI || !nJ) return null;
-            const x = toX((getHoriz(nI) + getHoriz(nJ)) / 2);
-            const yTop = toY(Math.max(nI.z, nJ.z));
-            const yBot = toY(Math.min(nI.z, nJ.z));
+            const nTop = nI.z >= nJ.z ? nI : nJ;
+            const nBot = nI.z >= nJ.z ? nJ : nI;
+            const xTop = toX(getHoriz(nTop));
+            const yTop = toY(nTop.z);
+            const xBot = toX(getHoriz(nBot));
+            const yBot = toY(nBot.z);
+            const dI = pointDistToAxis(nI.x, nI.y, elevation);
+            const dJ = pointDistToAxis(nJ.x, nJ.y, elevation);
+            const isOutOfPlaneSlanted = dI > GRID_TOL_M || dJ > GRID_TOL_M;
+            const isInPlaneSlanted = !isOutOfPlaneSlanted && Math.abs(xTop - xBot) > 1.5;
+
             const sec = getActualMemberSectionCm(cf);
             const wPx = Math.max(8, Math.min(20, (sec.b / 100) * scale));
             const isSel = pickedFrameId === cf.id;
             const isHov = hoveredFrameId === cf.id;
+            const baseStroke = isOutOfPlaneSlanted ? '#f59e0b' : '#ffff00';
+            const strokeColor = isSel ? '#00ff00' : isHov ? '#ffffff' : baseStroke;
+            const fillColor = isSel ? '#00ff00' : baseStroke;
+            const fillOpacity = isSel ? 0.3 : isOutOfPlaneSlanted ? 0.09 : 0.16;
+            const midX = (xTop + xBot) / 2;
+            const midY = (yTop + yBot) / 2;
+            const colTag = isInPlaneSlanted || isOutOfPlaneSlanted ? `${cf.section}(斜)` : cf.section;
+
             return (
               <g
                 key={cf.id}
@@ -908,45 +1202,63 @@ export const FrameElevationCadView: React.FC<{
                 onClick={() => setPickedFrameId(cf.id)}
                 onDoubleClick={() => onInspectFrame(cf)}
               >
-                <rect
-                  x={x - wPx / 2}
-                  y={yTop}
-                  width={wPx}
-                  height={Math.max(4, yBot - yTop)}
-                  fill={isSel ? '#00ff00' : '#ffff00'}
-                  fillOpacity={isSel ? 0.3 : 0.14}
-                  stroke={isSel ? '#00ff00' : isHov ? '#ffffff' : '#ffff00'}
-                  strokeWidth={isSel || isHov ? 2 : 1.2}
-                />
+                {isInPlaneSlanted ? (
+                  <polygon
+                    points={`${(xTop - wPx / 2).toFixed(1)},${yTop.toFixed(1)} ${(xTop + wPx / 2).toFixed(1)},${yTop.toFixed(1)} ${(xBot + wPx / 2).toFixed(1)},${yBot.toFixed(1)} ${(xBot - wPx / 2).toFixed(1)},${yBot.toFixed(1)}`}
+                    fill={fillColor}
+                    fillOpacity={fillOpacity}
+                    stroke={strokeColor}
+                    strokeWidth={isSel || isHov ? 2.1 : 1.35}
+                  />
+                ) : (
+                  <rect
+                    x={midX - wPx / 2}
+                    y={yTop}
+                    width={wPx}
+                    height={Math.max(4, yBot - yTop)}
+                    fill={fillColor}
+                    fillOpacity={fillOpacity}
+                    stroke={strokeColor}
+                    strokeWidth={isSel || isHov ? 2 : 1.2}
+                    strokeDasharray={isOutOfPlaneSlanted ? '5 3' : undefined}
+                  />
+                )}
                 {yBot - yTop > 28 && (
                   <text
-                    x={x + wPx / 2 + 4}
-                    y={(yTop + yBot) / 2 + 3}
+                    x={midX + wPx / 2 + 4}
+                    y={midY + 3}
                     textAnchor="start"
-                    fill="#ffff00"
+                    fill={baseStroke}
                     fontSize="8.8"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {cf.section}
+                    {colTag}
                   </text>
                 )}
               </g>
             );
           })}
 
-          {/* Beams (Magenta) */}
+          {/* Beams (Magenta; true projected length along orthogonal or skewed axis) */}
           {beamFrames.map((bf) => {
             const nI = nodeMap.get(bf.nodeI);
             const nJ = nodeMap.get(bf.nodeJ);
             if (!nI || !nJ) return null;
-            const x1 = toX(Math.min(getHoriz(nI), getHoriz(nJ)));
-            const x2 = toX(Math.max(getHoriz(nI), getHoriz(nJ)));
-            const yTop = toY((nI.z + nJ.z) / 2);
+            const hI = getHoriz(nI);
+            const hJ = getHoriz(nJ);
+            const leftN = hI <= hJ ? nI : nJ;
+            const rightN = hI <= hJ ? nJ : nI;
+            const x1 = toX(Math.min(hI, hJ));
+            const x2 = toX(Math.max(hI, hJ));
+            const y1 = toY(leftN.z);
+            const y2 = toY(rightN.z);
+            const isSlopedBeamZ = Math.abs(leftN.z - rightN.z) > 0.05;
             const sec = getActualMemberSectionCm(bf);
             const hPx = Math.max(7, Math.min(18, (sec.h / 100) * scale));
             const isSel = pickedFrameId === bf.id;
             const isHov = hoveredFrameId === bf.id;
             const shortLbl = bf.label.replace(new RegExp(`^${bf.story}-`, 'i'), '');
+            const spanPx = x2 - x1;
 
             return (
               <g
@@ -957,20 +1269,30 @@ export const FrameElevationCadView: React.FC<{
                 onClick={() => setPickedFrameId(bf.id)}
                 onDoubleClick={() => onInspectFrame(bf)}
               >
-                <rect
-                  x={x1}
-                  y={yTop}
-                  width={Math.max(4, x2 - x1)}
-                  height={hPx}
-                  fill={isSel ? '#00ff00' : '#ff00ff'}
-                  fillOpacity={isSel ? 0.35 : 0.18}
-                  stroke={isSel ? '#00ff00' : isHov ? '#ffffff' : '#ff00ff'}
-                  strokeWidth={isSel || isHov ? 2 : 1.25}
-                />
-                {x2 - x1 > 58 && (
+                {isSlopedBeamZ ? (
+                  <polygon
+                    points={`${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)} ${x2.toFixed(1)},${(y2 + hPx).toFixed(1)} ${x1.toFixed(1)},${(y1 + hPx).toFixed(1)}`}
+                    fill={isSel ? '#00ff00' : '#ff00ff'}
+                    fillOpacity={isSel ? 0.35 : 0.18}
+                    stroke={isSel ? '#00ff00' : isHov ? '#ffffff' : '#ff00ff'}
+                    strokeWidth={isSel || isHov ? 2 : 1.25}
+                  />
+                ) : (
+                  <rect
+                    x={x1}
+                    y={y1}
+                    width={Math.max(4, spanPx)}
+                    height={hPx}
+                    fill={isSel ? '#00ff00' : '#ff00ff'}
+                    fillOpacity={isSel ? 0.35 : 0.18}
+                    stroke={isSel ? '#00ff00' : isHov ? '#ffffff' : '#ff00ff'}
+                    strokeWidth={isSel || isHov ? 2 : 1.25}
+                  />
+                )}
+                {spanPx > 54 ? (
                   <text
                     x={(x1 + x2) / 2}
-                    y={yTop - 4}
+                    y={(y1 + y2) / 2 - 4}
                     textAnchor="middle"
                     fill="#00ff00"
                     fontSize="9"
@@ -978,7 +1300,18 @@ export const FrameElevationCadView: React.FC<{
                   >
                     {shortLbl} ({sec.b}x{sec.h})
                   </text>
-                )}
+                ) : spanPx > 24 ? (
+                  <text
+                    x={(x1 + x2) / 2}
+                    y={(y1 + y2) / 2 - 4}
+                    textAnchor="middle"
+                    fill="#00ff00"
+                    fontSize="8.5"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {shortLbl}
+                  </text>
+                ) : null}
               </g>
             );
           })}
@@ -993,12 +1326,12 @@ export const FrameElevationCadView: React.FC<{
             fontWeight="600"
             fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
           >
-            {elevation.label} ({elevation.direction}={elevation.coord.toFixed(1)}m)
+            {bottomTitle}
           </text>
           <line
-            x1={svgW / 2 - 140}
+            x1={svgW / 2 - 165}
             y1={svgH - 22}
-            x2={svgW / 2 + 140}
+            x2={svgW / 2 + 165}
             y2={svgH - 22}
             stroke="#00ffff"
             strokeWidth="1.2"
