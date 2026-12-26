@@ -115,6 +115,7 @@ interface RebarPreviewModalProps {
   onChangeBeamStyle?: (style: Rc05BeamStyle) => void;
   beamViewMode?: Rc05BeamViewMode;
   onChangeBeamViewMode?: (mode: Rc05BeamViewMode) => void;
+  onOpenDetailingSettings?: (tab: Rc05BeamStyle) => void;
   cadEdits?: CadSheetEdits;
   onChangeCadEdits?: (edits: CadSheetEdits) => void;
   onExportDxf: () => void;
@@ -284,6 +285,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
   onChangeBeamStyle,
   beamViewMode: controlledBeamViewMode,
   onChangeBeamViewMode,
+  onOpenDetailingSettings,
   cadEdits,
   onChangeCadEdits,
   onExportDxf,
@@ -425,9 +427,11 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
         allBeamDesigns,
         storyOrder,
         sectionSheetIndex: safeSectionSheetIndex,
+        beamStyle,
         beamViewMode,
         sheetSize,
         drawingScale,
+        params,
         showBorder: layers.border,
       }),
     [
@@ -441,9 +445,11 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
       allBeamDesigns,
       storyOrder,
       safeSectionSheetIndex,
+      beamStyle,
       beamViewMode,
       sheetSize,
       drawingScale,
+      params,
       layers.border,
     ]
   );
@@ -684,7 +690,9 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
       continuousJointSupports,
       continuousJointWidthsCm,
       stackedElevationRows,
-      continuousJointAxisLabels
+      continuousJointAxisLabels,
+      params,
+      beamStyle
     );
     const extras: Rc05SnapPoint[] = [];
     for (const ln of userLines) {
@@ -701,6 +709,8 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     continuousJointWidthsCm,
     stackedElevationRows,
     continuousJointAxisLabels,
+    params,
+    beamStyle,
     sheetSize,
     beamViewMode,
     allBeamDesigns,
@@ -2186,6 +2196,18 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
                   小梁
                 </button>
               </div>
+
+              {onOpenDetailingSettings && (
+                <button
+                  type="button"
+                  onClick={() => onOpenDetailingSettings(beamStyle)}
+                  title="設定大梁／小梁主筋截斷點係數 (a, b, c, d) 與肋筋配置範圍 (e, f)"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-amber-500/15 border border-amber-500/45 text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>截斷/箍筋係數</span>
+                </button>
+              )}
             </>
           )}
 
@@ -2654,32 +2676,38 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
         </form>
       </div>
 
-      {/* 5. AutoCAD Bottom Status Bar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1 bg-[#1b2128] border-t border-[#2e3640] text-[11px] font-mono">
-        <div className="flex flex-wrap items-center gap-2.5 text-slate-300 tabular-nums">
-          <span className="min-w-[185px]">
+      {/* 5. AutoCAD Bottom Status Bar (Fixed single-line height to prevent OSNAP hover layout-shift jitter) */}
+      <div className="shrink-0 h-8 flex items-center justify-between flex-nowrap gap-2 px-3 bg-[#1b2128] border-t border-[#2e3640] text-[11px] font-mono overflow-x-auto whitespace-nowrap">
+        <div className="flex items-center flex-nowrap gap-2.5 text-slate-300 tabular-nums shrink-0">
+          <span className="inline-block w-[205px] shrink-0">
             {cursorSvg
               ? `X: ${svgUnitsToCm(cursorSvg.x).toFixed(1)}  Y: ${svgUnitsToCm(960 - cursorSvg.y).toFixed(1)} cm`
               : 'X: ---  Y: --- cm'}
           </span>
-          <span className="text-slate-500">|</span>
-          <span className="text-amber-300 font-semibold">真實比例 1:{drawingScale}</span>
-          <span className="text-cyan-300">圖框 {sheetSize}</span>
+          <span className="text-slate-500 shrink-0">|</span>
+          <span className="text-amber-300 font-semibold shrink-0">真實比例 1:{drawingScale}</span>
+          <span className="text-cyan-300 shrink-0">圖框 {sheetSize}</span>
           {layers.border && (
             <span
               className={
                 canvasBounds.overflowsSheet
-                  ? 'px-1.5 py-0.5 rounded-xs bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[10px]'
-                  : 'px-1.5 py-0.5 rounded-xs bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px]'
+                  ? 'px-1.5 py-0.5 rounded-xs bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[10px] shrink-0'
+                  : 'px-1.5 py-0.5 rounded-xs bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px] shrink-0'
               }
             >
               {canvasBounds.overflowsSheet ? `超出 ${sheetSize} 圖框（未縮放）` : `符合 ${sheetSize} 圖框`}
             </span>
           )}
-          {activeSnap && <span className="text-emerald-400">鎖點：{activeSnap.label}</span>}
+          <span
+            className={`inline-block w-[112px] truncate shrink-0 ${
+              activeSnap ? 'text-emerald-400' : 'text-slate-600'
+            }`}
+          >
+            {activeSnap ? `鎖點：${activeSnap.label}` : '鎖點：---'}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex items-center flex-nowrap gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setTheme((t) => (t === 'cadDark' ? 'printLight' : 'cadDark'))}

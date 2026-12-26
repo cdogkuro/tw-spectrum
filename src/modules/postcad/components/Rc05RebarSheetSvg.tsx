@@ -4,6 +4,7 @@ import {
   BeamRebarDesignResult,
   BeamZoneRebar,
   ColumnRebarDesignResult,
+  computeBeamStirrupEndZoneCm,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
   isTopRoofStory,
@@ -846,9 +847,11 @@ export function computeRc05CanvasBounds(args: {
   allBeamDesigns?: BeamRebarDesignResult[];
   storyOrder?: string[];
   sectionSheetIndex?: number;
+  beamStyle?: Rc05BeamStyle;
   beamViewMode?: Rc05BeamViewMode;
   sheetSize?: Rc05SheetSize;
   drawingScale?: Rc05DrawingScale;
+  params?: ConcreteDesignParams;
   showBorder?: boolean;
 }): Rc05CanvasBounds {
   const {
@@ -862,9 +865,11 @@ export function computeRc05CanvasBounds(args: {
     allBeamDesigns,
     storyOrder,
     sectionSheetIndex = 0,
+    beamStyle = 'girder',
     beamViewMode = 'elevation',
     sheetSize = 'A1',
     drawingScale = 20,
+    params,
     showBorder = true,
   } = args;
 
@@ -901,7 +906,7 @@ export function computeRc05CanvasBounds(args: {
               continuousJointWidthsCm,
               storyOrder
             );
-      const layout = computeBeamElevationLayout(design, resolvedRows, innerInset, pxPerCm);
+      const layout = computeBeamElevationLayout(design, resolvedRows, innerInset, pxPerCm, params, beamStyle);
       drawingBounds = layout.drawingBounds;
     }
   } else {
@@ -1026,9 +1031,11 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
     allBeamDesigns,
     storyOrder,
     sectionSheetIndex: safeSectionPageIdx,
+    beamStyle,
     beamViewMode,
     sheetSize,
     drawingScale,
+    params,
     showBorder: layers.border,
   });
   const vb = canvasBounds.viewBox;
@@ -1617,7 +1624,9 @@ export function computeBeamElevationLayout(
   design: BeamRebarDesignResult,
   inputRows: BeamElevationRowData[],
   innerInset: number,
-  pxPerCm: number
+  pxPerCm: number,
+  params?: Pick<ConcreteDesignParams, 'beamDetailing'>,
+  beamStyle: Rc05BeamStyle = 'girder'
 ): ComputedElevationSheetLayout {
   const safeRows = inputRows.length > 0 ? inputRows : buildFallbackElevationRows(design);
   const rowCount = safeRows.length;
@@ -1870,10 +1879,10 @@ export function computeBeamElevationLayout(
       const spLen = Math.max(sp.lengthCm, 50);
       const spW = spLen * pxPerCmX;
       const hPx = sp.h * pxPerCmY;
-      const endCm = Math.min(sp.endZoneLengthCm, Math.floor(spLen * 0.42));
+      const endCm = computeBeamStirrupEndZoneCm(sp, params, beamStyle);
       const midCm = Math.max(0, sp.lengthCm - endCm * 2);
       // True-scale confinement zone length
-      const endPx = Math.min(spW * 0.42, endCm * pxPerCmX);
+      const endPx = Math.min(spW * 0.46, endCm * pxPerCmX);
 
       spans.push({
         span: sp,
@@ -2081,7 +2090,7 @@ const Rc05BeamContent: React.FC<{
   sectionScopeLabel,
   innerInset,
   params,
-  beamStyle: _beamStyle,
+  beamStyle,
   beamViewMode,
   theme,
   pal,
@@ -2090,7 +2099,6 @@ const Rc05BeamContent: React.FC<{
   drawingScale: _drawingScale,
   scaleLabel,
 }) => {
-  void _beamStyle;
   void _drawingScale;
   const spans =
     continuousSpans && continuousSpans.length >= 2 ? continuousSpans : [design];
@@ -2319,7 +2327,9 @@ const Rc05BeamContent: React.FC<{
     design,
     resolvedRows,
     innerInset,
-    pxPerCm
+    pxPerCm,
+    params,
+    beamStyle
   );
   const { annotScale } = layout;
   const swScale = Math.max(0.55, Math.min(1.4, Math.sqrt(annotScale)));
@@ -2451,16 +2461,17 @@ const Rc05BeamContent: React.FC<{
           row.spans,
           joints.map((j) => j.hasCol),
           params,
-          { leftContinues: rowLeftContinues, rightContinues: rowRightContinues }
+          { leftContinues: rowLeftContinues, rightContinues: rowRightContinues },
+          beamStyle
         );
         const spanCutoffs = spanGeom.map((g, si) => {
           const plan = cutoffPlans[si];
-          const topLeftCutPx = Math.min(g.w * 0.45, plan.topLeftCutCm * pxPerCm);
-          const topRightCutPx = Math.min(g.w * 0.45, plan.topRightCutCm * pxPerCm);
-          const botMidLeftCutPx = Math.min(g.w * 0.35, plan.botMidLeftCutFromColCm * pxPerCm);
-          const botMidRightCutPx = Math.min(g.w * 0.35, plan.botMidRightCutFromColCm * pxPerCm);
-          const botEndLeftCutPx = Math.min(g.w * 0.45, plan.botEndLeftCutCm * pxPerCm);
-          const botEndRightCutPx = Math.min(g.w * 0.45, plan.botEndRightCutCm * pxPerCm);
+          const topLeftCutPx = Math.min(g.w * 0.46, plan.topLeftCutCm * pxPerCm);
+          const topRightCutPx = Math.min(g.w * 0.46, plan.topRightCutCm * pxPerCm);
+          const botMidLeftCutPx = Math.min(g.w * 0.46, plan.botMidLeftCutFromColCm * pxPerCm);
+          const botMidRightCutPx = Math.min(g.w * 0.46, plan.botMidRightCutFromColCm * pxPerCm);
+          const botEndLeftCutPx = Math.min(g.w * 0.46, plan.botEndLeftCutCm * pxPerCm);
+          const botEndRightCutPx = Math.min(g.w * 0.46, plan.botEndRightCutCm * pxPerCm);
           return {
             plan,
             topLeftCutPx,
@@ -2613,6 +2624,13 @@ const Rc05BeamContent: React.FC<{
                       )}
                       {isLast && !rowRightContinues && (
                         <line x1={cg.topR} y1={beamTopY} x2={cg.botR} y2={cg.jointBotY} />
+                      )}
+                      {/* Close stepped interior column face when adjacent span soffits have different depths */}
+                      {ci > 0 && spanGeom[ci - 1].hPx < cg.jointH - 0.5 && (
+                        <line x1={cg.botL} y1={beamTopY + spanGeom[ci - 1].hPx} x2={cg.botL} y2={cg.jointBotY} />
+                      )}
+                      {ci < nSpans && spanGeom[ci].hPx < cg.jointH - 0.5 && (
+                        <line x1={cg.botR} y1={beamTopY + spanGeom[ci].hPx} x2={cg.botR} y2={cg.jointBotY} />
                       )}
                     </g>
                   );
@@ -2902,54 +2920,90 @@ const Rc05BeamContent: React.FC<{
                   </>
                 )}
 
-                {/* Bottom Layer 1 Continuous Bar (parallel slanted/90° upward hooks at exterior ends) */}
-                <path
-                  strokeWidth="1.35"
-                  d={`${
-                    rowLeftContinues
-                      ? `M ${leftContX} ${yBot1Base}`
-                      : buildLeftBotHookStart(yBot1Base, botInsetL1, botHookRise1, 3.0)
-                  } ${
-                    rowRightContinues
-                      ? `L ${rightContX} ${yBot1Base}`
-                      : buildRightBotHookEnd(yBot1Base, botInsetR1, botHookRise1, 3.0)
-                  }`}
-                />
-
-                {/* Smooth curved cutoff hooks on Bottom Layer 1 (yBot1) for both End>Mid (e.g. 3-D25 vs 3-D22) and Mid>End */}
-                {spanGeom.map((g, si) => {
-                  const cut = spanCutoffs[si];
-                  const { plan } = cut;
-                  const yB1 = beamTopY + g.hPx - barCoverPx;
-                  return (
-                    <g key={`bl1-hooks-${rIdx}-${si}`}>
-                      {plan.hasLeftBotEndL1Hook &&
-                        renderCurvedHook(g.x + cut.botEndLeftCutPx, yB1, 1, -1, `bl1h-el-${rIdx}-${si}`)}
-                      {plan.hasRightBotEndL1Hook &&
-                        renderCurvedHook(g.x + g.w - cut.botEndRightCutPx, yB1, -1, -1, `bl1h-er-${rIdx}-${si}`)}
-                      {plan.hasLeftBotMidL1Hook &&
-                        renderCurvedHook(g.x + cut.botMidLeftCutPx, yB1, -1, -1, `bl1h-ml-${rIdx}-${si}`)}
-                      {plan.hasRightBotMidL1Hook &&
-                        renderCurvedHook(g.x + g.w - cut.botMidRightCutPx, yB1, 1, -1, `bl1h-mr-${rIdx}-${si}`)}
-                    </g>
-                  );
-                })}
-
-                {/* Physical Bottom Layer 2 Bars (yBot2) — drawn ONLY where MIDAS/design actually has botLayers[1] > 0 */}
-                {allBotL2 ? (
-                  <path
-                    strokeWidth="1.25"
-                    d={`${
+                {/* Bottom Layer 1 Continuous Bar (follows each span's true soffit hPx, stepping inside interior column core when depths differ) */}
+                {(() => {
+                  const buildSteppedBottomPath = (
+                    getY: (idx: number) => number,
+                    insetL: number,
+                    insetR: number,
+                    rise: number,
+                    bendR: number
+                  ): string => {
+                    const y0 = getY(0);
+                    const parts: string[] = [
                       rowLeftContinues
-                        ? `M ${leftContX} ${yBot2Base}`
-                        : buildLeftBotHookStart(yBot2Base, botInsetL2, botHookRise2, 2.5)
-                    } ${
+                        ? `M ${leftContX} ${y0}`
+                        : buildLeftBotHookStart(y0, insetL, rise, bendR),
+                    ];
+                    let curY = y0;
+                    for (let si = 0; si < nSpans - 1; si++) {
+                      const nextY = getY(si + 1);
+                      if (Math.abs(nextY - curY) > 0.25) {
+                        const col = joints[si + 1];
+                        if (col.hasCol && col.w > 0) {
+                          parts.push(`L ${col.x + col.w * 0.3} ${curY}`);
+                          parts.push(`L ${col.x + col.w * 0.7} ${nextY}`);
+                        } else {
+                          const stepX = spanGeom[si].x + spanGeom[si].w;
+                          parts.push(`L ${stepX} ${curY}`);
+                          parts.push(`L ${stepX} ${nextY}`);
+                        }
+                        curY = nextY;
+                      }
+                    }
+                    parts.push(
                       rowRightContinues
-                        ? `L ${rightContX} ${yBot2Base}`
-                        : buildRightBotHookEnd(yBot2Base, botInsetR2, botHookRise2, 2.5)
-                    }`}
-                  />
-                ) : (
+                        ? `L ${rightContX} ${curY}`
+                        : buildRightBotHookEnd(curY, insetR, rise, bendR)
+                    );
+                    return parts.join(' ');
+                  };
+
+                  return (
+                    <>
+                      <path
+                        strokeWidth={1.35 * swScale}
+                        d={buildSteppedBottomPath(
+                          (idx) => beamTopY + spanGeom[idx].hPx - barCoverPx,
+                          botInsetL1,
+                          botInsetR1,
+                          botHookRise1,
+                          hookBendR1
+                        )}
+                      />
+
+                      {/* Smooth curved cutoff hooks on Bottom Layer 1 (exact yB1 per span) */}
+                      {spanGeom.map((g, si) => {
+                        const cut = spanCutoffs[si];
+                        const { plan } = cut;
+                        const yB1 = beamTopY + g.hPx - barCoverPx;
+                        return (
+                          <g key={`bl1-hooks-${rIdx}-${si}`}>
+                            {plan.hasLeftBotEndL1Hook &&
+                              renderCurvedHook(g.x + cut.botEndLeftCutPx, yB1, 1, -1, `bl1h-el-${rIdx}-${si}`)}
+                            {plan.hasRightBotEndL1Hook &&
+                              renderCurvedHook(g.x + g.w - cut.botEndRightCutPx, yB1, -1, -1, `bl1h-er-${rIdx}-${si}`)}
+                            {plan.hasLeftBotMidL1Hook &&
+                              renderCurvedHook(g.x + cut.botMidLeftCutPx, yB1, -1, -1, `bl1h-ml-${rIdx}-${si}`)}
+                            {plan.hasRightBotMidL1Hook &&
+                              renderCurvedHook(g.x + g.w - cut.botMidRightCutPx, yB1, 1, -1, `bl1h-mr-${rIdx}-${si}`)}
+                          </g>
+                        );
+                      })}
+
+                      {/* Physical Bottom Layer 2 Bars (yBot2) — drawn ONLY where MIDAS/design actually has botLayers[1] > 0 */}
+                      {allBotL2 ? (
+                        <path
+                          strokeWidth={1.25 * swScale}
+                          d={buildSteppedBottomPath(
+                            (idx) => beamTopY + spanGeom[idx].hPx - barCoverPx - layerGapPx,
+                            botInsetL2,
+                            botInsetR2,
+                            botHookRise2,
+                            hookBendR2
+                          )}
+                        />
+                      ) : (
                   spanGeom.map((g, si) => {
                     const cut = spanCutoffs[si];
                     const { plan } = cut;
@@ -3047,6 +3101,9 @@ const Rc05BeamContent: React.FC<{
                     );
                   })
                 )}
+                    </>
+                  );
+                })()}
               </g>
             )}
 
@@ -3866,7 +3923,9 @@ export function getRc05SnapPoints(
   continuousJointSupports?: boolean[],
   continuousJointWidthsCm?: number[],
   stackedElevationRows?: BeamElevationRowData[],
-  continuousJointAxisLabels?: Array<string | null>
+  continuousJointAxisLabels?: Array<string | null>,
+  params?: ConcreteDesignParams,
+  beamStyle: Rc05BeamStyle = 'girder'
 ): Rc05SnapPoint[] {
   const pts: Rc05SnapPoint[] = [];
   const pxPerCm = getPxPerCm(sheetSize, drawingScale);
@@ -3930,7 +3989,9 @@ export function getRc05SnapPoints(
         design,
         resolvedRows,
         innerInset,
-        pxPerCm
+        pxPerCm,
+        params,
+        beamStyle
       );
       for (const rl of layout.rows) {
         for (const jg of rl.joints) {

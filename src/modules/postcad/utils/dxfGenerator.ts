@@ -3,6 +3,7 @@ import {
   BeamRebarDesignResult,
   BeamZoneRebar,
   ColumnRebarDesignResult,
+  computeBeamStirrupEndZoneCm,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
   isTopRoofStory,
@@ -425,7 +426,8 @@ function drawTaiwanBeamElevationRowToDxf(
   row: BeamElevationRowData,
   originX: number,
   beamBotBaseY: number,
-  params?: ConcreteDesignParams
+  params?: ConcreteDesignParams,
+  beamKind: 'girder' | 'secondary' = 'girder'
 ): { width: number; topY: number; bottomY: number } {
   const spans = row.spans;
   const nSpans = spans.length;
@@ -532,6 +534,13 @@ function drawTaiwanBeamElevationRowToDxf(
       // Outer exterior left face continuous ONLY when beam does not continue past left column
       if (i === 0 && !rowLeftContinues) {
         dxf.line(cursorX, jointBotY, topL, beamTopY, 'COL');
+      }
+      // Close stepped interior column face when adjacent span soffits have different depths
+      if (i > 0 && leftH < jointH) {
+        dxf.line(cursorX, jointBotY, cursorX, beamTopY - leftH, 'COL');
+      }
+      if (rightH < jointH) {
+        dxf.line(cursorX + cw, jointBotY, cursorX + cw, beamTopY - rightH, 'COL');
       }
       cursorX += cw;
     }
@@ -667,10 +676,16 @@ function drawTaiwanBeamElevationRowToDxf(
     return cx;
   };
 
-  const cutoffPlans = computeGirderCutoffPlan(spans, supports, params, {
-    leftContinues: rowLeftContinues,
-    rightContinues: rowRightContinues,
-  });
+  const cutoffPlans = computeGirderCutoffPlan(
+    spans,
+    supports,
+    params,
+    {
+      leftContinues: rowLeftContinues,
+      rightContinues: rowRightContinues,
+    },
+    beamKind
+  );
   const allTopL2 = cutoffPlans.every((p) => p.leftHasTopL2 && p.midHasTopLayer2 && p.rightHasTopL2);
   const allBotL2 = cutoffPlans.every((p) => p.leftHasBotL2 && p.midHasBotLayer2 && p.rightHasBotL2);
 
@@ -860,22 +875,64 @@ function drawTaiwanBeamElevationRowToDxf(
     }
   }
 
-  // Bottom Layer 1 continuous (parallel slanted/90° UPWARD hooks at exterior ends; straight when continuing)
-  const botL1Start = rowLeftContinues ? leftContX : drawLeftBotHook(yBot1, botInsetL1, botHookRise1);
-  const botL1End = rowRightContinues ? rightContX : drawRightBotHook(yBot1, botInsetR1, botHookRise1);
-  dxf.line(botL1Start, yBot1, botL1End, yBot1, 'REBAR');
+  // Helper: draw continuous bottom rebar following each span's true soffit elevation (sp.h),
+  // smoothly stepping inside the interior column core when adjacent spans have different depths.
+  const drawSteppedBottomRebar = (
+    getY: (spanIdx: number) => number,
+    insetL: number,
+    insetR: number,
+    riseL: number,
+    riseR: number
+  ) => {
+    let curX = rowLeftContinues ? leftContX : drawLeftBotHook(getY(0), insetL, riseL);
+    let curY = getY(0);
+    for (let i = 0; i < nSpans; i++) {
+      const spEndX = spanStarts[i] + Math.max(spans[i].lengthCm, 50);
+      if (i < nSpans - 1) {
+        const nextY = getY(i + 1);
+        if (Math.abs(nextY - curY) > 0.01) {
+          const cw = colWidths[i + 1];
+          if (cw > 0) {
+            const bendL = jointXs[i + 1] + cw * 0.3;
+            const bendR = jointXs[i + 1] + cw * 0.7;
+            dxf.line(curX, curY, bendL, curY, 'REBAR');
+            dxf.line(bendL, curY, bendR, nextY, 'REBAR');
+            curX = bendR;
+            curY = nextY;
+          } else {
+            dxf.line(curX, curY, spEndX, curY, 'REBAR');
+            dxf.line(spEndX, curY, spEndX, nextY, 'REBAR');
+            curX = spEndX;
+            curY = nextY;
+          }
+        }
+      } else {
+        const endX = rowRightContinues ? rightContX : drawRightBotHook(curY, insetR, riseR);
+        dxf.line(curX, curY, endX, curY, 'REBAR');
+      }
+    }
+  };
 
-  // Curved upward cutoff hooks on Bottom Layer 1 (yBot1)
+  // Bottom Layer 1 continuous (follows each span's true soffit + barCover so dots, hooks & stirrups align 100%)
+  drawSteppedBottomRebar(
+    (idx) => beamTopY - spans[idx].h + barCover,
+    botInsetL1,
+    botInsetR1,
+    botHookRise1,
+    botHookRise1
+  );
+
+  // Curved upward cutoff hooks on Bottom Layer 1 (exact spYBot1)
   for (let i = 0; i < nSpans; i++) {
     const plan = cutoffPlans[i];
     const sp = spans[i];
     const spYBot1 = beamTopY - sp.h + barCover;
     if (plan.hasLeftBotEndL1Hook) {
-      const cutX = spanStarts[i] + Math.min(plan.botEndLeftCutCm, sp.lengthCm * 0.44);
+      const cutX = spanStarts[i] + Math.min(plan.botEndLeftCutCm, sp.lengthCm * 0.46);
       dxf.curvedCutoffHook(cutX, spYBot1, 1, 1, 14, 50, 'REBAR');
     }
     if (plan.hasRightBotEndL1Hook) {
-      const cutX = spanStarts[i] + sp.lengthCm - Math.min(plan.botEndRightCutCm, sp.lengthCm * 0.44);
+      const cutX = spanStarts[i] + sp.lengthCm - Math.min(plan.botEndRightCutCm, sp.lengthCm * 0.46);
       dxf.curvedCutoffHook(cutX, spYBot1, -1, 1, 14, 50, 'REBAR');
     }
     if (plan.hasLeftBotMidL1Hook) {
@@ -890,9 +947,13 @@ function drawTaiwanBeamElevationRowToDxf(
 
   // Physical Bottom Layer 2 bars (drawn ONLY in zones where botLayers[1] > 0)
   if (allBotL2) {
-    const xL = rowLeftContinues ? leftContX : drawLeftBotHook(yBot2, botInsetL2, botHookRise2);
-    const xR = rowRightContinues ? rightContX : drawRightBotHook(yBot2, botInsetR2, botHookRise2);
-    dxf.line(xL, yBot2, xR, yBot2, 'REBAR');
+    drawSteppedBottomRebar(
+      (idx) => beamTopY - spans[idx].h + barCover + layerGap,
+      botInsetL2,
+      botInsetR2,
+      botHookRise2,
+      botHookRise2
+    );
   } else {
     for (let i = 0; i < nSpans; i++) {
       const sp = spans[i];
@@ -1016,10 +1077,10 @@ function drawTaiwanBeamElevationRowToDxf(
     const yDivBot = spBotY + barCover;
     const yMid = (yDivTop + yDivBot) / 2;
 
-    const endCm = Math.min(sp.endZoneLengthCm, Math.floor(spLen * 0.36));
+    const endCm = computeBeamStirrupEndZoneCm(sp, params, beamKind);
     const x0 = sx + 2;
-    const x1 = sx + Math.max(endCm, spLen * 0.25);
-    const x2 = sx + spLen - Math.max(endCm, spLen * 0.25);
+    const x1 = sx + endCm;
+    const x2 = sx + spLen - endCm;
     const x3 = sx + spLen - 2;
 
     const dM = sp.stirrupBar.metricName;
@@ -1165,7 +1226,8 @@ function appendBeamDrawing(
   jointLabels?: Array<string | null>,
   jointAxisLabels?: Array<string | null>,
   jointWidthsCm?: number[],
-  storyOrder?: string[]
+  storyOrder?: string[],
+  beamKind: 'girder' | 'secondary' = 'girder'
 ): number {
   const fallbackColW = Math.max(50, Math.round((design.b * 1.25) / 5) * 5);
   const leftColW =
@@ -1198,7 +1260,7 @@ function appendBeamDrawing(
     rightContinues: design.rightContinues,
   };
 
-  const bounds = drawTaiwanBeamElevationRowToDxf(dxf, row, originX, originY, params);
+  const bounds = drawTaiwanBeamElevationRowToDxf(dxf, row, originX, originY, params, beamKind);
   return bounds.topY - bounds.bottomY + 40;
 }
 
@@ -1303,7 +1365,8 @@ function appendContinuousBeamDrawing(
   jointLabels?: Array<string | null>,
   jointAxisLabels?: Array<string | null>,
   jointWidthsCm?: number[],
-  storyOrder?: string[]
+  storyOrder?: string[],
+  beamKind: 'girder' | 'secondary' = 'girder'
 ): number {
   const nSpans = spans.length;
   const fallbackColW = Math.max(50, Math.round((activeDesign.b * 1.25) / 5) * 5);
@@ -1342,7 +1405,7 @@ function appendContinuousBeamDrawing(
     leftContinues: spans[0]?.leftContinues,
     rightContinues: spans[nSpans - 1]?.rightContinues,
   };
-  const bounds = drawTaiwanBeamElevationRowToDxf(dxf, row, originX, originY, params);
+  const bounds = drawTaiwanBeamElevationRowToDxf(dxf, row, originX, originY, params, beamKind);
   return bounds.topY - bounds.bottomY + 40;
 }
 
@@ -1351,12 +1414,13 @@ function appendStackedBeamElevationRowsToDxf(
   rows: BeamElevationRowData[],
   originX: number,
   originY: number,
-  params?: ConcreteDesignParams
+  params?: ConcreteDesignParams,
+  beamKind: 'girder' | 'secondary' = 'girder'
 ): number {
   let cursorY = originY;
   let totalHeight = 0;
   for (let i = 0; i < rows.length; i++) {
-    const b = drawTaiwanBeamElevationRowToDxf(dxf, rows[i], originX, cursorY, params);
+    const b = drawTaiwanBeamElevationRowToDxf(dxf, rows[i], originX, cursorY, params, beamKind);
     const rowSpanH = b.topY - b.bottomY + 55;
     cursorY -= rowSpanH;
     totalHeight += rowSpanH;
@@ -1514,6 +1578,7 @@ function appendConsolidatedBeamSectionsSheets(
 
 export interface SingleMemberDxfOptions {
   mode?: 'elevation' | 'sections';
+  beamStyle?: 'girder' | 'secondary';
   allBeamDesigns?: BeamRebarDesignResult[];
   storyOrder?: string[];
   continuousJointSupports?: boolean[];
@@ -1530,6 +1595,7 @@ export function generateSingleMemberDxf(
   options?: SingleMemberDxfOptions
 ): string {
   const dxf = new DxfBuilder();
+  const beamKind = options?.beamStyle ?? 'girder';
   if (design.kind === 'beam') {
     if (options?.mode === 'sections') {
       const targetBeams =
@@ -1540,7 +1606,7 @@ export function generateSingleMemberDxf(
           : [design];
       appendConsolidatedBeamSectionsSheets(dxf, targetBeams, params, 0, 0, options.storyOrder);
     } else if (options?.stackedElevationRows && options.stackedElevationRows.length > 0) {
-      appendStackedBeamElevationRowsToDxf(dxf, options.stackedElevationRows, 0, 0, params);
+      appendStackedBeamElevationRowsToDxf(dxf, options.stackedElevationRows, 0, 0, params, beamKind);
     } else if (continuousSpans && continuousSpans.length >= 2) {
       appendContinuousBeamDrawing(
         dxf,
@@ -1553,7 +1619,8 @@ export function generateSingleMemberDxf(
         options?.continuousJointLabels,
         options?.continuousJointAxisLabels,
         options?.continuousJointWidthsCm,
-        options?.storyOrder
+        options?.storyOrder,
+        beamKind
       );
     } else {
       appendBeamDrawing(
@@ -1565,7 +1632,8 @@ export function generateSingleMemberDxf(
         options?.continuousJointLabels,
         options?.continuousJointAxisLabels,
         options?.continuousJointWidthsCm,
-        options?.storyOrder
+        options?.storyOrder,
+        beamKind
       );
     }
   } else {

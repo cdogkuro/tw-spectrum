@@ -62,6 +62,89 @@ export function snapConservativeStirrupSpacing(
   return chosen;
 }
 
+export interface BeamDetailingZoneRatios {
+  /** 梁上層主筋截斷點 - 外側係數 (a)，預設 0.300 */
+  topOuterRatio: number;
+  /** 梁上層主筋截斷點 - 內側係數 (b)，預設 0.300 */
+  topInnerRatio: number;
+  /** 梁下層主筋截斷點 - 外側係數 (c)，預設 0.125 */
+  botOuterRatio: number;
+  /** 梁下層主筋截斷點 - 內側係數 (d)，預設 0.200 */
+  botInnerRatio: number;
+  /** 梁肋筋配置範圍 - 兩端箍筋 (e)，預設 0.250 (且 >= 2H) */
+  stirrupEndRatio: number;
+  /** 梁肋筋配置範圍 - 中間箍筋 (f)，預設 0.500 (2e + f = 1) */
+  stirrupMidRatio: number;
+}
+
+export interface BeamDetailingSettings {
+  girder: BeamDetailingZoneRatios;
+  secondary: BeamDetailingZoneRatios;
+}
+
+export const DEFAULT_GIRDER_DETAILING_RATIOS: BeamDetailingZoneRatios = {
+  topOuterRatio: 0.3,
+  topInnerRatio: 0.3,
+  botOuterRatio: 0.125,
+  botInnerRatio: 0.2,
+  stirrupEndRatio: 0.25,
+  stirrupMidRatio: 0.5,
+};
+
+export const DEFAULT_SECONDARY_BEAM_DETAILING_RATIOS: BeamDetailingZoneRatios = {
+  topOuterRatio: 0.25,
+  topInnerRatio: 0.25,
+  botOuterRatio: 0.125,
+  botInnerRatio: 0.2,
+  stirrupEndRatio: 0.25,
+  stirrupMidRatio: 0.5,
+};
+
+export const DEFAULT_BEAM_DETAILING_SETTINGS: BeamDetailingSettings = {
+  girder: { ...DEFAULT_GIRDER_DETAILING_RATIOS },
+  secondary: { ...DEFAULT_SECONDARY_BEAM_DETAILING_RATIOS },
+};
+
+export function getBeamDetailingRatios(
+  params?: Pick<ConcreteDesignParams, 'beamDetailing'>,
+  beamKind: 'girder' | 'secondary' = 'girder'
+): BeamDetailingZoneRatios {
+  const base =
+    beamKind === 'secondary'
+      ? DEFAULT_SECONDARY_BEAM_DETAILING_RATIOS
+      : DEFAULT_GIRDER_DETAILING_RATIOS;
+  const custom = params?.beamDetailing?.[beamKind];
+  if (!custom) return base;
+  const clamp = (v: number, lo: number, hi: number, fallback: number) =>
+    Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback;
+  const stirrupEndRatio = clamp(custom.stirrupEndRatio, 0.05, 0.45, base.stirrupEndRatio);
+  const stirrupMidRatio = Number(
+    Math.max(0.1, Math.min(0.9, 1 - 2 * stirrupEndRatio)).toFixed(3)
+  );
+  return {
+    topOuterRatio: clamp(custom.topOuterRatio, 0.1, 0.46, base.topOuterRatio),
+    topInnerRatio: clamp(custom.topInnerRatio, 0.1, 0.46, base.topInnerRatio),
+    botOuterRatio: clamp(custom.botOuterRatio, 0.05, 0.45, base.botOuterRatio),
+    botInnerRatio: clamp(custom.botInnerRatio, 0.05, 0.45, base.botInnerRatio),
+    stirrupEndRatio,
+    stirrupMidRatio,
+  };
+}
+
+/**
+ * Compute beam end confinement zone length (cm): max(e * Ln, 2H), safely bounded <= 0.46 Ln.
+ */
+export function computeBeamStirrupEndZoneCm(
+  sp: Pick<BeamRebarDesignResult, 'lengthCm' | 'h'>,
+  params?: Pick<ConcreteDesignParams, 'beamDetailing'>,
+  beamKind: 'girder' | 'secondary' = 'girder'
+): number {
+  const ratios = getBeamDetailingRatios(params, beamKind);
+  const lnCm = Math.max(sp.lengthCm, 50);
+  const raw = Math.max(2 * sp.h, lnCm * ratios.stirrupEndRatio);
+  return Math.min(Math.round(raw), Math.floor(lnCm * 0.46));
+}
+
 export interface ConcreteDesignParams {
   fc: number; // kgf/cm^2 (e.g. 280, 350, 420)
   fy: number; // kgf/cm^2 (e.g. 4200 for SD420W)
@@ -73,6 +156,8 @@ export interface ConcreteDesignParams {
   preferredStirrup: string; // e.g. '#4'
   /** User-configured standard construction stirrup spacings (cm); empty = keep raw Midas/code values */
   allowedStirrupSpacings?: number[];
+  /** User-configured girder & secondary beam rebar cutoff and stirrup zone ratio settings (a, b, c, d, e, f) */
+  beamDetailing?: BeamDetailingSettings;
   overrideB?: number; // optional manual section width override (cm)
   overrideH?: number; // optional manual section depth override (cm)
 }
@@ -88,6 +173,10 @@ export const DEFAULT_CONCRETE_PARAMS: ConcreteDesignParams = {
   preferredStirrup: '#4',
   // undefined = auto: preserve exact Midas Gen spacing in 'midas' mode, snap to DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM in 'recalc' mode
   allowedStirrupSpacings: undefined,
+  beamDetailing: {
+    girder: { ...DEFAULT_GIRDER_DETAILING_RATIOS },
+    secondary: { ...DEFAULT_SECONDARY_BEAM_DETAILING_RATIOS },
+  },
 };
 
 export interface CodeCheckItem {
@@ -2241,9 +2330,10 @@ export function buildColumnToColumnBeamChain(
           combinedForce,
           params
         );
-        const endZoneLengthCm = Math.min(
-          Math.round(Math.max(2 * rawMidasDesign.h, clearSpanCm * 0.25)),
-          Math.round(clearSpanCm * 0.35)
+        const endZoneLengthCm = computeBeamStirrupEndZoneCm(
+          { lengthCm: clearSpanCm, h: rawMidasDesign.h },
+          params,
+          'girder'
         );
         bayDesign = {
           ...rawMidasDesign,
@@ -2769,12 +2859,15 @@ function formatPhysicalZoneLabels(zone: BeamZoneRebar, side: 'top' | 'bot'): str
 export function computeGirderCutoffPlan(
   spans: BeamRebarDesignResult[],
   jointSupports: boolean[],
-  params?: Pick<ConcreteDesignParams, 'fc' | 'fy'>,
-  continuations?: { leftContinues?: boolean; rightContinues?: boolean }
+  params?: Pick<ConcreteDesignParams, 'fc' | 'fy' | 'beamDetailing'>,
+  continuations?: { leftContinues?: boolean; rightContinues?: boolean },
+  beamKind: 'girder' | 'secondary' = 'girder'
 ): GirderSpanCutoffPlan[] {
   const nSpans = spans.length;
   const fc = params?.fc ?? 350;
   const fy = params?.fy ?? 4200;
+  const ratios = getBeamDetailingRatios(params, beamKind);
+  const { topOuterRatio: aRatio, topInnerRatio: bRatio, botOuterRatio: cRatio, botInnerRatio: dRatio } = ratios;
 
   return spans.map((sp, i) => {
     const lnCm = Math.max(sp.lengthCm, 100);
@@ -2819,28 +2912,28 @@ export function computeGirderCutoffPlan(
       R.topProvided > M.topProvided + 0.05 ||
       R.topLayers[1] > M.topLayers[1];
 
-    // MIDAS DShop / RC05 top negative bar cutoff: max(0.30 Ln, 0.30 adjLn if interior, ldTop), rounded up to 5 cm
+    // User-configurable top bar cutoff: exterior = a * Ln, interior = b * max(Ln_left, Ln_right), rounded up to 5 cm
     const rawTopLeftCut = leftIsInterior
-      ? Math.max(0.3 * prevLnCm, 0.3 * lnCm, ldTopCm)
-      : Math.max(0.3 * lnCm, ldTopCm);
+      ? Math.max(bRatio * Math.max(prevLnCm, lnCm), 30)
+      : Math.max(aRatio * lnCm, 30);
     const rawTopRightCut = rightIsInterior
-      ? Math.max(0.3 * lnCm, 0.3 * nextLnCm, ldTopCm)
-      : Math.max(0.3 * lnCm, ldTopCm);
+      ? Math.max(bRatio * Math.max(lnCm, nextLnCm), 30)
+      : Math.max(aRatio * lnCm, 30);
 
     let topLeftCutCm = Math.ceil(rawTopLeftCut / 5) * 5;
     let topRightCutCm = Math.ceil(rawTopRightCut / 5) * 5;
 
     // Prevent cutoff overlap in very short spans
     let topEndMergedAcrossSpan = false;
-    if (leftTopExceedsMid && rightTopExceedsMid && topLeftCutCm + topRightCutCm >= lnCm * 0.86) {
+    if (leftTopExceedsMid && rightTopExceedsMid && topLeftCutCm + topRightCutCm >= lnCm * 0.92) {
       topEndMergedAcrossSpan = true;
-    } else if (leftTopExceedsMid && !rightTopExceedsMid && topLeftCutCm >= lnCm * 0.8) {
+    } else if (leftTopExceedsMid && !rightTopExceedsMid && topLeftCutCm >= lnCm * 0.85) {
       topEndMergedAcrossSpan = true;
-    } else if (!leftTopExceedsMid && rightTopExceedsMid && topRightCutCm >= lnCm * 0.8) {
+    } else if (!leftTopExceedsMid && rightTopExceedsMid && topRightCutCm >= lnCm * 0.85) {
       topEndMergedAcrossSpan = true;
     }
 
-    const maxSingleSideCut = Math.max(25, Math.floor((lnCm * 0.44) / 5) * 5);
+    const maxSingleSideCut = Math.max(25, Math.floor((lnCm * 0.46) / 5) * 5);
     topLeftCutCm = Math.min(topLeftCutCm, maxSingleSideCut);
     topRightCutCm = Math.min(topRightCutCm, maxSingleSideCut);
 
@@ -2866,11 +2959,10 @@ export function computeGirderCutoffPlan(
       M.botProvided > R.botProvided + 0.05 ||
       M.botLayers[1] > R.botLayers[1];
 
-    const maxOffsetFromColForLd = Math.max(0, lnCm * 0.5 - ldBotCm);
-    const geomBotLeftCut = Math.ceil((leftIsInterior ? 0.2 * lnCm : 0.125 * lnCm) / 5) * 5;
-    const geomBotRightCut = Math.ceil((rightIsInterior ? 0.2 * lnCm : 0.125 * lnCm) / 5) * 5;
-    const botMidLeftCutCm = Math.min(geomBotLeftCut, Math.floor(maxOffsetFromColForLd / 5) * 5);
-    const botMidRightCutCm = Math.min(geomBotRightCut, Math.floor(maxOffsetFromColForLd / 5) * 5);
+    const geomBotLeftCut = Math.ceil(Math.max((leftIsInterior ? dRatio : cRatio) * lnCm, 20) / 5) * 5;
+    const geomBotRightCut = Math.ceil(Math.max((rightIsInterior ? dRatio : cRatio) * lnCm, 20) / 5) * 5;
+    const botMidLeftCutCm = Math.min(geomBotLeftCut, maxSingleSideCut);
+    const botMidRightCutCm = Math.min(geomBotRightCut, maxSingleSideCut);
 
     const hasLeftBotMidCut = midBotExceedsLeft && botMidLeftCutCm >= 20;
     const hasRightBotMidCut = midBotExceedsRight && botMidRightCutCm >= 20;
@@ -2895,11 +2987,11 @@ export function computeGirderCutoffPlan(
         R.botProvided > M.botProvided + 0.05 ||
         R.botLayers[1] > M.botLayers[1]);
 
-    // MIDAS DShop / RC05 bottom end cutoff: 0.125 Ln (Ln/8) at exterior support, 0.20 Ln (Ln/5) at interior/continuing support
-    let botEndLeftCutCm = Math.ceil(Math.max(leftIsInterior ? 0.2 * lnCm : 0.125 * lnCm, 30) / 5) * 5;
-    let botEndRightCutCm = Math.ceil(Math.max(rightIsInterior ? 0.2 * lnCm : 0.125 * lnCm, 30) / 5) * 5;
+    // User-configurable bottom end cutoff: c * Ln (exterior) / d * Ln (interior/continuing), rounded up to 5 cm
+    let botEndLeftCutCm = Math.ceil(Math.max((leftIsInterior ? dRatio : cRatio) * lnCm, 20) / 5) * 5;
+    let botEndRightCutCm = Math.ceil(Math.max((rightIsInterior ? dRatio : cRatio) * lnCm, 20) / 5) * 5;
     let botEndMergedAcrossSpan = false;
-    if (leftBotExceedsMid && rightBotExceedsMid && botEndLeftCutCm + botEndRightCutCm >= lnCm * 0.86) {
+    if (leftBotExceedsMid && rightBotExceedsMid && botEndLeftCutCm + botEndRightCutCm >= lnCm * 0.92) {
       botEndMergedAcrossSpan = true;
     }
     botEndLeftCutCm = Math.min(botEndLeftCutCm, maxSingleSideCut);
