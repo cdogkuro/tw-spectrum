@@ -384,7 +384,25 @@ const SectionTitleBubble: React.FC<{
   );
 };
 
-/** RC05 Beam Cross-Section Detail (matching RC05 top-right "剖面 A" with slab shoulders, 135° hooks, alternating crossties & <=15cm callout) */
+/** Shared true-scale geometry metrics (in real cm) for MIDAS DShop / Taiwan CAD beam cross-sections */
+function getBeamSectionGeomCm(b: number, h: number) {
+  const slabH = Math.min(18, Math.max(10, Math.round(h * 0.25)));
+  const slabExt = Math.max(5, Math.min(10, Math.round(b * 0.14 * 10) / 10));
+  const extGap = 4.0;
+  const dimBotOff = Math.max(17, Math.min(24, Math.round(h * 0.36)));
+  const dimRightOff = Math.max(17, Math.min(24, Math.round(b * 0.52)));
+  const dotR = Math.max(1.2, Math.min(2.0, Math.min(b, h) * 0.04));
+  const dimFs = Math.max(8.5, Math.min(12.0, Math.min(b, h) * 0.25));
+  return { slabH, slabExt, extGap, dimBotOff, dimRightOff, dotR, dimFs };
+}
+
+/**
+ * True-scale Taiwan CAD / MIDAS DShop Beam Cross-Section Detail:
+ * - Pure AutoCAD color scheme: Magenta open-ended T-beam concrete with slab wings,
+ *   Green closed stirrup, solid Red longitudinal bar dots (Layer 1 & corner-seated Layer 2),
+ *   Green dot-ended dimensions (pure numeric b at bottom, rotated -90° numeric h on right).
+ * - Drawn at exact real-world cm × pxPerCm isotropic scale (never auto-shrunk).
+ */
 const Rc05BeamSectionDetail: React.FC<{
   cx: number;
   topY: number;
@@ -393,12 +411,10 @@ const Rc05BeamSectionDetail: React.FC<{
   cover: number;
   stirrupDb: number;
   zone: BeamZoneRebar;
-  tag: string;
-  title: string;
-  scaleText: string;
+  positionTag: string;
   pxPerCm: number;
   stirrupNote: string;
-  pal: Palette;
+  elevColors: BeamElevColors;
   layers: Rc05LayerVisibility;
 }> = ({
   cx,
@@ -408,192 +424,205 @@ const Rc05BeamSectionDetail: React.FC<{
   cover,
   stirrupDb,
   zone,
-  tag,
-  title,
-  scaleText,
+  positionTag,
   pxPerCm,
   stirrupNote,
-  pal,
+  elevColors,
   layers,
 }) => {
+  void stirrupDb;
   const scale = pxPerCm;
   const drawW = b * scale;
   const drawH = h * scale;
   const ox = cx - drawW / 2;
   const oy = topY;
-  const slabH = Math.min(drawH * 0.35, Math.max(4, 15 * scale));
-  const slabExt = Math.min(44, Math.max(6, 22 * scale));
-  const inset = (cover + stirrupDb / 2) * scale;
-  const rTop = Math.max(1.2, (zone.topBar.db / 2) * scale);
-  const rBot = Math.max(1.2, (zone.botBar.db / 2) * scale);
 
-  const getRowXs = (count: number, db: number): number[] => {
+  const geom = getBeamSectionGeomCm(b, h);
+  const slabHPx = geom.slabH * scale;
+  const slabExtPx = geom.slabExt * scale;
+  const extGapPx = geom.extGap * scale;
+  const dimBotOffPx = geom.dimBotOff * scale;
+  const dimRightOffPx = geom.dimRightOff * scale;
+  const dotRPx = Math.max(1.0, geom.dotR * scale);
+  const dimFsPx = Math.max(4.5, geom.dimFs * scale);
+
+  const annotScale = Math.max(0.38, Math.min(1.85, scale / 0.8323));
+  const sw = Math.max(0.65, Math.min(1.85, 1.25 * Math.sqrt(annotScale)));
+  const insetPx = Math.min(drawW * 0.22, drawH * 0.22, cover * scale);
+
+  const dTop1 = zone.topBar.db;
+  const dTop2 = (zone.topBar2 || zone.topBar).db;
+  const dBot1 = zone.botBar.db;
+  const dBot2 = (zone.botBar2 || zone.botBar).db;
+
+  const rTop1 = Math.max(0.85, (dTop1 / 2) * 1.05 * scale);
+  const rTop2 = Math.max(0.85, (dTop2 / 2) * 1.05 * scale);
+  const rBot1 = Math.max(0.85, (dBot1 / 2) * 1.05 * scale);
+  const rBot2 = Math.max(0.85, (dBot2 / 2) * 1.05 * scale);
+  const barSeatPad = 0.3 * scale;
+
+  const getRowXs = (count: number, rBar: number): number[] => {
     if (count <= 0) return [];
-    const xStart = ox + (cover + stirrupDb + db / 2) * scale;
-    const xEnd = ox + (b - cover - stirrupDb - db / 2) * scale;
-    if (count === 1) return [ox + drawW / 2];
+    const xStart = ox + insetPx + rBar + barSeatPad;
+    const xEnd = ox + drawW - insetPx - rBar - barSeatPad;
+    if (count === 1 || xEnd <= xStart) return [ox + drawW / 2];
     return Array.from({ length: count }, (_, i) => xStart + ((xEnd - xStart) * i) / (count - 1));
   };
 
-  const yTop1 = oy + (cover + stirrupDb + zone.topBar.db / 2) * scale;
-  const yTop2 = yTop1 + Math.max(3.5, zone.topBar.db * 2.1 * scale);
-  const yBot1 = oy + drawH - (cover + stirrupDb + zone.botBar.db / 2) * scale;
-  const yBot2 = yBot1 - Math.max(3.5, zone.botBar.db * 2.1 * scale);
+  const yTop1 = oy + insetPx + rTop1 + barSeatPad;
+  const yTop2 = yTop1 + Math.max(4.5, dTop1 * 1.85) * scale;
+  const yBot1 = oy + drawH - insetPx - rBot1 - barSeatPad;
+  const yBot2 = yBot1 - Math.max(4.5, dBot1 * 1.85) * scale;
 
-  const top1Xs = getRowXs(zone.topLayers[0], zone.topBar.db);
-  const top2Xs = getRowXs(zone.topLayers[1], (zone.topBar2 || zone.topBar).db);
-  const bot1Xs = getRowXs(zone.botLayers[0], zone.botBar.db);
-  const bot2Xs = getRowXs(zone.botLayers[1], (zone.botBar2 || zone.botBar).db);
+  const top1Xs = getRowXs(zone.topLayers[0], rTop1);
+  const top2Xs = getRowXs(zone.topLayers[1], rTop2);
+  const bot1Xs = getRowXs(zone.botLayers[0], rBot1);
+  const bot2Xs = getRowXs(zone.botLayers[1], rBot2);
   const hasWaistBars = h > 90;
+  const rWaist = Math.max(0.8, 0.75 * scale);
 
-  // Alternating crosstie x positions (every other interior bar, per RC05 剖面附註 2)
-  const tieXs: number[] = [];
-  if (top1Xs.length >= 4) {
-    for (let i = 1; i < top1Xs.length - 1; i += 2) {
-      tieXs.push(top1Xs[i]);
-    }
-  } else if (top1Xs.length === 3) {
-    tieXs.push(top1Xs[1]);
-  }
+  const yDimBot = oy + drawH + dimBotOffPx;
+  const xDimRightExt = ox + drawW + slabExtPx + extGapPx;
+  const xDimRight = ox + drawW + slabExtPx + dimRightOffPx;
+  const rightNumX = xDimRight - 3.6 * scale;
+  const rightNumY = oy + drawH / 2;
+
+  const visualCx = (ox - slabExtPx + xDimRight) / 2;
+  const metaFs = Math.max(4.8, Math.min(13.5, 9.2 * annotScale));
+  const topLabel =
+    zone.topLayers[1] > 0
+      ? `${zone.topLayers[0]}-${zone.topBar.metricName}/${zone.topLayers[1]}-${(zone.topBar2 || zone.topBar).metricName}`
+      : `${zone.topCount}-${zone.topBar.metricName}`;
+  const botLabel =
+    zone.botLayers[1] > 0
+      ? `${zone.botLayers[0]}-${zone.botBar.metricName}/${zone.botLayers[1]}-${(zone.botBar2 || zone.botBar).metricName}`
+      : `${zone.botCount}-${zone.botBar.metricName}`;
 
   return (
     <g>
-      {/* Concrete T-section with slab shoulders + break lines */}
+      {/* Magenta open-ended T-beam concrete outline with slab shoulders (matching MIDAS DShop style) */}
       {layers.conc && (
-        <g>
-          <path
-            d={`M ${ox - slabExt} ${oy} L ${ox + drawW + slabExt} ${oy}
-                L ${ox + drawW + slabExt} ${oy + slabH} L ${ox + drawW} ${oy + slabH}
-                L ${ox + drawW} ${oy + drawH} L ${ox} ${oy + drawH}
-                L ${ox} ${oy + slabH} L ${ox - slabExt} ${oy + slabH} Z`}
-            fill={pal.concFill}
-            stroke={pal.conc}
-            strokeWidth="1.25"
+        <g stroke={elevColors.beam} strokeWidth={sw} fill="none" strokeLinejoin="miter">
+          <line
+            x1={ox - slabExtPx}
+            y1={oy}
+            x2={ox + drawW + slabExtPx}
+            y2={oy}
           />
-          <BreakLineV x={ox - slabExt} y1={oy} y2={oy + slabH} stroke={pal.conc} />
-          <BreakLineV x={ox + drawW + slabExt} y1={oy} y2={oy + slabH} stroke={pal.conc} />
+          <polyline
+            points={`${ox - slabExtPx},${oy + slabHPx} ${ox},${oy + slabHPx} ${ox},${oy + drawH} ${ox + drawW},${oy + drawH} ${ox + drawW},${oy + slabHPx} ${ox + drawW + slabExtPx},${oy + slabHPx}`}
+          />
         </g>
       )}
 
-      {/* Closed seismic stirrup + 135-deg hook + alternating crossties */}
+      {/* Green closed stirrup hoop hugging the longitudinal bars */}
       {layers.stirrup && (
-        <g stroke={pal.stirrup} strokeWidth="1.05" fill="none">
-          <rect
-            x={ox + inset}
-            y={oy + inset}
-            width={Math.max(6, drawW - inset * 2)}
-            height={Math.max(6, drawH - inset * 2)}
-            rx="4"
-          />
-          {/* 135-deg seismic hook at top-right */}
-          <line
-            x1={ox + drawW - inset}
-            y1={oy + inset}
-            x2={ox + drawW - inset - 10}
-            y2={oy + inset + 10}
-          />
-          <line
-            x1={ox + drawW - inset - 2.5}
-            y1={oy + inset + 2}
-            x2={ox + drawW - inset - 12.5}
-            y2={oy + inset + 8.5}
-          />
-          {/* Alternating crossties (繫筋) */}
-          {tieXs.map((tx, i) => (
-            <g key={i}>
-              <line x1={tx} y1={yTop1 - rTop} x2={tx} y2={yBot1 + rBot} strokeWidth="1.2" />
-              {/* 135-deg top hook + 90-deg bottom hook */}
-              <line x1={tx} y1={yTop1 - rTop} x2={tx + 6} y2={yTop1 + 5} strokeWidth="1.15" />
-              <line x1={tx} y1={yBot1 + rBot} x2={tx + 6} y2={yBot1 + rBot} strokeWidth="1.15" />
-            </g>
-          ))}
-        </g>
+        <rect
+          x={ox + insetPx}
+          y={oy + insetPx}
+          width={Math.max(2, drawW - insetPx * 2)}
+          height={Math.max(2, drawH - insetPx * 2)}
+          rx={Math.max(0.5, 1.2 * scale)}
+          fill="none"
+          stroke={elevColors.stirrup}
+          strokeWidth={sw * 0.95}
+        />
       )}
 
-      {/* Main longitudinal bars */}
+      {/* Bright red solid filled longitudinal main rebar dots */}
       {layers.rebar && (
-        <g fill={pal.rebar} stroke={pal.bg} strokeWidth="0.7">
+        <g fill={elevColors.rebar} stroke="none">
           {top1Xs.map((x, i) => (
-            <circle key={`t1-${i}`} cx={x} cy={yTop1} r={rTop} />
+            <circle key={`t1-${i}`} cx={x} cy={yTop1} r={rTop1} />
           ))}
           {top2Xs.map((x, i) => (
-            <circle key={`t2-${i}`} cx={x} cy={yTop2} r={rTop} />
+            <circle key={`t2-${i}`} cx={x} cy={yTop2} r={rTop2} />
           ))}
           {bot1Xs.map((x, i) => (
-            <circle key={`b1-${i}`} cx={x} cy={yBot1} r={rBot} />
+            <circle key={`b1-${i}`} cx={x} cy={yBot1} r={rBot1} />
           ))}
           {bot2Xs.map((x, i) => (
-            <circle key={`b2-${i}`} cx={x} cy={yBot2} r={rBot} />
+            <circle key={`b2-${i}`} cx={x} cy={yBot2} r={rBot2} />
           ))}
-          {/* Waist bars if h > 90cm */}
           {hasWaistBars && (
             <>
-              <circle cx={ox + inset + 5} cy={oy + drawH / 2} r={2.8} />
-              <circle cx={ox + drawW - inset - 5} cy={oy + drawH / 2} r={2.8} />
+              <circle cx={ox + insetPx + rWaist + barSeatPad} cy={oy + drawH / 2} r={rWaist} />
+              <circle cx={ox + drawW - insetPx - rWaist - barSeatPad} cy={oy + drawH / 2} r={rWaist} />
             </>
           )}
         </g>
       )}
 
-      {/* Dimensions: b, h, and clear spacing <=15cm */}
-      <DimH
-        x1={ox}
-        x2={ox + drawW}
-        yDim={oy + drawH + 17}
-        yExtStart={oy + drawH + 3}
-        label={`b=${b} (淨距≦15cm)`}
-        labelAbove={false}
-        compact={true}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
-      <DimV
-        y1={oy}
-        y2={oy + drawH}
-        xDim={ox - slabExt - 12}
-        xExtStart={ox - 3}
-        label={`h=${h}`}
-        labelLeft={true}
-        compact={true}
-        pal={pal}
-        showDim={layers.dim}
-        showText={layers.text}
-      />
+      {/* Green dot-ended dimensions: width b at bottom & rotated -90° depth h on right */}
+      {layers.dim && (
+        <g stroke={elevColors.stirrup} strokeWidth={sw * 0.85} fill={elevColors.stirrup}>
+          {/* Bottom width b */}
+          <line x1={ox} y1={oy + drawH + extGapPx} x2={ox} y2={yDimBot} />
+          <line x1={ox + drawW} y1={oy + drawH + extGapPx} x2={ox + drawW} y2={yDimBot} />
+          <line x1={ox} y1={yDimBot} x2={ox + drawW} y2={yDimBot} />
+          <circle cx={ox} cy={yDimBot} r={dotRPx} stroke="none" />
+          <circle cx={ox + drawW} cy={yDimBot} r={dotRPx} stroke="none" />
 
-      {/* RC05 Section Title Bubble */}
-      {layers.symbol && (
-        <SectionTitleBubble
-          x={cx - 88}
-          y={oy + drawH + 58}
-          title={title}
-          tag={tag}
-          scaleText={scaleText}
-          pal={pal}
-        />
+          {/* Right depth h */}
+          <line x1={xDimRightExt} y1={oy} x2={xDimRight} y2={oy} />
+          <line x1={xDimRightExt} y1={oy + drawH} x2={xDimRight} y2={oy + drawH} />
+          <line x1={xDimRight} y1={oy} x2={xDimRight} y2={oy + drawH} />
+          <circle cx={xDimRight} cy={oy} r={dotRPx} stroke="none" />
+          <circle cx={xDimRight} cy={oy + drawH} r={dotRPx} stroke="none" />
+        </g>
       )}
 
-      {/* Rebar callout summary */}
       {layers.text && (
-        <g
-          fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace"
-          fontSize="11.5"
-          textAnchor="middle"
-        >
-          <text x={cx} y={oy + drawH + 88} fill={pal.rebar} fontWeight="600">
-            上{' '}
-            {zone.topLayers[1] > 0
-              ? `${zone.topLayers[0]}-${zone.topBar.metricName}/${zone.topLayers[1]}-${(zone.topBar2 || zone.topBar).metricName}`
-              : `${zone.topCount}-${zone.topBar.metricName}`}{' '}
-            ({zone.topProvided.toFixed(1)}cm²) · 下{' '}
-            {zone.botLayers[1] > 0
-              ? `${zone.botLayers[0]}-${zone.botBar.metricName}/${zone.botLayers[1]}-${(zone.botBar2 || zone.botBar).metricName}`
-              : `${zone.botCount}-${zone.botBar.metricName}`}{' '}
-            ({zone.botProvided.toFixed(1)}cm²)
+        <g>
+          {/* Pure numeric width & depth dimension text in green */}
+          <text
+            x={ox + drawW / 2}
+            y={yDimBot - 3.2 * scale}
+            textAnchor="middle"
+            fill={elevColors.stirrup}
+            fontSize={dimFsPx}
+            fontWeight="500"
+            fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+          >
+            {b}
           </text>
-          <text x={cx} y={oy + drawH + 106} fill={pal.textSub} fontSize="11">
-            箍筋 {stirrupNote}
-            {hasWaistBars ? ' · 兩側加腰筋 (#4@25)' : ''}
+          <text
+            x={rightNumX}
+            y={rightNumY}
+            textAnchor="middle"
+            dominantBaseline="central"
+            transform={`rotate(-90, ${rightNumX}, ${rightNumY})`}
+            fill={elevColors.stirrup}
+            fontSize={dimFsPx}
+            fontWeight="500"
+            fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+          >
+            {h}
+          </text>
+
+          {/* Concise metric rebar & stirrup callouts below bottom dimension */}
+          <text
+            x={visualCx}
+            y={yDimBot + 13.5 * annotScale}
+            textAnchor="middle"
+            fill={elevColors.stirrup}
+            fontSize={metaFs}
+            fontWeight="500"
+            fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+          >
+            上 {topLabel} · 下 {botLabel}
+          </text>
+          <text
+            x={visualCx}
+            y={yDimBot + 26.5 * annotScale}
+            textAnchor="middle"
+            fill={elevColors.title}
+            fontSize={metaFs * 0.94}
+            fontWeight="500"
+            fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+          >
+            {positionTag} · 箍筋 {stirrupNote}
+            {hasWaistBars ? ' · 腰筋' : ''}
           </text>
         </g>
       )}
@@ -660,7 +689,10 @@ export const BEAM_SECTION_COL_XS: [number, number, number] = [395, 765, 1135];
 
 export interface BeamSectionSheetRowLayout {
   beam: BeamRebarDesignResult;
+  /** Exact Y coordinate of beam concrete top slab edge (used by both renderer and OSNAP) */
   topY: number;
+  /** Y coordinate of crisp horizontal row divider line directly above the beam top slab */
+  rowTopRuleY: number;
   rowHeight: number;
   effectivePxPerCm: number;
   drawW: number;
@@ -674,7 +706,10 @@ export interface BeamSectionSheetPage {
   headerTopY: number;
   headerBottomY: number;
   beamRangeLabel: string;
+  /** Exact beam web center X for the 3 columns [起點 I, 中點 M, 終點 J] */
   colXs: [number, number, number];
+  /** Table column boundaries [leftEdge, idDivider, col12Divider, col23Divider, rightEdge] */
+  tableColBounds: [number, number, number, number, number];
   drawingBounds: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
@@ -701,7 +736,8 @@ export function sortBeamDesignsById(
 
 /**
  * Automatically packs all beam cross-sections (grouped by Beam ID and classified into
- * 梁端左 / 跨中 / 梁端右) into 1 or more ISO sheets at TRUE scale (exact pxPerCm, never shrunk).
+ * 起點(左端 I) / 中點(跨中 M) / 終點(右端 J)) into 1 or more ISO sheets at TRUE scale
+ * (exact real-world cm × pxPerCm, never shrunk).
  */
 export function buildBeamSectionSheets(
   beams: BeamRebarDesignResult[],
@@ -714,16 +750,20 @@ export function buildBeamSectionSheets(
   const borderInset = Math.round((frameSpec.marginMm / frameSpec.widthMm) * 1400);
   const innerInset = borderInset + 8;
   const basePxPerCm = getPxPerCm(sheetSize, drawingScale);
+  const annotScale = Math.max(0.38, Math.min(1.85, basePxPerCm / 0.8323));
 
+  const leftEdge = innerInset + 14;
+  const sheetRightEdge = 1400 - innerInset - 14;
   const headerTopY = innerInset + 10;
-  const headerBottomY = headerTopY + 46;
-  const contentStartY = headerBottomY + 20;
-  const maxContentY = 812;
-  const availH = Math.max(240, maxContentY - contentStartY);
-  const annotationReserveH = 132;
-  const rowGap = 24;
+  const headerH = Math.max(30, Math.min(54, Math.round(42 * Math.max(0.72, Math.min(1.2, annotScale)))));
+  const headerBottomY = headerTopY + headerH;
+  const contentStartY = headerBottomY;
+  const maxContentY = 816;
+  const availH = Math.max(200, maxContentY - contentStartY);
 
   if (sorted.length === 0) {
+    const idDiv = leftEdge + 170;
+    const cw = Math.floor((sheetRightEdge - idDiv) / 3);
     return [
       {
         pageIndex: 0,
@@ -732,29 +772,61 @@ export function buildBeamSectionSheets(
         headerTopY,
         headerBottomY,
         beamRangeLabel: '',
-        colXs: BEAM_SECTION_COL_XS,
+        colXs: [idDiv + cw * 0.5, idDiv + cw * 1.5, idDiv + cw * 2.5],
+        tableColBounds: [leftEdge, idDiv, idDiv + cw, idDiv + cw * 2, sheetRightEdge],
         drawingBounds: { minX: innerInset, minY: innerInset, maxX: 1400 - innerInset, maxY: 850 },
       },
     ];
   }
 
   // Exact true scale: NEVER clamp or auto-shrink effectivePxPerCm
-  const maxDrawW = Math.max(...sorted.map((b) => b.b * basePxPerCm), 40);
-  const colStep = Math.max(370, Math.ceil(maxDrawW + 170));
-  const colXs: [number, number, number] =
-    colStep <= 370
-      ? BEAM_SECTION_COL_XS
-      : [
-          Math.round(212 + colStep * 0.55),
-          Math.round(212 + colStep * 1.55),
-          Math.round(212 + colStep * 2.55),
-        ];
+  const idColW = Math.max(125, Math.min(200, Math.round(168 * Math.max(0.75, Math.min(1.2, annotScale)))));
+  const idColDividerX = leftEdge + idColW;
+
+  let maxLeftSpanPx = 0;
+  let maxRightSpanPx = 0;
+  for (const beam of sorted) {
+    const g = getBeamSectionGeomCm(beam.b, beam.h);
+    const lSpan = (beam.b / 2 + g.slabExt) * basePxPerCm;
+    const rSpan = (beam.b / 2 + g.slabExt + g.dimRightOff + g.dotR) * basePxPerCm;
+    if (lSpan > maxLeftSpanPx) maxLeftSpanPx = lSpan;
+    if (rSpan > maxRightSpanPx) maxRightSpanPx = rSpan;
+  }
+
+  const minTextColW = Math.ceil(156 * annotScale);
+  const neededColW = Math.ceil(Math.max(maxLeftSpanPx + maxRightSpanPx + 28 * annotScale, minTextColW));
+  const availTableW = Math.max(300, sheetRightEdge - idColDividerX);
+  const secColW = Math.max(neededColW, Math.floor(availTableW / 3));
+  const tableRightX = idColDividerX + secColW * 3;
+  const tableColBounds: [number, number, number, number, number] = [
+    leftEdge,
+    idColDividerX,
+    idColDividerX + secColW,
+    idColDividerX + secColW * 2,
+    tableRightX,
+  ];
+
+  // Shift beam web center slightly left inside each cell so (beam + right-side h dimension) is visually centered
+  const rightBiasPx = (maxRightSpanPx - maxLeftSpanPx) / 2;
+  const colXs: [number, number, number] = [
+    Math.round(idColDividerX + secColW * 0.5 - rightBiasPx),
+    Math.round(idColDividerX + secColW * 1.5 - rightBiasPx),
+    Math.round(idColDividerX + secColW * 2.5 - rightBiasPx),
+  ];
 
   const rawPages: Array<
-    Array<{ beam: BeamRebarDesignResult; rowHeight: number; effectivePxPerCm: number; drawW: number; drawH: number }>
+    Array<{
+      beam: BeamRebarDesignResult;
+      topPad: number;
+      rowHeight: number;
+      effectivePxPerCm: number;
+      drawW: number;
+      drawH: number;
+    }>
   > = [];
   let currentRows: Array<{
     beam: BeamRebarDesignResult;
+    topPad: number;
     rowHeight: number;
     effectivePxPerCm: number;
     drawW: number;
@@ -764,18 +836,22 @@ export function buildBeamSectionSheets(
 
   for (const beam of sorted) {
     const effectivePxPerCm = basePxPerCm;
+    const g = getBeamSectionGeomCm(beam.b, beam.h);
     const drawW = beam.b * effectivePxPerCm;
     const drawH = beam.h * effectivePxPerCm;
-    const rowHeight = Math.max(150, Math.ceil(drawH + annotationReserveH));
+    const topPad = Math.max(5, Math.round(7.5 * effectivePxPerCm));
+    const dimBotH = (g.dimBotOff + g.dotR) * effectivePxPerCm;
+    const footerTextH = Math.ceil(36 * annotScale);
+    const botPad = Math.ceil(8 * annotScale);
+    const rowHeight = Math.ceil(topPad + drawH + dimBotH + footerTextH + botPad);
 
-    const neededH = currentRows.length === 0 ? rowHeight : rowHeight + rowGap;
-    if (currentRows.length > 0 && usedH + neededH > availH) {
+    if (currentRows.length > 0 && usedH + rowHeight > availH) {
       rawPages.push(currentRows);
-      currentRows = [{ beam, rowHeight, effectivePxPerCm, drawW, drawH }];
+      currentRows = [{ beam, topPad, rowHeight, effectivePxPerCm, drawW, drawH }];
       usedH = rowHeight;
     } else {
-      currentRows.push({ beam, rowHeight, effectivePxPerCm, drawW, drawH });
-      usedH += neededH;
+      currentRows.push({ beam, topPad, rowHeight, effectivePxPerCm, drawW, drawH });
+      usedH += rowHeight;
     }
   }
   if (currentRows.length > 0) {
@@ -784,21 +860,19 @@ export function buildBeamSectionSheets(
 
   const totalPages = rawPages.length;
   return rawPages.map((pageRows, pageIndex) => {
-    const totalRowsH =
-      pageRows.reduce((acc, r) => acc + r.rowHeight, 0) + Math.max(0, pageRows.length - 1) * rowGap;
-    const extraY = totalRowsH <= availH ? Math.max(0, Math.min(54, Math.floor((availH - totalRowsH) / 2))) : 0;
-    let cursorY = contentStartY + extraY;
+    let cursorY = contentStartY;
 
     const laidOutRows: BeamSectionSheetRowLayout[] = pageRows.map((r) => {
       const row: BeamSectionSheetRowLayout = {
         beam: r.beam,
-        topY: cursorY,
+        rowTopRuleY: cursorY,
+        topY: cursorY + r.topPad,
         rowHeight: r.rowHeight,
         effectivePxPerCm: r.effectivePxPerCm,
         drawW: r.drawW,
         drawH: r.drawH,
       };
-      cursorY += r.rowHeight + rowGap;
+      cursorY += r.rowHeight;
       return row;
     });
 
@@ -809,8 +883,8 @@ export function buildBeamSectionSheets(
         ? `${first.story} ${first.label}`
         : `${first.label} ~ ${last.label}`;
 
-    const rightMostX = Math.max(1400 - innerInset, colXs[2] + maxDrawW / 2 + 120);
-    const bottomMostY = Math.max(848, cursorY + 12);
+    const rightMostX = Math.max(1400 - innerInset, tableRightX + 14);
+    const bottomMostY = Math.max(848, cursorY + 34);
 
     return {
       pageIndex,
@@ -820,6 +894,7 @@ export function buildBeamSectionSheets(
       headerBottomY,
       beamRangeLabel,
       colXs,
+      tableColBounds,
       drawingBounds: {
         minX: innerInset,
         minY: headerTopY,
@@ -1039,8 +1114,8 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
     showBorder: layers.border,
   });
   const vb = canvasBounds.viewBox;
-  const isBeamElevation = design.kind === 'beam' && beamViewMode === 'elevation';
-  const canvasBgFill = isBeamElevation ? BEAM_ELEV_COLORS[theme].bg : pal.bg;
+  const isBeamSheet = design.kind === 'beam';
+  const canvasBgFill = isBeamSheet ? BEAM_ELEV_COLORS[theme].bg : pal.bg;
 
   // Apply persisted entityOverrides directly when rendered standalone (e.g. inline preview after closing modal)
   useEffect(() => {
@@ -1167,7 +1242,7 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
           width={vb.w}
           height={vb.h}
           fill={`url(#rc05-grid-${theme})`}
-          opacity={isBeamElevation ? 0.45 : 1}
+          opacity={isBeamSheet ? 0.35 : 1}
         />
       )}
 
@@ -2113,89 +2188,95 @@ const Rc05BeamContent: React.FC<{
     continuousSpans && continuousSpans.length >= 2 ? continuousSpans : [design];
   void spans;
 
-  // === DEDICATED FULL-WIDTH CONSOLIDATED BEAM CROSS-SECTIONS SHEET (所有梁橫斷面集中分類與自動分頁，真實比例) ===
+  // === DEDICATED FULL-WIDTH CONSOLIDATED BEAM CROSS-SECTIONS SHEET (所有梁起點/中點/終點橫斷面，依比例真實繪製) ===
   if (beamViewMode === 'sections' && sectionPage) {
+    const elevColors = BEAM_ELEV_COLORS[theme];
+    const tableRuleColor = theme === 'cadDark' ? '#ffffff' : '#334155';
     const [colLeftX, colMidX, colRightX] = sectionPage.colXs;
-    const leftEdge = innerInset + 14;
-    const rightEdge = Math.max(1400 - innerInset - 14, sectionPage.drawingBounds.maxX - 10);
-    const idColDividerX = 212;
-    const col12DividerX = (colLeftX + colMidX) / 2;
-    const col23DividerX = (colMidX + colRightX) / 2;
+    const [leftEdge, idColDividerX, col12DividerX, col23DividerX, rightEdge] =
+      sectionPage.tableColBounds;
     const { headerTopY, headerBottomY, rows, pageIndex, totalPages, beamRangeLabel } = sectionPage;
-    const tableBotY = Math.max(818, sectionPage.drawingBounds.maxY - 22);
+    const lastRow = rows[rows.length - 1];
+    const tableBotY = lastRow ? lastRow.rowTopRuleY + lastRow.rowHeight : Math.max(headerBottomY + 80, 816);
+    const headerMidY = (headerTopY + headerBottomY) / 2;
+    const secAnnotScale = Math.max(0.38, Math.min(1.85, pxPerCm / 0.8323));
+    const headerFs = Math.max(9.5, Math.min(14, 12.5 * Math.max(0.76, Math.min(1.12, secAnnotScale))));
+    const subHeaderFs = Math.max(7.8, Math.min(11, 9.8 * Math.max(0.78, Math.min(1.12, secAnnotScale))));
 
     return (
       <g>
-        {/* Classification Table Header Bar (梁編號 | 梁端斷面(左端) | 中間斷面(跨中) | 梁端斷面(右端)) */}
+        {/* Crisp White Table Outer Frame & Column Dividers (matching MIDAS DShop schedule look) */}
         {layers.border && (
-          <g>
+          <g fill="none" stroke={tableRuleColor}>
             <rect
               x={leftEdge}
               y={headerTopY}
               width={rightEdge - leftEdge}
-              height={headerBottomY - headerTopY}
-              fill={pal.concFill}
-              stroke={pal.borderInner}
-              strokeWidth="0.75"
+              height={tableBotY - headerTopY}
+              strokeWidth="1.0"
             />
-            <line x1={idColDividerX} y1={headerTopY} x2={idColDividerX} y2={tableBotY} stroke={pal.borderInner} strokeWidth="0.55" strokeOpacity="0.65" />
-            <line x1={col12DividerX} y1={headerTopY} x2={col12DividerX} y2={tableBotY} stroke={pal.borderInner} strokeWidth="0.45" strokeDasharray="4 4" strokeOpacity="0.45" />
-            <line x1={col23DividerX} y1={headerTopY} x2={col23DividerX} y2={tableBotY} stroke={pal.borderInner} strokeWidth="0.45" strokeDasharray="4 4" strokeOpacity="0.45" />
+            <line x1={leftEdge} y1={headerBottomY} x2={rightEdge} y2={headerBottomY} strokeWidth="1.0" />
+            <line x1={idColDividerX} y1={headerTopY} x2={idColDividerX} y2={tableBotY} strokeWidth="0.85" />
+            <line x1={col12DividerX} y1={headerTopY} x2={col12DividerX} y2={tableBotY} strokeWidth="0.7" strokeOpacity="0.6" />
+            <line x1={col23DividerX} y1={headerTopY} x2={col23DividerX} y2={tableBotY} strokeWidth="0.7" strokeOpacity="0.6" />
           </g>
         )}
 
         {layers.text && (
           <g fontFamily="'Microsoft JhengHei', 'Noto Sans TC', sans-serif" textAnchor="middle">
-            <text x={(leftEdge + idColDividerX) / 2} y={headerTopY + 19} fill={pal.text} fontSize="13.5" fontWeight="700">
+            <text x={(leftEdge + idColDividerX) / 2} y={headerMidY - 2} fill={elevColors.col} fontSize={headerFs} fontWeight="700">
               梁編號分類
             </text>
-            <text x={(leftEdge + idColDividerX) / 2} y={headerTopY + 36} fill={pal.textSub} fontSize="10.8" fontFamily="JetBrains Mono, monospace">
+            <text x={(leftEdge + idColDividerX) / 2} y={headerMidY + subHeaderFs + 2} fill={elevColors.title} fontSize={subHeaderFs} fontFamily="JetBrains Mono, monospace">
               樓層 · 斷面 b×h
             </text>
 
-            <text x={colLeftX} y={headerTopY + 19} fill={pal.symbol} fontSize="13.5" fontWeight="700">
-              梁端斷面（左端 I）
+            <text x={(idColDividerX + col12DividerX) / 2} y={headerMidY - 2} fill={elevColors.title} fontSize={headerFs} fontWeight="700">
+              起點斷面（左端 I）
             </text>
-            <text x={colLeftX} y={headerTopY + 36} fill={pal.textSub} fontSize="10.8">
-              支承負彎矩 · 箍筋圍束區 (2h)
-            </text>
-
-            <text x={colMidX} y={headerTopY + 19} fill={pal.text} fontSize="13.5" fontWeight="700">
-              中間斷面（跨中 M）
-            </text>
-            <text x={colMidX} y={headerTopY + 36} fill={pal.textSub} fontSize="10.8">
-              跨中正彎矩 · 非圍束區
+            <text x={(idColDividerX + col12DividerX) / 2} y={headerMidY + subHeaderFs + 2} fill={elevColors.stirrup} fontSize={subHeaderFs}>
+              支承端部配筋 · {scaleLabel}
             </text>
 
-            <text x={colRightX} y={headerTopY + 19} fill={pal.symbol} fontSize="13.5" fontWeight="700">
-              梁端斷面（右端 J）
+            <text x={(col12DividerX + col23DividerX) / 2} y={headerMidY - 2} fill={elevColors.col} fontSize={headerFs} fontWeight="700">
+              中點斷面（跨中 M）
             </text>
-            <text x={colRightX} y={headerTopY + 36} fill={pal.textSub} fontSize="10.8">
-              支承負彎矩 · 箍筋圍束區 (2h)
+            <text x={(col12DividerX + col23DividerX) / 2} y={headerMidY + subHeaderFs + 2} fill={elevColors.stirrup} fontSize={subHeaderFs}>
+              跨中正彎矩配筋 · {scaleLabel}
+            </text>
+
+            <text x={(col23DividerX + rightEdge) / 2} y={headerMidY - 2} fill={elevColors.title} fontSize={headerFs} fontWeight="700">
+              終點斷面（右端 J）
+            </text>
+            <text x={(col23DividerX + rightEdge) / 2} y={headerMidY + subHeaderFs + 2} fill={elevColors.stirrup} fontSize={subHeaderFs}>
+              支承端部配筋 · {scaleLabel}
             </text>
           </g>
         )}
 
-        {/* Paginated Beam Rows Classified by Beam ID */}
+        {/* Paginated Beam Rows Classified by Beam ID — Start (起點 I) / Mid (中點 M) / End (終點 J) */}
         {rows.map((row, rowIdx) => {
-          const { beam: sp, topY: rowY, effectivePxPerCm, drawH } = row;
+          const { beam: sp, topY: rowY, rowTopRuleY, rowHeight, effectivePxPerCm } = row;
           const isSel = sp.frameId === design.frameId;
-          const rowScaleText = scaleLabel;
-          const labelMidY = rowY + Math.max(30, drawH / 2);
+          const labelMidY = rowTopRuleY + rowHeight * 0.44;
+          const idFs = Math.max(9, Math.min(15.5, 13.5 * Math.max(0.7, Math.min(1.15, secAnnotScale))));
+          const idSubFs = Math.max(7.5, Math.min(11.5, 10.2 * Math.max(0.74, Math.min(1.12, secAnnotScale))));
+          const stMetric = sp.stirrupBar.metricName;
+          const sLeft = sp.stirrupSpacingLeftCm ?? sp.stirrupSpacingEndCm;
+          const sMid = sp.stirrupSpacingMidCm;
+          const sRight = sp.stirrupSpacingRightCm ?? sp.stirrupSpacingEndCm;
 
           return (
             <g key={sp.frameId}>
-              {/* Horizontal row divider between beam IDs */}
+              {/* Crisp white horizontal top rule directly above each row's beam cross-sections (matching screenshot) */}
               {rowIdx > 0 && layers.border && (
                 <line
                   x1={leftEdge}
-                  y1={rowY - 12}
+                  y1={rowTopRuleY}
                   x2={rightEdge}
-                  y2={rowY - 12}
-                  stroke={pal.borderInner}
-                  strokeWidth="0.7"
-                  strokeDasharray="6 4"
-                  strokeOpacity="0.65"
+                  y2={rowTopRuleY}
+                  stroke={tableRuleColor}
+                  strokeWidth="0.95"
                 />
               )}
 
@@ -2204,40 +2285,56 @@ const Rc05BeamContent: React.FC<{
                 <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace">
                   {isSel && (
                     <rect
-                      x={leftEdge + 4}
-                      y={rowY - 2}
-                      width={idColDividerX - leftEdge - 10}
-                      height={Math.max(102, drawH + 44)}
-                      rx="3"
-                      fill={pal.symbol}
+                      x={leftEdge + 3}
+                      y={rowTopRuleY + 3}
+                      width={idColDividerX - leftEdge - 6}
+                      height={Math.max(24, rowHeight - 6)}
+                      rx="2"
+                      fill={elevColors.title}
                       fillOpacity="0.08"
-                      stroke={pal.symbol}
+                      stroke={elevColors.title}
                       strokeWidth="0.9"
                       strokeOpacity="0.7"
                     />
                   )}
                   <text
-                    x={leftEdge + 14}
-                    y={labelMidY - 12}
-                    fill={isSel ? pal.symbol : pal.text}
-                    fontSize="15"
+                    x={leftEdge + 12}
+                    y={labelMidY - idSubFs * 0.9}
+                    fill={isSel ? elevColors.title : elevColors.col}
+                    fontSize={idFs}
                     fontWeight="700"
                   >
                     {isSel ? `▶ ${sp.label}` : sp.label}
                   </text>
-                  <text x={leftEdge + 14} y={labelMidY + 9} fill={pal.titleAccent} fontSize="11.5" fontWeight="600">
-                    {sp.story} · {sp.sectionLabel}
+                  <text
+                    x={leftEdge + 12}
+                    y={labelMidY + idSubFs * 0.55}
+                    fill={elevColors.title}
+                    fontSize={idSubFs}
+                    fontWeight="600"
+                  >
+                    {sp.story} · {sp.b}×{sp.h}
                   </text>
-                  <text x={leftEdge + 14} y={labelMidY + 27} fill={pal.textSub} fontSize="10.8">
-                    跨距 {sp.lengthCm} cm
+                  <text
+                    x={leftEdge + 12}
+                    y={labelMidY + idSubFs * 1.95}
+                    fill={elevColors.stirrup}
+                    fontSize={idSubFs * 0.94}
+                  >
+                    L={sp.lengthCm} cm
                   </text>
-                  <text x={leftEdge + 14} y={labelMidY + 44} fill={pal.textSub} fontSize="10.2">
-                    端箍 @{sp.stirrupSpacingEndCm} / 中 @{sp.stirrupSpacingMidCm}
+                  <text
+                    x={leftEdge + 12}
+                    y={labelMidY + idSubFs * 3.25}
+                    fill={elevColors.stirrup}
+                    fontSize={idSubFs * 0.88}
+                  >
+                    {stMetric}@{sLeft}/{sMid}/{sRight}
                   </text>
                 </g>
               )}
 
-              {/* Column 1: Left End Section (梁端斷面 左端) */}
+              {/* Column 1: Start Section (起點 左端 I) */}
               <Rc05BeamSectionDetail
                 cx={colLeftX}
                 topY={rowY}
@@ -2246,16 +2343,14 @@ const Rc05BeamContent: React.FC<{
                 cover={params.cover}
                 stirrupDb={sp.stirrupBar.db}
                 zone={sp.zones.left}
-                tag="端L"
-                title={`${sp.label} 梁端(左)`}
-                scaleText={rowScaleText}
+                positionTag="起點 (I)"
                 pxPerCm={effectivePxPerCm}
-                stirrupNote={`${sp.stirrupBar.size}@${sp.stirrupSpacingEndCm}cm`}
-                pal={pal}
+                stirrupNote={`${stMetric}@${sLeft}`}
+                elevColors={elevColors}
                 layers={layers}
               />
 
-              {/* Column 2: Midspan Section (中間斷面 跨中) */}
+              {/* Column 2: Midspan Section (中點 跨中 M) */}
               <Rc05BeamSectionDetail
                 cx={colMidX}
                 topY={rowY}
@@ -2264,16 +2359,14 @@ const Rc05BeamContent: React.FC<{
                 cover={params.cover}
                 stirrupDb={sp.stirrupBar.db}
                 zone={sp.zones.mid}
-                tag="中M"
-                title={`${sp.label} 中間(跨中)`}
-                scaleText={rowScaleText}
+                positionTag="中點 (M)"
                 pxPerCm={effectivePxPerCm}
-                stirrupNote={`${sp.stirrupBar.size}@${sp.stirrupSpacingMidCm}cm`}
-                pal={pal}
+                stirrupNote={`${stMetric}@${sMid}`}
+                elevColors={elevColors}
                 layers={layers}
               />
 
-              {/* Column 3: Right End Section (梁端斷面 右端) */}
+              {/* Column 3: End Section (終點 右端 J) */}
               <Rc05BeamSectionDetail
                 cx={colRightX}
                 topY={rowY}
@@ -2282,12 +2375,10 @@ const Rc05BeamContent: React.FC<{
                 cover={params.cover}
                 stirrupDb={sp.stirrupBar.db}
                 zone={sp.zones.right}
-                tag="端R"
-                title={`${sp.label} 梁端(右)`}
-                scaleText={rowScaleText}
+                positionTag="終點 (J)"
                 pxPerCm={effectivePxPerCm}
-                stirrupNote={`${sp.stirrupBar.size}@${sp.stirrupSpacingEndCm}cm`}
-                pal={pal}
+                stirrupNote={`${stMetric}@${sRight}`}
+                elevColors={elevColors}
                 layers={layers}
               />
             </g>
@@ -2297,11 +2388,11 @@ const Rc05BeamContent: React.FC<{
         {/* Sheet Footer Subtitle */}
         {layers.text && (
           <text
-            x="700"
-            y="839"
+            x={(leftEdge + rightEdge) / 2}
+            y={Math.max(839, tableBotY + 20)}
             textAnchor="middle"
-            fill={pal.textSub}
-            fontSize="14"
+            fill={elevColors.title}
+            fontSize="13.5"
             fontWeight="700"
             fontFamily="'Microsoft JhengHei', 'Noto Sans TC', sans-serif"
           >

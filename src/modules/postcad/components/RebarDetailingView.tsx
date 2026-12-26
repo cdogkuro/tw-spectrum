@@ -92,140 +92,157 @@ const BeamSectionSvg: React.FC<{
   cover: number;
   stirrupDb: number;
   zone: BeamZoneRebar;
+  title?: string;
   stirrupNote: string;
+  drawingScale?: Rc05DrawingScale;
   layers: CadLayerVisibility;
-}> = ({ b, h, cover, stirrupDb, zone, stirrupNote, layers }) => {
-  const pad = 34;
-  const maxDim = Math.max(b, h, 70);
-  const scale = 128 / maxDim;
-  const drawW = b * scale;
-  const drawH = h * scale;
-  const svgW = drawW + pad * 2;
-  const svgH = drawH + pad * 2 + 24;
-  const ox = pad;
-  const oy = pad;
+}> = ({ b, h, cover, stirrupDb, zone, title, stirrupNote, drawingScale = 20, layers }) => {
+  void stirrupDb;
+  const slabH = Math.min(18, Math.max(10, Math.round(h * 0.25)));
+  const slabExt = Math.max(5, Math.min(10, Math.round(b * 0.14 * 10) / 10));
+  const extGap = 4.0;
+  const dimBotOff = Math.max(17, Math.min(24, Math.round(h * 0.36)));
+  const dimRightOff = Math.max(17, Math.min(24, Math.round(b * 0.52)));
+  const dotR = Math.max(1.2, Math.min(2.0, Math.min(b, h) * 0.04));
+  const dimFs = Math.max(8.5, Math.min(12.0, Math.min(b, h) * 0.25));
 
-  const inset = (cover + stirrupDb / 2) * scale;
-  const rTop = Math.max(2.6, (zone.topBar.db / 2) * scale);
-  const rBot = Math.max(2.6, (zone.botBar.db / 2) * scale);
+  // Isotropic true-cm SVG coordinate space (1 unit = 1 cm) so aspect ratio b:h is always exact
+  const padL = 10;
+  const padT = 8;
+  const padR = 10;
+  const padB = 10;
+  const ox = padL + slabExt;
+  const oy = padT;
+  const svgW = ox + b + slabExt + dimRightOff + dotR + padR;
+  const svgH = oy + h + dimBotOff + dotR + padB;
 
-  const renderRow = (count: number, yPx: number, db: number, rPx: number) => {
+  const inset = Math.min(b * 0.22, h * 0.22, cover);
+  const dTop1 = zone.topBar.db;
+  const dTop2 = (zone.topBar2 || zone.topBar).db;
+  const dBot1 = zone.botBar.db;
+  const dBot2 = (zone.botBar2 || zone.botBar).db;
+  const rTop1 = (dTop1 / 2) * 1.05;
+  const rTop2 = (dTop2 / 2) * 1.05;
+  const rBot1 = (dBot1 / 2) * 1.05;
+  const rBot2 = (dBot2 / 2) * 1.05;
+  const seatPad = 0.3;
+
+  const renderRow = (count: number, yCm: number, rBar: number, keyPrefix: string) => {
     if (count <= 0) return null;
-    const xStart = ox + (cover + stirrupDb + db / 2) * scale;
-    const xEnd = ox + (b - cover - stirrupDb - db / 2) * scale;
+    const xStart = ox + inset + rBar + seatPad;
+    const xEnd = ox + b - inset - rBar - seatPad;
     return Array.from({ length: count }).map((_, i) => {
-      const cx = count > 1 ? xStart + ((xEnd - xStart) * i) / (count - 1) : ox + drawW / 2;
-      return (
-        <circle
-          key={i}
-          cx={cx}
-          cy={yPx}
-          r={rPx}
-          fill="#22d3ee"
-          stroke="#083344"
-          strokeWidth="0.9"
-        />
-      );
+      const cx =
+        count > 1 && xEnd > xStart ? xStart + ((xEnd - xStart) * i) / (count - 1) : ox + b / 2;
+      return <circle key={`${keyPrefix}-${i}`} cx={cx} cy={yCm} r={rBar} fill="#ff0000" stroke="none" />;
     });
   };
 
-  const yTop1 = oy + (cover + stirrupDb + zone.topBar.db / 2) * scale;
-  const yTop2 = yTop1 + Math.max(8, zone.topBar.db * 2.1 * scale);
-  const yBot1 = oy + drawH - (cover + stirrupDb + zone.botBar.db / 2) * scale;
-  const yBot2 = yBot1 - Math.max(8, zone.botBar.db * 2.1 * scale);
+  const yTop1 = oy + inset + rTop1 + seatPad;
+  const yTop2 = yTop1 + Math.max(4.5, dTop1 * 1.85);
+  const yBot1 = oy + h - inset - rBot1 - seatPad;
+  const yBot2 = yBot1 - Math.max(4.5, dBot1 * 1.85);
+
+  const yDimBot = oy + h + dimBotOff;
+  const xDimRightExt = ox + b + slabExt + extGap;
+  const xDimRight = ox + b + slabExt + dimRightOff;
+  const rightNumX = xDimRight - 3.6;
+  const rightNumY = oy + h / 2;
+  const sw = Math.max(0.55, Math.min(1.1, Math.max(b, h) / 78));
+
+  const topStr =
+    zone.topLayers[1] > 0
+      ? `${zone.topLayers[0]}-${zone.topBar.metricName}/${zone.topLayers[1]}-${(zone.topBar2 || zone.topBar).metricName}`
+      : `${zone.topCount}-${zone.topBar.metricName}`;
+  const botStr =
+    zone.botLayers[1] > 0
+      ? `${zone.botLayers[0]}-${zone.botBar.metricName}/${zone.botLayers[1]}-${(zone.botBar2 || zone.botBar).metricName}`
+      : `${zone.botCount}-${zone.botBar.metricName}`;
 
   return (
-    <div className="rounded-md bg-[#070b12] border border-slate-800/90 p-3 flex flex-col items-center">
-      <div className="text-xs font-semibold text-slate-200 mb-1">{zone.zoneName}</div>
-      <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full max-w-[215px] h-auto select-none">
-        {/* Concrete Outline */}
+    <div className="rounded-md bg-black border border-slate-700/90 p-3 flex flex-col items-center">
+      <div className="w-full flex items-center justify-between text-xs font-semibold text-slate-200 pb-1.5 mb-2 border-b border-white/70">
+        <span>{title || zone.zoneName}</span>
+        <span className="text-[10.5px] font-mono text-amber-300">1:{drawingScale}</span>
+      </div>
+      <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full max-w-[225px] h-auto select-none bg-black">
+        <rect x="0" y="0" width={svgW} height={svgH} fill="#000000" />
+
+        {/* Magenta open-ended T-beam concrete outline with slab shoulders */}
         {layers.conc && (
+          <g stroke="#ff00ff" strokeWidth={sw} fill="none" strokeLinejoin="miter">
+            <line x1={ox - slabExt} y1={oy} x2={ox + b + slabExt} y2={oy} />
+            <polyline
+              points={`${ox - slabExt},${oy + slabH} ${ox},${oy + slabH} ${ox},${oy + h} ${ox + b},${oy + h} ${ox + b},${oy + slabH} ${ox + b + slabExt},${oy + slabH}`}
+            />
+          </g>
+        )}
+
+        {/* Green closed stirrup hoop */}
+        {layers.stirrup && (
           <rect
-            x={ox}
-            y={oy}
-            width={drawW}
-            height={drawH}
-            fill="#0f172a"
-            fillOpacity="0.65"
-            stroke="#e2e8f0"
-            strokeWidth="1.6"
+            x={ox + inset}
+            y={oy + inset}
+            width={Math.max(4, b - inset * 2)}
+            height={Math.max(4, h - inset * 2)}
+            rx={1.2}
+            fill="none"
+            stroke="#00ff00"
+            strokeWidth={sw * 0.95}
           />
         )}
 
-        {/* Closed Seismic Stirrup + 135 deg hook */}
-        {layers.stirrup && (
-          <g stroke="#22c55e" strokeWidth="1.4" fill="none">
-            <rect
-              x={ox + inset}
-              y={oy + inset}
-              width={Math.max(4, drawW - inset * 2)}
-              height={Math.max(4, drawH - inset * 2)}
-              rx="3"
-            />
-            <line
-              x1={ox + drawW - inset}
-              y1={oy + inset}
-              x2={ox + drawW - inset - 8}
-              y2={oy + inset + 8}
-            />
-            <line
-              x1={ox + drawW - inset - 2}
-              y1={oy + inset + 2}
-              x2={ox + drawW - inset - 10}
-              y2={oy + inset + 6}
-            />
-          </g>
-        )}
-
-        {/* Main Longitudinal Bars */}
+        {/* Bright red solid filled longitudinal main bars */}
         {layers.main && (
           <g>
-            {renderRow(zone.topLayers[0], yTop1, zone.topBar.db, rTop)}
-            {renderRow(zone.topLayers[1], yTop2, (zone.topBar2 || zone.topBar).db, rTop)}
-            {renderRow(zone.botLayers[0], yBot1, zone.botBar.db, rBot)}
-            {renderRow(zone.botLayers[1], yBot2, (zone.botBar2 || zone.botBar).db, rBot)}
+            {renderRow(zone.topLayers[0], yTop1, rTop1, 't1')}
+            {renderRow(zone.topLayers[1], yTop2, rTop2, 't2')}
+            {renderRow(zone.botLayers[0], yBot1, rBot1, 'b1')}
+            {renderRow(zone.botLayers[1], yBot2, rBot2, 'b2')}
+            {h > 90 && (
+              <>
+                <circle cx={ox + inset + 1.05} cy={oy + h / 2} r={0.75} fill="#ff0000" />
+                <circle cx={ox + b - inset - 1.05} cy={oy + h / 2} r={0.75} fill="#ff0000" />
+              </>
+            )}
           </g>
         )}
 
-        {/* Dimension Lines */}
+        {/* Green dot-ended dimensions: b at bottom & rotated -90° h on right */}
         {layers.dim && (
-          <g stroke="#facc15" strokeWidth="0.9">
-            {/* Width b */}
-            <line x1={ox} y1={oy + drawH + 14} x2={ox + drawW} y2={oy + drawH + 14} />
-            <line x1={ox} y1={oy + drawH + 3} x2={ox} y2={oy + drawH + 18} />
-            <line x1={ox + drawW} y1={oy + drawH + 3} x2={ox + drawW} y2={oy + drawH + 18} />
-            {/* Depth h */}
-            <line x1={ox - 14} y1={oy} x2={ox - 14} y2={oy + drawH} />
-            <line x1={ox - 18} y1={oy} x2={ox - 3} y2={oy} />
-            <line x1={ox - 18} y1={oy + drawH} x2={ox - 3} y2={oy + drawH} />
+          <g stroke="#00ff00" strokeWidth={sw * 0.85} fill="#00ff00">
+            <line x1={ox} y1={oy + h + extGap} x2={ox} y2={yDimBot} />
+            <line x1={ox + b} y1={oy + h + extGap} x2={ox + b} y2={yDimBot} />
+            <line x1={ox} y1={yDimBot} x2={ox + b} y2={yDimBot} />
+            <circle cx={ox} cy={yDimBot} r={dotR} stroke="none" />
+            <circle cx={ox + b} cy={yDimBot} r={dotR} stroke="none" />
+
+            <line x1={xDimRightExt} y1={oy} x2={xDimRight} y2={oy} />
+            <line x1={xDimRightExt} y1={oy + h} x2={xDimRight} y2={oy + h} />
+            <line x1={xDimRight} y1={oy} x2={xDimRight} y2={oy + h} />
+            <circle cx={xDimRight} cy={oy} r={dotR} stroke="none" />
+            <circle cx={xDimRight} cy={oy + h} r={dotR} stroke="none" />
           </g>
         )}
 
-        {/* CAD Text Annotations */}
+        {/* Pure numeric green dimension values */}
         {layers.text && (
-          <g fontFamily="JetBrains Mono, monospace" fontSize="9.5">
-            <text x={ox + drawW / 2} y={oy + drawH + 26} textAnchor="middle" fill="#facc15">
-              b={b}
+          <g
+            fill="#00ff00"
+            fontFamily="'Times New Roman', 'Noto Serif TC', Georgia, serif"
+            fontSize={dimFs}
+          >
+            <text x={ox + b / 2} y={yDimBot - 3.2} textAnchor="middle">
+              {b}
             </text>
             <text
-              x={ox - 18}
-              y={oy + drawH / 2 + 3}
-              textAnchor="end"
-              fill="#facc15"
+              x={rightNumX}
+              y={rightNumY}
+              textAnchor="middle"
+              dominantBaseline="central"
+              transform={`rotate(-90, ${rightNumX}, ${rightNumY})`}
             >
               {h}
-            </text>
-            <text x={ox + drawW / 2} y={oy - 10} textAnchor="middle" fill="#38bdf8">
-              上{' '}
-              {zone.topLayers[1] > 0
-                ? `${zone.topLayers[0]}-${zone.topBar.metricName}/${zone.topLayers[1]}-${(zone.topBar2 || zone.topBar).metricName}`
-                : `${zone.topCount}-${zone.topBar.metricName}`}
-            </text>
-            <text x={ox + drawW / 2} y={oy + drawH + 41} textAnchor="middle" fill="#22d3ee">
-              下{' '}
-              {zone.botLayers[1] > 0
-                ? `${zone.botLayers[0]}-${zone.botBar.metricName}/${zone.botLayers[1]}-${(zone.botBar2 || zone.botBar).metricName}`
-                : `${zone.botCount}-${zone.botBar.metricName}`}
             </text>
           </g>
         )}
@@ -233,20 +250,20 @@ const BeamSectionSvg: React.FC<{
 
       <div className="w-full mt-2 pt-2 border-t border-slate-800/80 space-y-1 text-[11px] font-mono tabular-nums text-slate-400">
         <div className="flex justify-between">
-          <span>上層 As (需/配)</span>
-          <span className="text-slate-200">
-            {zone.asTopReq.toFixed(1)} / {zone.topProvided.toFixed(1)} cm²
+          <span>上層筋</span>
+          <span className="text-emerald-300">
+            {topStr} ({zone.topProvided.toFixed(1)} cm²)
           </span>
         </div>
         <div className="flex justify-between">
-          <span>下層 As (需/配)</span>
-          <span className="text-slate-200">
-            {zone.asBotReq.toFixed(1)} / {zone.botProvided.toFixed(1)} cm²
+          <span>下層筋</span>
+          <span className="text-emerald-300">
+            {botStr} ({zone.botProvided.toFixed(1)} cm²)
           </span>
         </div>
         <div className="flex justify-between">
           <span>箍筋配置</span>
-          <span className="text-emerald-400">{stirrupNote}</span>
+          <span className="text-cyan-300">{stirrupNote}</span>
         </div>
       </div>
     </div>
@@ -1753,7 +1770,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
       params,
       continuousBeamSpans,
       activeDesign.kind === 'beam' && beamViewMode === 'sections'
-        ? { mode: 'sections', allBeamDesigns, storyOrder }
+        ? { mode: 'sections', allBeamDesigns, storyOrder, drawingScale, sheetSize }
         : {
             mode: 'elevation',
             beamStyle: inlineBeamStyle,
@@ -1767,7 +1784,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
     );
     const filename =
       activeDesign.kind === 'beam' && beamViewMode === 'sections'
-        ? `${model.metadata.id}_${storyFilter === 'ALL' ? 'ALL' : storyFilter}_Beam_Sections.dxf`
+        ? `${model.metadata.id}_${storyFilter === 'ALL' ? 'ALL' : storyFilter}_Beam_Sections_1-${drawingScale}.dxf`
         : `${activeDesign.label}_rebar.dxf`;
     downloadTextFile(filename, dxfContent, 'application/dxf;charset=utf-8');
   };
@@ -2800,7 +2817,9 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                           cover={params.cover}
                           stirrupDb={activeDesign.stirrupBar.db}
                           zone={activeDesign.zones.left}
-                          stirrupNote={`${activeDesign.stirrupBar.size}@${activeDesign.stirrupSpacingEndCm}cm`}
+                          title="起點斷面（左端 I）"
+                          stirrupNote={`${activeDesign.stirrupBar.metricName}@${activeDesign.stirrupSpacingLeftCm ?? activeDesign.stirrupSpacingEndCm}cm`}
+                          drawingScale={drawingScale}
                           layers={layers}
                         />
                         <BeamSectionSvg
@@ -2809,7 +2828,9 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                           cover={params.cover}
                           stirrupDb={activeDesign.stirrupBar.db}
                           zone={activeDesign.zones.mid}
-                          stirrupNote={`${activeDesign.stirrupBar.size}@${activeDesign.stirrupSpacingMidCm}cm`}
+                          title="中點斷面（跨中 M）"
+                          stirrupNote={`${activeDesign.stirrupBar.metricName}@${activeDesign.stirrupSpacingMidCm}cm`}
+                          drawingScale={drawingScale}
                           layers={layers}
                         />
                         <BeamSectionSvg
@@ -2818,7 +2839,9 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                           cover={params.cover}
                           stirrupDb={activeDesign.stirrupBar.db}
                           zone={activeDesign.zones.right}
-                          stirrupNote={`${activeDesign.stirrupBar.size}@${activeDesign.stirrupSpacingEndCm}cm`}
+                          title="終點斷面（右端 J）"
+                          stirrupNote={`${activeDesign.stirrupBar.metricName}@${activeDesign.stirrupSpacingRightCm ?? activeDesign.stirrupSpacingEndCm}cm`}
+                          drawingScale={drawingScale}
                           layers={layers}
                         />
                       </div>
