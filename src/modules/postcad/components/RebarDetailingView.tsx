@@ -2889,8 +2889,9 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
         onClose={() => setIsDetailingSettingsOpen(false)}
         initialTab={detailingSettingsTab}
         settings={params.beamDetailing ?? DEFAULT_BEAM_DETAILING_SETTINGS}
-        onSave={(nextSettings) => {
+        onSave={(nextSettings, savedTab) => {
           setParams((p) => ({ ...p, beamDetailing: nextSettings }));
+          setInlineBeamStyle(savedTab);
         }}
       />
     </div>

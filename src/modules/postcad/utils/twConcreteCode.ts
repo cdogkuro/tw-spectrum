@@ -132,7 +132,10 @@ export function getBeamDetailingRatios(
 }
 
 /**
- * Compute beam end confinement zone length (cm): max(e * Ln, 2H), safely bounded <= 0.46 Ln.
+ * Compute beam end stirrup zone length (cm):
+ * - Girder (大梁): max(e * Ln, 2H), per SMRF plastic hinge confinement requirement.
+ * - Secondary beam (小梁): e * Ln (no mandatory >= 2H seismic hinge constraint).
+ * Both are safely bounded to <= 0.46 Ln.
  */
 export function computeBeamStirrupEndZoneCm(
   sp: Pick<BeamRebarDesignResult, 'lengthCm' | 'h'>,
@@ -141,7 +144,10 @@ export function computeBeamStirrupEndZoneCm(
 ): number {
   const ratios = getBeamDetailingRatios(params, beamKind);
   const lnCm = Math.max(sp.lengthCm, 50);
-  const raw = Math.max(2 * sp.h, lnCm * ratios.stirrupEndRatio);
+  const raw =
+    beamKind === 'secondary'
+      ? Math.max(20, lnCm * ratios.stirrupEndRatio)
+      : Math.max(2 * sp.h, lnCm * ratios.stirrupEndRatio);
   return Math.min(Math.round(raw), Math.floor(lnCm * 0.46));
 }
 
@@ -647,7 +653,7 @@ export function designConcreteBeam(
   const vsProvEndKgf = (av * params.fyt * d) / stirrupSpacingEndCm;
   const phiVnEndKn = Number(((phiV * (vcEndKgf + vsProvEndKgf)) / KN_TO_KGF).toFixed(1));
   // Plastic hinge confinement zone 2h strictly from column faces along column-to-column clear span Ln
-  const endZoneLengthCm = Math.min(Math.round(2 * h), Math.round(lengthCm * 0.35));
+  const endZoneLengthCm = computeBeamStirrupEndZoneCm({ lengthCm, h }, params, 'girder');
 
   const maxRhoProvided = Math.max(left.rhoTop, left.rhoBot, mid.rhoBot, right.rhoTop, right.rhoBot);
   const minRhoProvided = Math.min(left.rhoTop, left.rhoBot, mid.rhoTop, mid.rhoBot, right.rhoTop, right.rhoBot);
