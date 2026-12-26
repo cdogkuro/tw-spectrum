@@ -1102,9 +1102,56 @@ function drawTaiwanBeamElevationRowToDxf(
     dxf.line(titleCx - titleHalfW, titleY - 3.5 * textScale, titleCx + titleHalfW, titleY - 3.5 * textScale, 'B-TITLE');
   }
 
+  // Cyan column structural grid-axis bubbles (X1..Xn or Y1..Ym) + vertical centerlines above each column
+  const resolvedAxisLabels: Array<string | null> = Array.from({ length: nSpans + 1 }, (_, i) => {
+    if (!supports[i]) return null;
+    if (row.jointAxisLabels?.[i]) return row.jointAxisLabels[i];
+    if (i < nSpans && spans[i].leftColAxisLabel) return spans[i].leftColAxisLabel!;
+    if (i > 0 && spans[i - 1].rightColAxisLabel) return spans[i - 1].rightColAxisLabel!;
+    return null;
+  });
+
+  const maxRowTopCutOffset = cutoffPlans.reduce((best, plan) => {
+    const maxTopRows = Math.max(
+      plan.topLeftLabels.length,
+      plan.topMidLabels.length,
+      plan.topRightLabels.length
+    );
+    const hasTopCut = plan.hasLeftTopCut || plan.hasRightTopCut;
+    const need = hasTopCut
+      ? (maxTopRows >= 2 ? 46 : 34) * textScale + 14 * textScale
+      : (maxTopRows >= 2 ? 32 : 22) * textScale;
+    return Math.max(best, need);
+  }, 24 * textScale);
+
+  const hasAnyAxisBubble = resolvedAxisLabels.some((lbl) => Boolean(lbl));
+  const axisBubbleR = 14 * textScale;
+  const upperColTopY = row.isTopStory ? beamTopY : beamTopY + stubH;
+  const axisBubbleCy = Math.max(upperColTopY + 10 * textScale, beamTopY + maxRowTopCutOffset + 6 * textScale) + axisBubbleR;
+
+  if (hasAnyAxisBubble) {
+    for (let i = 0; i <= nSpans; i++) {
+      const axisLbl = resolvedAxisLabels[i];
+      if (!supports[i] || !axisLbl) continue;
+      const topCenter = (jointTopL[i] + jointTopR[i]) / 2;
+      const axisCx = row.isTopStory ? topCenter : topCenter + stubH * upperSlopes[i];
+      const isCompound = axisLbl.includes('/') || axisLbl.length > 3;
+      const bubbleR = isCompound ? axisBubbleR * 1.25 : axisBubbleR;
+      const txtH = (isCompound ? 8.2 : 10.0) * textScale;
+      // Vertical centerline from bubble bottom down to upper column break line / beam top
+      dxf.line(axisCx, upperColTopY, axisCx, axisBubbleCy - bubbleR, 'C-4');
+      dxf.circle(axisCx, axisBubbleCy, bubbleR, 'C-4');
+      dxf.text(axisCx, axisBubbleCy, txtH, axisLbl, 'C-4', 'center', true);
+    }
+  }
+
+  const rowTopY = hasAnyAxisBubble
+    ? axisBubbleCy + axisBubbleR * 1.35 + 8 * textScale
+    : beamTopY + Math.max(stubH + 14, 62 * textScale);
+
   return {
     width: (rowRightContinues ? rightContX : endTotalX) - (rowLeftContinues ? leftContX : originX),
-    topY: beamTopY + Math.max(stubH + 14, 62 * textScale),
+    topY: rowTopY,
     bottomY: beamBotBaseY - stubH - (anyBotCutDim ? 66 : 48) * textScale,
   };
 }
@@ -1116,6 +1163,7 @@ function appendBeamDrawing(
   originX: number,
   originY: number,
   jointLabels?: Array<string | null>,
+  jointAxisLabels?: Array<string | null>,
   jointWidthsCm?: number[],
   storyOrder?: string[]
 ): number {
@@ -1141,6 +1189,10 @@ function appendBeamDrawing(
     spans: [design],
     jointSupports: [true, true],
     jointLabels: [jointLabels?.[0] ?? null, jointLabels?.[1] ?? null],
+    jointAxisLabels: [
+      jointAxisLabels?.[0] ?? design.leftColAxisLabel ?? null,
+      jointAxisLabels?.[1] ?? design.rightColAxisLabel ?? null,
+    ],
     jointWidthsCm: [leftColW, rightColW],
     leftContinues: design.leftContinues,
     rightContinues: design.rightContinues,
@@ -1249,6 +1301,7 @@ function appendContinuousBeamDrawing(
   originY: number,
   jointSupports?: boolean[],
   jointLabels?: Array<string | null>,
+  jointAxisLabels?: Array<string | null>,
   jointWidthsCm?: number[],
   storyOrder?: string[]
 ): number {
@@ -1264,6 +1317,12 @@ function appendContinuousBeamDrawing(
       i === 0 || i === nSpans ? true : Boolean(jointSupports?.[i] ?? true)
     ),
     jointLabels: Array.from({ length: nSpans + 1 }, (_, i) => jointLabels?.[i] ?? null),
+    jointAxisLabels: Array.from({ length: nSpans + 1 }, (_, i) => {
+      if (jointAxisLabels?.[i]) return jointAxisLabels[i];
+      if (i < nSpans && spans[i].leftColAxisLabel) return spans[i].leftColAxisLabel!;
+      if (i > 0 && spans[i - 1].rightColAxisLabel) return spans[i - 1].rightColAxisLabel!;
+      return null;
+    }),
     jointWidthsCm: Array.from({ length: nSpans + 1 }, (_, i) => {
       if (jointWidthsCm?.[i] && jointWidthsCm[i] > 0) return jointWidthsCm[i];
       if (i < nSpans && spans[i].leftColWidthCm) return spans[i].leftColWidthCm!;
@@ -1459,6 +1518,7 @@ export interface SingleMemberDxfOptions {
   storyOrder?: string[];
   continuousJointSupports?: boolean[];
   continuousJointLabels?: Array<string | null>;
+  continuousJointAxisLabels?: Array<string | null>;
   continuousJointWidthsCm?: number[];
   stackedElevationRows?: BeamElevationRowData[];
 }
@@ -1491,6 +1551,7 @@ export function generateSingleMemberDxf(
         0,
         options?.continuousJointSupports,
         options?.continuousJointLabels,
+        options?.continuousJointAxisLabels,
         options?.continuousJointWidthsCm,
         options?.storyOrder
       );
@@ -1502,6 +1563,7 @@ export function generateSingleMemberDxf(
         0,
         0,
         options?.continuousJointLabels,
+        options?.continuousJointAxisLabels,
         options?.continuousJointWidthsCm,
         options?.storyOrder
       );

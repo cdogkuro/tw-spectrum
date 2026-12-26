@@ -10,6 +10,7 @@ import {
   MidasRebarSortMode,
   StructuralModel,
 } from '../types/structural';
+import { resolveBeamJointAxisLabels } from './gridAxes';
 
 export interface RebarSpec {
   size: string; // e.g. '#8'
@@ -161,6 +162,10 @@ export interface BeamRebarDesignResult {
   leftColWidthCm?: number;
   /** Actual right support column width along beam axis (cm) */
   rightColWidthCm?: number;
+  /** Crossing structural grid axis ID at left support column (e.g. 'X1', 'Y2', 'Y1/Y5') */
+  leftColAxisLabel?: string | null;
+  /** Crossing structural grid axis ID at right support column (e.g. 'X2', 'Y3') */
+  rightColAxisLabel?: string | null;
   /** In-plane lower column slope (dx along beam axis per downward dz; 0 = vertical) */
   leftColLowerSlope?: number;
   /** In-plane upper column slope (dx along beam axis per upward dz; 0 = vertical) */
@@ -366,6 +371,10 @@ export interface BeamDesignSpanOptions {
   leftColWidthCm?: number;
   /** Actual right support column width along beam axis (cm) */
   rightColWidthCm?: number;
+  /** Crossing structural grid axis ID at left support column (e.g. 'X1', 'Y2', 'Y1/Y5') */
+  leftColAxisLabel?: string | null;
+  /** Crossing structural grid axis ID at right support column (e.g. 'X2', 'Y3') */
+  rightColAxisLabel?: string | null;
   /** Optional custom display label (e.g. merged bay label) */
   labelOverride?: string;
   /** Optional merged constituent frame IDs / labels */
@@ -1968,6 +1977,10 @@ export interface ColumnToColumnBeamChainResult {
   jointSupports: boolean[];
   /** Connected column/support labels at each bay boundary (length = bays.length + 1) */
   jointLabels: Array<string | null>;
+  /** Crossing structural grid axis IDs at each column joint (e.g. 'X1', 'X2', 'Y1', 'Y1/Y5') */
+  jointAxisLabels: Array<string | null>;
+  /** 3D coordinates (m) at each bay boundary joint (length = bays.length + 1) */
+  jointCoords: Array<{ x: number; y: number; z: number } | null>;
   /** Actual support column widths along the beam axis in cm (length = bays.length + 1) */
   jointWidthsCm: number[];
   /** In-plane lower column slope (dx/dz downward) at each bay boundary (length = bays.length + 1; 0 = vertical) */
@@ -2004,6 +2017,8 @@ export function buildColumnToColumnBeamChain(
       activeBay: null,
       jointSupports: [],
       jointLabels: [],
+      jointAxisLabels: [],
+      jointCoords: [],
       jointWidthsCm: [],
       jointLowerSlopes: [],
       jointUpperSlopes: [],
@@ -2070,6 +2085,8 @@ export function buildColumnToColumnBeamChain(
     reversed: boolean[];
     leftJoint: BeamJointColumnInfo;
     rightJoint: BeamJointColumnInfo;
+    leftNode: { x: number; y: number; z: number } | null;
+    rightNode: { x: number; y: number; z: number } | null;
   }> = [];
 
   let i = 0;
@@ -2079,11 +2096,15 @@ export function buildColumnToColumnBeamChain(
     while (endIdx < chain.length && !rawJointCols[endIdx].hasColumn) {
       endIdx++;
     }
+    const nL = jointNodes[startIdx];
+    const nR = jointNodes[endIdx];
     rawBays.push({
       frames: chain.slice(startIdx, endIdx),
       reversed: reversedFlags.slice(startIdx, endIdx),
       leftJoint: rawJointCols[startIdx],
       rightJoint: rawJointCols[endIdx],
+      leftNode: nL ? { x: nL.x, y: nL.y, z: nL.z } : null,
+      rightNode: nR ? { x: nR.x, y: nR.y, z: nR.z } : null,
     });
     i = endIdx;
   }
@@ -2091,6 +2112,7 @@ export function buildColumnToColumnBeamChain(
   const bays: BeamRebarDesignResult[] = [];
   const jointSupports: boolean[] = [];
   const jointLabels: Array<string | null> = [];
+  const jointCoords: Array<{ x: number; y: number; z: number } | null> = [];
   const jointWidthsCm: number[] = [];
   const jointLowerSlopes: number[] = [];
   const jointUpperSlopes: number[] = [];
@@ -2371,6 +2393,7 @@ export function buildColumnToColumnBeamChain(
       if (jointSupports.length === 0) {
         jointSupports.push(bay.leftJoint.hasColumn);
         jointLabels.push(bay.leftJoint.columnLabel);
+        jointCoords.push(bay.leftNode);
         jointWidthsCm.push(leftColW);
         jointLowerSlopes.push(leftLowerSlope);
         jointUpperSlopes.push(leftUpperSlope);
@@ -2378,10 +2401,20 @@ export function buildColumnToColumnBeamChain(
       bays.push(bayDesign);
       jointSupports.push(bay.rightJoint.hasColumn);
       jointLabels.push(bay.rightJoint.columnLabel);
+      jointCoords.push(bay.rightNode);
       jointWidthsCm.push(rightColW);
       jointLowerSlopes.push(rightLowerSlope);
       jointUpperSlopes.push(rightUpperSlope);
     }
+  }
+
+  const jointAxisLabels = resolveBeamJointAxisLabels(model, jointCoords, jointSupports, ux, uy);
+  for (let bi = 0; bi < bays.length; bi++) {
+    bays[bi] = {
+      ...bays[bi],
+      leftColAxisLabel: jointAxisLabels[bi] ?? null,
+      rightColAxisLabel: jointAxisLabels[bi + 1] ?? null,
+    };
   }
 
   const activeBay =
@@ -2396,6 +2429,8 @@ export function buildColumnToColumnBeamChain(
     activeBay,
     jointSupports,
     jointLabels,
+    jointAxisLabels,
+    jointCoords,
     jointWidthsCm,
     jointLowerSlopes,
     jointUpperSlopes,
@@ -2455,6 +2490,8 @@ export interface BeamElevationRowData {
   spans: BeamRebarDesignResult[];
   jointSupports: boolean[];
   jointLabels: Array<string | null>;
+  /** Crossing structural grid axis IDs at each column joint (e.g. 'X1', 'X2', 'Y1', 'Y1/Y5') */
+  jointAxisLabels?: Array<string | null>;
   jointWidthsCm: number[];
   /** In-plane lower column slopes (dx/dz downward) per joint; 0 = vertical */
   jointLowerSlopes?: number[];
@@ -2597,6 +2634,7 @@ export function buildStackedBeamElevationRows(
       spans: merged.bays,
       jointSupports: merged.jointSupports,
       jointLabels: merged.jointLabels,
+      jointAxisLabels: merged.jointAxisLabels,
       jointWidthsCm: merged.jointWidthsCm,
       jointLowerSlopes: merged.jointLowerSlopes,
       jointUpperSlopes: merged.jointUpperSlopes,
