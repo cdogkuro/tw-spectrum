@@ -1,17 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
-  ChevronLeft,
-  ChevronRight,
   Crosshair,
   Download,
-  Eye,
   Folder,
   FolderOpen,
   Layers,
   LayoutGrid,
   ListTree,
-  Maximize2,
   Minus,
   Plus,
   Rows3,
@@ -55,14 +51,10 @@ import {
 import {
   buildBeamSectionSheets,
   CadSheetEdits,
-  DEFAULT_RC05_LAYERS,
   EMPTY_CAD_SHEET_EDITS,
-  RC05_DRAWING_SCALES,
-  RC05_SHEET_FRAMES,
   Rc05BeamStyle,
   Rc05BeamViewMode,
   Rc05DrawingScale,
-  Rc05RebarSheetSvg,
   Rc05SheetSize,
 } from './Rc05RebarSheetSvg';
 import { RebarPreviewModal } from './RebarPreviewModal';
@@ -261,6 +253,7 @@ const BeamElevationCadSvg: React.FC<{
   continuousSpans?: BeamRebarDesignResult[];
   continuousJointSupports?: boolean[];
   continuousJointLabels?: Array<string | null>;
+  continuousJointAxisLabels?: Array<string | null>;
   continuousJointWidthsCm?: number[];
   stackedElevationRows?: BeamElevationRowData[];
   storyOrder?: string[];
@@ -271,6 +264,7 @@ const BeamElevationCadSvg: React.FC<{
   continuousSpans,
   continuousJointSupports,
   continuousJointLabels,
+  continuousJointAxisLabels,
   continuousJointWidthsCm,
   stackedElevationRows,
   storyOrder,
@@ -298,6 +292,16 @@ const BeamElevationCadSvg: React.FC<{
               { length: fallbackSpans.length + 1 },
               (_, i) => continuousJointLabels?.[i] ?? null
             ),
+            jointAxisLabels: Array.from({ length: fallbackSpans.length + 1 }, (_, i) => {
+              if (continuousJointAxisLabels?.[i]) return continuousJointAxisLabels[i];
+              if (i < fallbackSpans.length && fallbackSpans[i].leftColAxisLabel) {
+                return fallbackSpans[i].leftColAxisLabel!;
+              }
+              if (i > 0 && fallbackSpans[i - 1].rightColAxisLabel) {
+                return fallbackSpans[i - 1].rightColAxisLabel!;
+              }
+              return null;
+            }),
             jointWidthsCm: Array.from({ length: fallbackSpans.length + 1 }, (_, i) => {
               const defW = Math.max(50, Math.round((design.b * 1.25) / 5) * 5);
               if (continuousJointWidthsCm?.[i] && continuousJointWidthsCm[i] > 0) {
@@ -317,8 +321,8 @@ const BeamElevationCadSvg: React.FC<{
         ];
 
   const width = 880;
-  const rowHeight = 215;
-  const height = Math.max(230, rows.length * rowHeight + 16);
+  const rowHeight = 236;
+  const height = Math.max(252, rows.length * rowHeight + 18);
   const marginX = 28;
   const beamH = 44;
   const stubPx = 16;
@@ -454,7 +458,7 @@ const BeamElevationCadSvg: React.FC<{
             row.spans.reduce((a, s) => a + Math.max(s.lengthCm, 50) * scaleX, 0) +
             jWPx.reduce((a, w) => a + w, 0);
           const startX = (width - totalDrawW) / 2;
-          const beamY = Math.round(rIdx * rowHeight + 56);
+          const beamY = Math.round(rIdx * rowHeight + 76);
 
           const resolveSlope = (idx: number, which: 'lower' | 'upper'): number => {
             if (!jSup[idx]) return 0;
@@ -585,6 +589,71 @@ const BeamElevationCadSvg: React.FC<{
 
           return (
             <g key={`classic-row-${row.story}-${rIdx}`}>
+              {/* Column Structural Grid Axis Bubbles (X1..Xn / Y1..Ym) */}
+              {layers.text &&
+                joints.map((jg, ci) => {
+                  if (!jg.hasCol) return null;
+                  const axisLbl =
+                    row.jointAxisLabels?.[ci] ??
+                    (ci < nSpans ? row.spans[ci].leftColAxisLabel : null) ??
+                    (ci > 0 ? row.spans[ci - 1].rightColAxisLabel : null) ??
+                    null;
+                  if (!axisLbl) return null;
+                  const cg = getColGeom(ci);
+                  const axisCx = !row.isTopStory ? (cg.upStubL + cg.upStubR) / 2 : (cg.topL + cg.topR) / 2;
+                  const bubbleR = 10;
+                  const bubbleCy = beamY - 56;
+                  const lineBotY = !row.isTopStory ? cg.upY : beamY;
+                  const isComp = axisLbl.includes('/') || axisLbl.length > 3;
+                  const pillW = isComp ? Math.max(26, axisLbl.length * 6.2 + 8) : 20;
+                  return (
+                    <g key={`cax-${ci}`}>
+                      <line
+                        x1={axisCx}
+                        y1={bubbleCy + bubbleR}
+                        x2={axisCx}
+                        y2={lineBotY}
+                        stroke="#00ffff"
+                        strokeOpacity={0.5}
+                        strokeWidth="0.8"
+                        strokeDasharray="5 2.5 1.2 2.5"
+                      />
+                      {isComp ? (
+                        <rect
+                          x={axisCx - pillW / 2}
+                          y={bubbleCy - bubbleR}
+                          width={pillW}
+                          height={bubbleR * 2}
+                          rx={bubbleR}
+                          fill="#000000"
+                          stroke="#00ffff"
+                          strokeWidth="1.1"
+                        />
+                      ) : (
+                        <circle
+                          cx={axisCx}
+                          cy={bubbleCy}
+                          r={bubbleR}
+                          fill="#000000"
+                          stroke="#00ffff"
+                          strokeWidth="1.1"
+                        />
+                      )}
+                      <text
+                        x={axisCx}
+                        y={bubbleCy + 3.5}
+                        textAnchor="middle"
+                        fill="#00ffff"
+                        fontSize={isComp ? '8.5' : '9.5'}
+                        fontWeight="700"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {axisLbl}
+                      </text>
+                    </g>
+                  );
+                })}
+
               {/* Yellow Columns (with true slanted geometry when inclined) */}
               {layers.conc && (
                 <g stroke="#ffff00" fill="none" strokeWidth="1.15">
@@ -1346,7 +1415,6 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
     }
   }, [selectedFrameId, model.frames]);
   const [storyFilter, setStoryFilter] = useState<string>('ALL');
-  const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
   const [inlineDrawingMode, setInlineDrawingMode] = useState<'rc05' | 'classic'>('rc05');
   const [inlineBeamStyle, setInlineBeamStyle] = useState<Rc05BeamStyle>('girder');
   const [beamViewMode, setBeamViewMode] = useState<Rc05BeamViewMode>('elevation');
@@ -1507,12 +1575,13 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
     : null;
 
   // Automatically detect adjacent collinear beams, merge across interior secondary beams into true
-  // column-to-column bays (Ln = clear span between columns), and resolve actual column widths & IDs
+  // column-to-column bays (Ln = clear span between columns), and resolve actual column widths, IDs & grid axes
   const continuousBeamData = useMemo<{
     activeBay: BeamRebarDesignResult | null;
     spans?: BeamRebarDesignResult[];
     jointSupports: boolean[];
     jointLabels: Array<string | null>;
+    jointAxisLabels: Array<string | null>;
     jointWidthsCm: number[];
   } | null>(() => {
     if (!activeFrame || activeFrame.type !== 'beam') return null;
@@ -1532,6 +1601,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
       spans: merged.bays.length >= 2 ? merged.bays : undefined,
       jointSupports: merged.jointSupports,
       jointLabels: merged.jointLabels,
+      jointAxisLabels: merged.jointAxisLabels,
       jointWidthsCm: merged.jointWidthsCm,
     };
   }, [activeFrame, model, activeResults, rebarSourceMode, params, midasRebarSortMode]);
@@ -1551,6 +1621,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   const continuousBeamSpans = continuousBeamData?.spans;
   const continuousJointSupports = continuousBeamData?.jointSupports;
   const continuousJointLabels = continuousBeamData?.jointLabels;
+  const continuousJointAxisLabels = continuousBeamData?.jointAxisLabels;
   const continuousJointWidthsCm = continuousBeamData?.jointWidthsCm;
 
   const storyOrder = useMemo(() => model.stories.map((s) => s.name), [model.stories]);
@@ -1623,7 +1694,6 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
     0,
     Math.min(sectionSheetIndex, Math.max(0, sectionSheets.length - 1))
   );
-  const activeSectionPage = sectionSheets[safeSectionSheetIndex] ?? null;
   const sectionScopeLabel = storyFilter === 'ALL' ? '全部樓層' : `${storyFilter} 樓層`;
 
   // Clamp page index when sheet count changes (e.g. changing scale, paper size, or story filter)
@@ -1674,6 +1744,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
             storyOrder,
             continuousJointSupports,
             continuousJointLabels,
+            continuousJointAxisLabels,
             continuousJointWidthsCm,
             stackedElevationRows,
           }
@@ -1913,16 +1984,6 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                 切換至 8F RC 範例大樓
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => setIsPreviewOpen(true)}
-              disabled={!activeDesign}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-cyan-500/20 border border-cyan-400/60 text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>配筋圖預覽視窗</span>
-            </button>
 
             <button
               type="button"
@@ -2513,14 +2574,30 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setIsPreviewOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/25 transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <Maximize2 className="w-3.5 h-3.5" />
-                        <span>放大預覽視窗</span>
-                      </button>
+                      <div className="flex items-center rounded bg-[#090d16] p-0.5 border border-slate-800 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setInlineDrawingMode('rc05')}
+                          className={`px-2.5 py-0.5 rounded transition-colors ${
+                            inlineDrawingMode === 'rc05'
+                              ? 'bg-sky-500/20 text-sky-300 font-medium'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          CAD 視窗 (真實比例)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInlineDrawingMode('classic')}
+                          className={`px-2.5 py-0.5 rounded transition-colors ${
+                            inlineDrawingMode === 'classic'
+                              ? 'bg-sky-500/20 text-sky-300 font-medium'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          簡化斷面檢視
+                        </button>
+                      </div>
 
                       <button
                         type="button"
@@ -2585,9 +2662,9 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                     </div>
                   )}
 
-                  {/* CAD Layer Toggles + RC05 / Classic View Switch */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="flex flex-wrap items-center gap-2">
+                  {/* Classic Mode Layer Toggles (CAD viewport has its own full layer bar & scale/sheet controls) */}
+                  {inlineDrawingMode === 'classic' && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
                       <span className="text-slate-400 mr-1">CAD 圖層顯示：</span>
                       {(
                         [
@@ -2613,242 +2690,50 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                         </button>
                       ))}
                     </div>
-
-                    <div className="flex items-center gap-1.5">
-                      {inlineDrawingMode === 'rc05' && (
-                        <>
-                          <select
-                            aria-label="選擇出圖比例"
-                            value={drawingScale}
-                            onChange={(e) => setDrawingScale(Number(e.target.value) as Rc05DrawingScale)}
-                            className="bg-[#090d16] border border-slate-800 rounded px-2 py-0.5 text-[11px] font-mono text-amber-300 focus:outline-none focus:border-amber-500"
-                          >
-                            {RC05_DRAWING_SCALES.map((sc) => (
-                              <option key={sc} value={sc}>
-                                比例 1:{sc}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label="選擇圖框尺寸"
-                            value={sheetSize}
-                            onChange={(e) => setSheetSize(e.target.value as Rc05SheetSize)}
-                            className="bg-[#090d16] border border-slate-800 rounded px-2 py-0.5 text-[11px] font-mono text-cyan-300 focus:outline-none focus:border-cyan-500"
-                          >
-                            {(Object.keys(RC05_SHEET_FRAMES) as Rc05SheetSize[]).map((sz) => (
-                              <option key={sz} value={sz}>
-                                圖框 {RC05_SHEET_FRAMES[sz].label}
-                              </option>
-                            ))}
-                          </select>
-                        </>
-                      )}
-                      {inlineDrawingMode === 'rc05' && activeDesign.kind === 'beam' && (
-                        <>
-                          <div className="flex items-center rounded bg-[#090d16] p-0.5 border border-slate-800">
-                            <button
-                              type="button"
-                              onClick={() => setBeamViewMode('elevation')}
-                              className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
-                                beamViewMode === 'elevation'
-                                  ? 'bg-emerald-500/20 text-emerald-300 font-medium'
-                                  : 'text-slate-400 hover:text-slate-200'
-                              }`}
-                            >
-                              梁縱斷面圖
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setBeamViewMode('sections')}
-                              className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
-                                beamViewMode === 'sections'
-                                  ? 'bg-emerald-500/20 text-emerald-300 font-medium'
-                                  : 'text-slate-400 hover:text-slate-200'
-                              }`}
-                            >
-                              梁橫斷面圖集 ({sectionSheets.length}張)
-                            </button>
-                          </div>
-                          <div className="flex items-center rounded bg-[#090d16] p-0.5 border border-slate-800">
-                            <button
-                              type="button"
-                              onClick={() => setInlineBeamStyle('girder')}
-                              className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
-                                inlineBeamStyle === 'girder'
-                                  ? 'bg-cyan-500/20 text-cyan-300 font-medium'
-                                  : 'text-slate-400 hover:text-slate-200'
-                              }`}
-                            >
-                              大梁
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setInlineBeamStyle('secondary')}
-                              className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
-                                inlineBeamStyle === 'secondary'
-                                  ? 'bg-cyan-500/20 text-cyan-300 font-medium'
-                                  : 'text-slate-400 hover:text-slate-200'
-                              }`}
-                            >
-                              小梁
-                            </button>
-                          </div>
-                        </>
-                      )}
-                      <div className="flex items-center rounded bg-[#090d16] p-0.5 border border-slate-800">
-                        <button
-                          type="button"
-                          onClick={() => setInlineDrawingMode('rc05')}
-                          className={`px-2.5 py-0.5 rounded text-[11px] transition-colors ${
-                            inlineDrawingMode === 'rc05'
-                              ? 'bg-sky-500/20 text-sky-300 font-medium'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          出圖預覽
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setInlineDrawingMode('classic')}
-                          className={`px-2.5 py-0.5 rounded text-[11px] transition-colors ${
-                            inlineDrawingMode === 'classic'
-                              ? 'bg-sky-500/20 text-sky-300 font-medium'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          簡化斷面檢視
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Consolidated Beam Cross-Sections Pagination Bar */}
-                  {inlineDrawingMode === 'rc05' && activeDesign.kind === 'beam' && beamViewMode === 'sections' && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-[#090d16] border border-emerald-500/30 px-3 py-2 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-2 text-slate-300 font-mono">
-                        <span className="text-emerald-300 font-semibold">
-                          梁橫斷面圖集 · {sectionScopeLabel}
-                        </span>
-                        <span className="text-slate-500">|</span>
-                        <span>
-                          共 {allBeamDesigns.length} 支梁 · 依梁編號及梁端／中間斷面分類
-                        </span>
-                        {activeSectionPage && (
-                          <span className="text-cyan-300">
-                            · 本張：{activeSectionPage.beamRangeLabel} ({activeSectionPage.rows.length} 支)
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setSectionSheetIndex((i) => Math.max(0, i - 1))}
-                          disabled={safeSectionSheetIndex <= 0}
-                          className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-[#111827] border border-slate-700 text-slate-200 hover:border-emerald-400 disabled:opacity-35 transition-colors"
-                        >
-                          <ChevronLeft className="w-3.5 h-3.5" />
-                          <span>上一張</span>
-                        </button>
-
-                        {sectionSheets.length <= 6 ? (
-                          <div className="flex items-center gap-1">
-                            {sectionSheets.map((pg) => (
-                              <button
-                                key={pg.pageIndex}
-                                type="button"
-                                onClick={() => setSectionSheetIndex(pg.pageIndex)}
-                                title={`第 ${pg.pageIndex + 1} 張：${pg.beamRangeLabel}`}
-                                className={`px-2 py-0.5 rounded font-mono transition-colors border ${
-                                  pg.pageIndex === safeSectionSheetIndex
-                                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 font-semibold'
-                                    : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-600'
-                                }`}
-                              >
-                                第 {pg.pageIndex + 1} 張
-                              </button>
-                            ))}
-                          </div>
-                        ) : (
-                          <select
-                            aria-label="切換梁橫斷面圖張次"
-                            value={safeSectionSheetIndex}
-                            onChange={(e) => setSectionSheetIndex(Number(e.target.value))}
-                            className="bg-[#111827] border border-slate-700 rounded px-2 py-0.5 font-mono text-emerald-300 focus:outline-none focus:border-emerald-400"
-                          >
-                            {sectionSheets.map((pg) => (
-                              <option key={pg.pageIndex} value={pg.pageIndex}>
-                                第 {pg.pageIndex + 1} / {pg.totalPages} 張 ({pg.beamRangeLabel})
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSectionSheetIndex((i) => Math.min(sectionSheets.length - 1, i + 1))
-                          }
-                          disabled={safeSectionSheetIndex >= sectionSheets.length - 1}
-                          className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-[#111827] border border-slate-700 text-slate-200 hover:border-emerald-400 disabled:opacity-35 transition-colors"
-                        >
-                          <span>下一張</span>
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
                   )}
 
-                  {/* Interactive CAD Vector Drawings */}
+                  {/* Direct Inline True-Scale AutoCAD Viewport (no preview modal click-through required) */}
                   {inlineDrawingMode === 'rc05' ? (
                     <div className="space-y-3">
-                      <div
-                        onClick={() => setIsPreviewOpen(true)}
-                        title="點擊開啟全螢幕配筋圖預覽視窗 (支援縮放、平移、圖層與列印)"
-                        className="group relative rounded-md bg-[#080b10] border border-slate-800/90 hover:border-cyan-500/60 overflow-hidden cursor-pointer transition-colors"
-                      >
-                        <div className="w-full aspect-[1400/960]">
-                          <Rc05RebarSheetSvg
-                            design={activeDesign}
-                            continuousSpans={continuousBeamSpans}
-                            continuousJointSupports={continuousJointSupports}
-                            continuousJointLabels={continuousJointLabels}
-                            continuousJointWidthsCm={continuousJointWidthsCm}
-                            stackedElevationRows={stackedElevationRows}
-                            allBeamDesigns={allBeamDesigns}
-                            storyOrder={storyOrder}
-                            sectionSheetIndex={safeSectionSheetIndex}
-                            sectionScopeLabel={sectionScopeLabel}
-                            params={params}
-                            modelName={model.metadata.name}
-                            beamStyle={inlineBeamStyle}
-                            beamViewMode={beamViewMode}
-                            sheetSize={sheetSize}
-                            drawingScale={drawingScale}
-                            entityOverrides={
-                              (cadEditsByFrame[activeSheetCadKey] ?? EMPTY_CAD_SHEET_EDITS)
-                                .entityOverrides
-                            }
-                            readonlyMarkups={
-                              cadEditsByFrame[activeSheetCadKey] ?? EMPTY_CAD_SHEET_EDITS
-                            }
-                            layers={{
-                              ...DEFAULT_RC05_LAYERS,
-                              conc: layers.conc,
-                              rebar: layers.main,
-                              stirrup: layers.stirrup,
-                              dim: layers.dim,
-                              text: layers.text,
-                              symbol: layers.dim || layers.text,
-                              border: true,
-                            }}
-                          />
-                        </div>
-                        <div className="absolute top-3 right-3 opacity-85 group-hover:opacity-100 inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0b101b]/90 border border-cyan-500/50 text-[11px] text-cyan-200 shadow-lg">
-                          <Maximize2 className="w-3 h-3" />
-                          <span>點擊開啟配筋圖預覽視窗</span>
-                        </div>
-                      </div>
+                      <RebarPreviewModal
+                        inline={true}
+                        isOpen={true}
+                        design={activeDesign}
+                        continuousSpans={continuousBeamSpans}
+                        continuousJointSupports={continuousJointSupports}
+                        continuousJointLabels={continuousJointLabels}
+                        continuousJointAxisLabels={continuousJointAxisLabels}
+                        continuousJointWidthsCm={continuousJointWidthsCm}
+                        stackedElevationRows={stackedElevationRows}
+                        allBeamDesigns={allBeamDesigns}
+                        storyOrder={storyOrder}
+                        sectionSheetIndex={safeSectionSheetIndex}
+                        onChangeSectionSheetIndex={setSectionSheetIndex}
+                        sectionScopeLabel={sectionScopeLabel}
+                        params={params}
+                        modelName={model.metadata.name}
+                        sheetSize={sheetSize}
+                        onChangeSheetSize={setSheetSize}
+                        drawingScale={drawingScale}
+                        onChangeDrawingScale={setDrawingScale}
+                        beamStyle={inlineBeamStyle}
+                        onChangeBeamStyle={setInlineBeamStyle}
+                        beamViewMode={beamViewMode}
+                        onChangeBeamViewMode={setBeamViewMode}
+                        cadEdits={cadEditsByFrame[activeSheetCadKey] ?? EMPTY_CAD_SHEET_EDITS}
+                        onChangeCadEdits={(nextEdits) => {
+                          if (!activeSheetCadKey) return;
+                          setCadEditsByFrame((prev) => ({ ...prev, [activeSheetCadKey]: nextEdits }));
+                        }}
+                        onExportDxf={handleExportSingleDxf}
+                        canPrev={activeFrameIndex > 0}
+                        canNext={activeFrameIndex >= 0 && activeFrameIndex < eligibleFrames.length - 1}
+                        onPrevMember={handlePrevMember}
+                        onNextMember={handleNextMember}
+                        memberPositionText={
+                          activeFrameIndex >= 0 ? `${activeFrameIndex + 1} / ${eligibleFrames.length}` : undefined
+                        }
+                      />
                       {activeDesign.kind === 'column' && (
                         <ColumnCadSheet design={activeDesign} params={params} layers={layers} />
                       )}
@@ -2860,6 +2745,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                         continuousSpans={continuousBeamSpans}
                         continuousJointSupports={continuousJointSupports}
                         continuousJointLabels={continuousJointLabels}
+                        continuousJointAxisLabels={continuousJointAxisLabels}
                         continuousJointWidthsCm={continuousJointWidthsCm}
                         stackedElevationRows={stackedElevationRows}
                         storyOrder={storyOrder}
@@ -2957,46 +2843,6 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
           </div>
         </div>
       </div>
-
-      {/* Full-Screen Interactive RC05 Rebar Preview Modal */}
-      {activeDesign && (
-        <RebarPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          design={activeDesign}
-          continuousSpans={continuousBeamSpans}
-          continuousJointSupports={continuousJointSupports}
-          continuousJointLabels={continuousJointLabels}
-          continuousJointWidthsCm={continuousJointWidthsCm}
-          stackedElevationRows={stackedElevationRows}
-          allBeamDesigns={allBeamDesigns}
-          storyOrder={storyOrder}
-          sectionSheetIndex={safeSectionSheetIndex}
-          onChangeSectionSheetIndex={setSectionSheetIndex}
-          sectionScopeLabel={sectionScopeLabel}
-          params={params}
-          modelName={model.metadata.name}
-          sheetSize={sheetSize}
-          onChangeSheetSize={setSheetSize}
-          drawingScale={drawingScale}
-          onChangeDrawingScale={setDrawingScale}
-          beamViewMode={beamViewMode}
-          onChangeBeamViewMode={setBeamViewMode}
-          cadEdits={cadEditsByFrame[activeSheetCadKey] ?? EMPTY_CAD_SHEET_EDITS}
-          onChangeCadEdits={(nextEdits) => {
-            if (!activeSheetCadKey) return;
-            setCadEditsByFrame((prev) => ({ ...prev, [activeSheetCadKey]: nextEdits }));
-          }}
-          onExportDxf={handleExportSingleDxf}
-          canPrev={activeFrameIndex > 0}
-          canNext={activeFrameIndex >= 0 && activeFrameIndex < eligibleFrames.length - 1}
-          onPrevMember={handlePrevMember}
-          onNextMember={handleNextMember}
-          memberPositionText={
-            activeFrameIndex >= 0 ? `${activeFrameIndex + 1} / ${eligibleFrames.length}` : undefined
-          }
-        />
-      )}
     </div>
   );
 };

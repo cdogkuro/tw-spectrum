@@ -420,11 +420,11 @@ const Rc05BeamSectionDetail: React.FC<{
   const drawH = h * scale;
   const ox = cx - drawW / 2;
   const oy = topY;
-  const slabH = Math.min(drawH * 0.35, Math.max(14, 15 * scale));
-  const slabExt = Math.min(44, Math.max(14, 22 * scale));
+  const slabH = Math.min(drawH * 0.35, Math.max(4, 15 * scale));
+  const slabExt = Math.min(44, Math.max(6, 22 * scale));
   const inset = (cover + stirrupDb / 2) * scale;
-  const rTop = Math.max(2.2, (zone.topBar.db / 2) * scale);
-  const rBot = Math.max(2.2, (zone.botBar.db / 2) * scale);
+  const rTop = Math.max(1.2, (zone.topBar.db / 2) * scale);
+  const rBot = Math.max(1.2, (zone.botBar.db / 2) * scale);
 
   const getRowXs = (count: number, db: number): number[] => {
     if (count <= 0) return [];
@@ -435,9 +435,9 @@ const Rc05BeamSectionDetail: React.FC<{
   };
 
   const yTop1 = oy + (cover + stirrupDb + zone.topBar.db / 2) * scale;
-  const yTop2 = yTop1 + Math.max(9, zone.topBar.db * 2.1 * scale);
+  const yTop2 = yTop1 + Math.max(3.5, zone.topBar.db * 2.1 * scale);
   const yBot1 = oy + drawH - (cover + stirrupDb + zone.botBar.db / 2) * scale;
-  const yBot2 = yBot1 - Math.max(9, zone.botBar.db * 2.1 * scale);
+  const yBot2 = yBot1 - Math.max(3.5, zone.botBar.db * 2.1 * scale);
 
   const top1Xs = getRowXs(zone.topLayers[0], zone.topBar.db);
   const top2Xs = getRowXs(zone.topLayers[1], (zone.topBar2 || zone.topBar).db);
@@ -673,6 +673,8 @@ export interface BeamSectionSheetPage {
   headerTopY: number;
   headerBottomY: number;
   beamRangeLabel: string;
+  colXs: [number, number, number];
+  drawingBounds: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
 /** Natural sort comparator for beam IDs (e.g., G1, G2, ..., G10, B1, B2...) */
@@ -698,7 +700,7 @@ export function sortBeamDesignsById(
 
 /**
  * Automatically packs all beam cross-sections (grouped by Beam ID and classified into
- * 梁端左 / 跨中 / 梁端右) into 1 or more ISO sheets so nothing clips or overlaps.
+ * 梁端左 / 跨中 / 梁端右) into 1 or more ISO sheets at TRUE scale (exact pxPerCm, never shrunk).
  */
 export function buildBeamSectionSheets(
   beams: BeamRebarDesignResult[],
@@ -717,12 +719,6 @@ export function buildBeamSectionSheets(
   const contentStartY = headerBottomY + 20;
   const maxContentY = 812;
   const availH = Math.max(240, maxContentY - contentStartY);
-
-  // Balanced visual range for cross-sections so sections are never tiny stamps or colliding
-  const minSectionDrawH = 108;
-  const minSectionDrawW = 68;
-  const maxSectionDrawW = 196;
-  const maxSectionDrawH = 190;
   const annotationReserveH = 132;
   const rowGap = 24;
 
@@ -735,9 +731,23 @@ export function buildBeamSectionSheets(
         headerTopY,
         headerBottomY,
         beamRangeLabel: '',
+        colXs: BEAM_SECTION_COL_XS,
+        drawingBounds: { minX: innerInset, minY: innerInset, maxX: 1400 - innerInset, maxY: 850 },
       },
     ];
   }
+
+  // Exact true scale: NEVER clamp or auto-shrink effectivePxPerCm
+  const maxDrawW = Math.max(...sorted.map((b) => b.b * basePxPerCm), 40);
+  const colStep = Math.max(370, Math.ceil(maxDrawW + 170));
+  const colXs: [number, number, number] =
+    colStep <= 370
+      ? BEAM_SECTION_COL_XS
+      : [
+          Math.round(212 + colStep * 0.55),
+          Math.round(212 + colStep * 1.55),
+          Math.round(212 + colStep * 2.55),
+        ];
 
   const rawPages: Array<
     Array<{ beam: BeamRebarDesignResult; rowHeight: number; effectivePxPerCm: number; drawW: number; drawH: number }>
@@ -752,15 +762,10 @@ export function buildBeamSectionSheets(
   let usedH = 0;
 
   for (const beam of sorted) {
-    const safeB = Math.max(beam.b, 25);
-    const safeH = Math.max(beam.h, 30);
-    const liftedScale = Math.max(basePxPerCm, minSectionDrawH / safeH, minSectionDrawW / safeB);
-    const maxScaleForW = maxSectionDrawW / safeB;
-    const maxScaleForH = Math.max(0.25, Math.min(maxSectionDrawH, availH - annotationReserveH) / safeH);
-    const effectivePxPerCm = Math.min(liftedScale, maxScaleForW, maxScaleForH);
+    const effectivePxPerCm = basePxPerCm;
     const drawW = beam.b * effectivePxPerCm;
     const drawH = beam.h * effectivePxPerCm;
-    const rowHeight = Math.max(198, Math.ceil(drawH + annotationReserveH));
+    const rowHeight = Math.max(150, Math.ceil(drawH + annotationReserveH));
 
     const neededH = currentRows.length === 0 ? rowHeight : rowHeight + rowGap;
     if (currentRows.length > 0 && usedH + neededH > availH) {
@@ -780,7 +785,7 @@ export function buildBeamSectionSheets(
   return rawPages.map((pageRows, pageIndex) => {
     const totalRowsH =
       pageRows.reduce((acc, r) => acc + r.rowHeight, 0) + Math.max(0, pageRows.length - 1) * rowGap;
-    const extraY = Math.max(0, Math.min(54, Math.floor((availH - totalRowsH) / 2)));
+    const extraY = totalRowsH <= availH ? Math.max(0, Math.min(54, Math.floor((availH - totalRowsH) / 2))) : 0;
     let cursorY = contentStartY + extraY;
 
     const laidOutRows: BeamSectionSheetRowLayout[] = pageRows.map((r) => {
@@ -803,6 +808,9 @@ export function buildBeamSectionSheets(
         ? `${first.story} ${first.label}`
         : `${first.label} ~ ${last.label}`;
 
+    const rightMostX = Math.max(1400 - innerInset, colXs[2] + maxDrawW / 2 + 120);
+    const bottomMostY = Math.max(848, cursorY + 12);
+
     return {
       pageIndex,
       totalPages,
@@ -810,8 +818,119 @@ export function buildBeamSectionSheets(
       headerTopY,
       headerBottomY,
       beamRangeLabel,
+      colXs,
+      drawingBounds: {
+        minX: innerInset,
+        minY: headerTopY,
+        maxX: rightMostX,
+        maxY: bottomMostY,
+      },
     };
   });
+}
+
+export interface Rc05CanvasBounds {
+  viewBox: { x: number; y: number; w: number; h: number };
+  drawingBounds: { minX: number; minY: number; maxX: number; maxY: number };
+  overflowsSheet: boolean;
+}
+
+export function computeRc05CanvasBounds(args: {
+  design: RebarDesignResult;
+  continuousSpans?: BeamRebarDesignResult[];
+  continuousJointSupports?: boolean[];
+  continuousJointLabels?: Array<string | null>;
+  continuousJointAxisLabels?: Array<string | null>;
+  continuousJointWidthsCm?: number[];
+  stackedElevationRows?: BeamElevationRowData[];
+  allBeamDesigns?: BeamRebarDesignResult[];
+  storyOrder?: string[];
+  sectionSheetIndex?: number;
+  beamViewMode?: Rc05BeamViewMode;
+  sheetSize?: Rc05SheetSize;
+  drawingScale?: Rc05DrawingScale;
+  showBorder?: boolean;
+}): Rc05CanvasBounds {
+  const {
+    design,
+    continuousSpans,
+    continuousJointSupports,
+    continuousJointLabels,
+    continuousJointAxisLabels,
+    continuousJointWidthsCm,
+    stackedElevationRows,
+    allBeamDesigns,
+    storyOrder,
+    sectionSheetIndex = 0,
+    beamViewMode = 'elevation',
+    sheetSize = 'A1',
+    drawingScale = 20,
+    showBorder = true,
+  } = args;
+
+  const frameSpec = RC05_SHEET_FRAMES[sheetSize];
+  const borderInset = Math.round((frameSpec.marginMm / frameSpec.widthMm) * 1400);
+  const innerInset = borderInset + 8;
+  const pxPerCm = getPxPerCm(sheetSize, drawingScale);
+
+  let drawingBounds = { minX: innerInset, minY: innerInset, maxX: 1400 - innerInset, maxY: 850 };
+
+  if (design.kind === 'beam') {
+    if (beamViewMode === 'sections') {
+      const sourceBeams =
+        allBeamDesigns && allBeamDesigns.length > 0
+          ? allBeamDesigns
+          : continuousSpans && continuousSpans.length >= 2
+          ? continuousSpans
+          : [design];
+      const pages = buildBeamSectionSheets(sourceBeams, sheetSize, drawingScale, storyOrder);
+      const safeIdx = Math.max(0, Math.min(sectionSheetIndex, Math.max(0, pages.length - 1)));
+      if (pages[safeIdx]) {
+        drawingBounds = pages[safeIdx].drawingBounds;
+      }
+    } else {
+      const resolvedRows =
+        stackedElevationRows && stackedElevationRows.length > 0
+          ? stackedElevationRows
+          : buildFallbackElevationRows(
+              design,
+              continuousSpans,
+              continuousJointSupports,
+              continuousJointLabels,
+              continuousJointAxisLabels,
+              continuousJointWidthsCm,
+              storyOrder
+            );
+      const layout = computeBeamElevationLayout(design, resolvedRows, innerInset, pxPerCm);
+      drawingBounds = layout.drawingBounds;
+    }
+  } else {
+    const colLayout = computeColumnTrueScaleLayout(design, pxPerCm);
+    drawingBounds = colLayout.drawingBounds;
+  }
+
+  const overflowsSheet =
+    drawingBounds.minX < innerInset - 2 ||
+    drawingBounds.maxX > 1400 - innerInset + 2 ||
+    drawingBounds.minY < innerInset - 2 ||
+    drawingBounds.maxY > 852;
+
+  const pad = Math.max(28, Math.round(36 * Math.max(0.5, Math.min(1.8, pxPerCm / 0.8323))));
+  const minX = showBorder ? Math.min(0, drawingBounds.minX - pad) : drawingBounds.minX - pad;
+  const maxX = showBorder ? Math.max(1400, drawingBounds.maxX + pad) : drawingBounds.maxX + pad;
+  const minY = showBorder ? Math.min(0, drawingBounds.minY - pad) : drawingBounds.minY - pad;
+  const maxY = showBorder ? Math.max(960, drawingBounds.maxY + pad) : drawingBounds.maxY + pad;
+
+  return {
+    viewBox: {
+      x: Math.floor(minX),
+      y: Math.floor(minY),
+      w: Math.ceil(Math.max(200, maxX - minX)),
+      h: Math.ceil(Math.max(150, maxY - minY)),
+    },
+    drawingBounds,
+    overflowsSheet,
+  };
 }
 
 interface Rc05RebarSheetSvgProps {
@@ -819,6 +938,7 @@ interface Rc05RebarSheetSvgProps {
   continuousSpans?: BeamRebarDesignResult[];
   continuousJointSupports?: boolean[];
   continuousJointLabels?: Array<string | null>;
+  continuousJointAxisLabels?: Array<string | null>;
   continuousJointWidthsCm?: number[];
   stackedElevationRows?: BeamElevationRowData[];
   allBeamDesigns?: BeamRebarDesignResult[];
@@ -846,6 +966,7 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
   continuousSpans,
   continuousJointSupports,
   continuousJointLabels,
+  continuousJointAxisLabels,
   continuousJointWidthsCm,
   stackedElevationRows,
   allBeamDesigns,
@@ -893,6 +1014,26 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
   const safeSectionPageIdx =
     sectionSheets.length > 0 ? Math.max(0, Math.min(sectionSheetIndex, sectionSheets.length - 1)) : 0;
   const activeSectionPage = sectionSheets[safeSectionPageIdx] ?? null;
+
+  const canvasBounds = computeRc05CanvasBounds({
+    design,
+    continuousSpans,
+    continuousJointSupports,
+    continuousJointLabels,
+    continuousJointAxisLabels,
+    continuousJointWidthsCm,
+    stackedElevationRows,
+    allBeamDesigns,
+    storyOrder,
+    sectionSheetIndex: safeSectionPageIdx,
+    beamViewMode,
+    sheetSize,
+    drawingScale,
+    showBorder: layers.border,
+  });
+  const vb = canvasBounds.viewBox;
+  const isBeamElevation = design.kind === 'beam' && beamViewMode === 'elevation';
+  const canvasBgFill = isBeamElevation ? BEAM_ELEV_COLORS[theme].bg : pal.bg;
 
   // Apply persisted entityOverrides directly when rendered standalone (e.g. inline preview after closing modal)
   useEffect(() => {
@@ -988,29 +1129,32 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
     <svg
       ref={resolvedSvgRef}
       xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 1400 960"
+      viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
+      preserveAspectRatio="xMidYMid meet"
       className="w-full h-full select-none block"
-      style={{ backgroundColor: pal.bg }}
+      style={{ backgroundColor: canvasBgFill }}
     >
-      {/* Subtle CAD Background Grid & Clip Paths */}
+      {/* Subtle CAD Background Grid (unclipped true-scale model space) */}
       <defs>
         <pattern id={`rc05-grid-${theme}`} width="28" height="28" patternUnits="userSpaceOnUse">
           <path d="M 28 0 L 0 0 0 28" fill="none" stroke={pal.grid} strokeWidth="0.55" />
         </pattern>
-        <clipPath id="rc05-full-clip">
-          <rect x={innerInset + 1} y={innerInset + 1} width={1400 - innerInset * 2 - 2} height={850 - innerInset} />
-        </clipPath>
-        <clipPath id="rc05-left-clip">
-          <rect x={innerInset + 1} y={innerInset + 1} width={1014 - innerInset} height={850 - innerInset} />
-        </clipPath>
-        <clipPath id="rc05-right-clip">
-          <rect x={1016} y={innerInset + 1} width={1400 - innerInset - 1017} height={850 - innerInset} />
-        </clipPath>
       </defs>
       {!showLineweight && (
         <style>{`.rc05-cad-thin line, .rc05-cad-thin path, .rc05-cad-thin rect, .rc05-cad-thin polyline, .rc05-cad-thin circle { stroke-width: 0.85px !important; vector-effect: non-scaling-stroke; }`}</style>
       )}
-      {showGrid && <rect data-cad-bg="true" x="0" y="0" width="1400" height="960" fill={`url(#rc05-grid-${theme})`} />}
+      <rect data-cad-bg="true" x={vb.x} y={vb.y} width={vb.w} height={vb.h} fill={canvasBgFill} />
+      {showGrid && (
+        <rect
+          data-cad-bg="true"
+          x={vb.x}
+          y={vb.y}
+          width={vb.w}
+          height={vb.h}
+          fill={`url(#rc05-grid-${theme})`}
+          opacity={isBeamElevation ? 0.45 : 1}
+        />
+      )}
 
       {/* Outer Yellow & Inner Green RC05 Sheet Border + Dividers */}
       {layers.border && (
@@ -1099,7 +1243,7 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
         </g>
       )}
 
-      {/* Main Content: Beam or Column (drawn to true real-world dimensions × pxPerCm) */}
+      {/* Main Content: Beam or Column (drawn to true real-world dimensions × pxPerCm, never shrunk or clipped) */}
       <g className={showLineweight ? undefined : 'rc05-cad-thin'}>
         {design.kind === 'beam' ? (
           <Rc05BeamContent
@@ -1107,6 +1251,7 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
             continuousSpans={continuousSpans}
             continuousJointSupports={continuousJointSupports}
             continuousJointLabels={continuousJointLabels}
+            continuousJointAxisLabels={continuousJointAxisLabels}
             continuousJointWidthsCm={continuousJointWidthsCm}
             stackedElevationRows={stackedElevationRows}
             storyOrder={storyOrder}
@@ -1344,6 +1489,7 @@ interface ComputedJointGeom {
   wCm: number;
   hasCol: boolean;
   label: string | null;
+  axisLabel: string | null;
   /** Clamped visual slope (dx px per downward dy px) for lower column */
   lowerSlope: number;
   /** Clamped visual slope (dx px per upward dy px) for upper column */
@@ -1367,16 +1513,24 @@ interface ComputedElevationRowLayout {
   maxBeamPxH: number;
   minBeamPxH: number;
   stubPx: number;
+  contStubPx: number;
+  axisBubbleR: number;
+  axisBubbleCenterOffset: number;
+  topCutDimOffset: number;
+  botCutDimOffset: number;
+  titleOffsetFromBeamBot: number;
   joints: ComputedJointGeom[];
   spans: ComputedSpanGeom[];
   totalLeftX: number;
   totalW: number;
 }
 
-interface ComputedElevationSheetLayout {
+export interface ComputedElevationSheetLayout {
   rows: ComputedElevationRowLayout[];
   pxPerCmX: number;
   pxPerCmY: number;
+  annotScale: number;
+  drawingBounds: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
 function buildFallbackElevationRows(
@@ -1384,6 +1538,7 @@ function buildFallbackElevationRows(
   continuousSpans?: BeamRebarDesignResult[],
   continuousJointSupports?: boolean[],
   continuousJointLabels?: Array<string | null>,
+  continuousJointAxisLabels?: Array<string | null>,
   continuousJointWidthsCm?: number[],
   storyOrder?: string[]
 ): BeamElevationRowData[] {
@@ -1402,6 +1557,14 @@ function buildFallbackElevationRows(
       ? continuousJointLabels[i]
       : null
   );
+  const jointAxisLabels = Array.from({ length: nSpans + 1 }, (_, i) => {
+    if (continuousJointAxisLabels && continuousJointAxisLabels.length === nSpans + 1 && continuousJointAxisLabels[i]) {
+      return continuousJointAxisLabels[i];
+    }
+    if (i < nSpans && spans[i].leftColAxisLabel) return spans[i].leftColAxisLabel!;
+    if (i > 0 && spans[i - 1].rightColAxisLabel) return spans[i - 1].rightColAxisLabel!;
+    return null;
+  });
   const jointWidthsCm = Array.from({ length: nSpans + 1 }, (_, i) => {
     if (!jointSupports[i]) return 0;
     if (
@@ -1440,6 +1603,7 @@ function buildFallbackElevationRows(
       spans,
       jointSupports,
       jointLabels,
+      jointAxisLabels,
       jointWidthsCm,
       jointLowerSlopes,
       jointUpperSlopes,
@@ -1449,61 +1613,56 @@ function buildFallbackElevationRows(
   ];
 }
 
-function computeBeamElevationLayout(
+export function computeBeamElevationLayout(
   design: BeamRebarDesignResult,
   inputRows: BeamElevationRowData[],
-  availElevW: number,
   innerInset: number,
   pxPerCm: number
 ): ComputedElevationSheetLayout {
   const safeRows = inputRows.length > 0 ? inputRows : buildFallbackElevationRows(design);
   const rowCount = safeRows.length;
 
-  const rowTotalRealCm = safeRows.map((row) => {
-    const nSpans = row.spans.length;
-    const defColW = Math.max(50, Math.round(((row.spans[0]?.b || design.b) * 1.25) / 5) * 5);
-    const totalSpanCm = row.spans.reduce((acc, s) => acc + Math.max(s.lengthCm, 50), 0);
-    let totalColsCm = 0;
-    for (let i = 0; i <= nSpans; i++) {
-      const hasCol = i === 0 || i === nSpans ? true : Boolean(row.jointSupports[i] ?? true);
-      if (!hasCol) continue;
-      const w =
-        row.jointWidthsCm[i] && row.jointWidthsCm[i] > 0
-          ? row.jointWidthsCm[i]
-          : i < nSpans && row.spans[i].leftColWidthCm
-          ? row.spans[i].leftColWidthCm!
-          : i > 0 && row.spans[i - 1].rightColWidthCm
-          ? row.spans[i - 1].rightColWidthCm!
-          : defColW;
-      totalColsCm += w;
-    }
-    return totalSpanCm + totalColsCm;
-  });
+  // EXACT TRUE ISOTROPIC SCALE: 1 cm real === pxPerCm SVG units in BOTH X and Y (never auto-shrunk!)
+  const pxPerCmX = pxPerCm;
+  const pxPerCmY = pxPerCm;
+  const annotScale = Math.max(0.32, Math.min(1.65, pxPerCm / 0.8323));
 
-  const maxRealWidthCm = Math.max(...rowTotalRealCm, 200);
-  const maxBeamCm = Math.max(
-    ...safeRows.flatMap((r) => r.spans.map((s) => s.h)),
-    40
-  );
-
-  // Horizontal scale fills the elevation width cleanly without ever clipping
-  const maxFitPxX = availElevW / Math.max(maxRealWidthCm, 1);
-  const comfortMinPxX = Math.min((availElevW * 0.88) / Math.max(maxRealWidthCm, 1), pxPerCm * 2.2);
-  const pxPerCmX = Math.min(maxFitPxX, Math.max(pxPerCm, comfortMinPxX));
-
-  // Sleek Taiwan CAD longitudinal beam proportion (~46-66px deep depending on row count)
-  const targetBeamH = rowCount >= 3 ? 48 : rowCount === 2 ? 54 : 64;
-  const pxPerCmY = Math.min(
-    (targetBeamH + 14) / Math.max(maxBeamCm, 40),
-    Math.max(pxPerCmX, targetBeamH / Math.max(maxBeamCm, 40))
-  );
-
-  const usableTop = innerInset + 18;
-  const usableBottom = 834;
+  const usableTop = innerInset + 16;
+  const usableBottom = 842;
   const usableH = usableBottom - usableTop;
-  const rowPitch = usableH / rowCount;
+  const rowGap = Math.max(10, 22 * annotScale);
 
-  const computedRows: ComputedElevationRowLayout[] = safeRows.map((row, rowIdx) => {
+  const flagFsBase = Math.max(3.8, Math.min(16, 11.2 * annotScale));
+  const flagRowStep = flagFsBase + 2.5 * annotScale;
+  const titleFsBase = Math.max(5.5, Math.min(22, 15 * annotScale));
+  const axisBubbleR = Math.max(5.0, Math.min(18, 12.5 * annotScale));
+
+  interface PreRowMeta {
+    row: BeamElevationRowData;
+    nSpans: number;
+    jointSupports: boolean[];
+    jointWidthsCm: number[];
+    jointWidthsPx: number[];
+    jointAxisLabels: Array<string | null>;
+    jointLowerSlopesDraw: number[];
+    jointUpperSlopesDraw: number[];
+    totalW: number;
+    adjustedLeftX: number;
+    maxBeamPxH: number;
+    minBeamPxH: number;
+    stubPx: number;
+    contStubPx: number;
+    axisBubbleCenterOffset: number;
+    topCutDimOffset: number;
+    botCutDimOffset: number;
+    titleOffsetFromBeamBot: number;
+    topReserve: number;
+    botReserve: number;
+    leftOverhang: number;
+    rightOverhang: number;
+  }
+
+  const preRows: PreRowMeta[] = safeRows.map((row) => {
     const nSpans = row.spans.length;
     const defColW = Math.max(50, Math.round(((row.spans[0]?.b || design.b) * 1.25) / 5) * 5);
     const jointSupports = Array.from({ length: nSpans + 1 }, (_, i) =>
@@ -1521,23 +1680,28 @@ function computeBeamElevationLayout(
       return defColW;
     });
 
+    const jointAxisLabels = Array.from({ length: nSpans + 1 }, (_, i) => {
+      if (!jointSupports[i]) return null;
+      if (row.jointAxisLabels?.[i]) return row.jointAxisLabels[i];
+      if (i < nSpans && row.spans[i].leftColAxisLabel) return row.spans[i].leftColAxisLabel!;
+      if (i > 0 && row.spans[i - 1].rightColAxisLabel) return row.spans[i - 1].rightColAxisLabel!;
+      return null;
+    });
+
+    // True-scale joint widths & span widths (NO artificial min clamping that distorts geometry)
     const jointWidthsPx = jointWidthsCm.map((wCm, i) =>
-      jointSupports[i] ? Math.max(18, wCm * pxPerCmX) : 0
+      jointSupports[i] ? wCm * pxPerCmX : 0
     );
     const totalSpanPx = row.spans.reduce((acc, s) => acc + Math.max(s.lengthCm, 50) * pxPerCmX, 0);
     const totalW = totalSpanPx + jointWidthsPx.reduce((acc, w) => acc + w, 0);
-    const totalLeftX = 700 - totalW / 2;
 
-    const maxBeamPxH = Math.max(...row.spans.map((s) => s.h * pxPerCmY), 38);
+    const maxBeamCm = Math.max(...row.spans.map((s) => s.h), 30);
+    const maxBeamPxH = Math.max(...row.spans.map((s) => s.h * pxPerCmY), 10 * pxPerCmY);
     const minBeamPxH = Math.min(...row.spans.map((s) => s.h * pxPerCmY), maxBeamPxH);
-    const stubPx = Math.max(15, Math.min(24, maxBeamPxH * 0.38));
-
-    // Center each row inside its vertical slot, leaving space above for top bar flags & below for cyan title
-    const slotCenterY =
-      rowCount === 1
-        ? 410
-        : usableTop + rowPitch * (rowIdx + 0.5) - 6;
-    const beamTopY = Math.round(slotCenterY - maxBeamPxH / 2);
+    const stubPx = Math.max(22, Math.min(48, maxBeamCm * 0.45)) * pxPerCmY;
+    const contStubPx =
+      Math.max(18, Math.min(30, Math.min(jointWidthsCm[0] || defColW, jointWidthsCm[nSpans] || defColW) * 0.35)) *
+      pxPerCmX;
 
     const resolveJointSlope = (idx: number, which: 'lower' | 'upper'): number => {
       const arr = which === 'lower' ? row.jointLowerSlopes : row.jointUpperSlopes;
@@ -1556,8 +1720,8 @@ function computeBeamElevationLayout(
         }
       }
       if (!raw || Math.abs(raw) < 0.015) return 0;
-      const colWpx = jointWidthsPx[idx] || 24;
-      const maxSafeSlope = Math.min(1.1, (colWpx * 0.85) / Math.max(maxBeamPxH, 36));
+      const colWpx = jointWidthsPx[idx] || defColW * pxPerCmX;
+      const maxSafeSlope = Math.min(1.1, (colWpx * 0.85) / Math.max(maxBeamPxH, 1));
       return Math.max(-maxSafeSlope, Math.min(maxSafeSlope, raw));
     };
 
@@ -1568,47 +1732,148 @@ function computeBeamElevationLayout(
       jointSupports[i] ? resolveJointSlope(i, 'upper') : 0
     );
 
-    // Shift row slightly inward if leftmost/rightmost slanted column stub extends near frame border
-    const leftSlantOverhang =
-      Math.max(0, -jointLowerSlopesDraw[0] * stubPx, -jointUpperSlopesDraw[0] * stubPx);
-    const rightSlantOverhang =
-      Math.max(0, jointLowerSlopesDraw[nSpans] * stubPx, jointUpperSlopesDraw[nSpans] * stubPx);
+    const rowLeftContinues = Boolean(row.leftContinues ?? row.spans[0]?.leftContinues);
+    const rowRightContinues = Boolean(row.rightContinues ?? row.spans[nSpans - 1]?.rightContinues);
+    const leftSlantOverhang = Math.max(
+      0,
+      -jointLowerSlopesDraw[0] * stubPx,
+      -jointUpperSlopesDraw[0] * stubPx,
+      -jointLowerSlopesDraw[0] * maxBeamPxH,
+      rowLeftContinues ? contStubPx : 0
+    );
+    const rightSlantOverhang = Math.max(
+      0,
+      jointLowerSlopesDraw[nSpans] * stubPx,
+      jointUpperSlopesDraw[nSpans] * stubPx,
+      jointLowerSlopesDraw[nSpans] * maxBeamPxH,
+      rowRightContinues ? contStubPx : 0
+    );
+
+    // Center symmetrically on x = 700; nudge inward ONLY when the row fits inside the sheet frame
+    const totalLeftX = 700 - totalW / 2;
     let adjustedLeftX = totalLeftX;
-    if (adjustedLeftX - leftSlantOverhang < innerInset + 22) {
-      adjustedLeftX = innerInset + 22 + leftSlantOverhang;
-    } else if (adjustedLeftX + totalW + rightSlantOverhang > 1400 - innerInset - 22) {
-      adjustedLeftX = Math.max(
-        innerInset + 22 + leftSlantOverhang,
-        1400 - innerInset - 22 - totalW - rightSlantOverhang
-      );
+    const sheetInnerW = 1400 - innerInset * 2 - 44;
+    if (totalW + leftSlantOverhang + rightSlantOverhang <= sheetInnerW) {
+      if (adjustedLeftX - leftSlantOverhang < innerInset + 22) {
+        adjustedLeftX = innerInset + 22 + leftSlantOverhang;
+      } else if (adjustedLeftX + totalW + rightSlantOverhang > 1400 - innerInset - 22) {
+        adjustedLeftX = Math.max(
+          innerInset + 22 + leftSlantOverhang,
+          1400 - innerInset - 22 - totalW - rightSlantOverhang
+        );
+      }
     }
+
+    const maxTopLabelRows = Math.max(
+      1,
+      ...row.spans.map((s) =>
+        Math.max(
+          s.zones.left.topLayers[1] > 0 ? 2 : 1,
+          s.zones.mid.topLayers[1] > 0 ? 2 : 1,
+          s.zones.right.topLayers[1] > 0 ? 2 : 1
+        )
+      )
+    );
+    const maxBotLabelRows = Math.max(
+      1,
+      ...row.spans.map((s) =>
+        Math.max(
+          s.zones.left.botLayers[1] > 0 ? 2 : 1,
+          s.zones.mid.botLayers[1] > 0 ? 2 : 1,
+          s.zones.right.botLayers[1] > 0 ? 2 : 1
+        )
+      )
+    );
+
+    const topFlagReach = 12 * annotScale + (maxTopLabelRows - 1) * flagRowStep + flagFsBase * 0.7;
+    const topCutDimOffset = (maxTopLabelRows >= 2 ? 42 : 30) * annotScale;
+    const topCutDimTop = topCutDimOffset + flagFsBase + 5 * annotScale;
+    const upperStubTop = row.isTopStory ? 0 : stubPx + 6 * annotScale;
+
+    const hasAnyAxisLabel = jointAxisLabels.some((lbl) => Boolean(lbl));
+    const axisBubbleCenterOffset =
+      Math.max(upperStubTop, topCutDimTop, topFlagReach) + axisBubbleR + 10 * annotScale;
+    const topReserve = hasAnyAxisLabel
+      ? axisBubbleCenterOffset + axisBubbleR + 8 * annotScale
+      : Math.max(upperStubTop, topCutDimTop, topFlagReach) + 8 * annotScale;
+
+    const botCutDimOffset = (maxBotLabelRows >= 2 ? 44 : 33) * annotScale;
+    const titleOffsetFromBeamBot = Math.max(
+      stubPx + 20 * annotScale,
+      botCutDimOffset + 24 * annotScale
+    );
+    const botReserve = titleOffsetFromBeamBot + titleFsBase + 10 * annotScale;
+
+    return {
+      row,
+      nSpans,
+      jointSupports,
+      jointWidthsCm,
+      jointWidthsPx,
+      jointAxisLabels,
+      jointLowerSlopesDraw,
+      jointUpperSlopesDraw,
+      totalW,
+      adjustedLeftX,
+      maxBeamPxH,
+      minBeamPxH,
+      stubPx,
+      contStubPx,
+      axisBubbleCenterOffset,
+      topCutDimOffset,
+      botCutDimOffset,
+      titleOffsetFromBeamBot,
+      topReserve,
+      botReserve,
+      leftOverhang: leftSlantOverhang,
+      rightOverhang: rightSlantOverhang,
+    };
+  });
+
+  const totalStackH =
+    preRows.reduce((sum, r) => sum + r.topReserve + r.maxBeamPxH + r.botReserve, 0) +
+    Math.max(0, rowCount - 1) * rowGap;
+
+  let cursorY =
+    totalStackH <= usableH
+      ? usableTop + (usableH - totalStackH) / 2
+      : usableTop + 10;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  const computedRows: ComputedElevationRowLayout[] = preRows.map((pr) => {
+    const beamTopY = Math.round(cursorY + pr.topReserve);
+    cursorY += pr.topReserve + pr.maxBeamPxH + pr.botReserve + rowGap;
 
     const joints: ComputedJointGeom[] = [];
     const spans: ComputedSpanGeom[] = [];
-    let cursorX = adjustedLeftX;
-    for (let i = 0; i < nSpans; i++) {
-      const hasCol = jointSupports[i];
-      const jw = jointWidthsPx[i];
+    let cursorX = pr.adjustedLeftX;
+    for (let i = 0; i < pr.nSpans; i++) {
+      const hasCol = pr.jointSupports[i];
+      const jw = pr.jointWidthsPx[i];
       joints.push({
         x: cursorX,
         w: jw,
-        wCm: jointWidthsCm[i],
+        wCm: pr.jointWidthsCm[i],
         hasCol,
-        label: row.jointLabels[i] ?? null,
-        lowerSlope: jointLowerSlopesDraw[i],
-        upperSlope: jointUpperSlopesDraw[i],
+        label: pr.row.jointLabels[i] ?? null,
+        axisLabel: pr.jointAxisLabels[i] ?? null,
+        lowerSlope: pr.jointLowerSlopesDraw[i],
+        upperSlope: pr.jointUpperSlopesDraw[i],
       });
       cursorX += jw;
 
-      const sp = row.spans[i];
+      const sp = pr.row.spans[i];
       const spLen = Math.max(sp.lengthCm, 50);
       const spW = spLen * pxPerCmX;
-      const hPx = Math.max(36, sp.h * pxPerCmY);
+      const hPx = sp.h * pxPerCmY;
       const endCm = Math.min(sp.endZoneLengthCm, Math.floor(spLen * 0.42));
       const midCm = Math.max(0, sp.lengthCm - endCm * 2);
-      // Ensure confinement zone has readable width (~22% to 35% of span) while honoring actual endCm
-      const rawEndPx = endCm * pxPerCmX;
-      const endPx = Math.max(Math.min(spW * 0.28, 72), Math.min(spW * 0.36, rawEndPx));
+      // True-scale confinement zone length
+      const endPx = Math.min(spW * 0.42, endCm * pxPerCmX);
 
       spans.push({
         span: sp,
@@ -1626,28 +1891,57 @@ function computeBeamElevationLayout(
     }
     joints.push({
       x: cursorX,
-      w: jointWidthsPx[nSpans],
-      wCm: jointWidthsCm[nSpans],
+      w: pr.jointWidthsPx[pr.nSpans],
+      wCm: pr.jointWidthsCm[pr.nSpans],
       hasCol: true,
-      label: row.jointLabels[nSpans] ?? null,
-      lowerSlope: jointLowerSlopesDraw[nSpans],
-      upperSlope: jointUpperSlopesDraw[nSpans],
+      label: pr.row.jointLabels[pr.nSpans] ?? null,
+      axisLabel: pr.jointAxisLabels[pr.nSpans] ?? null,
+      lowerSlope: pr.jointLowerSlopesDraw[pr.nSpans],
+      upperSlope: pr.jointUpperSlopesDraw[pr.nSpans],
     });
 
+    const rowMinX = pr.adjustedLeftX - pr.leftOverhang - axisBubbleR;
+    const rowMaxX = pr.adjustedLeftX + pr.totalW + pr.rightOverhang + axisBubbleR;
+    const rowMinY = beamTopY - pr.topReserve;
+    const rowMaxY = beamTopY + pr.maxBeamPxH + pr.botReserve;
+    if (rowMinX < minX) minX = rowMinX;
+    if (rowMaxX > maxX) maxX = rowMaxX;
+    if (rowMinY < minY) minY = rowMinY;
+    if (rowMaxY > maxY) maxY = rowMaxY;
+
     return {
-      row,
+      row: pr.row,
       beamTopY,
-      maxBeamPxH,
-      minBeamPxH,
-      stubPx,
+      maxBeamPxH: pr.maxBeamPxH,
+      minBeamPxH: pr.minBeamPxH,
+      stubPx: pr.stubPx,
+      contStubPx: pr.contStubPx,
+      axisBubbleR,
+      axisBubbleCenterOffset: pr.axisBubbleCenterOffset,
+      topCutDimOffset: pr.topCutDimOffset,
+      botCutDimOffset: pr.botCutDimOffset,
+      titleOffsetFromBeamBot: pr.titleOffsetFromBeamBot,
       joints,
       spans,
-      totalLeftX: adjustedLeftX,
-      totalW,
+      totalLeftX: pr.adjustedLeftX,
+      totalW: pr.totalW,
     };
   });
 
-  return { rows: computedRows, pxPerCmX, pxPerCmY };
+  if (!Number.isFinite(minX)) {
+    minX = innerInset;
+    maxX = 1400 - innerInset;
+    minY = innerInset;
+    maxY = 850;
+  }
+
+  return {
+    rows: computedRows,
+    pxPerCmX,
+    pxPerCmY,
+    annotScale,
+    drawingBounds: { minX, minY, maxX, maxY },
+  };
 }
 
 /** Crisp horizontal yellow zigzag break-line matching AutoCAD column cut style */
@@ -1656,14 +1950,16 @@ const CadZigzagBreakH: React.FC<{
   x2: number;
   y: number;
   stroke: string;
-}> = ({ x1, x2, y, stroke }) => {
+  scale?: number;
+}> = ({ x1, x2, y, stroke, scale = 1 }) => {
   const mid = (x1 + x2) / 2;
-  const w = Math.max(8, x2 - x1);
-  const ext = Math.min(7, Math.max(4, w * 0.14));
-  const halfZig = Math.min(4.2, Math.max(2.4, w * 0.09));
-  const z = 4.2;
+  const w = Math.max(4, x2 - x1);
+  const ext = Math.min(7 * scale, Math.max(2 * scale, w * 0.14));
+  const halfZig = Math.min(4.2 * scale, Math.max(1.6 * scale, w * 0.09));
+  const z = 4.2 * scale;
+  const sw = Math.max(0.65, 1.2 * Math.sqrt(scale));
   const d = `M ${x1 - ext} ${y} L ${mid - halfZig * 1.5} ${y} L ${mid - halfZig * 0.6} ${y - z} L ${mid + halfZig * 0.6} ${y + z} L ${mid + halfZig * 1.5} ${y} L ${x2 + ext} ${y}`;
-  return <path d={d} fill="none" stroke={stroke} strokeWidth="1.2" strokeLinejoin="miter" />;
+  return <path d={d} fill="none" stroke={stroke} strokeWidth={sw} strokeLinejoin="miter" />;
 };
 
 /** Crisp vertical magenta zigzag break-line matching AutoCAD continuing beam cut style */
@@ -1672,14 +1968,16 @@ const CadZigzagBreakV: React.FC<{
   y1: number;
   y2: number;
   stroke: string;
-}> = ({ x, y1, y2, stroke }) => {
+  scale?: number;
+}> = ({ x, y1, y2, stroke, scale = 1 }) => {
   const mid = (y1 + y2) / 2;
-  const h = Math.max(12, y2 - y1);
-  const ext = Math.min(6, Math.max(3.5, h * 0.12));
-  const halfZig = Math.min(4.0, Math.max(2.2, h * 0.085));
-  const z = 4.0;
+  const h = Math.max(6, y2 - y1);
+  const ext = Math.min(6 * scale, Math.max(2 * scale, h * 0.12));
+  const halfZig = Math.min(4.0 * scale, Math.max(1.5 * scale, h * 0.085));
+  const z = 4.0 * scale;
+  const sw = Math.max(0.65, 1.25 * Math.sqrt(scale));
   const d = `M ${x} ${y1 - ext} L ${x} ${mid - halfZig * 1.5} L ${x - z} ${mid - halfZig * 0.6} L ${x + z} ${mid + halfZig * 0.6} L ${x} ${mid + halfZig * 1.5} L ${x} ${y2 + ext}`;
-  return <path d={d} fill="none" stroke={stroke} strokeWidth="1.25" strokeLinejoin="miter" />;
+  return <path d={d} fill="none" stroke={stroke} strokeWidth={sw} strokeLinejoin="miter" />;
 };
 
 /** Green vertical leader stem with dot(s) on red bars and metric bar flags (right- or left-pointing) */
@@ -1691,16 +1989,17 @@ const RebarLeaderFlag: React.FC<{
   beamEdgeY: number;
   color: string;
   fontSize: number;
+  annotScale?: number;
   align?: 'right' | 'left';
-}> = ({ x, barYs, labels, direction, beamEdgeY, color, fontSize, align = 'right' }) => {
+}> = ({ x, barYs, labels, direction, beamEdgeY, color, fontSize, annotScale = 1, align = 'right' }) => {
   if (labels.length === 0) return null;
-  const tickLen = Math.max(7, fontSize * 0.85);
-  const rowStep = fontSize + 2.5;
+  const tickLen = Math.max(3.5, fontSize * 0.85);
+  const rowStep = fontSize + 2.5 * annotScale;
   const sign = align === 'left' ? -1 : 1;
   const tickYs =
     direction === 'up'
-      ? labels.map((_, i) => beamEdgeY - 12 - (labels.length - 1 - i) * rowStep)
-      : labels.map((_, i) => beamEdgeY + 14 + i * rowStep);
+      ? labels.map((_, i) => beamEdgeY - 12 * annotScale - (labels.length - 1 - i) * rowStep)
+      : labels.map((_, i) => beamEdgeY + 14 * annotScale + i * rowStep);
 
   const startBarY =
     direction === 'up'
@@ -1711,22 +2010,25 @@ const RebarLeaderFlag: React.FC<{
       ? Math.min(...tickYs)
       : Math.max(...tickYs);
 
+  const sw = Math.max(0.55, 1.05 * Math.sqrt(annotScale));
+  const dotR = Math.max(0.9, 1.85 * annotScale);
+
   return (
     <g>
       {/* Vertical green leader stem */}
-      <line x1={x} y1={startBarY} x2={x} y2={endStemY} stroke={color} strokeWidth="1.05" />
+      <line x1={x} y1={startBarY} x2={x} y2={endStemY} stroke={color} strokeWidth={sw} />
       {/* Filled green dot(s) directly on red rebar line(s) */}
       {barYs.map((by, idx) => (
-        <circle key={`dot-${idx}`} cx={x} cy={by} r={1.85} fill={color} stroke="none" />
+        <circle key={`dot-${idx}`} cx={x} cy={by} r={dotR} fill={color} stroke="none" />
       ))}
       {/* Horizontal tick + green metric text per physical layer */}
       {labels.map((lbl, idx) => {
         const ty = tickYs[idx];
         return (
           <g key={`lbl-${idx}`}>
-            <line x1={x} y1={ty} x2={x + sign * tickLen} y2={ty} stroke={color} strokeWidth="1.05" />
+            <line x1={x} y1={ty} x2={x + sign * tickLen} y2={ty} stroke={color} strokeWidth={sw} />
             <text
-              x={x + sign * (tickLen + 2)}
+              x={x + sign * (tickLen + 2 * annotScale)}
               y={ty + fontSize * 0.34}
               textAnchor={align === 'left' ? 'end' : 'start'}
               fill={color}
@@ -1748,6 +2050,7 @@ const Rc05BeamContent: React.FC<{
   continuousSpans?: BeamRebarDesignResult[];
   continuousJointSupports?: boolean[];
   continuousJointLabels?: Array<string | null>;
+  continuousJointAxisLabels?: Array<string | null>;
   continuousJointWidthsCm?: number[];
   stackedElevationRows?: BeamElevationRowData[];
   storyOrder?: string[];
@@ -1769,6 +2072,7 @@ const Rc05BeamContent: React.FC<{
   continuousSpans,
   continuousJointSupports,
   continuousJointLabels,
+  continuousJointAxisLabels,
   continuousJointWidthsCm,
   stackedElevationRows,
   storyOrder,
@@ -1783,26 +2087,28 @@ const Rc05BeamContent: React.FC<{
   pal,
   layers,
   pxPerCm,
-  drawingScale,
+  drawingScale: _drawingScale,
   scaleLabel,
 }) => {
   void _beamStyle;
+  void _drawingScale;
   const spans =
     continuousSpans && continuousSpans.length >= 2 ? continuousSpans : [design];
   void spans;
 
-  // === DEDICATED FULL-WIDTH CONSOLIDATED BEAM CROSS-SECTIONS SHEET (所有梁橫斷面集中分類與自動分頁) ===
+  // === DEDICATED FULL-WIDTH CONSOLIDATED BEAM CROSS-SECTIONS SHEET (所有梁橫斷面集中分類與自動分頁，真實比例) ===
   if (beamViewMode === 'sections' && sectionPage) {
-    const [colLeftX, colMidX, colRightX] = BEAM_SECTION_COL_XS;
+    const [colLeftX, colMidX, colRightX] = sectionPage.colXs;
     const leftEdge = innerInset + 14;
-    const rightEdge = 1400 - innerInset - 14;
+    const rightEdge = Math.max(1400 - innerInset - 14, sectionPage.drawingBounds.maxX - 10);
     const idColDividerX = 212;
     const col12DividerX = (colLeftX + colMidX) / 2;
     const col23DividerX = (colMidX + colRightX) / 2;
     const { headerTopY, headerBottomY, rows, pageIndex, totalPages, beamRangeLabel } = sectionPage;
+    const tableBotY = Math.max(818, sectionPage.drawingBounds.maxY - 22);
 
     return (
-      <g clipPath="url(#rc05-full-clip)">
+      <g>
         {/* Classification Table Header Bar (梁編號 | 梁端斷面(左端) | 中間斷面(跨中) | 梁端斷面(右端)) */}
         {layers.border && (
           <g>
@@ -1815,9 +2121,9 @@ const Rc05BeamContent: React.FC<{
               stroke={pal.borderInner}
               strokeWidth="0.75"
             />
-            <line x1={idColDividerX} y1={headerTopY} x2={idColDividerX} y2="818" stroke={pal.borderInner} strokeWidth="0.55" strokeOpacity="0.65" />
-            <line x1={col12DividerX} y1={headerTopY} x2={col12DividerX} y2="818" stroke={pal.borderInner} strokeWidth="0.45" strokeDasharray="4 4" strokeOpacity="0.45" />
-            <line x1={col23DividerX} y1={headerTopY} x2={col23DividerX} y2="818" stroke={pal.borderInner} strokeWidth="0.45" strokeDasharray="4 4" strokeOpacity="0.45" />
+            <line x1={idColDividerX} y1={headerTopY} x2={idColDividerX} y2={tableBotY} stroke={pal.borderInner} strokeWidth="0.55" strokeOpacity="0.65" />
+            <line x1={col12DividerX} y1={headerTopY} x2={col12DividerX} y2={tableBotY} stroke={pal.borderInner} strokeWidth="0.45" strokeDasharray="4 4" strokeOpacity="0.45" />
+            <line x1={col23DividerX} y1={headerTopY} x2={col23DividerX} y2={tableBotY} stroke={pal.borderInner} strokeWidth="0.45" strokeDasharray="4 4" strokeOpacity="0.45" />
           </g>
         )}
 
@@ -1857,10 +2163,7 @@ const Rc05BeamContent: React.FC<{
         {rows.map((row, rowIdx) => {
           const { beam: sp, topY: rowY, effectivePxPerCm, drawH } = row;
           const isSel = sp.frameId === design.frameId;
-          const isAutoScaled = Math.abs(effectivePxPerCm - pxPerCm) > pxPerCm * 0.02;
-          const rowScaleText = isAutoScaled
-            ? `1:${Math.max(1, Math.round((drawingScale * pxPerCm) / effectivePxPerCm))}`
-            : scaleLabel;
+          const rowScaleText = scaleLabel;
           const labelMidY = rowY + Math.max(30, drawH / 2);
 
           return (
@@ -1992,13 +2295,12 @@ const Rc05BeamContent: React.FC<{
     );
   }
 
-  // === DEDICATED FULL-WIDTH TAIWAN CAD BEAM LONGITUDINAL ELEVATION SHEET ===
-  // Matches authentic AutoCAD continuous RC beam elevation style:
+  // === DEDICATED FULL-WIDTH TAIWAN CAD BEAM LONGITUDINAL ELEVATION SHEET (TRUE ISOTROPIC SCALE) ===
+  // Matches authentic AutoCAD continuous RC beam elevation style at exact 1:drawingScale:
   // Pure black background, Yellow columns with zigzag break lines (top story flush),
-  // Magenta beam concrete outlines, Red longitudinal bars with nested 90° hooks,
-  // Green 3-zone stirrup dividers + inline dot-ended D-metric callouts + stacked bar leader flags,
+  // Cyan column grid-axis bubbles (X1..Xn / Y1..Ym), Magenta beam concrete outlines,
+  // Red longitudinal bars with nested 90° hooks, Green 3-zone stirrup dividers + inline callouts + bar flags,
   // Cyan underlined "{story} {label} ({b}x{h})" span titles.
-  const availElevW = Math.max(1080, 1400 - innerInset * 2 - 80);
   const elevColors = BEAM_ELEV_COLORS[theme];
   const resolvedRows =
     stackedElevationRows && stackedElevationRows.length > 0
@@ -2008,6 +2310,7 @@ const Rc05BeamContent: React.FC<{
           continuousSpans,
           continuousJointSupports,
           continuousJointLabels,
+          continuousJointAxisLabels,
           continuousJointWidthsCm,
           storyOrder
         );
@@ -2015,37 +2318,41 @@ const Rc05BeamContent: React.FC<{
   const layout = computeBeamElevationLayout(
     design,
     resolvedRows,
-    availElevW,
     innerInset,
     pxPerCm
   );
+  const { annotScale } = layout;
+  const swScale = Math.max(0.55, Math.min(1.4, Math.sqrt(annotScale)));
 
   return (
-    <g clipPath="url(#rc05-full-clip)">
-      {/* Pure CAD black canvas inside beam elevation drawing frame (white in printLight) */}
-      <rect
-        data-cad-bg="true"
-        x={innerInset + 1}
-        y={innerInset + 1}
-        width={1400 - innerInset * 2 - 2}
-        height={850 - innerInset}
-        fill={elevColors.bg}
-      />
-
+    <g>
       {layout.rows.map((rowLayout, rIdx) => {
-        const { row, beamTopY, maxBeamPxH, minBeamPxH, stubPx, joints, spans: spanGeom } = rowLayout;
+        const {
+          row,
+          beamTopY,
+          maxBeamPxH,
+          minBeamPxH,
+          stubPx,
+          contStubPx,
+          axisBubbleR,
+          axisBubbleCenterOffset,
+          topCutDimOffset,
+          botCutDimOffset,
+          titleOffsetFromBeamBot,
+          joints,
+          spans: spanGeom,
+        } = rowLayout;
         const nSpans = spanGeom.length;
         const leftCol = joints[0];
         const rightCol = joints[nSpans];
         const rowLeftContinues = Boolean(row.leftContinues ?? row.spans[0]?.leftContinues);
         const rowRightContinues = Boolean(row.rightContinues ?? row.spans[nSpans - 1]?.rightContinues);
-        const contStubPx = Math.max(10, Math.min(16, Math.min(leftCol.w, rightCol.w) * 0.28));
         const leftContX = leftCol.x - contStubPx;
         const rightContX = rightCol.x + rightCol.w + contStubPx;
 
-        // Vertical rebar tracks inside beam depth
-        const barCoverPx = Math.max(4.5, Math.min(7.5, minBeamPxH * 0.11));
-        const layerGapPx = Math.max(3.5, Math.min(5.0, minBeamPxH * 0.085));
+        // Vertical rebar tracks inside beam depth (true-scale cover & layer gap)
+        const barCoverPx = Math.min(minBeamPxH * 0.16, Math.max(1.2, (params.cover + 1.5) * pxPerCm));
+        const layerGapPx = Math.min(minBeamPxH * 0.12, Math.max(1.0, 4.5 * pxPerCm));
         const yTop1 = beamTopY + barCoverPx;
         const yTop2 = yTop1 + layerGapPx;
         const yBot1Base = beamTopY + minBeamPxH - barCoverPx;
@@ -2081,60 +2388,65 @@ const Rc05BeamContent: React.FC<{
         const colLeftOuterX = (y: number) => leftColGeom.botL + (y - leftColGeom.jointBotY) * sLeft;
         const colRightOuterX = (y: number) => rightColGeom.botR + (y - rightColGeom.jointBotY) * sRight;
 
-        // Exterior hook positions & slanted anchorage helpers (parallel to slanted column outer face)
-        const hookInsetL = Math.max(4.5, Math.min(9, leftCol.w * 0.16));
-        const hookInsetR = Math.max(4.5, Math.min(9, rightCol.w * 0.16));
-        const layerStepL = Math.max(3.4, Math.min(4.8, leftCol.w * 0.105));
-        const layerStepR = Math.max(3.4, Math.min(4.8, rightCol.w * 0.105));
-        // When column is slanted, offset top hooks one slot inward from bottom hook so all 3 slanted legs read cleanly
-        const topInsetL1 = Math.abs(sLeft) > 0.01 ? hookInsetL + 2.8 : hookInsetL;
+        // Exterior hook positions & slanted anchorage helpers (true scale, parallel to slanted column outer face)
+        const hookInsetL = Math.max(1.5, Math.min(leftCol.w * 0.18, 8 * pxPerCm));
+        const hookInsetR = Math.max(1.5, Math.min(rightCol.w * 0.18, 8 * pxPerCm));
+        const layerStepL = Math.max(1.2, Math.min(leftCol.w * 0.12, 4.8 * pxPerCm));
+        const layerStepR = Math.max(1.2, Math.min(rightCol.w * 0.12, 4.8 * pxPerCm));
+        const topInsetL1 = Math.abs(sLeft) > 0.01 ? hookInsetL + 3.2 * pxPerCm : hookInsetL;
         const topInsetL2 = topInsetL1 + layerStepL;
         const botInsetL1 = hookInsetL;
         const botInsetL2 = botInsetL1 + layerStepL;
-        const topInsetR1 = Math.abs(sRight) > 0.01 ? hookInsetR + 2.8 : hookInsetR;
+        const topInsetR1 = Math.abs(sRight) > 0.01 ? hookInsetR + 3.2 * pxPerCm : hookInsetR;
         const topInsetR2 = topInsetR1 + layerStepR;
         const botInsetR1 = hookInsetR;
         const botInsetR2 = botInsetR1 + layerStepR;
 
-        const hookDrop1 = Math.min(minBeamPxH * 0.46, 21);
-        const hookDrop2 = Math.max(10, hookDrop1 - 3.5);
-        const botHookRise1 = Math.min(minBeamPxH * 0.44, 19);
-        const botHookRise2 = Math.max(9, botHookRise1 - 3.5);
+        const hookDrop1 = Math.min(minBeamPxH * 0.48, 25 * pxPerCm);
+        const hookDrop2 = Math.max(minBeamPxH * 0.24, hookDrop1 - 4.0 * pxPerCm);
+        const botHookRise1 = Math.min(minBeamPxH * 0.46, 23 * pxPerCm);
+        const botHookRise2 = Math.max(minBeamPxH * 0.22, botHookRise1 - 4.0 * pxPerCm);
+        const hookBendR1 = Math.max(0.9, Math.min(3.2 * annotScale, minBeamPxH * 0.08));
+        const hookBendR2 = Math.max(0.75, hookBendR1 * 0.82);
 
-        const buildLeftTopHookStart = (yBar: number, inset: number, dropY: number, r = 3.0): string => {
+        const buildLeftTopHookStart = (yBar: number, inset: number, dropY: number, r = hookBendR1): string => {
+          const rr = Math.min(r, hookBendR1);
           const cx = colLeftOuterX(yBar) + inset * lenLeft;
           const tx = cx + dropY * sLeft;
           const ty = yBar + dropY;
-          const p1x = cx + (r * sLeft) / lenLeft;
-          const p1y = yBar + r / lenLeft;
-          return `M ${tx} ${ty} L ${p1x} ${p1y} Q ${cx} ${yBar} ${cx + r} ${yBar}`;
+          const p1x = cx + (rr * sLeft) / lenLeft;
+          const p1y = yBar + rr / lenLeft;
+          return `M ${tx} ${ty} L ${p1x} ${p1y} Q ${cx} ${yBar} ${cx + rr} ${yBar}`;
         };
-        const buildRightTopHookEnd = (yBar: number, inset: number, dropY: number, r = 3.0): string => {
+        const buildRightTopHookEnd = (yBar: number, inset: number, dropY: number, r = hookBendR1): string => {
+          const rr = Math.min(r, hookBendR1);
           const cx = colRightOuterX(yBar) - inset * lenRight;
           const tx = cx + dropY * sRight;
           const ty = yBar + dropY;
-          const p2x = cx + (r * sRight) / lenRight;
-          const p2y = yBar + r / lenRight;
-          return `L ${cx - r} ${yBar} Q ${cx} ${yBar} ${p2x} ${p2y} L ${tx} ${ty}`;
+          const p2x = cx + (rr * sRight) / lenRight;
+          const p2y = yBar + rr / lenRight;
+          return `L ${cx - rr} ${yBar} Q ${cx} ${yBar} ${p2x} ${p2y} L ${tx} ${ty}`;
         };
-        const buildLeftBotHookStart = (yBar: number, inset: number, riseY: number, r = 3.0): string => {
+        const buildLeftBotHookStart = (yBar: number, inset: number, riseY: number, r = hookBendR1): string => {
+          const rr = Math.min(r, hookBendR1);
           const cx = colLeftOuterX(yBar) + inset * lenLeft;
           const tx = cx - riseY * sLeft;
           const ty = yBar - riseY;
-          const p1x = cx - (r * sLeft) / lenLeft;
-          const p1y = yBar - r / lenLeft;
-          return `M ${tx} ${ty} L ${p1x} ${p1y} Q ${cx} ${yBar} ${cx + r} ${yBar}`;
+          const p1x = cx - (rr * sLeft) / lenLeft;
+          const p1y = yBar - rr / lenLeft;
+          return `M ${tx} ${ty} L ${p1x} ${p1y} Q ${cx} ${yBar} ${cx + rr} ${yBar}`;
         };
-        const buildRightBotHookEnd = (yBar: number, inset: number, riseY: number, r = 3.0): string => {
+        const buildRightBotHookEnd = (yBar: number, inset: number, riseY: number, r = hookBendR1): string => {
+          const rr = Math.min(r, hookBendR1);
           const cx = colRightOuterX(yBar) - inset * lenRight;
           const tx = cx - riseY * sRight;
           const ty = yBar - riseY;
-          const p2x = cx - (r * sRight) / lenRight;
-          const p2y = yBar - r / lenRight;
-          return `L ${cx - r} ${yBar} Q ${cx} ${yBar} ${p2x} ${p2y} L ${tx} ${ty}`;
+          const p2x = cx - (rr * sRight) / lenRight;
+          const p2y = yBar - rr / lenRight;
+          return `L ${cx - rr} ${yBar} Q ${cx} ${yBar} ${p2x} ${p2y} L ${tx} ${ty}`;
         };
 
-        // Compute MIDAS Gen / DShop + RC05 cutoff plan per span (respecting continuing end supports)
+        // Compute MIDAS Gen / DShop + RC05 cutoff plan per span at EXACT true scale (cm * pxPerCm)
         const cutoffPlans = computeGirderCutoffPlan(
           row.spans,
           joints.map((j) => j.hasCol),
@@ -2143,16 +2455,12 @@ const Rc05BeamContent: React.FC<{
         );
         const spanCutoffs = spanGeom.map((g, si) => {
           const plan = cutoffPlans[si];
-          const topLeftCutPx = g.w * Math.min(Math.max(plan.topLeftCutCm / plan.lnCm, 0.12), 0.44);
-          const topRightCutPx = g.w * Math.min(Math.max(plan.topRightCutCm / plan.lnCm, 0.12), 0.44);
-          const botMidLeftCutPx =
-            g.w * Math.min(Math.max(plan.botMidLeftCutFromColCm / plan.lnCm, 0.10), 0.30);
-          const botMidRightCutPx =
-            g.w * Math.min(Math.max(plan.botMidRightCutFromColCm / plan.lnCm, 0.10), 0.30);
-          const botEndLeftCutPx =
-            g.w * Math.min(Math.max(plan.botEndLeftCutCm / plan.lnCm, 0.10), 0.44);
-          const botEndRightCutPx =
-            g.w * Math.min(Math.max(plan.botEndRightCutCm / plan.lnCm, 0.10), 0.44);
+          const topLeftCutPx = Math.min(g.w * 0.45, plan.topLeftCutCm * pxPerCm);
+          const topRightCutPx = Math.min(g.w * 0.45, plan.topRightCutCm * pxPerCm);
+          const botMidLeftCutPx = Math.min(g.w * 0.35, plan.botMidLeftCutFromColCm * pxPerCm);
+          const botMidRightCutPx = Math.min(g.w * 0.35, plan.botMidRightCutFromColCm * pxPerCm);
+          const botEndLeftCutPx = Math.min(g.w * 0.45, plan.botEndLeftCutCm * pxPerCm);
+          const botEndRightCutPx = Math.min(g.w * 0.45, plan.botEndRightCutCm * pxPerCm);
           return {
             plan,
             topLeftCutPx,
@@ -2180,12 +2488,12 @@ const Rc05BeamContent: React.FC<{
           dirY: 1 | -1,
           key: string
         ) => {
-          const dx = 9.5;
-          const dy = 4.6;
+          const dx = Math.max(3.0, 11 * pxPerCm);
+          const dy = Math.max(1.5, 5.2 * pxPerCm);
           return (
             <path
               key={key}
-              strokeWidth="1.25"
+              strokeWidth={1.25 * swScale}
               d={`M ${xCut} ${yBar} Q ${xCut + dirX * dx * 0.55} ${yBar} ${xCut + dirX * dx} ${yBar + dirY * dy}`}
             />
           );
@@ -2201,9 +2509,82 @@ const Rc05BeamContent: React.FC<{
 
         return (
           <g key={`elev-row-${row.story}-${rIdx}`}>
+            {/* === 0. COLUMN STRUCTURAL GRID AXIS BUBBLES (X1..Xn or Y1..Ym) + VERTICAL DASH-DOT CENTERLINES === */}
+            {(layers.symbol || layers.text) && (
+              <g>
+                {joints.map((jg, ci) => {
+                  if (!jg.hasCol || !jg.axisLabel) return null;
+                  const cg = getJointColGeom(ci);
+                  const axisCx = !row.isTopStory
+                    ? (cg.upStubL + cg.upStubR) / 2
+                    : (cg.topL + cg.topR) / 2;
+                  const bubbleCy = beamTopY - axisBubbleCenterOffset;
+                  const lineBotY = !row.isTopStory ? cg.upperY : beamTopY;
+                  const isCompound = jg.axisLabel.includes('/') || jg.axisLabel.length > 3;
+                  const bubbleFs = Math.max(
+                    4.4,
+                    Math.min(16, (isCompound ? 9.2 : 11.0) * annotScale)
+                  );
+                  const pillW = isCompound
+                    ? Math.max(axisBubbleR * 2.3, jg.axisLabel.length * bubbleFs * 0.65 + 7 * annotScale)
+                    : axisBubbleR * 2;
+                  const dashStr = `${(5.5 * annotScale).toFixed(1)} ${(2.8 * annotScale).toFixed(1)} ${(1.4 * annotScale).toFixed(1)} ${(2.8 * annotScale).toFixed(1)}`;
+                  return (
+                    <g key={`axis-${rIdx}-${ci}`}>
+                      {/* Vertical dash-dot grid centerline from axis bubble down to column top */}
+                      <line
+                        x1={axisCx}
+                        y1={bubbleCy + axisBubbleR}
+                        x2={axisCx}
+                        y2={lineBotY}
+                        stroke={elevColors.title}
+                        strokeOpacity={0.55}
+                        strokeWidth={0.85 * swScale}
+                        strokeDasharray={dashStr}
+                      />
+                      {/* Axis Circle / Pill Bubble */}
+                      {isCompound ? (
+                        <rect
+                          x={axisCx - pillW / 2}
+                          y={bubbleCy - axisBubbleR}
+                          width={pillW}
+                          height={axisBubbleR * 2}
+                          rx={axisBubbleR}
+                          fill={elevColors.bg}
+                          stroke={elevColors.title}
+                          strokeWidth={1.25 * swScale}
+                        />
+                      ) : (
+                        <circle
+                          cx={axisCx}
+                          cy={bubbleCy}
+                          r={axisBubbleR}
+                          fill={elevColors.bg}
+                          stroke={elevColors.title}
+                          strokeWidth={1.25 * swScale}
+                        />
+                      )}
+                      {/* Axis ID Text (e.g. X1, X2, Y1, Y1/Y5) */}
+                      <text
+                        x={axisCx}
+                        y={bubbleCy + bubbleFs * 0.36}
+                        textAnchor="middle"
+                        fill={elevColors.title}
+                        fontSize={bubbleFs}
+                        fontWeight="700"
+                        fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace"
+                      >
+                        {jg.axisLabel}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            )}
+
             {/* === 1. YELLOW COLUMNS WITH ZIGZAG BREAK LINES (True slanted geometry when column is inclined) === */}
             {layers.conc && (
-              <g stroke={elevColors.col} fill="none" strokeWidth="1.25">
+              <g stroke={elevColors.col} fill="none" strokeWidth={1.25 * swScale}>
                 {joints.map((jg, ci) => {
                   if (!jg.hasCol) return null;
                   const isFirst = ci === 0;
@@ -2217,14 +2598,14 @@ const Rc05BeamContent: React.FC<{
                         <>
                           <line x1={cg.upStubL} y1={cg.upperY} x2={cg.topL} y2={beamTopY} />
                           <line x1={cg.upStubR} y1={cg.upperY} x2={cg.topR} y2={beamTopY} />
-                          <CadZigzagBreakH x1={cg.upStubL} x2={cg.upStubR} y={cg.upperY} stroke={elevColors.col} />
+                          <CadZigzagBreakH x1={cg.upStubL} x2={cg.upStubR} y={cg.upperY} stroke={elevColors.col} scale={annotScale} />
                         </>
                       )}
 
                       {/* Lower column stub (always present below beam soffit; slanted when lower column leans) */}
                       <line x1={cg.botL} y1={cg.jointBotY} x2={cg.loStubL} y2={cg.lowerY} />
                       <line x1={cg.botR} y1={cg.jointBotY} x2={cg.loStubR} y2={cg.lowerY} />
-                      <CadZigzagBreakH x1={cg.loStubL} x2={cg.loStubR} y={cg.lowerY} stroke={elevColors.col} />
+                      <CadZigzagBreakH x1={cg.loStubL} x2={cg.loStubR} y={cg.lowerY} stroke={elevColors.col} scale={annotScale} />
 
                       {/* Continuous outer column face ONLY on true exterior (non-continuing) end columns */}
                       {isFirst && !rowLeftContinues && (
@@ -2241,7 +2622,7 @@ const Rc05BeamContent: React.FC<{
 
             {/* === 2. MAGENTA BEAM TOP & BOTTOM CONCRETE OUTLINES + CONTINUING BREAK LINES === */}
             {layers.conc && (
-              <g stroke={elevColors.beam} fill="none" strokeWidth="1.3">
+              <g stroke={elevColors.beam} fill="none" strokeWidth={1.3 * swScale}>
                 {/* Roof top edge runs unbroken across all columns (meeting slanted outer faces cleanly) */}
                 {row.isTopStory ? (
                   <line
@@ -2293,6 +2674,7 @@ const Rc05BeamContent: React.FC<{
                       y1={beamTopY}
                       y2={beamTopY + spanGeom[0].hPx}
                       stroke={elevColors.beam}
+                      scale={annotScale}
                     />
                   </g>
                 )}
@@ -2309,6 +2691,7 @@ const Rc05BeamContent: React.FC<{
                       y1={beamTopY}
                       y2={beamTopY + spanGeom[nSpans - 1].hPx}
                       stroke={elevColors.beam}
+                      scale={annotScale}
                     />
                   </g>
                 )}
@@ -2680,7 +3063,7 @@ const Rc05BeamContent: React.FC<{
                   plan.hasRightBotEndCut;
                 if (!hasAnyTopCut && !hasAnyBotCut) return null;
 
-                const dimFs = g.w < 170 ? 8.8 : 10.5;
+                const dimFs = Math.max(3.6, Math.min(15, (g.w < 170 * annotScale ? 8.8 : 10.5) * annotScale));
                 const maxTopRows = Math.max(
                   plan.topLeftLabels.length,
                   plan.topMidLabels.length,
@@ -2691,27 +3074,28 @@ const Rc05BeamContent: React.FC<{
                   plan.botMidLabels.length,
                   plan.botRightLabels.length
                 );
-                const yTopDim = beamTopY - (maxTopRows >= 2 ? 42 : 30);
-                const yTopExtBot = yTopDim + 10;
+                const yTopDim = beamTopY - (maxTopRows >= 2 ? topCutDimOffset : Math.min(topCutDimOffset, 30 * annotScale));
+                const yTopExtBot = yTopDim + 10 * annotScale;
                 const yTopExtTop = yTopDim;
 
                 const beamBotY = beamTopY + g.hPx;
-                const yBotDim = beamBotY + (maxBotRows >= 2 ? 44 : 33);
-                const yBotExtTop = yBotDim - 11;
+                const yBotDim = beamBotY + (maxBotRows >= 2 ? botCutDimOffset : Math.min(botCutDimOffset, 33 * annotScale));
+                const yBotExtTop = yBotDim - 11 * annotScale;
                 const yBotExtBot = yBotDim;
+                const cutDotR = Math.max(0.9, 1.85 * annotScale);
 
                 const renderTopCutDim = (xa: number, xb: number, valCm: number, key: string) => {
                   const midX = (xa + xb) / 2;
                   return (
                     <g key={key}>
-                      <line x1={xa} y1={yTopExtBot} x2={xa} y2={yTopExtTop} stroke={elevColors.stirrup} strokeWidth="0.9" />
-                      <line x1={xb} y1={yTopExtBot} x2={xb} y2={yTopExtTop} stroke={elevColors.stirrup} strokeWidth="0.9" />
-                      <line x1={xa} y1={yTopDim} x2={xb} y2={yTopDim} stroke={elevColors.stirrup} strokeWidth="0.95" />
-                      <circle cx={xa} cy={yTopDim} r={1.85} fill={elevColors.stirrup} />
-                      <circle cx={xb} cy={yTopDim} r={1.85} fill={elevColors.stirrup} />
+                      <line x1={xa} y1={yTopExtBot} x2={xa} y2={yTopExtTop} stroke={elevColors.stirrup} strokeWidth={0.9 * swScale} />
+                      <line x1={xb} y1={yTopExtBot} x2={xb} y2={yTopExtTop} stroke={elevColors.stirrup} strokeWidth={0.9 * swScale} />
+                      <line x1={xa} y1={yTopDim} x2={xb} y2={yTopDim} stroke={elevColors.stirrup} strokeWidth={0.95 * swScale} />
+                      <circle cx={xa} cy={yTopDim} r={cutDotR} fill={elevColors.stirrup} />
+                      <circle cx={xb} cy={yTopDim} r={cutDotR} fill={elevColors.stirrup} />
                       <text
                         x={midX}
-                        y={yTopDim - 3.5}
+                        y={yTopDim - 3.5 * annotScale}
                         textAnchor="middle"
                         fill={elevColors.stirrup}
                         fontSize={dimFs}
@@ -2728,14 +3112,14 @@ const Rc05BeamContent: React.FC<{
                   const midX = (xa + xb) / 2;
                   return (
                     <g key={key}>
-                      <line x1={xa} y1={yBotExtTop} x2={xa} y2={yBotExtBot} stroke={elevColors.stirrup} strokeWidth="0.9" />
-                      <line x1={xb} y1={yBotExtTop} x2={xb} y2={yBotExtBot} stroke={elevColors.stirrup} strokeWidth="0.9" />
-                      <line x1={xa} y1={yBotDim} x2={xb} y2={yBotDim} stroke={elevColors.stirrup} strokeWidth="0.95" />
-                      <circle cx={xa} cy={yBotDim} r={1.85} fill={elevColors.stirrup} />
-                      <circle cx={xb} cy={yBotDim} r={1.85} fill={elevColors.stirrup} />
+                      <line x1={xa} y1={yBotExtTop} x2={xa} y2={yBotExtBot} stroke={elevColors.stirrup} strokeWidth={0.9 * swScale} />
+                      <line x1={xb} y1={yBotExtTop} x2={xb} y2={yBotExtBot} stroke={elevColors.stirrup} strokeWidth={0.9 * swScale} />
+                      <line x1={xa} y1={yBotDim} x2={xb} y2={yBotDim} stroke={elevColors.stirrup} strokeWidth={0.95 * swScale} />
+                      <circle cx={xa} cy={yBotDim} r={cutDotR} fill={elevColors.stirrup} />
+                      <circle cx={xb} cy={yBotDim} r={cutDotR} fill={elevColors.stirrup} />
                       <text
                         x={midX}
-                        y={yBotDim - 3.5}
+                        y={yBotDim - 3.5 * annotScale}
                         textAnchor="middle"
                         fill={elevColors.stirrup}
                         fontSize={dimFs}
@@ -2794,10 +3178,11 @@ const Rc05BeamContent: React.FC<{
             {/* === 4. GREEN 3-ZONE STIRRUP DIVIDERS + INLINE DOT-ENDED METRIC CALLOUTS === */}
             {layers.stirrup &&
               spanGeom.map((g, si) => {
-                const x0 = g.x + 1.5;
+                const stEdge = Math.max(0.6, 1.5 * annotScale);
+                const x0 = g.x + stEdge;
                 const x1 = g.x + g.endPx;
                 const x2 = g.x + g.w - g.endPx;
-                const x3 = g.x + g.w - 1.5;
+                const x3 = g.x + g.w - stEdge;
                 const yDivTop = yTop1;
                 const yDivBot = beamTopY + g.hPx - barCoverPx;
                 const yMid = (yDivTop + yDivBot) / 2;
@@ -2815,6 +3200,7 @@ const Rc05BeamContent: React.FC<{
                   { xa: x2, xb: x3, label: `${nRight}-${dMetric}@${sRight}` },
                 ];
 
+                const stDotR = Math.max(1.0, 2.1 * annotScale);
                 const dividerXs = [x0, x1, x2, x3];
 
                 return (
@@ -2828,7 +3214,7 @@ const Rc05BeamContent: React.FC<{
                         x2={dx}
                         y2={yDivBot}
                         stroke={elevColors.stirrup}
-                        strokeWidth="1.05"
+                        strokeWidth={1.05 * swScale}
                       />
                     ))}
 
@@ -2840,7 +3226,7 @@ const Rc05BeamContent: React.FC<{
                         x2={x3}
                         y2={yMid}
                         stroke={elevColors.stirrup}
-                        strokeWidth="0.95"
+                        strokeWidth={0.95 * swScale}
                       />
                     )}
 
@@ -2850,7 +3236,7 @@ const Rc05BeamContent: React.FC<{
                         key={`d-${di}`}
                         cx={dx}
                         cy={yMid}
-                        r={2.1}
+                        r={stDotR}
                         fill={elevColors.stirrup}
                         stroke="none"
                       />
@@ -2860,13 +3246,14 @@ const Rc05BeamContent: React.FC<{
                     {layers.text &&
                       zones.map((z, zi) => {
                         const zw = z.xb - z.xa;
-                        if (zw < 18) return null;
-                        const idealFs = Math.min(12, Math.max(7.5, (zw - 10) / (z.label.length * 0.6)));
-                        const maskW = Math.min(zw - 8, z.label.length * idealFs * 0.56 + 6);
+                        if (zw < 8 * annotScale) return null;
+                        const maxFs = Math.min(16, 12 * annotScale, Math.max(3.4, (g.hPx - 2 * barCoverPx) * 0.45));
+                        const idealFs = Math.min(maxFs, Math.max(3.2, (zw - 6 * annotScale) / (z.label.length * 0.6)));
+                        const maskW = Math.min(zw - 4 * annotScale, z.label.length * idealFs * 0.56 + 4 * annotScale);
                         const cx = (z.xa + z.xb) / 2;
                         return (
                           <g key={`zl-${zi}`}>
-                            {maskW > 6 && (
+                            {maskW > 3 && (
                               <rect
                                 x={cx - maskW / 2}
                                 y={yMid - idealFs * 0.6}
@@ -2908,8 +3295,14 @@ const Rc05BeamContent: React.FC<{
                 const topUniform = plan.topUniform;
                 const botUniform = plan.botUniform;
 
-                const flagFs = g.w < 170 ? 9.0 : g.w < 240 ? 10.8 : 12.2;
-                const compactEndFs = g.w < 175 ? 8.5 : Math.min(flagFs, 11);
+                const flagFs = Math.max(
+                  3.8,
+                  Math.min(16, (g.w < 170 * annotScale ? 9.0 : g.w < 240 * annotScale ? 10.8 : 12.2) * annotScale)
+                );
+                const compactEndFs = Math.max(
+                  3.6,
+                  Math.min(flagFs, (g.w < 175 * annotScale ? 8.5 : 11) * annotScale)
+                );
                 const yBotSpan1 = beamTopY + g.hPx - barCoverPx;
                 const yBotSpan2 = yBotSpan1 - layerGapPx;
 
@@ -2924,20 +3317,21 @@ const Rc05BeamContent: React.FC<{
 
                 // Cyan underlined span title centered below beam
                 const titleText = `${g.span.story} ${g.span.label} (${g.span.b}x${g.span.h})`;
-                const titleFs = g.w < 150 ? 11.5 : g.w < 220 ? 14 : 16.5;
+                const titleFs = Math.max(
+                  5.2,
+                  Math.min(22, (g.w < 150 * annotScale ? 11.5 : g.w < 220 * annotScale ? 14 : 16.5) * annotScale)
+                );
                 const titleCx = g.x + g.w / 2;
-                const titleExtraOffset = anyBottomCutDim ? 14 : 0;
                 const titleY =
                   beamTopY +
                   maxBeamPxH +
-                  stubPx +
-                  (rowLayout.row.spans.length > 0 ? 38 : 34) +
-                  titleExtraOffset;
-                const approxTitleW = Math.min(g.w * 0.94, titleText.length * titleFs * 0.54 + 10);
+                  titleOffsetFromBeamBot +
+                  (anyBottomCutDim ? 4 * annotScale : 0);
+                const approxTitleW = Math.min(g.w * 0.94, titleText.length * titleFs * 0.54 + 10 * annotScale);
 
-                const leftFlagX = g.x + Math.max(10, Math.min(g.endPx * 0.22, g.w * 0.06));
+                const leftFlagX = g.x + Math.max(5 * annotScale, Math.min(g.endPx * 0.22, g.w * 0.06));
                 const midFlagX = g.x + g.w * 0.46;
-                const rightFlagX = g.x + g.w - Math.max(10, Math.min(g.endPx * 0.22, g.w * 0.06));
+                const rightFlagX = g.x + g.w - Math.max(5 * annotScale, Math.min(g.endPx * 0.22, g.w * 0.06));
 
                 return (
                   <g key={`flags-${rIdx}-${si}`}>
@@ -2951,6 +3345,7 @@ const Rc05BeamContent: React.FC<{
                         beamEdgeY={beamTopY}
                         color={elevColors.stirrup}
                         fontSize={flagFs}
+                        annotScale={annotScale}
                       />
                     ) : (
                       <>
@@ -2962,6 +3357,7 @@ const Rc05BeamContent: React.FC<{
                           beamEdgeY={beamTopY}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          annotScale={annotScale}
                           align="right"
                         />
                         <RebarLeaderFlag
@@ -2972,6 +3368,7 @@ const Rc05BeamContent: React.FC<{
                           beamEdgeY={beamTopY}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          annotScale={annotScale}
                           align="right"
                         />
                         <RebarLeaderFlag
@@ -2982,6 +3379,7 @@ const Rc05BeamContent: React.FC<{
                           beamEdgeY={beamTopY}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          annotScale={annotScale}
                           align="left"
                         />
                       </>
@@ -2997,6 +3395,7 @@ const Rc05BeamContent: React.FC<{
                         beamEdgeY={beamTopY + g.hPx}
                         color={elevColors.stirrup}
                         fontSize={flagFs}
+                        annotScale={annotScale}
                       />
                     ) : (
                       <>
@@ -3008,6 +3407,7 @@ const Rc05BeamContent: React.FC<{
                           beamEdgeY={beamTopY + g.hPx}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          annotScale={annotScale}
                           align="right"
                         />
                         <RebarLeaderFlag
@@ -3018,6 +3418,7 @@ const Rc05BeamContent: React.FC<{
                           beamEdgeY={beamTopY + g.hPx}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          annotScale={annotScale}
                           align="right"
                         />
                         <RebarLeaderFlag
@@ -3028,6 +3429,7 @@ const Rc05BeamContent: React.FC<{
                           beamEdgeY={beamTopY + g.hPx}
                           color={elevColors.stirrup}
                           fontSize={compactEndFs}
+                          annotScale={annotScale}
                           align="left"
                         />
                       </>
@@ -3047,11 +3449,11 @@ const Rc05BeamContent: React.FC<{
                     </text>
                     <line
                       x1={titleCx - approxTitleW / 2}
-                      y1={titleY + 4}
+                      y1={titleY + 4 * annotScale}
                       x2={titleCx + approxTitleW / 2}
-                      y2={titleY + 4}
+                      y2={titleY + 4 * annotScale}
                       stroke={elevColors.title}
-                      strokeWidth={g.isSelected ? '1.6' : '1.15'}
+                      strokeWidth={(g.isSelected ? 1.6 : 1.15) * swScale}
                     />
                   </g>
                 );
@@ -3063,6 +3465,75 @@ const Rc05BeamContent: React.FC<{
   );
 };
 
+interface ComputedColumnTrueScaleLayout {
+  elevScaleX: number;
+  elevScaleY: number;
+  secScale: number;
+  elevW: number;
+  elevH: number;
+  elevX: number;
+  elevY: number;
+  jointH: number;
+  jointExt: number;
+  loPx: number;
+  drawW: number;
+  drawH: number;
+  secOx: number;
+  secOy: number;
+  secCx: number;
+  drawingBounds: { minX: number; minY: number; maxX: number; maxY: number };
+}
+
+function computeColumnTrueScaleLayout(
+  design: ColumnRebarDesignResult,
+  pxPerCm: number
+): ComputedColumnTrueScaleLayout {
+  // EXACT TRUE ISOTROPIC SCALE: 1 cm real === pxPerCm SVG units in BOTH X and Y for elevation & section
+  const elevScaleX = pxPerCm;
+  const elevScaleY = pxPerCm;
+  const secScale = pxPerCm;
+
+  const elevW = design.b * elevScaleX;
+  const elevH = design.lengthCm * elevScaleY;
+  const elevX = Math.round(450 - elevW / 2);
+  const elevY = Math.round(420 - elevH / 2);
+  const jointH = Math.max(12, 50 * elevScaleY);
+  const jointExt = Math.max(18, 60 * elevScaleX);
+  const loPx = Math.min(elevH * 0.45, design.loCm * elevScaleY);
+
+  const drawW = design.b * secScale;
+  const drawH = design.h * secScale;
+  const minRightSecOx = elevX + elevW + jointExt + 240;
+  const defaultSecOx = Math.round(1205 - drawW / 2);
+  const secOx = Math.max(defaultSecOx, Math.round(minRightSecOx));
+  const secCx = secOx + drawW / 2;
+  const secOy = Math.max(82, Math.round(290 - drawH / 2));
+
+  const minX = Math.min(elevX - jointExt - 110, secOx - 60);
+  const maxX = Math.max(secOx + drawW + 130, elevX + elevW + 250);
+  const minY = Math.min(elevY - jointH - 48, secOy - 28);
+  const maxY = Math.max(elevY + elevH + jointH + 56, secOy + drawH + 220);
+
+  return {
+    elevScaleX,
+    elevScaleY,
+    secScale,
+    elevW,
+    elevH,
+    elevX,
+    elevY,
+    jointH,
+    jointExt,
+    loPx,
+    drawW,
+    drawH,
+    secOx,
+    secOy,
+    secCx,
+    drawingBounds: { minX, minY, maxX, maxY },
+  };
+}
+
 const Rc05ColumnContent: React.FC<{
   design: ColumnRebarDesignResult;
   params: ConcreteDesignParams;
@@ -3071,52 +3542,31 @@ const Rc05ColumnContent: React.FC<{
   pxPerCm: number;
   scaleLabel: string;
 }> = ({ design, params, pal, layers, pxPerCm, scaleLabel }) => {
-  // Balanced Column Elevation on Left (x: innerInset..1015) and Cross-Section on Right (x: 1015..1382)
   const H = design.lengthCm;
-  const safeH = Math.max(H, 100);
-  const safeB = Math.max(design.b, 30);
-  const targetElevH = Math.min(480, Math.max(330, H * pxPerCm));
-  const elevScaleY = targetElevH / safeH;
-  const elevScaleX = Math.min(Math.max(elevScaleY, 84 / safeB), 175 / safeB);
-  const elevW = design.b * elevScaleX;
-  const elevH = H * elevScaleY;
-  const elevX = Math.round(420 - elevW / 2);
-  const elevY = Math.round(415 - elevH / 2);
-  const jointH = Math.max(26, Math.min(54, 50 * elevScaleY));
-  const jointExt = Math.max(34, Math.min(72, 65 * elevScaleX));
-  const loPx = Math.min(elevH * 0.45, design.loCm * elevScaleY);
+  const col = computeColumnTrueScaleLayout(design, pxPerCm);
+  const { elevScaleX, elevScaleY, secScale, elevW, elevH, elevX, elevY, jointH, jointExt, loPx, drawW, drawH, secOx, secOy, secCx } = col;
   const lapTopY = elevY + elevH * 0.38;
   const lapBotY = elevY + elevH * 0.62;
 
   const uniqueXs = Array.from(new Set(design.barCoords.map((c) => Number(c.x.toFixed(1)))));
-  const firstHoopPx = Math.max(3, 5 * elevScaleY);
-  const sEndPx = Math.max(4, design.stirrupSpacingEndCm * elevScaleY);
-  const sMidPx = Math.max(6.5, design.stirrupSpacingMidCm * elevScaleY);
+  const firstHoopPx = Math.max(2, 5 * elevScaleY);
+  const sEndPx = Math.max(2.5, design.stirrupSpacingEndCm * elevScaleY);
+  const sMidPx = Math.max(4, design.stirrupSpacingMidCm * elevScaleY);
 
   const hoopYs: number[] = [];
   for (let y = firstHoopPx; y <= loPx; y += sEndPx) hoopYs.push(y);
   for (let y = loPx + sMidPx; y < elevH - loPx; y += sMidPx) hoopYs.push(y);
   for (let y = elevH - loPx; y <= elevH - firstHoopPx; y += sEndPx) hoopYs.push(y);
 
-  // Right Panel Column Cross-Section geometry (balanced auto-fit so section is crisp and legible)
-  const secScale = Math.min(
-    200 / Math.max(design.b, 30),
-    210 / Math.max(design.h, 30),
-    Math.max(pxPerCm, 145 / Math.max(design.b, design.h, 30))
-  );
-  const drawW = design.b * secScale;
-  const drawH = design.h * secScale;
-  const secOx = 1205 - drawW / 2;
-  const secOy = Math.max(82, Math.round(290 - drawH / 2));
   const inset = (params.cover + design.stirrupBar.db / 2) * secScale;
-  const barR = Math.max(2.6, (design.mainBar.db / 2) * secScale);
-  const colCoverPx = Math.max(4, (params.cover + design.stirrupBar.db / 2) * elevScaleX);
+  const barR = Math.max(1.5, (design.mainBar.db / 2) * secScale);
+  const colCoverPx = Math.max(2, (params.cover + design.stirrupBar.db / 2) * elevScaleX);
 
   return (
     <g>
-      <g clipPath="url(#rc05-left-clip)">
+      <g>
         <g>
-      {/* === 1. COLUMN ELEVATION (LEFT) === */}
+      {/* === 1. COLUMN ELEVATION (LEFT, TRUE SCALE) === */}
       {layers.conc && (
         <g>
           {/* Top & Bottom Beam-Column Joint stubs */}
@@ -3263,7 +3713,7 @@ const Rc05ColumnContent: React.FC<{
       {/* Column Panel Subtitle */}
       {layers.text && (
         <g fontFamily="'Microsoft JhengHei', 'Noto Sans TC', sans-serif">
-          <text x="516" y="812" textAnchor="middle" fill={pal.textSub} fontSize="15" fontWeight="700">
+          <text x={elevX + elevW / 2} y={Math.max(812, elevY + elevH + jointH + 38)} textAnchor="middle" fill={pal.textSub} fontSize="15" fontWeight="700">
             柱鋼筋配置詳圖 · {design.label} ({design.sectionLabel} · {scaleLabel})
           </text>
         </g>
@@ -3271,8 +3721,8 @@ const Rc05ColumnContent: React.FC<{
         </g>
       </g>
 
-      {/* === 2. RIGHT PANEL: LARGE COLUMN CROSS-SECTION 剖面 A === */}
-      <g clipPath="url(#rc05-right-clip)">
+      {/* === 2. RIGHT PANEL: LARGE COLUMN CROSS-SECTION 剖面 A (TRUE SCALE) === */}
+      <g>
         <g>
         {layers.conc && (
           <rect
@@ -3361,7 +3811,7 @@ const Rc05ColumnContent: React.FC<{
         />
         {layers.symbol && (
           <SectionTitleBubble
-            x={1114}
+            x={secCx - 91}
             y={secOy + drawH + 80}
             title="剖面 A (柱斷面)"
             tag="A"
@@ -3371,16 +3821,16 @@ const Rc05ColumnContent: React.FC<{
         )}
         {layers.text && (
           <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" fontSize="12" fill={pal.text}>
-            <text x="1205" y={secOy + drawH + 124} textAnchor="middle" fill={pal.rebar} fontSize="12.5" fontWeight="700">
+            <text x={secCx} y={secOy + drawH + 124} textAnchor="middle" fill={pal.rebar} fontSize="12.5" fontWeight="700">
               主筋：{design.totalBars}-{design.mainBar.size} (Ast = {design.astProvided} cm²)
             </text>
-            <text x="1205" y={secOy + drawH + 148} textAnchor="middle" fill={pal.textSub}>
+            <text x={secCx} y={secOy + drawH + 148} textAnchor="middle" fill={pal.textSub}>
               圍束箍筋：{design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm ({design.legsX}×{design.legsY} 肢)
             </text>
-            <text x="1205" y={secOy + drawH + 172} textAnchor="middle" fill={pal.textSub}>
+            <text x={secCx} y={secOy + drawH + 172} textAnchor="middle" fill={pal.textSub}>
               中央箍筋：{design.stirrupBar.size}@{design.stirrupSpacingMidCm}cm
             </text>
-            <text x="1205" y={secOy + drawH + 200} textAnchor="middle" fill={pal.text} fontWeight="600">
+            <text x={secCx} y={secOy + drawH + 200} textAnchor="middle" fill={pal.text} fontWeight="600">
               Pu = {design.puKn} kN · Mu = {design.muKnm} kN·m · Vu = {design.vuKn} kN
             </text>
           </g>
@@ -3415,14 +3865,14 @@ export function getRc05SnapPoints(
   storyOrder?: string[],
   continuousJointSupports?: boolean[],
   continuousJointWidthsCm?: number[],
-  stackedElevationRows?: BeamElevationRowData[]
+  stackedElevationRows?: BeamElevationRowData[],
+  continuousJointAxisLabels?: Array<string | null>
 ): Rc05SnapPoint[] {
   const pts: Rc05SnapPoint[] = [];
   const pxPerCm = getPxPerCm(sheetSize, drawingScale);
   const frameSpec = RC05_SHEET_FRAMES[sheetSize];
   const borderInset = Math.round((frameSpec.marginMm / frameSpec.widthMm) * 1400);
   const innerInset = borderInset + 8;
-  const availElevW = Math.max(1080, 1400 - innerInset * 2 - 80);
 
   const pushRectSnaps = (rx: number, ry: number, rw: number, rh: number) => {
     const corners: Array<[number, number]> = [
@@ -3457,7 +3907,7 @@ export function getRc05SnapPoints(
       const activePage = pages[safeIdx];
       if (activePage) {
         for (const row of activePage.rows) {
-          for (const cx of BEAM_SECTION_COL_XS) {
+          for (const cx of activePage.colXs) {
             pushRectSnaps(cx - row.drawW / 2, row.topY, row.drawW, row.drawH);
             pts.push({ x: cx, y: row.topY + row.drawH / 2, kind: 'CEN', label: '中心 CEN' });
           }
@@ -3472,13 +3922,13 @@ export function getRc05SnapPoints(
               continuousSpans,
               continuousJointSupports,
               undefined,
+              continuousJointAxisLabels,
               continuousJointWidthsCm,
               storyOrder
             );
       const layout = computeBeamElevationLayout(
         design,
         resolvedRows,
-        availElevW,
         innerInset,
         pxPerCm
       );
@@ -3501,17 +3951,8 @@ export function getRc05SnapPoints(
       }
     }
   } else {
-    const H = design.lengthCm;
-    const safeH = Math.max(H, 100);
-    const safeB = Math.max(design.b, 30);
-    const targetElevH = Math.min(480, Math.max(330, H * pxPerCm));
-    const elevScaleY = targetElevH / safeH;
-    const elevScaleX = Math.min(Math.max(elevScaleY, 84 / safeB), 175 / safeB);
-    const elevW = design.b * elevScaleX;
-    const elevH = H * elevScaleY;
-    const elevX = Math.round(420 - elevW / 2);
-    const elevY = Math.round(415 - elevH / 2);
-    const loPx = Math.min(elevH * 0.45, design.loCm * elevScaleY);
+    const col = computeColumnTrueScaleLayout(design, pxPerCm);
+    const { elevX, elevY, elevW, elevH, loPx, secOx, secOy, secCx, drawW, drawH, secScale } = col;
 
     pushRectSnaps(elevX, elevY, elevW, elevH);
     for (const iy of [elevY + loPx, elevY + elevH - loPx]) {
@@ -3519,17 +3960,8 @@ export function getRc05SnapPoints(
       pts.push({ x: elevX + elevW, y: iy, kind: 'INT', label: '交點 INT' });
     }
 
-    const secScale = Math.min(
-      200 / Math.max(design.b, 30),
-      210 / Math.max(design.h, 30),
-      Math.max(pxPerCm, 145 / Math.max(design.b, design.h, 30))
-    );
-    const drawW = design.b * secScale;
-    const drawH = design.h * secScale;
-    const secOx = 1205 - drawW / 2;
-    const secOy = Math.max(82, Math.round(290 - drawH / 2));
     pushRectSnaps(secOx, secOy, drawW, drawH);
-    pts.push({ x: 1205, y: secOy + drawH / 2, kind: 'CEN', label: '中心 CEN' });
+    pts.push({ x: secCx, y: secOy + drawH / 2, kind: 'CEN', label: '中心 CEN' });
     for (const bc of design.barCoords) {
       pts.push({
         x: secOx + bc.x * secScale,

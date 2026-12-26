@@ -8,6 +8,7 @@ import {
   Hand,
   Magnet,
   Maximize2,
+  Minimize2,
   Minus,
   Moon,
   MousePointer2,
@@ -39,6 +40,7 @@ import {
   CadMarkupText,
   CadMeasurement,
   CadSheetEdits,
+  computeRc05CanvasBounds,
   DEFAULT_RC05_LAYERS,
   EMPTY_CAD_SHEET_EDITS,
   getPxPerCm,
@@ -87,12 +89,15 @@ interface EditorSnapshot {
 }
 
 interface RebarPreviewModalProps {
-  isOpen: boolean;
-  onClose: () => void;
+  /** When true, embeds the interactive CAD viewport directly inline without a separate preview popup */
+  inline?: boolean;
+  isOpen?: boolean;
+  onClose?: () => void;
   design: RebarDesignResult;
   continuousSpans?: BeamRebarDesignResult[];
   continuousJointSupports?: boolean[];
   continuousJointLabels?: Array<string | null>;
+  continuousJointAxisLabels?: Array<string | null>;
   continuousJointWidthsCm?: number[];
   stackedElevationRows?: BeamElevationRowData[];
   allBeamDesigns?: BeamRebarDesignResult[];
@@ -106,6 +111,8 @@ interface RebarPreviewModalProps {
   onChangeSheetSize?: (size: Rc05SheetSize) => void;
   drawingScale?: Rc05DrawingScale;
   onChangeDrawingScale?: (scale: Rc05DrawingScale) => void;
+  beamStyle?: Rc05BeamStyle;
+  onChangeBeamStyle?: (style: Rc05BeamStyle) => void;
   beamViewMode?: Rc05BeamViewMode;
   onChangeBeamViewMode?: (mode: Rc05BeamViewMode) => void;
   cadEdits?: CadSheetEdits;
@@ -252,12 +259,14 @@ function getSvgRootBBox(
 }
 
 export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
-  isOpen,
+  inline = false,
+  isOpen = true,
   onClose,
   design,
   continuousSpans,
   continuousJointSupports,
   continuousJointLabels,
+  continuousJointAxisLabels,
   continuousJointWidthsCm,
   stackedElevationRows,
   allBeamDesigns,
@@ -271,6 +280,8 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
   onChangeSheetSize,
   drawingScale: controlledDrawingScale,
   onChangeDrawingScale,
+  beamStyle: controlledBeamStyle,
+  onChangeBeamStyle,
   beamViewMode: controlledBeamViewMode,
   onChangeBeamViewMode,
   cadEdits,
@@ -282,6 +293,8 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
   onNextMember,
   memberPositionText,
 }) => {
+  const isVisible = inline ? true : isOpen;
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState<boolean>(false);
@@ -289,7 +302,12 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
 
   const [layers, setLayers] = useState<Rc05LayerVisibility>(DEFAULT_RC05_LAYERS);
   const [showUserLayer, setShowUserLayer] = useState<boolean>(true);
-  const [beamStyle, setBeamStyle] = useState<Rc05BeamStyle>('girder');
+  const [internalBeamStyle, setInternalBeamStyle] = useState<Rc05BeamStyle>('girder');
+  const beamStyle = controlledBeamStyle ?? internalBeamStyle;
+  const handleSetBeamStyle = (st: Rc05BeamStyle) => {
+    setInternalBeamStyle(st);
+    onChangeBeamStyle?.(st);
+  };
   const [theme, setTheme] = useState<Rc05ColorTheme>('cadDark');
 
   const [internalSheetSize, setInternalSheetSize] = useState<Rc05SheetSize>('A1');
@@ -349,7 +367,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
   const [gridSnapEnabled, setGridSnapEnabled] = useState<boolean>(false);
   const [orthoMode, setOrthoMode] = useState<boolean>(false);
   const [showLineweight, setShowLineweight] = useState<boolean>(true);
-  const [showProperties, setShowProperties] = useState<boolean>(true);
+  const [showProperties, setShowProperties] = useState<boolean>(() => !inline);
 
   // Crosshair, live coordinates & active OSNAP
   const [cursorScreen, setCursorScreen] = useState<{ x: number; y: number } | null>(null);
@@ -390,8 +408,65 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     '就緒。所有圖元皆可點選/窗選(右拖藍)/框選(左拖綠)與編輯！雙擊文字可修改，M=移動，Del=刪除，Ctrl+Z=復原'
   );
 
+  const cadRootRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const canvasBounds = useMemo(
+    () =>
+      computeRc05CanvasBounds({
+        design,
+        continuousSpans,
+        continuousJointSupports,
+        continuousJointLabels,
+        continuousJointAxisLabels,
+        continuousJointWidthsCm,
+        stackedElevationRows,
+        allBeamDesigns,
+        storyOrder,
+        sectionSheetIndex: safeSectionSheetIndex,
+        beamViewMode,
+        sheetSize,
+        drawingScale,
+        showBorder: layers.border,
+      }),
+    [
+      design,
+      continuousSpans,
+      continuousJointSupports,
+      continuousJointLabels,
+      continuousJointAxisLabels,
+      continuousJointWidthsCm,
+      stackedElevationRows,
+      allBeamDesigns,
+      storyOrder,
+      safeSectionSheetIndex,
+      beamViewMode,
+      sheetSize,
+      drawingScale,
+      layers.border,
+    ]
+  );
+  const vb = canvasBounds.viewBox;
+
+  // Native non-passive wheel zoom so scrolling inside the inline CAD viewport never scrolls the outer page
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !isVisible) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+      setZoom((z) => Math.min(12, Math.max(0.2, Number((z * factor).toFixed(3)))));
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, [isVisible]);
+
+  // Auto-frame true-scale drawing extents when scale, paper size, or border visibility changes
+  useEffect(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, [drawingScale, sheetSize, layers.border]);
 
   const pushUndoSnapshot = useCallback(() => {
     setUndoStack((prev) => [
@@ -407,7 +482,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
 
   // Index EVERY drawable primitive inside the rendered SVG sheet so 100% of objects are selectable & editable
   useLayoutEffect(() => {
-    if (!isOpen || !svgRef.current) return;
+    if (!isVisible || !svgRef.current) return;
     const svg = svgRef.current;
     const nodes = svg.querySelectorAll<SVGGraphicsElement>(
       'line, rect, path, circle, polygon, polyline, text'
@@ -454,7 +529,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     });
     setCadEntities(list);
   }, [
-    isOpen,
+    isVisible,
     design,
     params,
     beamStyle,
@@ -567,13 +642,13 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
 
   // Clear only transient interaction boxes when reopening modal (keep all edits, zoom & pan intact!)
   useEffect(() => {
-    if (isOpen) {
+    if (isVisible) {
       setDraftStart(null);
       setMoveBasePt(null);
       setSelectionBox(null);
       setZoomBox(null);
     }
-  }, [isOpen]);
+  }, [isVisible]);
 
   const onChangeCadEditsRef = useRef(onChangeCadEdits);
   onChangeCadEditsRef.current = onChangeCadEdits;
@@ -608,7 +683,8 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
       storyOrder,
       continuousJointSupports,
       continuousJointWidthsCm,
-      stackedElevationRows
+      stackedElevationRows,
+      continuousJointAxisLabels
     );
     const extras: Rc05SnapPoint[] = [];
     for (const ln of userLines) {
@@ -624,6 +700,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     continuousJointSupports,
     continuousJointWidthsCm,
     stackedElevationRows,
+    continuousJointAxisLabels,
     sheetSize,
     beamViewMode,
     allBeamDesigns,
@@ -743,11 +820,19 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
 
   // Keyboard shortcuts
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isVisible) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isTyping =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+
+      // When embedded inline (not fullscreen), only intercept shortcuts while CAD viewport is hovered or focused
+      if (inline && !isFullscreen) {
+        const insideCad =
+          cursorScreen !== null ||
+          Boolean(cadRootRef.current && document.activeElement && cadRootRef.current.contains(document.activeElement));
+        if (!insideCad) return;
+      }
 
       if (e.key === 'Escape') {
         if (pendingTextPt || editingTextEntityId) {
@@ -772,7 +857,11 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
           setCmdLog('*取消* — 已取消選取並切回選取模式 (SELECT)。');
           return;
         }
-        onClose();
+        if (inline) {
+          if (isFullscreen) setIsFullscreen(false);
+        } else {
+          onClose?.();
+        }
         return;
       }
 
@@ -823,12 +912,12 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
         e.preventDefault();
         handleUndo();
       } else if (e.key === '+' || e.key === '=') {
-        setZoom((z) => Math.min(6, Number((z * 1.18).toFixed(2))));
+        setZoom((z) => Math.min(12, Number((z * 1.18).toFixed(2))));
       } else if (e.key === '-') {
-        setZoom((z) => Math.max(0.35, Number((z / 1.18).toFixed(2))));
+        setZoom((z) => Math.max(0.2, Number((z / 1.18).toFixed(2))));
       } else if (e.key === '0') {
         resetView();
-        setCmdLog('ZOOM EXTENTS：已適應圖紙視窗範圍。');
+        setCmdLog('ZOOM EXTENTS：已適應全圖範圍。');
       } else if (e.key === 'ArrowLeft') {
         if (isBeamSectionsMode) {
           if (safeSectionSheetIndex > 0) handleSetSectionSheetIndex(safeSectionSheetIndex - 1);
@@ -848,7 +937,10 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    isOpen,
+    isVisible,
+    inline,
+    isFullscreen,
+    cursorScreen,
     onClose,
     resetView,
     isBeamSectionsMode,
@@ -871,7 +963,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     handleDeleteSelected,
   ]);
 
-  if (!isOpen) return null;
+  if (!isVisible) return null;
 
   const clientToSvgPoint = (clientX: number, clientY: number): SvgPoint | null => {
     const svg = svgRef.current;
@@ -884,8 +976,8 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     return {
-      x: ((clientX - rect.left) / rect.width) * 1400,
-      y: ((clientY - rect.top) / rect.height) * 960,
+      x: vb.x + ((clientX - rect.left) / rect.width) * vb.w,
+      y: vb.y + ((clientY - rect.top) / rect.height) * vb.h,
     };
   };
 
@@ -927,12 +1019,6 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     const dx = (ov?.dx ?? 0) * sf;
     const dy = (ov?.dy ?? 0) * sf;
     return { x: ent.x + dx, y: ent.y + dy, w: Math.max(ent.w, 1), h: Math.max(ent.h, 1) };
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
-    setZoom((z) => Math.min(6, Math.max(0.35, Number((z * factor).toFixed(3)))));
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1228,15 +1314,18 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     if (zoomBox && viewportRef.current) {
       const bw = Math.abs(zoomBox.end.x - zoomBox.start.x);
       const bh = Math.abs(zoomBox.end.y - zoomBox.start.y);
-      if (bw > 15 && bh > 15) {
+      if (bw > 10 && bh > 10) {
         const cx = (zoomBox.start.x + zoomBox.end.x) / 2;
         const cy = (zoomBox.start.y + zoomBox.end.y) / 2;
-        const targetZoom = Math.min(5.5, Math.max(1.1, Math.min(1400 / bw, 960 / bh) * 0.9));
+        const vbAspect = vb.w / Math.max(vb.h, 1);
+        const targetZoom = Math.min(10, Math.max(1.1, Math.min(vb.w / bw, vb.h / bh) * 0.9));
         const vpRect = viewportRef.current.getBoundingClientRect();
-        const baseW = Math.min(vpRect.width - 24, (vpRect.height - 24) * (1400 / 960));
-        const baseH = baseW * (960 / 1400);
-        const offsetX = ((700 - cx) / 1400) * baseW * targetZoom;
-        const offsetY = ((480 - cy) / 960) * baseH * targetZoom;
+        const baseW = Math.min(vpRect.width, vpRect.height * vbAspect);
+        const baseH = baseW / vbAspect;
+        const vbCx = vb.x + vb.w / 2;
+        const vbCy = vb.y + vb.h / 2;
+        const offsetX = ((vbCx - cx) / vb.w) * baseW * targetZoom;
+        const offsetY = ((vbCy - cy) / vb.h) * baseH * targetZoom;
         setZoom(Number(targetZoom.toFixed(2)));
         setPan({ x: offsetX, y: offsetY });
         setCmdLog(`ZOOM WINDOW：已放大至 ${Math.round(targetZoom * 100)}%。`);
@@ -1451,7 +1540,13 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     if (theme === 'cadDark') {
       const darkToPrint: Array<[RegExp, string]> = [
         [/#080b10/gi, '#ffffff'],
+        [/#000000/gi, '#ffffff'],
         [/rgba\(\s*15\s*,\s*23\s*,\s*42\s*,\s*0\.55\s*\)/gi, '#f8fafc'],
+        [/#ffff00/gi, '#b45309'],
+        [/#ff00ff/gi, '#a21caf'],
+        [/#ff0000/gi, '#dc2626'],
+        [/#00ff00/gi, '#15803d'],
+        [/#00ffff/gi, '#0369a1'],
         [/#22c55e/gi, '#166534'],
         [/#e845f5/gi, '#86198f'],
         [/#d946ef/gi, '#6b21a8'],
@@ -1902,12 +1997,20 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
     { id: 'text', label: '文字標註', shortcut: 'T', icon: Type },
   ];
 
+  const isModalFrame = !inline || isFullscreen;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-[#161a1f] text-slate-100 select-none"
-      role="dialog"
-      aria-modal="true"
-      aria-label="AutoCAD 配筋圖繪圖預覽視窗"
+      ref={cadRootRef}
+      tabIndex={-1}
+      className={
+        isModalFrame
+          ? 'fixed inset-0 z-50 flex flex-col bg-[#161a1f] text-slate-100 select-none outline-none'
+          : 'rounded-md overflow-hidden border border-[#343d48] flex flex-col bg-[#161a1f] text-slate-100 select-none h-[720px] xl:h-[780px] outline-none'
+      }
+      role={isModalFrame ? 'dialog' : 'region'}
+      aria-modal={isModalFrame ? true : undefined}
+      aria-label="AutoCAD 配筋圖真實比例繪圖視窗"
     >
       {/* 1. Top AutoCAD Application Ribbon Bar */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#212830] border-b border-[#343d48]">
@@ -2062,7 +2165,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
               <div className="flex items-center rounded bg-[#181d23] p-0.5 border border-[#3a4450]">
                 <button
                   type="button"
-                  onClick={() => setBeamStyle('girder')}
+                  onClick={() => handleSetBeamStyle('girder')}
                   className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
                     beamStyle === 'girder'
                       ? 'bg-cyan-500/20 text-cyan-300 font-medium'
@@ -2073,7 +2176,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setBeamStyle('secondary')}
+                  onClick={() => handleSetBeamStyle('secondary')}
                   className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
                     beamStyle === 'secondary'
                       ? 'bg-cyan-500/20 text-cyan-300 font-medium'
@@ -2125,14 +2228,35 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
             <Download className="w-3.5 h-3.5" />
             <span>匯出 DXF</span>
           </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded bg-[#2c3440] text-slate-300 hover:bg-red-600/80 hover:text-white"
-            title="關閉繪圖視窗 (Esc)"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {inline ? (
+            <button
+              type="button"
+              onClick={() => setIsFullscreen((f) => !f)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-[#2c3440] text-slate-200 hover:bg-cyan-500/25 hover:text-cyan-200"
+              title={isFullscreen ? '退出全螢幕 (Esc)' : '全螢幕檢視 CAD 視窗'}
+            >
+              {isFullscreen ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span>退出全螢幕</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>全螢幕</span>
+                </>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onClose?.()}
+              className="p-1 rounded bg-[#2c3440] text-slate-300 hover:bg-red-600/80 hover:text-white"
+              title="關閉繪圖視窗 (Esc)"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -2229,10 +2353,9 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
           </button>
         </div>
 
-        {/* Center AutoCAD Drawing Canvas */}
+        {/* Center AutoCAD Drawing Canvas (True-Scale Model/Paper Space) */}
         <div
           ref={viewportRef}
-          onWheel={handleWheel}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
@@ -2256,13 +2379,14 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
               transformOrigin: 'center center',
               transition: isPanning ? 'none' : 'transform 60ms linear',
             }}
-            className="h-full max-h-[92vh] max-w-full aspect-[1400/960] shadow-2xl"
+            className="w-full h-full"
           >
             <Rc05RebarSheetSvg
               design={design}
               continuousSpans={continuousSpans}
               continuousJointSupports={continuousJointSupports}
               continuousJointLabels={continuousJointLabels}
+              continuousJointAxisLabels={continuousJointAxisLabels}
               continuousJointWidthsCm={continuousJointWidthsCm}
               stackedElevationRows={stackedElevationRows}
               allBeamDesigns={allBeamDesigns}
@@ -2532,15 +2656,26 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
 
       {/* 5. AutoCAD Bottom Status Bar */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1 bg-[#1b2128] border-t border-[#2e3640] text-[11px] font-mono">
-        <div className="flex items-center gap-3 text-slate-300 tabular-nums">
-          <span className="min-w-[195px]">
+        <div className="flex flex-wrap items-center gap-2.5 text-slate-300 tabular-nums">
+          <span className="min-w-[185px]">
             {cursorSvg
               ? `X: ${svgUnitsToCm(cursorSvg.x).toFixed(1)}  Y: ${svgUnitsToCm(960 - cursorSvg.y).toFixed(1)} cm`
               : 'X: ---  Y: --- cm'}
           </span>
           <span className="text-slate-500">|</span>
-          <span className="text-amber-300">比例 1:{drawingScale}</span>
+          <span className="text-amber-300 font-semibold">真實比例 1:{drawingScale}</span>
           <span className="text-cyan-300">圖框 {sheetSize}</span>
+          {layers.border && (
+            <span
+              className={
+                canvasBounds.overflowsSheet
+                  ? 'px-1.5 py-0.5 rounded-xs bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[10px]'
+                  : 'px-1.5 py-0.5 rounded-xs bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px]'
+              }
+            >
+              {canvasBounds.overflowsSheet ? `超出 ${sheetSize} 圖框（未縮放）` : `符合 ${sheetSize} 圖框`}
+            </span>
+          )}
           {activeSnap && <span className="text-emerald-400">鎖點：{activeSnap.label}</span>}
         </div>
 
@@ -2626,7 +2761,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
           <div className="flex items-center rounded-xs bg-[#232a33] border border-[#343d48] overflow-hidden ml-1">
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.max(0.35, Number((z / 1.18).toFixed(2))))}
+              onClick={() => setZoom((z) => Math.max(0.2, Number((z / 1.18).toFixed(2))))}
               className="px-1.5 py-0.5 text-slate-300 hover:bg-slate-700"
               title="縮小 (-)"
             >
@@ -2642,7 +2777,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.min(6, Number((z * 1.18).toFixed(2))))}
+              onClick={() => setZoom((z) => Math.min(12, Number((z * 1.18).toFixed(2))))}
               className="px-1.5 py-0.5 text-slate-300 hover:bg-slate-700"
               title="放大 (+)"
             >
