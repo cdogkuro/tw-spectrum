@@ -517,16 +517,16 @@ export const BeamDetailingSettingsModal: React.FC<BeamDetailingSettingsModalProp
           <circle cx={g1L + 12} cy={(beamTop + beamBot) / 2} r={2.6} fill="#38bdf8" stroke="none" />
         </g>
 
-        {/* White Longitudinal Rebars (Top 90° downward hook in exterior girder, Bottom straight into exterior girder) */}
+        {/* White Longitudinal Rebars (Top 90° downward hook & staggered Bottom 90° upward hook in exterior support) */}
         <g stroke="#e2e8f0" strokeWidth="1.5" fill="none">
-          {/* Top L1 continuous + 90° downward hook in exterior girder */}
-          <path d={`M ${g1L + 6} ${beamBot - 7} L ${g1L + 6} ${beamTop + 10} Q ${g1L + 6} ${beamTop + 6} ${g1L + 10} ${beamTop + 6} L ${endR} ${beamTop + 6}`} />
+          {/* Top L1 continuous + 90° downward hook in exterior support */}
+          <path d={`M ${g1L + 6} ${beamTop + 26} L ${g1L + 6} ${beamTop + 10} Q ${g1L + 6} ${beamTop + 6} ${g1L + 10} ${beamTop + 6} L ${endR} ${beamTop + 6}`} />
           {/* Top L2 cutoffs */}
-          <line x1={g1L + 11} y1={beamTop + 11.5} x2={topAEnd} y2={beamTop + 11.5} />
+          <line x1={g1L + 12} y1={beamTop + 11.5} x2={topAEnd} y2={beamTop + 11.5} />
           <line x1={topB1L} y1={beamTop + 11.5} x2={topB1R} y2={beamTop + 11.5} />
           <line x1={topB2L} y1={beamTop + 11.5} x2={endR} y2={beamTop + 11.5} />
-          {/* Bottom L1 continuous straight into exterior girder */}
-          <line x1={g1L + 8} y1={beamBot - 6} x2={endR} y2={beamBot - 6} />
+          {/* Bottom L1 continuous + staggered 90° upward hook in exterior support */}
+          <path d={`M ${g1L + 9} ${beamBot - 24} L ${g1L + 9} ${beamBot - 10} Q ${g1L + 9} ${beamBot - 6} ${g1L + 13} ${beamBot - 6} L ${endR} ${beamBot - 6}`} />
           {/* Bottom L2 midspan segments */}
           <line x1={botCEnd} y1={beamBot - 11.5} x2={botD1L} y2={beamBot - 11.5} />
           <line x1={botD2L} y1={beamBot - 11.5} x2={botD2R} y2={beamBot - 11.5} />

@@ -2557,10 +2557,6 @@ const Rc05BeamContent: React.FC<{
         };
         const buildLeftBotHookStart = (yBar: number, inset: number, riseY: number, r = hookBendR1): string => {
           const cx = colLeftOuterX(yBar) + inset * lenLeft;
-          // Secondary beam (小梁) bottom bar anchors straight into exterior supporting girder (no upward hook)
-          if (isSecondaryBeam) {
-            return `M ${cx} ${yBar}`;
-          }
           const rr = Math.min(r, hookBendR1);
           const tx = cx - riseY * sLeft;
           const ty = yBar - riseY;
@@ -2570,10 +2566,6 @@ const Rc05BeamContent: React.FC<{
         };
         const buildRightBotHookEnd = (yBar: number, inset: number, riseY: number, r = hookBendR1): string => {
           const cx = colRightOuterX(yBar) - inset * lenRight;
-          // Secondary beam (小梁) bottom bar anchors straight into exterior supporting girder (no upward hook)
-          if (isSecondaryBeam) {
-            return `L ${cx} ${yBar}`;
-          }
           const rr = Math.min(r, hookBendR1);
           const tx = cx - riseY * sRight;
           const ty = yBar - riseY;
