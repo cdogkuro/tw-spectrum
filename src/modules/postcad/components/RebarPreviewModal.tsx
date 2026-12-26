@@ -504,8 +504,8 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
 
       const isText = el.tagName.toLowerCase() === 'text';
 
-      // Save base attributes once; ALWAYS refresh data-orig-text from React's fresh render
-      // whenever the text has not been manually overridden by the user (fixes stale numbers on param/ratio changes!)
+      // Save base attributes once; ALWAYS refresh non-overridden attributes (especially transform & text)
+      // from React's fresh render so sheet-size/scale/ratio changes never revert rotated text or labels!
       if (!el.hasAttribute('data-orig-saved')) {
         el.setAttribute('data-orig-saved', '1');
         el.setAttribute('data-orig-transform', el.getAttribute('transform') || '');
@@ -515,8 +515,17 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
         el.setAttribute('data-orig-fs', el.getAttribute('font-size') || '');
         el.setAttribute('data-orig-text', isText ? el.textContent || '' : '');
         el.setAttribute('data-orig-display', el.style.display || '');
-      } else if (isText && el.getAttribute('data-cad-text-overridden') !== '1') {
-        el.setAttribute('data-orig-text', el.textContent || '');
+      } else {
+        if (el.getAttribute('data-cad-transform-overridden') !== '1') {
+          el.setAttribute('data-orig-transform', el.getAttribute('transform') || '');
+        }
+        el.setAttribute('data-orig-stroke', el.getAttribute('stroke') || '');
+        el.setAttribute('data-orig-fill', el.getAttribute('fill') || '');
+        el.setAttribute('data-orig-sw', el.getAttribute('stroke-width') || '');
+        el.setAttribute('data-orig-fs', el.getAttribute('font-size') || '');
+        if (isText && el.getAttribute('data-cad-text-overridden') !== '1') {
+          el.setAttribute('data-orig-text', el.textContent || '');
+        }
       }
 
       const bbox = getSvgRootBBox(el, svg);
@@ -573,16 +582,20 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
         el.style.display = ent.origDisplay;
       }
 
-      // Translation (dx, dy)
+      // Translation (dx, dy) — ONLY mutate transform when explicitly moved or reverting a move!
       const dx = ov?.dx ?? 0;
       const dy = ov?.dy ?? 0;
       if (dx !== 0 || dy !== 0) {
+        el.setAttribute('data-cad-transform-overridden', '1');
         const prefix = ent.origTransform ? `${ent.origTransform} ` : '';
         el.setAttribute('transform', `${prefix}translate(${dx.toFixed(2)}, ${dy.toFixed(2)})`);
-      } else if (ent.origTransform) {
-        el.setAttribute('transform', ent.origTransform);
-      } else {
-        el.removeAttribute('transform');
+      } else if (el.getAttribute('data-cad-transform-overridden') === '1') {
+        el.removeAttribute('data-cad-transform-overridden');
+        if (ent.origTransform) {
+          el.setAttribute('transform', ent.origTransform);
+        } else {
+          el.removeAttribute('transform');
+        }
       }
 
       // Color override

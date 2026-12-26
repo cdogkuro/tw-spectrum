@@ -103,7 +103,9 @@ const BeamSectionSvg: React.FC<{
   const extGap = 4.0;
   const dimBotOff = Math.max(17, Math.min(24, Math.round(h * 0.36)));
   const dimRightOff = Math.max(17, Math.min(24, Math.round(b * 0.52)));
-  const dotR = Math.max(1.2, Math.min(2.0, Math.min(b, h) * 0.04));
+  const tickHalf = Math.max(1.8, Math.min(3.2, Math.min(b, h) * 0.065));
+  const extOver = Math.max(2.2, Math.min(3.6, tickHalf * 1.15));
+  const dimOver = Math.max(2.0, Math.min(3.2, tickHalf * 1.05));
   const dimFs = Math.max(8.5, Math.min(12.0, Math.min(b, h) * 0.25));
 
   // Isotropic true-cm SVG coordinate space (1 unit = 1 cm) so aspect ratio b:h is always exact
@@ -113,8 +115,8 @@ const BeamSectionSvg: React.FC<{
   const padB = 10;
   const ox = padL + slabExt;
   const oy = padT;
-  const svgW = ox + b + slabExt + dimRightOff + dotR + padR;
-  const svgH = oy + h + dimBotOff + dotR + padB;
+  const svgW = ox + b + slabExt + dimRightOff + extOver + padR;
+  const svgH = oy + h + dimBotOff + extOver + padB;
 
   const inset = Math.min(b * 0.22, h * 0.22, cover);
   const dTop1 = zone.topBar.db;
@@ -148,7 +150,10 @@ const BeamSectionSvg: React.FC<{
   const xDimRight = ox + b + slabExt + dimRightOff;
   const rightNumX = xDimRight - 3.6;
   const rightNumY = oy + h / 2;
-  const sw = Math.max(0.55, Math.min(1.1, Math.max(b, h) / 78));
+  const swConc = 0.50;
+  const swStirrup = 0.42;
+  const swDim = 0.30;
+  const swTick = 0.48;
 
   const topStr =
     zone.topLayers[1] > 0
@@ -170,7 +175,7 @@ const BeamSectionSvg: React.FC<{
 
         {/* Magenta open-ended T-beam concrete outline with slab shoulders */}
         {layers.conc && (
-          <g stroke="#ff00ff" strokeWidth={sw} fill="none" strokeLinejoin="miter">
+          <g stroke="#ff00ff" strokeWidth={swConc} fill="none" strokeLinejoin="miter">
             <line x1={ox - slabExt} y1={oy} x2={ox + b + slabExt} y2={oy} />
             <polyline
               points={`${ox - slabExt},${oy + slabH} ${ox},${oy + slabH} ${ox},${oy + h} ${ox + b},${oy + h} ${ox + b},${oy + slabH} ${ox + b + slabExt},${oy + slabH}`}
@@ -188,7 +193,7 @@ const BeamSectionSvg: React.FC<{
             rx={1.2}
             fill="none"
             stroke="#00ff00"
-            strokeWidth={sw * 0.95}
+            strokeWidth={swStirrup}
           />
         )}
 
@@ -208,20 +213,24 @@ const BeamSectionSvg: React.FC<{
           </g>
         )}
 
-        {/* Green dot-ended dimensions: b at bottom & rotated -90° h on right */}
+        {/* Green 45° architectural tick-slash dimensions: b at bottom & rotated -90° h on right */}
         {layers.dim && (
-          <g stroke="#00ff00" strokeWidth={sw * 0.85} fill="#00ff00">
-            <line x1={ox} y1={oy + h + extGap} x2={ox} y2={yDimBot} />
-            <line x1={ox + b} y1={oy + h + extGap} x2={ox + b} y2={yDimBot} />
-            <line x1={ox} y1={yDimBot} x2={ox + b} y2={yDimBot} />
-            <circle cx={ox} cy={yDimBot} r={dotR} stroke="none" />
-            <circle cx={ox + b} cy={yDimBot} r={dotR} stroke="none" />
+          <g stroke="#00ff00" fill="none" strokeLinecap="round">
+            <g strokeWidth={swDim}>
+              <line x1={ox} y1={oy + h + extGap} x2={ox} y2={yDimBot + extOver} />
+              <line x1={ox + b} y1={oy + h + extGap} x2={ox + b} y2={yDimBot + extOver} />
+              <line x1={ox - dimOver} y1={yDimBot} x2={ox + b + dimOver} y2={yDimBot} />
 
-            <line x1={xDimRightExt} y1={oy} x2={xDimRight} y2={oy} />
-            <line x1={xDimRightExt} y1={oy + h} x2={xDimRight} y2={oy + h} />
-            <line x1={xDimRight} y1={oy} x2={xDimRight} y2={oy + h} />
-            <circle cx={xDimRight} cy={oy} r={dotR} stroke="none" />
-            <circle cx={xDimRight} cy={oy + h} r={dotR} stroke="none" />
+              <line x1={xDimRightExt} y1={oy} x2={xDimRight + extOver} y2={oy} />
+              <line x1={xDimRightExt} y1={oy + h} x2={xDimRight + extOver} y2={oy + h} />
+              <line x1={xDimRight} y1={oy - dimOver} x2={xDimRight} y2={oy + h + dimOver} />
+            </g>
+            <g strokeWidth={swTick}>
+              <line x1={ox - tickHalf} y1={yDimBot + tickHalf} x2={ox + tickHalf} y2={yDimBot - tickHalf} />
+              <line x1={ox + b - tickHalf} y1={yDimBot + tickHalf} x2={ox + b + tickHalf} y2={yDimBot - tickHalf} />
+              <line x1={xDimRight - tickHalf} y1={oy + tickHalf} x2={xDimRight + tickHalf} y2={oy - tickHalf} />
+              <line x1={xDimRight - tickHalf} y1={oy + h + tickHalf} x2={xDimRight + tickHalf} y2={oy + h - tickHalf} />
+            </g>
           </g>
         )}
 

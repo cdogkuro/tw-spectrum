@@ -3080,4 +3080,81 @@ export function computeGirderCutoffPlan(
   });
 }
 
+interface ParsedBeamSectionMemberKey {
+  prefixGroup: number; // 0: Girder (G/FG/...), 1: Uppercase Beam (B/FB/...), 2: Secondary (b/SB/sb/...), 3: Other
+  prefix: string;
+  secNum: number;
+  secRaw: string;
+  memberNum: number;
+}
+
+function parseBeamSectionAndMemberKey(beam: BeamRebarDesignResult): ParsedBeamSectionMemberKey {
+  const firstPart = (beam.label || '').split('+')[0].trim();
+  // Pattern: "<sectionName>-<memberId>" (e.g. "G2-159", "B1-163", "b1-164")
+  const hyphenMatch = firstPart.match(/^(.+?)-(\d+)$/);
+  const secRaw = hyphenMatch ? hyphenMatch[1].trim() : firstPart;
+  let memberNum = hyphenMatch ? Number(hyphenMatch[2]) : Number.NaN;
+
+  if (!Number.isFinite(memberNum)) {
+    const fidMatch = String(beam.frameId || '').match(/(\d+)/);
+    memberNum = fidMatch ? Number(fidMatch[1]) : Number.MAX_SAFE_INTEGER;
+  }
+
+  // Split section token into alphabetical prefix + numeric index (e.g. "G2" -> "G", 2; "b1" -> "b", 1)
+  const secMatch = secRaw.match(/^([A-Za-z]+)(\d*)$/);
+  const prefix = secMatch ? secMatch[1] : secRaw;
+  const secNum = secMatch && secMatch[2] ? Number(secMatch[2]) : Number.MAX_SAFE_INTEGER;
+
+  let prefixGroup = 3;
+  if (/^(?:G|FG|RG|WG|TG|CG)$/.test(prefix)) {
+    prefixGroup = 0;
+  } else if (/^(?:B|FB|RB|WB|TB|CB)$/.test(prefix)) {
+    prefixGroup = 1;
+  } else if (/^(?:b|sb|SB|fb|rb|sub|SUB)$/.test(prefix)) {
+    prefixGroup = 2;
+  }
+
+  return { prefixGroup, prefix, secNum, secRaw, memberNum };
+}
+
+/**
+ * Deterministic structural comparator for beam cross-section schedules:
+ * 1) Story (preserving storyOrder),
+ * 2) Section type & name (case-sensitive: G1..Gn -> B1..Bn -> b1..bn, then b×h dimensions),
+ * 3) Numeric member/element ID (桿件編號).
+ */
+export function compareBeamDesignsBySectionAndMember(
+  a: BeamRebarDesignResult,
+  b: BeamRebarDesignResult,
+  storyRank?: Map<string, number>
+): number {
+  if (a.story !== b.story) {
+    const ra = storyRank?.get(a.story);
+    const rb = storyRank?.get(b.story);
+    if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb;
+    const cmpStory = a.story.localeCompare(b.story, undefined, { numeric: true, sensitivity: 'base' });
+    if (cmpStory !== 0) return cmpStory;
+  }
+
+  const ka = parseBeamSectionAndMemberKey(a);
+  const kb = parseBeamSectionAndMemberKey(b);
+
+  if (ka.prefixGroup !== kb.prefixGroup) return ka.prefixGroup - kb.prefixGroup;
+  if (ka.prefix !== kb.prefix) {
+    return ka.prefix < kb.prefix ? -1 : 1;
+  }
+  if (ka.secNum !== kb.secNum) return ka.secNum - kb.secNum;
+  if (ka.secRaw !== kb.secRaw) {
+    const cmpSec = ka.secRaw.localeCompare(kb.secRaw, undefined, { numeric: true, sensitivity: 'variant' });
+    if (cmpSec !== 0) return cmpSec;
+  }
+  if (a.b !== b.b) return a.b - b.b;
+  if (a.h !== b.h) return a.h - b.h;
+  if (ka.memberNum !== kb.memberNum) return ka.memberNum - kb.memberNum;
+
+  const cmpLabel = a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'variant' });
+  if (cmpLabel !== 0) return cmpLabel;
+  return a.frameId.localeCompare(b.frameId, undefined, { numeric: true });
+}
+
 
