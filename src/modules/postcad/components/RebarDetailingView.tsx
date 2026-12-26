@@ -12,6 +12,7 @@ import {
   Plus,
   Rows3,
   Search,
+  SlidersHorizontal,
   Table2,
 } from 'lucide-react';
 import {
@@ -33,15 +34,19 @@ import {
   buildRebarDesignFromMidas,
   buildStackedBeamElevationRows,
   ColumnRebarDesignResult,
+  computeBeamStirrupEndZoneCm,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
   DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM,
+  DEFAULT_BEAM_DETAILING_SETTINGS,
   designMemberRebar,
   findContinuousBeamChain,
+  getBeamDetailingRatios,
   getGoverningEnvelopeResults,
   isTopRoofStory,
   STIRRUP_SPACING_CANDIDATES_CM,
 } from '../utils/twConcreteCode';
+import { BeamDetailingSettingsModal } from './BeamDetailingSettingsModal';
 import {
   ColumnScheduleCadView,
   FrameElevationCadView,
@@ -258,6 +263,7 @@ const BeamElevationCadSvg: React.FC<{
   stackedElevationRows?: BeamElevationRowData[];
   storyOrder?: string[];
   params: ConcreteDesignParams;
+  beamStyle?: Rc05BeamStyle;
   layers: CadLayerVisibility;
 }> = ({
   design,
@@ -269,6 +275,7 @@ const BeamElevationCadSvg: React.FC<{
   stackedElevationRows,
   storyOrder,
   params,
+  beamStyle = 'girder',
   layers,
 }) => {
   const fallbackSpans =
@@ -492,8 +499,8 @@ const BeamElevationCadSvg: React.FC<{
             const sp = row.spans[i];
             const spLen = Math.max(sp.lengthCm, 50);
             const spW = spLen * scaleX;
-            const endCm = Math.min(sp.endZoneLengthCm, Math.floor(spLen * 0.42));
-            const endPx = Math.max(Math.min(spW * 0.28, 56), Math.min(spW * 0.36, endCm * scaleX));
+            const endCm = computeBeamStirrupEndZoneCm(sp, params, beamStyle);
+            const endPx = Math.min(spW * 0.46, endCm * scaleX);
             spanBoxes.push({ span: sp, x: cx, w: spW, endCm, endPx });
             cx += spW;
           }
@@ -570,10 +577,16 @@ const BeamElevationCadSvg: React.FC<{
             return `L ${hx - r} ${yBar} Q ${hx} ${yBar} ${hx - (r * sR) / lenR} ${yBar - r / lenR} L ${hx - riseY * sR} ${yBar - riseY}`;
           };
 
-          const cutoffPlans = computeGirderCutoffPlan(row.spans, jSup, params, {
-            leftContinues: rowLeftCont,
-            rightContinues: rowRightCont,
-          });
+          const cutoffPlans = computeGirderCutoffPlan(
+            row.spans,
+            jSup,
+            params,
+            {
+              leftContinues: rowLeftCont,
+              rightContinues: rowRightCont,
+            },
+            beamStyle
+          );
           const allTopL2 = cutoffPlans.every((p) => p.leftHasTopL2 && p.midHasTopLayer2 && p.rightHasTopL2);
           const allBotL2 = cutoffPlans.every((p) => p.leftHasBotL2 && p.midHasBotLayer2 && p.rightHasBotL2);
           const renderHook = (xCut: number, yBar: number, dxSign: 1 | -1, dySign: 1 | -1, k: string) => (
@@ -1417,6 +1430,8 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   const [storyFilter, setStoryFilter] = useState<string>('ALL');
   const [inlineDrawingMode, setInlineDrawingMode] = useState<'rc05' | 'classic'>('rc05');
   const [inlineBeamStyle, setInlineBeamStyle] = useState<Rc05BeamStyle>('girder');
+  const [isDetailingSettingsOpen, setIsDetailingSettingsOpen] = useState<boolean>(false);
+  const [detailingSettingsTab, setDetailingSettingsTab] = useState<Rc05BeamStyle>('girder');
   const [beamViewMode, setBeamViewMode] = useState<Rc05BeamViewMode>('elevation');
   const [sectionSheetIndex, setSectionSheetIndex] = useState<number>(0);
   const [sheetSize, setSheetSize] = useState<Rc05SheetSize>('A1');
@@ -1741,6 +1756,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
         ? { mode: 'sections', allBeamDesigns, storyOrder }
         : {
             mode: 'elevation',
+            beamStyle: inlineBeamStyle,
             storyOrder,
             continuousJointSupports,
             continuousJointLabels,
@@ -2097,6 +2113,26 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                 >
                   不歸整 (原值)
                 </button>
+                <span className="h-4 w-px bg-slate-700/80 mx-0.5 hidden sm:inline-block" />
+                {(() => {
+                  const r = getBeamDetailingRatios(params, inlineBeamStyle);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailingSettingsTab(inlineBeamStyle);
+                        setIsDetailingSettingsOpen(true);
+                      }}
+                      title="設定大梁／小梁主筋截斷點 (a, b, c, d) 與梁肋筋配置範圍 (e, f)"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/50 text-amber-200 hover:bg-amber-500/25 transition-colors font-mono"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      <span>
+                        截斷/箍筋設定 ({inlineBeamStyle === 'girder' ? '大梁' : '小梁'} a={r.topOuterRatio.toFixed(3)} b={r.topInnerRatio.toFixed(3)} c={r.botOuterRatio.toFixed(3)} d={r.botInnerRatio.toFixed(3)} e={r.stirrupEndRatio.toFixed(3)})
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
             </div>
           );
@@ -2720,6 +2756,10 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                         onChangeBeamStyle={setInlineBeamStyle}
                         beamViewMode={beamViewMode}
                         onChangeBeamViewMode={setBeamViewMode}
+                        onOpenDetailingSettings={(tab) => {
+                          setDetailingSettingsTab(tab);
+                          setIsDetailingSettingsOpen(true);
+                        }}
                         cadEdits={cadEditsByFrame[activeSheetCadKey] ?? EMPTY_CAD_SHEET_EDITS}
                         onChangeCadEdits={(nextEdits) => {
                           if (!activeSheetCadKey) return;
@@ -2750,6 +2790,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                         stackedElevationRows={stackedElevationRows}
                         storyOrder={storyOrder}
                         params={params}
+                        beamStyle={inlineBeamStyle}
                         layers={layers}
                       />
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -2843,6 +2884,15 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
           </div>
         </div>
       </div>
+      <BeamDetailingSettingsModal
+        isOpen={isDetailingSettingsOpen}
+        onClose={() => setIsDetailingSettingsOpen(false)}
+        initialTab={detailingSettingsTab}
+        settings={params.beamDetailing ?? DEFAULT_BEAM_DETAILING_SETTINGS}
+        onSave={(nextSettings) => {
+          setParams((p) => ({ ...p, beamDetailing: nextSettings }));
+        }}
+      />
     </div>
   );
 };
