@@ -738,17 +738,20 @@ function drawTaiwanBeamElevationRowToDxf(
   const colLeftOuterX = (y: number) => originX + (firstJointBotY - y) * sL;
   const colRightOuterX = (y: number) => endTotalX + (lastJointBotY - y) * sR;
 
-  const baseInsetL = Math.max(5, Math.min(10, leftColW * 0.18));
-  const baseInsetR = Math.max(5, Math.min(10, rightColW * 0.18));
-  const layerStepL = Math.max(4, Math.min(6, leftColW * 0.12));
-  const layerStepR = Math.max(4, Math.min(6, rightColW * 0.12));
+  // Stagger top & bottom 90° hooks horizontally so they never align in a single vertical line
+  const baseInsetL = Math.max(5, Math.min(9, leftColW * 0.16));
+  const baseInsetR = Math.max(5, Math.min(9, rightColW * 0.16));
+  const staggerL = Math.max(2.8, Math.min(4.0, leftColW * 0.08));
+  const staggerR = Math.max(2.8, Math.min(4.0, rightColW * 0.08));
+  const layerStepL = Math.max(4.8, Math.min(6.5, leftColW * 0.13));
+  const layerStepR = Math.max(4.8, Math.min(6.5, rightColW * 0.13));
   const topInsetL1 = Math.abs(sL) > 0.01 ? baseInsetL + 3.5 : baseInsetL;
   const topInsetL2 = topInsetL1 + layerStepL;
-  const botInsetL1 = baseInsetL;
+  const botInsetL1 = topInsetL1 + staggerL;
   const botInsetL2 = botInsetL1 + layerStepL;
   const topInsetR1 = Math.abs(sR) > 0.01 ? baseInsetR + 3.5 : baseInsetR;
   const topInsetR2 = topInsetR1 + layerStepR;
-  const botInsetR1 = baseInsetR;
+  const botInsetR1 = topInsetR1 + staggerR;
   const botInsetR2 = botInsetR1 + layerStepR;
 
   const hookDrop1 = Math.min(minH * 0.46, 25);
@@ -990,9 +993,11 @@ function drawTaiwanBeamElevationRowToDxf(
     const cw = colWidths[colIdx];
     const intRise = rise * 0.82;
     if (cw > 0) {
-      const baseInset = Math.max(5, Math.min(10, cw * 0.18));
-      const extraInset = layerIndex === 1 ? Math.max(4, Math.min(6, cw * 0.12)) : 0;
-      const colInset = Math.min(cw * 0.36, baseInset + extraInset);
+      const topColInset = Math.max(5, Math.min(9, cw * 0.18));
+      const stagger = Math.max(2.8, Math.min(4.0, cw * 0.08));
+      const baseInset = Math.max(topColInset + stagger, Math.min(12, cw * 0.25));
+      const extraInset = layerIndex === 1 ? Math.max(4.5, Math.min(6.5, cw * 0.12)) : 0;
+      const colInset = Math.min(cw * 0.38, baseInset + extraInset);
       const xAnchorStart = jointXs[colIdx] + colInset;
       dxf.line(xAnchorStart, yBar + intRise, xAnchorStart, yBar, 'REBAR');
       return xAnchorStart;
@@ -1011,9 +1016,11 @@ function drawTaiwanBeamElevationRowToDxf(
     const cw = colWidths[colIdx];
     const intRise = rise * 0.82;
     if (cw > 0) {
-      const baseInset = Math.max(5, Math.min(10, cw * 0.18));
-      const extraInset = layerIndex === 1 ? Math.max(4, Math.min(6, cw * 0.12)) : 0;
-      const colInset = Math.min(cw * 0.36, baseInset + extraInset);
+      const topColInset = Math.max(5, Math.min(9, cw * 0.18));
+      const stagger = Math.max(2.8, Math.min(4.0, cw * 0.08));
+      const baseInset = Math.max(topColInset + stagger, Math.min(12, cw * 0.25));
+      const extraInset = layerIndex === 1 ? Math.max(4.5, Math.min(6.5, cw * 0.12)) : 0;
+      const colInset = Math.min(cw * 0.38, baseInset + extraInset);
       const xAnchorEnd = jointXs[colIdx] + cw - colInset;
       dxf.line(xAnchorEnd, yBar, xAnchorEnd, yBar + intRise, 'REBAR');
       return xAnchorEnd;

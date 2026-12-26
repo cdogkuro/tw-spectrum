@@ -568,13 +568,13 @@ const BeamElevationCadSvg: React.FC<{
           const baseInsetL = Math.max(3.5, Math.min(7, leftCol.w * 0.16));
           const baseInsetR = Math.max(3.5, Math.min(7, rightCol.w * 0.16));
           const topInsetL1 = Math.abs(sL) > 0.01 ? baseInsetL + 2.4 : baseInsetL;
-          const topInsetL2 = topInsetL1 + 3.2;
-          const botInsetL1 = baseInsetL;
-          const botInsetL2 = botInsetL1 + 3.2;
+          const topInsetL2 = topInsetL1 + 3.6;
+          const botInsetL1 = topInsetL1 + 1.8;
+          const botInsetL2 = botInsetL1 + 3.6;
           const topInsetR1 = Math.abs(sR) > 0.01 ? baseInsetR + 2.4 : baseInsetR;
-          const topInsetR2 = topInsetR1 + 3.2;
-          const botInsetR1 = baseInsetR;
-          const botInsetR2 = botInsetR1 + 3.2;
+          const topInsetR2 = topInsetR1 + 3.6;
+          const botInsetR1 = topInsetR1 + 1.8;
+          const botInsetR2 = botInsetR1 + 3.6;
           const hookDrop = 16;
 
           const buildLeftTopStart = (yBar: number, inset: number, dropY: number, r = 2.5) => {

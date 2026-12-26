@@ -2500,17 +2500,20 @@ const Rc05BeamContent: React.FC<{
         const colRightOuterX = (y: number) => rightColGeom.botR + (y - rightColGeom.jointBotY) * sRight;
 
         // Exterior hook positions & slanted anchorage helpers (true scale, parallel to slanted column outer face)
-        const hookInsetL = Math.max(1.5, Math.min(leftCol.w * 0.18, 8 * pxPerCm));
-        const hookInsetR = Math.max(1.5, Math.min(rightCol.w * 0.18, 8 * pxPerCm));
-        const layerStepL = Math.max(1.2, Math.min(leftCol.w * 0.12, 4.8 * pxPerCm));
-        const layerStepR = Math.max(1.2, Math.min(rightCol.w * 0.12, 4.8 * pxPerCm));
+        // Stagger top & bottom 90° hooks horizontally so they never align in a single vertical line.
+        const hookInsetL = Math.max(1.5, Math.min(leftCol.w * 0.16, 7.5 * pxPerCm));
+        const hookInsetR = Math.max(1.5, Math.min(rightCol.w * 0.16, 7.5 * pxPerCm));
+        const staggerL = Math.max(1.2, Math.min(leftCol.w * 0.08, 3.2 * pxPerCm));
+        const staggerR = Math.max(1.2, Math.min(rightCol.w * 0.08, 3.2 * pxPerCm));
+        const layerStepL = Math.max(1.8, Math.min(leftCol.w * 0.13, 5.5 * pxPerCm));
+        const layerStepR = Math.max(1.8, Math.min(rightCol.w * 0.13, 5.5 * pxPerCm));
         const topInsetL1 = Math.abs(sLeft) > 0.01 ? hookInsetL + 3.2 * pxPerCm : hookInsetL;
         const topInsetL2 = topInsetL1 + layerStepL;
-        const botInsetL1 = hookInsetL;
+        const botInsetL1 = topInsetL1 + staggerL;
         const botInsetL2 = botInsetL1 + layerStepL;
         const topInsetR1 = Math.abs(sRight) > 0.01 ? hookInsetR + 3.2 * pxPerCm : hookInsetR;
         const topInsetR2 = topInsetR1 + layerStepR;
-        const botInsetR1 = hookInsetR;
+        const botInsetR1 = topInsetR1 + staggerR;
         const botInsetR2 = botInsetR1 + layerStepR;
 
         const hookDrop1 = Math.min(minBeamPxH * 0.48, 25 * pxPerCm);
@@ -3067,10 +3070,12 @@ const Rc05BeamContent: React.FC<{
                     const rr = Math.min(bendR, hookBendR1);
                     const intRise = rise * 0.82;
                     if (col.hasCol && col.w > 0) {
-                      const baseInset = Math.max(1.5, Math.min(col.w * 0.18, 8 * pxPerCm));
+                      const topColInset = Math.max(4, Math.min(7, col.w * 0.18));
+                      const stagger = Math.max(1.2, Math.min(col.w * 0.08, 3.2 * pxPerCm));
+                      const baseInset = Math.max(topColInset + stagger, Math.min(col.w * 0.26, 10.5 * pxPerCm));
                       const extraInset =
-                        layerIndex === 1 ? Math.max(1.2, Math.min(col.w * 0.12, 4.5 * pxPerCm)) : 0;
-                      const colInset = Math.min(col.w * 0.36, baseInset + extraInset);
+                        layerIndex === 1 ? Math.max(1.5, Math.min(col.w * 0.12, 5.0 * pxPerCm)) : 0;
+                      const colInset = Math.min(col.w * 0.38, baseInset + extraInset);
                       const xAnchorStart = col.x + colInset;
                       return `M ${xAnchorStart} ${yBar - intRise} L ${xAnchorStart} ${yBar - rr} Q ${xAnchorStart} ${yBar} ${xAnchorStart + rr} ${yBar}`;
                     }
@@ -3089,10 +3094,12 @@ const Rc05BeamContent: React.FC<{
                     const rr = Math.min(bendR, hookBendR1);
                     const intRise = rise * 0.82;
                     if (col.hasCol && col.w > 0) {
-                      const baseInset = Math.max(1.5, Math.min(col.w * 0.18, 8 * pxPerCm));
+                      const topColInset = Math.max(4, Math.min(7, col.w * 0.18));
+                      const stagger = Math.max(1.2, Math.min(col.w * 0.08, 3.2 * pxPerCm));
+                      const baseInset = Math.max(topColInset + stagger, Math.min(col.w * 0.26, 10.5 * pxPerCm));
                       const extraInset =
-                        layerIndex === 1 ? Math.max(1.2, Math.min(col.w * 0.12, 4.5 * pxPerCm)) : 0;
-                      const colInset = Math.min(col.w * 0.36, baseInset + extraInset);
+                        layerIndex === 1 ? Math.max(1.5, Math.min(col.w * 0.12, 5.0 * pxPerCm)) : 0;
+                      const colInset = Math.min(col.w * 0.38, baseInset + extraInset);
                       const xAnchorEnd = col.x + col.w - colInset;
                       return `L ${xAnchorEnd - rr} ${yBar} Q ${xAnchorEnd} ${yBar} ${xAnchorEnd} ${yBar - rr} L ${xAnchorEnd} ${yBar - intRise}`;
                     }
