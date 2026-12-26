@@ -1,4 +1,9 @@
-import { ActiveTab, StructuralModel } from '../types/structural';
+import {
+  ActiveTab,
+  hasMidasRebarData,
+  MidasRebarSortMode,
+  StructuralModel,
+} from '../types/structural';
 import { ConcreteDesignParams, DEFAULT_CONCRETE_PARAMS } from './twConcreteCode';
 
 export type RebarSourceMode = 'midas' | 'recalc';
@@ -9,6 +14,7 @@ export interface ProjectWorkspaceState {
   activeTab: ActiveTab;
   concreteParams: ConcreteDesignParams;
   rebarSourceMode: RebarSourceMode;
+  midasRebarSortMode?: MidasRebarSortMode;
 }
 
 export interface SavedProject {
@@ -100,9 +106,7 @@ export function toProjectSummary(project: SavedProject): ProjectSummary {
     storyCount: project.model.stories.length,
     frameCount: project.model.frames.length,
     loadCaseCount: project.model.loadCases.length,
-    hasMidasRebar: Boolean(
-      project.model.midasRebarByFrame && Object.keys(project.model.midasRebarByFrame).length > 0
-    ),
+    hasMidasRebar: hasMidasRebarData(project.model),
   };
 }
 
@@ -272,7 +276,9 @@ export function parseProjectFileContent(rawText: string, fallbackName?: string):
       ...(rawWs?.concreteParams || {}),
     };
     const rebarSourceMode: RebarSourceMode =
-      rawWs?.rebarSourceMode === 'midas' && model.midasRebarByFrame ? 'midas' : 'recalc';
+      rawWs?.rebarSourceMode === 'midas' && hasMidasRebarData(model) ? 'midas' : 'recalc';
+    const midasRebarSortMode: MidasRebarSortMode =
+      rawWs?.midasRebarSortMode === 'member' ? 'member' : 'property';
 
     return {
       id: typeof p.id === 'string' && p.id ? p.id : createProjectId(),
@@ -294,6 +300,7 @@ export function parseProjectFileContent(rawText: string, fallbackName?: string):
         activeTab,
         concreteParams,
         rebarSourceMode,
+        midasRebarSortMode,
       },
     };
   }
@@ -313,7 +320,8 @@ export function parseProjectFileContent(rawText: string, fallbackName?: string):
         selectedFrameId: null,
         activeTab: 'rebarCad',
         concreteParams: { ...DEFAULT_CONCRETE_PARAMS },
-        rebarSourceMode: model.midasRebarByFrame ? 'midas' : 'recalc',
+        rebarSourceMode: hasMidasRebarData(model) ? 'midas' : 'recalc',
+        midasRebarSortMode: 'property',
       },
     };
   }

@@ -18,7 +18,13 @@ import {
   Search,
   Table2,
 } from 'lucide-react';
-import { FrameDef, StructuralModel } from '../types/structural';
+import {
+  FrameDef,
+  getMidasRebarForFrame,
+  hasMidasRebarData,
+  MidasRebarSortMode,
+  StructuralModel,
+} from '../types/structural';
 import { downloadTextFile } from '../utils/etabsBridge';
 import { generateBatchRebarDxf, generateSingleMemberDxf } from '../utils/dxfGenerator';
 import { buildDrawingCatalog } from '../utils/drawingCatalog';
@@ -71,6 +77,8 @@ interface RebarDetailingViewProps {
   onChangeConcreteParams: React.Dispatch<React.SetStateAction<ConcreteDesignParams>>;
   rebarSourceMode: 'midas' | 'recalc';
   onChangeRebarSourceMode: (mode: 'midas' | 'recalc') => void;
+  midasRebarSortMode?: MidasRebarSortMode;
+  onChangeMidasRebarSortMode?: (mode: MidasRebarSortMode) => void;
 }
 
 interface CadLayerVisibility {
@@ -1310,6 +1318,8 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   onChangeConcreteParams: setParams,
   rebarSourceMode,
   onChangeRebarSourceMode: setRebarSourceMode,
+  midasRebarSortMode = 'property',
+  onChangeMidasRebarSortMode,
 }) => {
   const [sidebarMode, setSidebarMode] = useState<'tree' | 'member'>('tree');
   const [selectedDrawingId, setSelectedDrawingId] = useState<string>('');
@@ -1354,10 +1364,19 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
 
   const activeResults = useMemo(() => getGoverningEnvelopeResults(model), [model]);
 
+  const hasMidasRebar = useMemo(() => hasMidasRebarData(model), [model]);
+  const hasMidasPropertyRebar = Boolean(
+    model.midasRebarByProperty && Object.keys(model.midasRebarByProperty).length > 0
+  );
+  const hasMidasMemberRebar = Boolean(
+    model.midasRebarByMember && Object.keys(model.midasRebarByMember).length > 0
+  );
+  const hasSeparatedMidasModes = hasMidasPropertyRebar && hasMidasMemberRebar;
+
   // Complete Taiwan CAD Drawing Tree Catalog (一般事項 / 平面圖 / 立面圖 / 構件列表)
   const drawingCatalog = useMemo(
-    () => buildDrawingCatalog(model, activeResults, rebarSourceMode, params),
-    [model, activeResults, rebarSourceMode, params]
+    () => buildDrawingCatalog(model, activeResults, rebarSourceMode, params, midasRebarSortMode),
+    [model, activeResults, rebarSourceMode, params, midasRebarSortMode]
   );
 
   // Ensure selectedDrawingId always points to a valid node in the current model's catalog
@@ -1483,7 +1502,9 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   ]);
 
   const activeForce = activeFrame && activeResults ? activeResults.frameForces[activeFrame.id] : null;
-  const activeMidasRebar = activeFrame ? model.midasRebarByFrame?.[activeFrame.id] || null : null;
+  const activeMidasRebar = activeFrame
+    ? getMidasRebarForFrame(model, activeFrame.id, midasRebarSortMode) || null
+    : null;
 
   // Automatically detect adjacent collinear beams, merge across interior secondary beams into true
   // column-to-column bays (Ln = clear span between columns), and resolve actual column widths & IDs
@@ -1502,7 +1523,8 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
       activeFrame.id,
       activeResults,
       rebarSourceMode,
-      params
+      params,
+      midasRebarSortMode
     );
     if (merged.bays.length === 0) return null;
     return {
@@ -1512,7 +1534,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
       jointLabels: merged.jointLabels,
       jointWidthsCm: merged.jointWidthsCm,
     };
-  }, [activeFrame, model, activeResults, rebarSourceMode, params]);
+  }, [activeFrame, model, activeResults, rebarSourceMode, params, midasRebarSortMode]);
 
   const activeDesign = useMemo(() => {
     if (!activeFrame) return null;
@@ -1548,7 +1570,8 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
         activeResults,
         rebarSourceMode,
         params,
-        1
+        1,
+        midasRebarSortMode
       );
       const onlyFiltered = exactRow.filter((r) => r.story === storyFilter);
       if (onlyFiltered.length > 0) return onlyFiltered;
@@ -1560,7 +1583,8 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
       activeResults,
       rebarSourceMode,
       params,
-      3
+      3,
+      midasRebarSortMode
     );
     return allAxisRows.length > 0 ? allAxisRows : undefined;
   }, [
@@ -1572,6 +1596,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
     rebarSourceMode,
     params,
     storyFilter,
+    midasRebarSortMode,
   ]);
 
   // All beam designs in the active story scope, merged per column-to-column bay & consolidated onto section sheets
@@ -1584,9 +1609,10 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
       beamFrames,
       activeResults,
       rebarSourceMode,
-      params
+      params,
+      midasRebarSortMode
     );
-  }, [model, storyFilter, activeResults, rebarSourceMode, params]);
+  }, [model, storyFilter, activeResults, rebarSourceMode, params, midasRebarSortMode]);
 
   const sectionSheets = useMemo(
     () => buildBeamSectionSheets(allBeamDesigns, sheetSize, drawingScale, storyOrder),
@@ -1673,12 +1699,13 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
       storyBeamFrames,
       activeResults,
       rebarSourceMode,
-      params
+      params,
+      midasRebarSortMode
     ).slice(0, 10);
     const colDesigns = storyColFrames
       .map((fr) => {
         const force = activeResults.frameForces[fr.id] || null;
-        const mRebar = model.midasRebarByFrame?.[fr.id];
+        const mRebar = getMidasRebarForFrame(model, fr.id, midasRebarSortMode);
         if (rebarSourceMode === 'midas' && mRebar) {
           return buildRebarDesignFromMidas(fr, mRebar, force, params);
         }
@@ -1803,32 +1830,72 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
               RC 鋼筋配筋設計與 CAD 詳圖
             </h1>
             <p className="text-xs text-slate-400 mt-1">
-              {model.midasRebarByFrame
-                ? `已載入 Midas Gen .mgn DesignDB 原始配筋（${model.midasMaterial?.designCode || 'TWN-USD112'} · ${model.midasMaterial?.name || 'RC'}），可即時檢核台灣規範並匯出 AutoCAD DXF`
+              {hasMidasRebar
+                ? rebarSourceMode === 'midas'
+                  ? `已載入 Midas Gen .mgn DesignDB（${model.midasMaterial?.designCode || 'TWN-USD112'} · ${model.midasMaterial?.name || 'RC'}）· 目前採用：${
+                      midasRebarSortMode === 'property'
+                        ? 'Sorted by Property（依斷面屬性 RcDesignBeamSectTable / RcDesignColumnSectTable）'
+                        : 'Sorted by Member（依單支構件 RcDesignBeamTable / RcDesignColumnTable）'
+                    }`
+                  : `目前切換為「依內力規範重算」（台灣 112 年規範 · ${params.seismicClass}），可隨時切回 Midas .mgn 配筋`
                 : `依據台灣《建築物混凝土結構設計規範》（112 年修訂版 · ${params.seismicClass}）由分析內力自動計算配筋並匯出 AutoCAD DXF`}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {model.midasRebarByFrame && (
-              <div className="flex items-center gap-1 rounded-md bg-[#111827] p-0.5 border border-slate-700/90">
+            {hasMidasRebar && (
+              <div className="flex flex-wrap items-center gap-1 rounded-md bg-[#111827] p-0.5 border border-slate-700/90">
                 <button
                   type="button"
-                  onClick={() => setRebarSourceMode('midas')}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                    rebarSourceMode === 'midas'
-                      ? 'bg-sky-500/20 text-sky-300'
+                  onClick={() => {
+                    setRebarSourceMode('midas');
+                    onChangeMidasRebarSortMode?.('property');
+                  }}
+                  disabled={!hasMidasPropertyRebar && hasMidasMemberRebar}
+                  title={
+                    !hasMidasPropertyRebar && hasMidasMemberRebar
+                      ? '此 .mgn 檔案不含斷面配筋表 (RcDesignBeamSectTable)'
+                      : !hasSeparatedMidasModes
+                        ? '舊版專案存檔僅含單一配筋表，重新匯入 .mgn 後即可分開切換 Property / Member'
+                        : '採用 Midas Gen Sorted by Property（RcDesignBeamSectTable / RcDesignColumnSectTable，同斷面統一配筋，與 MIDAS DShop 一致）'
+                  }
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                    rebarSourceMode === 'midas' && midasRebarSortMode === 'property'
+                      ? 'bg-sky-500/20 text-sky-300 font-semibold'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  Midas .mgn 原始配筋
+                  Sorted by Property (依斷面)
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRebarSourceMode('midas');
+                    onChangeMidasRebarSortMode?.('member');
+                  }}
+                  disabled={!hasMidasMemberRebar && hasMidasPropertyRebar}
+                  title={
+                    !hasMidasMemberRebar && hasMidasPropertyRebar
+                      ? '此 .mgn 檔案不含單支構件配筋表 (RcDesignBeamTable)'
+                      : !hasSeparatedMidasModes
+                        ? '舊版專案存檔僅含單一配筋表，重新匯入 .mgn 後即可分開切換 Property / Member'
+                        : '採用 Midas Gen Sorted by Member（RcDesignBeamTable / RcDesignColumnTable，保留各構件獨立配筋）'
+                  }
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                    rebarSourceMode === 'midas' && midasRebarSortMode === 'member'
+                      ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Sorted by Member (依構件)
+                </button>
+                <span className="h-4 w-px bg-slate-700/80 mx-0.5 hidden sm:inline-block" />
                 <button
                   type="button"
                   onClick={() => setRebarSourceMode('recalc')}
                   className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                     rebarSourceMode === 'recalc'
-                      ? 'bg-sky-500/20 text-sky-300'
+                      ? 'bg-amber-500/20 text-amber-300 font-semibold'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -2332,7 +2399,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                   <div className="max-h-[560px] overflow-y-auto divide-y divide-slate-800/60">
                     {eligibleFrames.slice(0, 120).map((fr) => {
                       const force = activeResults?.frameForces[fr.id];
-                      const mRebar = model.midasRebarByFrame?.[fr.id];
+                      const mRebar = getMidasRebarForFrame(model, fr.id, midasRebarSortMode);
                       const isSel = activeFrame?.id === fr.id;
                       return (
                         <button
@@ -2471,7 +2538,11 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                     <div className="rounded-md bg-[#090d16] border border-sky-500/30 px-3.5 py-2.5 text-[11px] font-mono text-slate-300 space-y-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-sky-300 font-semibold">
-                          Midas .mgn DesignDB 原始配筋明細 (Member #{activeMidasRebar.memberId})
+                          Midas .mgn DesignDB 原始配筋明細 (Member #{activeMidasRebar.memberId} ·{' '}
+                          {midasRebarSortMode === 'property'
+                            ? 'Sorted by Property / 依斷面'
+                            : 'Sorted by Member / 依構件'}
+                          )
                         </span>
                         <span className="text-slate-400">
                           保護層：

@@ -1,4 +1,12 @@
-import { CaseResults, FrameDef, NodeDef, StoryDef, StructuralModel } from '../types/structural';
+import {
+  CaseResults,
+  FrameDef,
+  getMidasRebarForFrame,
+  MidasRebarSortMode,
+  NodeDef,
+  StoryDef,
+  StructuralModel,
+} from '../types/structural';
 import {
   BeamElevationRowData,
   buildColumnToColumnBeamChain,
@@ -587,7 +595,8 @@ export function buildDrawingCatalog(
   model: StructuralModel,
   activeResults: CaseResults | null | undefined,
   rebarSourceMode: 'midas' | 'recalc',
-  params: ConcreteDesignParams
+  params: ConcreteDesignParams,
+  midasSortMode: MidasRebarSortMode = 'property'
 ): DrawingCatalog {
   const storiesTopDown = getModelStoriesTopDown(model);
   const { xAxes, yAxes } = extractModelGridAxes(model);
@@ -763,7 +772,8 @@ export function buildDrawingCatalog(
       chain[0].id,
       activeResults,
       rebarSourceMode,
-      params
+      params,
+      midasSortMode
     );
     if (merged.bays.length === 0) continue;
 
@@ -946,7 +956,7 @@ export function buildDrawingCatalog(
 
       for (const fr of cl.frames) {
         const force = activeResults?.frameForces[fr.id] || null;
-        const mRebar = model.midasRebarByFrame?.[fr.id];
+        const mRebar = getMidasRebarForFrame(model, fr.id, midasSortMode);
         let design: ColumnRebarDesignResult | null = null;
         if (rebarSourceMode === 'midas' && mRebar && mRebar.kind === 'column') {
           const built = buildRebarDesignFromMidas(fr, mRebar, force, params);

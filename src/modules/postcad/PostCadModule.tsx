@@ -12,7 +12,12 @@ import {
   listPostCadRecords,
   type SavedPostCadRecord,
 } from './storage/postCadAdapter';
-import type { ActiveTab, StructuralModel } from './types/structural';
+import {
+  type ActiveTab,
+  hasMidasRebarData,
+  type MidasRebarSortMode,
+  type StructuralModel,
+} from './types/structural';
 import {
   createProjectId,
   deleteProjectFromDb,
@@ -66,7 +71,7 @@ function deriveInitialConcreteParams(
     fc: snappedFc,
     fy,
     fyt,
-    allowedStirrupSpacings: nextModel.midasRebarByFrame ? undefined : base.allowedStirrupSpacings,
+    allowedStirrupSpacings: hasMidasRebarData(nextModel) ? undefined : base.allowedStirrupSpacings,
     overrideB: undefined,
     overrideH: undefined,
   };
@@ -87,6 +92,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
     DEFAULT_CONCRETE_PARAMS
   );
   const [rebarSourceMode, setRebarSourceMode] = useState<RebarSourceMode>('recalc');
+  const [midasRebarSortMode, setMidasRebarSortMode] = useState<MidasRebarSortMode>('property');
 
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
@@ -124,9 +130,12 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
       ...(proj.workspace.concreteParams || {}),
     });
     setRebarSourceMode(
-      proj.workspace.rebarSourceMode === 'midas' && proj.model.midasRebarByFrame
+      proj.workspace.rebarSourceMode === 'midas' && hasMidasRebarData(proj.model)
         ? 'midas'
         : 'recalc'
+    );
+    setMidasRebarSortMode(
+      proj.workspace.midasRebarSortMode === 'member' ? 'member' : 'property'
     );
     setCurrentProjectId(proj.id);
     setCurrentProjectName(proj.name);
@@ -192,10 +201,11 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
           activeTab,
           concreteParams,
           rebarSourceMode,
+          midasRebarSortMode,
         },
       };
     },
-    [model, selectedFrameId, activeTab, concreteParams, rebarSourceMode]
+    [model, selectedFrameId, activeTab, concreteParams, rebarSourceMode, midasRebarSortMode]
   );
 
   const handleSaveCurrentProject = useCallback(
@@ -277,14 +287,27 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [currentProjectId, handleSaveCurrentProject]);
 
-  const handleLoadModel = (nextModel: StructuralModel, toastMsg: string) => {
+  const handleLoadModel = (
+    nextModel: StructuralModel,
+    toastMsg: string,
+    options?: { midasRebarSortMode?: MidasRebarSortMode }
+  ) => {
     const nextConcreteParams = deriveInitialConcreteParams(nextModel, concreteParams);
-    const nextRebarSourceMode: RebarSourceMode = nextModel.midasRebarByFrame ? 'midas' : 'recalc';
+    const hasMidas = hasMidasRebarData(nextModel);
+    const nextRebarSourceMode: RebarSourceMode = hasMidas ? 'midas' : 'recalc';
+    const nextMidasSortMode: MidasRebarSortMode = options?.midasRebarSortMode
+      ? options.midasRebarSortMode
+      : nextModel.midasRebarByProperty
+        ? 'property'
+        : nextModel.midasRebarByMember
+          ? 'member'
+          : 'property';
 
     setModel(nextModel);
     setSelectedFrameId(null);
     setConcreteParams(nextConcreteParams);
     setRebarSourceMode(nextRebarSourceMode);
+    setMidasRebarSortMode(nextMidasSortMode);
 
     if (nextModel.metadata.source === 'demo') {
       setCurrentProjectId(null);
@@ -323,6 +346,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
         activeTab,
         concreteParams: nextConcreteParams,
         rebarSourceMode: nextRebarSourceMode,
+        midasRebarSortMode: nextMidasSortMode,
       },
     };
 
@@ -407,6 +431,14 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
 
   const handleChangeRebarSourceMode = (mode: RebarSourceMode) => {
     setRebarSourceMode(mode);
+    if (!isRestoringRef.current) setHasUnsavedChanges(true);
+  };
+
+  const handleChangeMidasRebarSortMode = (sortMode: MidasRebarSortMode) => {
+    setMidasRebarSortMode(sortMode);
+    if (hasMidasRebarData(model) && rebarSourceMode !== 'midas') {
+      setRebarSourceMode('midas');
+    }
     if (!isRestoringRef.current) setHasUnsavedChanges(true);
   };
 
@@ -556,6 +588,8 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
             onChangeConcreteParams={handleChangeConcreteParams}
             rebarSourceMode={rebarSourceMode}
             onChangeRebarSourceMode={handleChangeRebarSourceMode}
+            midasRebarSortMode={midasRebarSortMode}
+            onChangeMidasRebarSortMode={handleChangeMidasRebarSortMode}
           />
         )}
         {activeTab === 'viewport3d' && (

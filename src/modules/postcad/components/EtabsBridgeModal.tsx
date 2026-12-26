@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { BUILTIN_DEMO_MODELS } from '../data/demoModels';
-import { LocalSnapshot, StructuralModel } from '../types/structural';
+import { LocalSnapshot, MidasRebarSortMode, StructuralModel } from '../types/structural';
 import {
   AccdbInspection,
   ETABS_UNIT_SYSTEMS,
@@ -67,7 +67,11 @@ interface EtabsBridgeModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentModel: StructuralModel;
-  onLoadModel: (model: StructuralModel, toastMessage: string) => void;
+  onLoadModel: (
+    model: StructuralModel,
+    toastMessage: string,
+    options?: { midasRebarSortMode?: MidasRebarSortMode }
+  ) => void;
   initialTab?: BridgeModalTab;
 }
 
@@ -106,6 +110,8 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
   const [parsingAccdb, setParsingAccdb] = useState(false);
   const [stagedAccdb, setStagedAccdb] = useState<StagedAccdb | null>(null);
   const [stagedMidas, setStagedMidas] = useState<StagedMidas | null>(null);
+  const [selectedMidasSortMode, setSelectedMidasSortMode] =
+    useState<MidasRebarSortMode>('property');
   const [selectedUnit, setSelectedUnit] = useState<EtabsUnitSystem>('tf_m');
   const [selectedCases, setSelectedCases] = useState<string[]>([]);
   const [showSchemaDiag, setShowSchemaDiag] = useState(false);
@@ -205,6 +211,11 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
 
         const inspection = inspectMidasFile(buffer, file.name);
         setStagedMidas({ bytes: buffer, inspection });
+        setSelectedMidasSortMode(
+          (inspection.beamSectRebarDesignCount || 0) + (inspection.columnSectRebarDesignCount || 0) > 0
+            ? 'property'
+            : 'member'
+        );
         setSelectedUnit(inspection.detectedUnits);
       } catch (err) {
         setImportError(
@@ -450,9 +461,13 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
               }
             : undefined
         );
+        const sortLabel =
+          selectedMidasSortMode === 'property'
+            ? 'Sorted by Property (依斷面)'
+            : 'Sorted by Member (依構件)';
         const rebarPart =
           diagnostics.rebarMatchedFrames > 0
-            ? ` · ${diagnostics.rebarMatchedFrames} 筆配筋`
+            ? ` · ${diagnostics.rebarMatchedFrames} 筆配筋 (${sortLabel})`
             : '';
         const forcePart =
           diagnostics.matchedForceFrames > 0
@@ -460,7 +475,8 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
             : '';
         onLoadModel(
           model,
-          `已從 Midas Gen 載入「${model.metadata.name}」（${diagnostics.storyCount} 層 · ${diagnostics.beamCount} 梁 · ${diagnostics.columnCount} 柱${rebarPart}${forcePart}）`
+          `已從 Midas Gen 載入「${model.metadata.name}」（${diagnostics.storyCount} 層 · ${diagnostics.beamCount} 梁 · ${diagnostics.columnCount} 柱${rebarPart}${forcePart}）`,
+          { midasRebarSortMode: selectedMidasSortMode }
         );
         setStagedMidas(null);
         onClose();
@@ -1012,21 +1028,73 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
                     </div>
                   </div>
 
-                  {/* DesignDB Rebar Confirmation Banner */}
+                  {/* DesignDB Rebar Confirmation Banner + Sorted by Property / Sorted by Member Selector */}
                   {stagedMidas.inspection.beamRebarDesignCount +
-                    stagedMidas.inspection.columnRebarDesignCount >
+                    stagedMidas.inspection.columnRebarDesignCount +
+                    (stagedMidas.inspection.beamSectRebarDesignCount || 0) +
+                    (stagedMidas.inspection.columnSectRebarDesignCount || 0) >
                     0 && (
-                    <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 px-3.5 py-2.5 text-xs text-emerald-300">
-                      已解析 DesignDB 完整配筋：
-                      <span className="font-mono font-semibold">
-                        {' '}
-                        {stagedMidas.inspection.beamRebarDesignCount} 筆梁配筋（I/M/J 三斷面多層主筋與箍筋）
-                      </span>{' '}
-                      與{' '}
-                      <span className="font-mono font-semibold">
-                        {stagedMidas.inspection.columnRebarDesignCount} 筆柱配筋
-                      </span>
-                      ，匯入後可直接於「CAD 配筋圖」檢視並匯出 DXF。
+                    <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 px-3.5 py-3 text-xs space-y-2.5">
+                      <div className="text-emerald-300">
+                        已解析 DesignDB 雙模式完整配筋（匯入後亦可隨時於配筋頁一鍵切換）：
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMidasSortMode('property')}
+                          disabled={
+                            (stagedMidas.inspection.beamSectRebarDesignCount || 0) +
+                              (stagedMidas.inspection.columnSectRebarDesignCount || 0) ===
+                            0
+                          }
+                          className={`text-left rounded-md px-3 py-2 border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                            selectedMidasSortMode === 'property'
+                              ? 'bg-sky-500/20 border-sky-400/70 text-sky-100'
+                              : 'bg-[#090d16]/80 border-slate-700/80 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          <div className="font-semibold text-xs flex items-center justify-between gap-2">
+                            <span>Sorted by Property (依斷面屬性)</span>
+                            {selectedMidasSortMode === 'property' && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/30 text-sky-200">
+                                已選
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                            {stagedMidas.inspection.beamSectRebarDesignCount ?? 0} 梁斷面 /{' '}
+                            {stagedMidas.inspection.columnSectRebarDesignCount ?? 0} 柱斷面（同斷面統一配筋，與 DShop 一致）
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMidasSortMode('member')}
+                          disabled={
+                            stagedMidas.inspection.beamRebarDesignCount +
+                              stagedMidas.inspection.columnRebarDesignCount ===
+                            0
+                          }
+                          className={`text-left rounded-md px-3 py-2 border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                            selectedMidasSortMode === 'member'
+                              ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-100'
+                              : 'bg-[#090d16]/80 border-slate-700/80 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          <div className="font-semibold text-xs flex items-center justify-between gap-2">
+                            <span>Sorted by Member (依單支構件)</span>
+                            {selectedMidasSortMode === 'member' && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-200">
+                                已選
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                            {stagedMidas.inspection.beamRebarDesignCount} 梁構件 /{' '}
+                            {stagedMidas.inspection.columnRebarDesignCount} 柱構件（保留各構件獨立配筋）
+                          </div>
+                        </button>
+                      </div>
                     </div>
                   )}
 

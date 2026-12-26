@@ -53,6 +53,8 @@ export interface MidasInspection {
   sectionCount: number;
   beamRebarDesignCount: number;
   columnRebarDesignCount: number;
+  beamSectRebarDesignCount?: number;
+  columnSectRebarDesignCount?: number;
   tables: MidasTableStat[];
 }
 
@@ -64,6 +66,8 @@ export interface MidasParseDiagnostics {
   wallCount: number;
   storyCount: number;
   rebarMatchedFrames: number;
+  propertyRebarMatchedFrames?: number;
+  memberRebarMatchedFrames?: number;
   appliedForceRows: number;
   matchedForceFrames: number;
   warnings: string[];
@@ -805,6 +809,8 @@ export function inspectMidasFile(bytes: ArrayBuffer, fileName: string): MidasIns
       sectionCount: reader.getTableRecordCount('ModelDB', 'SectionTable'),
       beamRebarDesignCount: reader.getTableRecordCount('DesignDB', 'RcDesignBeamTable'),
       columnRebarDesignCount: reader.getTableRecordCount('DesignDB', 'RcDesignColumnTable'),
+      beamSectRebarDesignCount: reader.getTableRecordCount('DesignDB', 'RcDesignBeamSectTable'),
+      columnSectRebarDesignCount: reader.getTableRecordCount('DesignDB', 'RcDesignColumnSectTable'),
       tables: reader.listTableStats(),
     };
   }
@@ -1119,11 +1125,15 @@ export function parseMidasFileToModel(
     colRebarBySection.set(sectId, parseColumnRebarRecord(sectId, value));
   }
 
-  // 8. Elements (ElementTable) -> FrameDef[] & WallDef[] & midasRebarByFrame
+  // 8. Elements (ElementTable) -> FrameDef[] & WallDef[] & separated Property/Member Midas rebar maps
   const frames: FrameDef[] = [];
   const walls: WallDef[] = [];
   const midasRebarByFrame: Record<string, MidasMemberRebarDesign> = {};
+  const midasRebarByProperty: Record<string, MidasMemberRebarDesign> = {};
+  const midasRebarByMember: Record<string, MidasMemberRebarDesign> = {};
   let rebarMatchedFrames = 0;
+  let propertyRebarMatchedFrames = 0;
+  let memberRebarMatchedFrames = 0;
 
   for (const { id: elemId, value } of reader.iterRecords('ModelDB', 'ElementTable')) {
     const matId = xmlInt(value, 'MaterialKey/Value', 1);
@@ -1207,25 +1217,35 @@ export function parseMidasFileToModel(
     };
     frames.push(frame);
 
-    // Match DesignDB rebar record:
-    // Midas Gen "Design by Property" / Modify Rebar Data & MIDAS DShop read RcDesignBeamSectTable /
-    // RcDesignColumnSectTable (unified governing rebar per Section ID) first, falling back to
-    // per-member RcDesignBeamTable / RcDesignColumnTable when no section record exists.
-    const rawRebarMatch =
+    // Separate DesignDB rebar into Midas Gen's two native modes:
+    // 1) Sorted by Property: RcDesignBeamSectTable / RcDesignColumnSectTable (unified per Section ID)
+    // 2) Sorted by Member:   RcDesignBeamTable / RcDesignColumnTable (individual per BeamMember/ColumnMember)
+    const propMatch =
       mType === 'column'
-        ? colRebarBySection.get(sectId) ||
-          colRebarByMember.get(memberIdNum) ||
-          colRebarByMember.get(elemId)
+        ? colRebarBySection.get(sectId)
         : mType === 'beam'
-          ? beamRebarBySection.get(sectId) ||
-            beamRebarByMember.get(memberIdNum) ||
-            beamRebarByMember.get(elemId)
+          ? beamRebarBySection.get(sectId)
+          : undefined;
+    const memMatch =
+      mType === 'column'
+        ? colRebarByMember.get(memberIdNum) || colRebarByMember.get(elemId)
+        : mType === 'beam'
+          ? beamRebarByMember.get(memberIdNum) || beamRebarByMember.get(elemId)
           : undefined;
 
-    if (rawRebarMatch) {
-      // Preserve actual BeamMember/ColumnMember ID so sub-elements of the same member
-      // stay grouped cleanly during column-to-column bay merging (no midspan pollution).
-      midasRebarByFrame[frameId] = { ...rawRebarMatch, memberId: memberIdNum };
+    // Preserve actual BeamMember/ColumnMember ID so sub-elements of the same member
+    // stay grouped cleanly during column-to-column bay merging (no midspan pollution).
+    if (propMatch) {
+      midasRebarByProperty[frameId] = { ...propMatch, memberId: memberIdNum };
+      propertyRebarMatchedFrames++;
+    }
+    if (memMatch) {
+      midasRebarByMember[frameId] = { ...memMatch, memberId: memberIdNum };
+      memberRebarMatchedFrames++;
+    }
+    const defaultMatch = propMatch || memMatch;
+    if (defaultMatch) {
+      midasRebarByFrame[frameId] = { ...defaultMatch, memberId: memberIdNum };
       rebarMatchedFrames++;
     }
   }
@@ -1332,6 +1352,8 @@ export function parseMidasFileToModel(
     resultsByCase,
     modalData: [],
     midasRebarByFrame: rebarMatchedFrames > 0 ? midasRebarByFrame : undefined,
+    midasRebarByProperty: propertyRebarMatchedFrames > 0 ? midasRebarByProperty : undefined,
+    midasRebarByMember: memberRebarMatchedFrames > 0 ? midasRebarByMember : undefined,
     midasMaterial: primaryMaterial,
   };
 
@@ -1360,6 +1382,8 @@ export function parseMidasFileToModel(
       wallCount: walls.length,
       storyCount: stories.length,
       rebarMatchedFrames,
+      propertyRebarMatchedFrames,
+      memberRebarMatchedFrames,
       appliedForceRows,
       matchedForceFrames,
       warnings,

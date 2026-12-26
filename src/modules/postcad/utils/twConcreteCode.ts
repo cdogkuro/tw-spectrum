@@ -2,10 +2,12 @@ import {
   CaseResults,
   FrameDef,
   FrameForceResult,
+  getMidasRebarForFrame,
   MidasBeamRebarDesign,
   MidasBeamSectionRebar,
   MidasColumnRebarDesign,
   MidasMemberRebarDesign,
+  MidasRebarSortMode,
   StructuralModel,
 } from '../types/structural';
 
@@ -1993,7 +1995,8 @@ export function buildColumnToColumnBeamChain(
   activeFrameId: string,
   activeResults: CaseResults | null | undefined,
   rebarSourceMode: 'code' | 'recalc' | 'midas',
-  params: ConcreteDesignParams
+  params: ConcreteDesignParams,
+  midasSortMode: MidasRebarSortMode = 'property'
 ): ColumnToColumnBeamChainResult {
   if (chain.length === 0) {
     return {
@@ -2122,7 +2125,7 @@ export function buildColumnToColumnBeamChain(
     // Collect aligned forces & Midas rebar for all sub-elements in this column-to-column bay
     const subForces = bay.frames.map((f) => activeResults?.frameForces[f.id] || null);
     const subMidas = bay.frames.map((f) => {
-      const m = model.midasRebarByFrame?.[f.id];
+      const m = getMidasRebarForFrame(model, f.id, midasSortMode);
       return m && m.kind === 'beam' ? m : null;
     });
 
@@ -2411,7 +2414,8 @@ export function buildMergedStoryBeamDesigns(
   beamFrames: FrameDef[],
   activeResults: CaseResults | null | undefined,
   rebarSourceMode: 'code' | 'recalc' | 'midas',
-  params: ConcreteDesignParams
+  params: ConcreteDesignParams,
+  midasSortMode: MidasRebarSortMode = 'property'
 ): BeamRebarDesignResult[] {
   const visitedFrameIds = new Set<string>();
   const results: BeamRebarDesignResult[] = [];
@@ -2426,7 +2430,8 @@ export function buildMergedStoryBeamDesigns(
       fr.id,
       activeResults,
       rebarSourceMode,
-      params
+      params,
+      midasSortMode
     );
 
     for (const bay of chainRes.bays) {
@@ -2481,7 +2486,8 @@ export function buildStackedBeamElevationRows(
   activeResults: CaseResults | null | undefined,
   rebarSourceMode: 'code' | 'recalc' | 'midas',
   params: ConcreteDesignParams,
-  maxRows = 3
+  maxRows = 3,
+  midasSortMode: MidasRebarSortMode = 'property'
 ): BeamElevationRowData[] {
   if (activeFrame.type !== 'beam') return [];
 
@@ -2575,7 +2581,8 @@ export function buildStackedBeamElevationRows(
       st.name === activeFrame.story ? activeFrame.id : seed.id,
       activeResults,
       rebarSourceMode,
-      params
+      params,
+      midasSortMode
     );
     if (merged.bays.length === 0) continue;
 
