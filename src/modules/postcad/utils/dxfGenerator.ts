@@ -3,6 +3,7 @@ import {
   BeamRebarDesignResult,
   BeamZoneRebar,
   ColumnRebarDesignResult,
+  compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
@@ -381,9 +382,11 @@ function getDxfBeamSectionGeomCm(b: number, h: number) {
   const extGap = 4.0;
   const dimBotOff = Math.max(17, Math.min(24, Math.round(h * 0.36)));
   const dimRightOff = Math.max(17, Math.min(24, Math.round(b * 0.52)));
-  const dotR = Math.max(1.2, Math.min(2.0, Math.min(b, h) * 0.04));
+  const tickHalf = Math.max(1.8, Math.min(3.2, Math.min(b, h) * 0.065));
+  const extOver = Math.max(2.2, Math.min(3.6, tickHalf * 1.15));
+  const dimOver = Math.max(2.0, Math.min(3.2, tickHalf * 1.05));
   const dimFs = Math.max(8.5, Math.min(12.0, Math.min(b, h) * 0.25));
-  return { slabH, slabExt, extGap, dimBotOff, dimRightOff, dotR, dimFs };
+  return { slabH, slabExt, extGap, dimBotOff, dimRightOff, tickHalf, extOver, dimOver, dimFs };
 }
 
 function drawBeamSectionToDxf(
@@ -400,7 +403,7 @@ function drawBeamSectionToDxf(
 ) {
   void stirrupDb;
   const g = getDxfBeamSectionGeomCm(b, h);
-  const { slabH, slabExt, extGap, dimBotOff, dimRightOff, dotR, dimFs } = g;
+  const { slabH, slabExt, extGap, dimBotOff, dimRightOff, tickHalf, extOver, dimOver, dimFs } = g;
 
   // Magenta open-ended T-beam concrete outline with slab shoulders (1:1 true cm, matching MIDAS DShop)
   dxf.line(ox - slabExt, oy + h, ox + b + slabExt, oy + h, 'BEAM');
@@ -451,23 +454,23 @@ function drawBeamSectionToDxf(
     dxf.solidCircle(ox + b - inset - rw - seatPad, oy + h / 2, rw, 'REBAR');
   }
 
-  // Green dot-ended width dimension (pure numeric b at bottom)
+  // Green 45° architectural tick-slash width dimension (pure numeric b at bottom)
   const yDimBot = oy - dimBotOff;
-  dxf.line(ox, oy - extGap, ox, yDimBot, 'STIRRUP');
-  dxf.line(ox + b, oy - extGap, ox + b, yDimBot, 'STIRRUP');
-  dxf.line(ox, yDimBot, ox + b, yDimBot, 'STIRRUP');
-  dxf.solidCircle(ox, yDimBot, dotR, 'STIRRUP');
-  dxf.solidCircle(ox + b, yDimBot, dotR, 'STIRRUP');
+  dxf.line(ox, oy - extGap, ox, yDimBot - extOver, 'STIRRUP');
+  dxf.line(ox + b, oy - extGap, ox + b, yDimBot - extOver, 'STIRRUP');
+  dxf.line(ox - dimOver, yDimBot, ox + b + dimOver, yDimBot, 'STIRRUP');
+  dxf.line(ox - tickHalf, yDimBot - tickHalf, ox + tickHalf, yDimBot + tickHalf, 'STIRRUP');
+  dxf.line(ox + b - tickHalf, yDimBot - tickHalf, ox + b + tickHalf, yDimBot + tickHalf, 'STIRRUP');
   dxf.text(ox + b / 2, yDimBot + 3.2, dimFs, String(b), 'STIRRUP', 'center');
 
-  // Green dot-ended depth dimension (pure numeric h rotated 90° CCW on right)
+  // Green 45° architectural tick-slash depth dimension (pure numeric h rotated 90° CCW on right)
   const xDimRightExt = ox + b + slabExt + extGap;
   const xDimRight = ox + b + slabExt + dimRightOff;
-  dxf.line(xDimRightExt, oy, xDimRight, oy, 'STIRRUP');
-  dxf.line(xDimRightExt, oy + h, xDimRight, oy + h, 'STIRRUP');
-  dxf.line(xDimRight, oy, xDimRight, oy + h, 'STIRRUP');
-  dxf.solidCircle(xDimRight, oy, dotR, 'STIRRUP');
-  dxf.solidCircle(xDimRight, oy + h, dotR, 'STIRRUP');
+  dxf.line(xDimRightExt, oy, xDimRight + extOver, oy, 'STIRRUP');
+  dxf.line(xDimRightExt, oy + h, xDimRight + extOver, oy + h, 'STIRRUP');
+  dxf.line(xDimRight, oy - dimOver, xDimRight, oy + h + dimOver, 'STIRRUP');
+  dxf.line(xDimRight - tickHalf, oy - tickHalf, xDimRight + tickHalf, oy + tickHalf, 'STIRRUP');
+  dxf.line(xDimRight - tickHalf, oy + h - tickHalf, xDimRight + tickHalf, oy + h + tickHalf, 'STIRRUP');
   dxf.text(xDimRight - 3.6, oy + h / 2, dimFs, String(h), 'STIRRUP', 'center', false, 90);
 
   // Concise metric rebar & stirrup callouts below bottom dimension
@@ -1598,18 +1601,7 @@ function appendStackedBeamElevationRowsToDxf(
 function sortBeamsForDxf(beams: BeamRebarDesignResult[], storyOrder?: string[]): BeamRebarDesignResult[] {
   const rank = new Map<string, number>();
   storyOrder?.forEach((s, i) => rank.set(s, i));
-  return [...beams].sort((a, b) => {
-    if (a.story !== b.story) {
-      const ra = rank.get(a.story);
-      const rb = rank.get(b.story);
-      if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb;
-      const cmpS = a.story.localeCompare(b.story, undefined, { numeric: true, sensitivity: 'base' });
-      if (cmpS !== 0) return cmpS;
-    }
-    const cmpL = a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' });
-    if (cmpL !== 0) return cmpL;
-    return a.frameId.localeCompare(b.frameId, undefined, { numeric: true });
-  });
+  return [...beams].sort((a, b) => compareBeamDesignsBySectionAndMember(a, b, rank));
 }
 
 const DXF_ISO_SHEET_MM: Record<'A0' | 'A1' | 'A2' | 'A3' | 'A4', { w: number; h: number; m: number }> = {
@@ -1651,7 +1643,7 @@ function appendConsolidatedBeamSectionsSheets(
   for (const sp of sorted) {
     const g = getDxfBeamSectionGeomCm(sp.b, sp.h);
     const lSpan = sp.b / 2 + g.slabExt;
-    const rSpan = sp.b / 2 + g.slabExt + g.dimRightOff + g.dotR;
+    const rSpan = sp.b / 2 + g.slabExt + g.dimRightOff + g.extOver;
     if (lSpan > maxLeftSpan) maxLeftSpan = lSpan;
     if (rSpan > maxRightSpan) maxRightSpan = rSpan;
     if (lSpan + rSpan > maxVisualW) maxVisualW = lSpan + rSpan;

@@ -4,6 +4,7 @@ import {
   BeamRebarDesignResult,
   BeamZoneRebar,
   ColumnRebarDesignResult,
+  compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
@@ -391,17 +392,19 @@ function getBeamSectionGeomCm(b: number, h: number) {
   const extGap = 4.0;
   const dimBotOff = Math.max(17, Math.min(24, Math.round(h * 0.36)));
   const dimRightOff = Math.max(17, Math.min(24, Math.round(b * 0.52)));
-  const dotR = Math.max(1.2, Math.min(2.0, Math.min(b, h) * 0.04));
+  const tickHalf = Math.max(1.8, Math.min(3.2, Math.min(b, h) * 0.065));
+  const extOver = Math.max(2.2, Math.min(3.6, tickHalf * 1.15));
+  const dimOver = Math.max(2.0, Math.min(3.2, tickHalf * 1.05));
   const dimFs = Math.max(8.5, Math.min(12.0, Math.min(b, h) * 0.25));
-  return { slabH, slabExt, extGap, dimBotOff, dimRightOff, dotR, dimFs };
+  return { slabH, slabExt, extGap, dimBotOff, dimRightOff, tickHalf, extOver, dimOver, dimFs };
 }
 
 /**
  * True-scale Taiwan CAD / MIDAS DShop Beam Cross-Section Detail:
  * - Pure AutoCAD color scheme: Magenta open-ended T-beam concrete with slab wings,
  *   Green closed stirrup, solid Red longitudinal bar dots (Layer 1 & corner-seated Layer 2),
- *   Green dot-ended dimensions (pure numeric b at bottom, rotated -90° numeric h on right).
- * - Drawn at exact real-world cm × pxPerCm isotropic scale (never auto-shrunk).
+ *   Green 45° architectural tick-slash dimensions (pure numeric b at bottom, rotated -90° numeric h on right).
+ * - Drawn at exact real-world cm × pxPerCm isotropic scale with linearly scale-proportional stroke widths.
  */
 const Rc05BeamSectionDetail: React.FC<{
   cx: number;
@@ -443,11 +446,17 @@ const Rc05BeamSectionDetail: React.FC<{
   const extGapPx = geom.extGap * scale;
   const dimBotOffPx = geom.dimBotOff * scale;
   const dimRightOffPx = geom.dimRightOff * scale;
-  const dotRPx = Math.max(1.0, geom.dotR * scale);
-  const dimFsPx = Math.max(4.5, geom.dimFs * scale);
+  const tickPx = geom.tickHalf * scale;
+  const extOverPx = geom.extOver * scale;
+  const dimOverPx = geom.dimOver * scale;
+  const dimFsPx = Math.max(3.6, geom.dimFs * scale);
 
-  const annotScale = Math.max(0.38, Math.min(1.85, scale / 0.8323));
-  const sw = Math.max(0.65, Math.min(1.85, 1.25 * Math.sqrt(annotScale)));
+  const annotScale = Math.max(0.32, Math.min(2.2, scale / 0.8323));
+  // Linearly proportional stroke widths so SVG lines get thinner as drawing scale gets smaller
+  const swConc = Math.max(0.14, 0.48 * scale);
+  const swStirrup = Math.max(0.12, 0.40 * scale);
+  const swDim = Math.max(0.10, 0.28 * scale);
+  const swTick = Math.max(0.14, 0.48 * scale);
   const insetPx = Math.min(drawW * 0.22, drawH * 0.22, cover * scale);
 
   const dTop1 = zone.topBar.db;
@@ -455,10 +464,10 @@ const Rc05BeamSectionDetail: React.FC<{
   const dBot1 = zone.botBar.db;
   const dBot2 = (zone.botBar2 || zone.botBar).db;
 
-  const rTop1 = Math.max(0.85, (dTop1 / 2) * 1.05 * scale);
-  const rTop2 = Math.max(0.85, (dTop2 / 2) * 1.05 * scale);
-  const rBot1 = Math.max(0.85, (dBot1 / 2) * 1.05 * scale);
-  const rBot2 = Math.max(0.85, (dBot2 / 2) * 1.05 * scale);
+  const rTop1 = Math.max(0.45, (dTop1 / 2) * 1.05 * scale);
+  const rTop2 = Math.max(0.45, (dTop2 / 2) * 1.05 * scale);
+  const rBot1 = Math.max(0.45, (dBot1 / 2) * 1.05 * scale);
+  const rBot2 = Math.max(0.45, (dBot2 / 2) * 1.05 * scale);
   const barSeatPad = 0.3 * scale;
 
   const getRowXs = (count: number, rBar: number): number[] => {
@@ -479,7 +488,7 @@ const Rc05BeamSectionDetail: React.FC<{
   const bot1Xs = getRowXs(zone.botLayers[0], rBot1);
   const bot2Xs = getRowXs(zone.botLayers[1], rBot2);
   const hasWaistBars = h > 90;
-  const rWaist = Math.max(0.8, 0.75 * scale);
+  const rWaist = Math.max(0.4, 0.75 * scale);
 
   const yDimBot = oy + drawH + dimBotOffPx;
   const xDimRightExt = ox + drawW + slabExtPx + extGapPx;
@@ -488,7 +497,7 @@ const Rc05BeamSectionDetail: React.FC<{
   const rightNumY = oy + drawH / 2;
 
   const visualCx = (ox - slabExtPx + xDimRight) / 2;
-  const metaFs = Math.max(4.8, Math.min(13.5, 9.2 * annotScale));
+  const metaFs = Math.max(4.2, Math.min(14.5, 9.2 * annotScale));
   const topLabel =
     zone.topLayers[1] > 0
       ? `${zone.topLayers[0]}-${zone.topBar.metricName}/${zone.topLayers[1]}-${(zone.topBar2 || zone.topBar).metricName}`
@@ -502,7 +511,7 @@ const Rc05BeamSectionDetail: React.FC<{
     <g>
       {/* Magenta open-ended T-beam concrete outline with slab shoulders (matching MIDAS DShop style) */}
       {layers.conc && (
-        <g stroke={elevColors.beam} strokeWidth={sw} fill="none" strokeLinejoin="miter">
+        <g stroke={elevColors.beam} strokeWidth={swConc} fill="none" strokeLinejoin="miter">
           <line
             x1={ox - slabExtPx}
             y1={oy}
@@ -520,12 +529,12 @@ const Rc05BeamSectionDetail: React.FC<{
         <rect
           x={ox + insetPx}
           y={oy + insetPx}
-          width={Math.max(2, drawW - insetPx * 2)}
-          height={Math.max(2, drawH - insetPx * 2)}
-          rx={Math.max(0.5, 1.2 * scale)}
+          width={Math.max(1.5, drawW - insetPx * 2)}
+          height={Math.max(1.5, drawH - insetPx * 2)}
+          rx={Math.max(0.3, 1.2 * scale)}
           fill="none"
           stroke={elevColors.stirrup}
-          strokeWidth={sw * 0.95}
+          strokeWidth={swStirrup}
         />
       )}
 
@@ -553,22 +562,27 @@ const Rc05BeamSectionDetail: React.FC<{
         </g>
       )}
 
-      {/* Green dot-ended dimensions: width b at bottom & rotated -90° depth h on right */}
+      {/* Green 45° architectural tick-slash dimensions: width b at bottom & rotated -90° depth h on right */}
       {layers.dim && (
-        <g stroke={elevColors.stirrup} strokeWidth={sw * 0.85} fill={elevColors.stirrup}>
-          {/* Bottom width b */}
-          <line x1={ox} y1={oy + drawH + extGapPx} x2={ox} y2={yDimBot} />
-          <line x1={ox + drawW} y1={oy + drawH + extGapPx} x2={ox + drawW} y2={yDimBot} />
-          <line x1={ox} y1={yDimBot} x2={ox + drawW} y2={yDimBot} />
-          <circle cx={ox} cy={yDimBot} r={dotRPx} stroke="none" />
-          <circle cx={ox + drawW} cy={yDimBot} r={dotRPx} stroke="none" />
+        <g stroke={elevColors.stirrup} fill="none" strokeLinecap="round">
+          <g strokeWidth={swDim}>
+            {/* Bottom width b */}
+            <line x1={ox} y1={oy + drawH + extGapPx} x2={ox} y2={yDimBot + extOverPx} />
+            <line x1={ox + drawW} y1={oy + drawH + extGapPx} x2={ox + drawW} y2={yDimBot + extOverPx} />
+            <line x1={ox - dimOverPx} y1={yDimBot} x2={ox + drawW + dimOverPx} y2={yDimBot} />
 
-          {/* Right depth h */}
-          <line x1={xDimRightExt} y1={oy} x2={xDimRight} y2={oy} />
-          <line x1={xDimRightExt} y1={oy + drawH} x2={xDimRight} y2={oy + drawH} />
-          <line x1={xDimRight} y1={oy} x2={xDimRight} y2={oy + drawH} />
-          <circle cx={xDimRight} cy={oy} r={dotRPx} stroke="none" />
-          <circle cx={xDimRight} cy={oy + drawH} r={dotRPx} stroke="none" />
+            {/* Right depth h */}
+            <line x1={xDimRightExt} y1={oy} x2={xDimRight + extOverPx} y2={oy} />
+            <line x1={xDimRightExt} y1={oy + drawH} x2={xDimRight + extOverPx} y2={oy + drawH} />
+            <line x1={xDimRight} y1={oy - dimOverPx} x2={xDimRight} y2={oy + drawH + dimOverPx} />
+          </g>
+          {/* 45° diagonal tick slashes (斜線) */}
+          <g strokeWidth={swTick}>
+            <line x1={ox - tickPx} y1={yDimBot + tickPx} x2={ox + tickPx} y2={yDimBot - tickPx} />
+            <line x1={ox + drawW - tickPx} y1={yDimBot + tickPx} x2={ox + drawW + tickPx} y2={yDimBot - tickPx} />
+            <line x1={xDimRight - tickPx} y1={oy + tickPx} x2={xDimRight + tickPx} y2={oy - tickPx} />
+            <line x1={xDimRight - tickPx} y1={oy + drawH + tickPx} x2={xDimRight + tickPx} y2={oy + drawH - tickPx} />
+          </g>
         </g>
       )}
 
@@ -713,25 +727,14 @@ export interface BeamSectionSheetPage {
   drawingBounds: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
-/** Natural sort comparator for beam IDs (e.g., G1, G2, ..., G10, B1, B2...) */
+/** Sort beams by story, then section (G -> B -> b & b×h), then numeric member ID (桿件編號) */
 export function sortBeamDesignsById(
   beams: BeamRebarDesignResult[],
   storyOrder?: string[]
 ): BeamRebarDesignResult[] {
   const storyRank = new Map<string, number>();
   storyOrder?.forEach((s, i) => storyRank.set(s, i));
-  return [...beams].sort((a, b) => {
-    if (a.story !== b.story) {
-      const ra = storyRank.get(a.story);
-      const rb = storyRank.get(b.story);
-      if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb;
-      const cmpStory = a.story.localeCompare(b.story, undefined, { numeric: true, sensitivity: 'base' });
-      if (cmpStory !== 0) return cmpStory;
-    }
-    const cmpLabel = a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' });
-    if (cmpLabel !== 0) return cmpLabel;
-    return a.frameId.localeCompare(b.frameId, undefined, { numeric: true });
-  });
+  return [...beams].sort((a, b) => compareBeamDesignsBySectionAndMember(a, b, storyRank));
 }
 
 /**
@@ -788,7 +791,7 @@ export function buildBeamSectionSheets(
   for (const beam of sorted) {
     const g = getBeamSectionGeomCm(beam.b, beam.h);
     const lSpan = (beam.b / 2 + g.slabExt) * basePxPerCm;
-    const rSpan = (beam.b / 2 + g.slabExt + g.dimRightOff + g.dotR) * basePxPerCm;
+    const rSpan = (beam.b / 2 + g.slabExt + g.dimRightOff + g.extOver) * basePxPerCm;
     if (lSpan > maxLeftSpanPx) maxLeftSpanPx = lSpan;
     if (rSpan > maxRightSpanPx) maxRightSpanPx = rSpan;
   }
@@ -840,7 +843,7 @@ export function buildBeamSectionSheets(
     const drawW = beam.b * effectivePxPerCm;
     const drawH = beam.h * effectivePxPerCm;
     const topPad = Math.max(5, Math.round(7.5 * effectivePxPerCm));
-    const dimBotH = (g.dimBotOff + g.dotR) * effectivePxPerCm;
+    const dimBotH = (g.dimBotOff + g.extOver) * effectivePxPerCm;
     const footerTextH = Math.ceil(36 * annotScale);
     const botPad = Math.ceil(8 * annotScale);
     const rowHeight = Math.ceil(topPad + drawH + dimBotH + footerTextH + botPad);
@@ -1142,8 +1145,14 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
         el.setAttribute('data-orig-fill', el.getAttribute('fill') || '');
         el.setAttribute('data-orig-text', isText ? el.textContent || '' : '');
         el.setAttribute('data-orig-display', el.style.display || '');
-      } else if (isText && el.getAttribute('data-cad-text-overridden') !== '1') {
-        el.setAttribute('data-orig-text', el.textContent || '');
+      } else {
+        if (el.getAttribute('data-cad-transform-overridden') !== '1') {
+          el.setAttribute('data-orig-transform', el.getAttribute('transform') || '');
+        }
+        el.setAttribute('data-orig-fill', el.getAttribute('fill') || '');
+        if (isText && el.getAttribute('data-cad-text-overridden') !== '1') {
+          el.setAttribute('data-orig-text', el.textContent || '');
+        }
       }
       const origTransform = el.getAttribute('data-orig-transform') || '';
       const origFill = el.getAttribute('data-orig-fill') || '';
@@ -1160,12 +1169,16 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
       const dx = ov?.dx ?? 0;
       const dy = ov?.dy ?? 0;
       if (dx !== 0 || dy !== 0) {
+        el.setAttribute('data-cad-transform-overridden', '1');
         const prefix = origTransform ? `${origTransform} ` : '';
         el.setAttribute('transform', `${prefix}translate(${dx.toFixed(2)}, ${dy.toFixed(2)})`);
-      } else if (origTransform) {
-        el.setAttribute('transform', origTransform);
-      } else {
-        el.removeAttribute('transform');
+      } else if (el.getAttribute('data-cad-transform-overridden') === '1') {
+        el.removeAttribute('data-cad-transform-overridden');
+        if (origTransform) {
+          el.setAttribute('transform', origTransform);
+        } else {
+          el.removeAttribute('transform');
+        }
       }
 
       if (ov?.color) {
@@ -2199,12 +2212,13 @@ const Rc05BeamContent: React.FC<{
     const lastRow = rows[rows.length - 1];
     const tableBotY = lastRow ? lastRow.rowTopRuleY + lastRow.rowHeight : Math.max(headerBottomY + 80, 816);
     const headerMidY = (headerTopY + headerBottomY) / 2;
-    const secAnnotScale = Math.max(0.38, Math.min(1.85, pxPerCm / 0.8323));
+    const secAnnotScale = Math.max(0.32, Math.min(2.2, pxPerCm / 0.8323));
+    const swTable = Math.max(0.24, Math.min(1.05, 0.55 * pxPerCm));
     const headerFs = Math.max(9.5, Math.min(14, 12.5 * Math.max(0.76, Math.min(1.12, secAnnotScale))));
     const subHeaderFs = Math.max(7.8, Math.min(11, 9.8 * Math.max(0.78, Math.min(1.12, secAnnotScale))));
 
     return (
-      <g>
+      <g key={`sec-sheet-${pxPerCm.toFixed(4)}-${pageIndex}`}>
         {/* Crisp White Table Outer Frame & Column Dividers (matching MIDAS DShop schedule look) */}
         {layers.border && (
           <g fill="none" stroke={tableRuleColor}>
@@ -2213,12 +2227,12 @@ const Rc05BeamContent: React.FC<{
               y={headerTopY}
               width={rightEdge - leftEdge}
               height={tableBotY - headerTopY}
-              strokeWidth="1.0"
+              strokeWidth={swTable}
             />
-            <line x1={leftEdge} y1={headerBottomY} x2={rightEdge} y2={headerBottomY} strokeWidth="1.0" />
-            <line x1={idColDividerX} y1={headerTopY} x2={idColDividerX} y2={tableBotY} strokeWidth="0.85" />
-            <line x1={col12DividerX} y1={headerTopY} x2={col12DividerX} y2={tableBotY} strokeWidth="0.7" strokeOpacity="0.6" />
-            <line x1={col23DividerX} y1={headerTopY} x2={col23DividerX} y2={tableBotY} strokeWidth="0.7" strokeOpacity="0.6" />
+            <line x1={leftEdge} y1={headerBottomY} x2={rightEdge} y2={headerBottomY} strokeWidth={swTable} />
+            <line x1={idColDividerX} y1={headerTopY} x2={idColDividerX} y2={tableBotY} strokeWidth={swTable * 0.85} />
+            <line x1={col12DividerX} y1={headerTopY} x2={col12DividerX} y2={tableBotY} strokeWidth={swTable * 0.7} strokeOpacity="0.6" />
+            <line x1={col23DividerX} y1={headerTopY} x2={col23DividerX} y2={tableBotY} strokeWidth={swTable * 0.7} strokeOpacity="0.6" />
           </g>
         )}
 
@@ -2276,7 +2290,7 @@ const Rc05BeamContent: React.FC<{
                   x2={rightEdge}
                   y2={rowTopRuleY}
                   stroke={tableRuleColor}
-                  strokeWidth="0.95"
+                  strokeWidth={swTable * 0.95}
                 />
               )}
 
