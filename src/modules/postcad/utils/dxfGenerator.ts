@@ -774,16 +774,12 @@ function drawTaiwanBeamElevationRowToDxf(
   };
   const drawLeftBotHook = (yBar: number, inset: number, riseY: number): number => {
     const cx = colLeftOuterX(yBar) + inset * lenL;
-    if (!isSecondaryBeam) {
-      dxf.line(cx - riseY * sL, yBar + riseY, cx, yBar, 'REBAR');
-    }
+    dxf.line(cx - riseY * sL, yBar + riseY, cx, yBar, 'REBAR');
     return cx;
   };
   const drawRightBotHook = (yBar: number, inset: number, riseY: number): number => {
     const cx = colRightOuterX(yBar) - inset * lenR;
-    if (!isSecondaryBeam) {
-      dxf.line(cx, yBar, cx - riseY * sR, yBar + riseY, 'REBAR');
-    }
+    dxf.line(cx, yBar, cx - riseY * sR, yBar + riseY, 'REBAR');
     return cx;
   };
 
