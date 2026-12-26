@@ -121,6 +121,48 @@ class DxfBuilder {
     ]);
   }
 
+  /** Filled convex quad (AutoCAD SOLID; accepts CCW vertices p1..p4 and maps to DXF 10,11,13,12 order) */
+  solidQuad(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    x3: number,
+    y3: number,
+    x4: number,
+    y4: number,
+    layer: string
+  ) {
+    this.addRaw([
+      0, 'SOLID',
+      8, layer,
+      10, x1.toFixed(3),
+      20, y1.toFixed(3),
+      30, '0.0',
+      11, x2.toFixed(3),
+      21, y2.toFixed(3),
+      31, '0.0',
+      12, x4.toFixed(3),
+      22, y4.toFixed(3),
+      32, '0.0',
+      13, x3.toFixed(3),
+      23, y3.toFixed(3),
+      33, '0.0',
+    ]);
+  }
+
+  /** Filled circular dot (DXF R12 universal solid: 3-quad regular octagon SOLID + outer CIRCLE) */
+  solidCircle(cx: number, cy: number, r: number, layer: string) {
+    if (r <= 0) return;
+    const c = r * Math.cos(Math.PI / 8); // ~0.9239 r
+    const s = r * Math.sin(Math.PI / 8); // ~0.3827 r
+    // Bottom trapezoid, middle rectangle, top trapezoid (exact CCW regular octagon)
+    this.solidQuad(cx - s, cy - c, cx + s, cy - c, cx + c, cy - s, cx - c, cy - s, layer);
+    this.solidQuad(cx - c, cy - s, cx + c, cy - s, cx + c, cy + s, cx - c, cy + s, layer);
+    this.solidQuad(cx - c, cy + s, cx + c, cy + s, cx + s, cy + c, cx - s, cy + c, layer);
+    this.circle(cx, cy, r, layer);
+  }
+
   /** Horizontal zigzag break-line (截斷符號) as in RC05 */
   breakLineH(x1: number, x2: number, y: number, layer: string, scale = 1) {
     const mid = (x1 + x2) / 2;
@@ -154,12 +196,15 @@ class DxfBuilder {
     content: string,
     layer: string,
     align: boolean | 'left' | 'center' | 'right' = false,
-    vMiddle = false
+    vMiddle = false,
+    rotationDeg = 0
   ) {
     const safe = content.replace(/[\r\n]+/g, ' ');
     const mode = align === true ? 'center' : align === false ? 'left' : align;
     const hCode = mode === 'center' ? 1 : mode === 'right' ? 2 : 0;
     const vCode = vMiddle ? 2 : 0;
+    const rotPair: Array<string | number> =
+      Math.abs(rotationDeg) > 0.01 ? [50, rotationDeg.toFixed(2)] : [];
 
     if (hCode !== 0 || vCode !== 0) {
       this.addRaw([
@@ -171,6 +216,7 @@ class DxfBuilder {
         30, '0.0',
         40, height.toFixed(2),
         41, '0.85',
+        ...rotPair,
         1, safe,
         72, hCode,
         73, vCode,
@@ -188,6 +234,7 @@ class DxfBuilder {
         30, '0.0',
         40, height.toFixed(2),
         41, '0.85',
+        ...rotPair,
         1, safe,
       ]);
     }
@@ -259,8 +306,9 @@ class DxfBuilder {
       ['COL', 2], // Yellow - Elevation column outlines & zigzag break lines
       ['BEAM', 6], // Magenta - Elevation beam concrete top & bottom lines
       ['REBAR', 1], // Red - Elevation longitudinal main rebars & 90° hooks
-      ['STIRRUP', 3], // Green - Elevation stirrup zone dividers, inline callouts & bar leader flags
-      ['B-TITLE', 4], // Cyan - Elevation underlined beam titles
+      ['STIRRUP', 3], // Green - Stirrups, section dimensions & elevation stirrup callouts
+      ['B-TITLE', 4], // Cyan - Elevation underlined beam titles & section callouts
+      ['TABLE', 7], // White - Beam cross-section schedule table grid & row rules
     ];
 
     const out: Array<string | number> = [
@@ -316,14 +364,26 @@ class DxfBuilder {
       0, 'ENDTAB',
       0, 'ENDSEC',
       0, 'SECTION',
-      2, 'ENTITIES',
-      ...this.entities,
-      0, 'ENDSEC',
-      0, 'EOF'
+      2, 'ENTITIES'
     );
 
-    return out.join('\r\n') + '\r\n';
+    const headerPart = out.join('\r\n');
+    const entityPart = this.entities.join('\r\n');
+    return entityPart.length > 0
+      ? `${headerPart}\r\n${entityPart}\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n`
+      : `${headerPart}\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n`;
   }
+}
+
+function getDxfBeamSectionGeomCm(b: number, h: number) {
+  const slabH = Math.min(18, Math.max(10, Math.round(h * 0.25)));
+  const slabExt = Math.max(5, Math.min(10, Math.round(b * 0.14 * 10) / 10));
+  const extGap = 4.0;
+  const dimBotOff = Math.max(17, Math.min(24, Math.round(h * 0.36)));
+  const dimRightOff = Math.max(17, Math.min(24, Math.round(b * 0.52)));
+  const dotR = Math.max(1.2, Math.min(2.0, Math.min(b, h) * 0.04));
+  const dimFs = Math.max(8.5, Math.min(12.0, Math.min(b, h) * 0.25));
+  return { slabH, slabExt, extGap, dimBotOff, dimRightOff, dotR, dimFs };
 }
 
 function drawBeamSectionToDxf(
@@ -336,81 +396,92 @@ function drawBeamSectionToDxf(
   stirrupDb: number,
   zone: BeamZoneRebar,
   sectionTag: string,
-  bubbleLetter: string,
   stirrupNote: string
 ) {
-  const slabH = Math.min(18, Math.max(12, h * 0.2));
-  const slabExt = 20;
+  void stirrupDb;
+  const g = getDxfBeamSectionGeomCm(b, h);
+  const { slabH, slabExt, extGap, dimBotOff, dimRightOff, dotR, dimFs } = g;
 
-  // T-beam concrete outline with slab shoulders & break-lines (RC05 剖面 A style)
-  dxf.line(ox - slabExt, oy + h, ox + b + slabExt, oy + h, 'C-MAIN');
-  dxf.line(ox - slabExt, oy + h - slabH, ox, oy + h - slabH, 'C-MAIN');
-  dxf.line(ox + b, oy + h - slabH, ox + b + slabExt, oy + h - slabH, 'C-MAIN');
-  dxf.line(ox, oy + h - slabH, ox, oy, 'C-MAIN');
-  dxf.line(ox, oy, ox + b, oy, 'C-MAIN');
-  dxf.line(ox + b, oy, ox + b, oy + h - slabH, 'C-MAIN');
-  dxf.breakLineV(ox - slabExt, oy + h - slabH, oy + h, 'C-MAIN');
-  dxf.breakLineV(ox + b + slabExt, oy + h - slabH, oy + h, 'C-MAIN');
+  // Magenta open-ended T-beam concrete outline with slab shoulders (1:1 true cm, matching MIDAS DShop)
+  dxf.line(ox - slabExt, oy + h, ox + b + slabExt, oy + h, 'BEAM');
+  dxf.line(ox - slabExt, oy + h - slabH, ox, oy + h - slabH, 'BEAM');
+  dxf.line(ox, oy + h - slabH, ox, oy, 'BEAM');
+  dxf.line(ox, oy, ox + b, oy, 'BEAM');
+  dxf.line(ox + b, oy, ox + b, oy + h - slabH, 'BEAM');
+  dxf.line(ox + b, oy + h - slabH, ox + b + slabExt, oy + h - slabH, 'BEAM');
 
-  // Closed seismic stirrup + 135-deg hook
-  const inset = cover + stirrupDb / 2;
-  dxf.rect(ox + inset, oy + inset, b - 2 * inset, h - 2 * inset, 'C-6');
-  const hookLen = Math.max(7.5, 6 * stirrupDb);
-  const hx = ox + b - inset;
-  const hy = oy + h - inset;
-  dxf.line(hx, hy, hx - hookLen * 0.7, hy - hookLen * 0.7, 'C-6');
+  // Green closed stirrup hoop hugging the longitudinal bars
+  const inset = Math.min(b * 0.22, h * 0.22, cover);
+  dxf.rect(ox + inset, oy + inset, Math.max(4, b - 2 * inset), Math.max(4, h - 2 * inset), 'STIRRUP');
 
-  const getRowXs = (count: number, db: number): number[] => {
+  const dTop1 = zone.topBar.db;
+  const dTop2 = (zone.topBar2 || zone.topBar).db;
+  const dBot1 = zone.botBar.db;
+  const dBot2 = (zone.botBar2 || zone.botBar).db;
+
+  const rTop1 = (dTop1 / 2) * 1.05;
+  const rTop2 = (dTop2 / 2) * 1.05;
+  const rBot1 = (dBot1 / 2) * 1.05;
+  const rBot2 = (dBot2 / 2) * 1.05;
+  const seatPad = 0.3;
+
+  const getRowXs = (count: number, rBar: number): number[] => {
     if (count <= 0) return [];
-    const xStart = ox + cover + stirrupDb + db / 2;
-    const xEnd = ox + b - cover - stirrupDb - db / 2;
-    if (count === 1) return [ox + b / 2];
+    const xStart = ox + inset + rBar + seatPad;
+    const xEnd = ox + b - inset - rBar - seatPad;
+    if (count === 1 || xEnd <= xStart) return [ox + b / 2];
     return Array.from({ length: count }, (_, i) => xStart + ((xEnd - xStart) * i) / (count - 1));
   };
 
-  const rTop = zone.topBar.db / 2;
-  const rBot = zone.botBar.db / 2;
-  const yTop1 = oy + h - cover - stirrupDb - rTop;
-  const yTop2 = yTop1 - Math.max(4.5, zone.topBar.db * 2);
-  const yBot1 = oy + cover + stirrupDb + rBot;
-  const yBot2 = yBot1 + Math.max(4.5, zone.botBar.db * 2);
+  const yTop1 = oy + h - inset - rTop1 - seatPad;
+  const yTop2 = yTop1 - Math.max(4.5, dTop1 * 1.85);
+  const yBot1 = oy + inset + rBot1 + seatPad;
+  const yBot2 = yBot1 + Math.max(4.5, dBot1 * 1.85);
 
-  const top1Xs = getRowXs(zone.topLayers[0], zone.topBar.db);
-  for (const cx of top1Xs) dxf.circle(cx, yTop1, rTop, 'C-6');
-  for (const cx of getRowXs(zone.topLayers[1], zone.topBar.db)) dxf.circle(cx, yTop2, rTop, 'C-6');
-  for (const cx of getRowXs(zone.botLayers[0], zone.botBar.db)) dxf.circle(cx, yBot1, rBot, 'C-6');
-  for (const cx of getRowXs(zone.botLayers[1], zone.botBar.db)) dxf.circle(cx, yBot2, rBot, 'C-6');
+  // Solid filled red longitudinal main rebar dots (Layer 1 & corner-seated Layer 2)
+  for (const cx of getRowXs(zone.topLayers[0], rTop1)) dxf.solidCircle(cx, yTop1, rTop1, 'REBAR');
+  for (const cx of getRowXs(zone.topLayers[1], rTop2)) dxf.solidCircle(cx, yTop2, rTop2, 'REBAR');
+  for (const cx of getRowXs(zone.botLayers[0], rBot1)) dxf.solidCircle(cx, yBot1, rBot1, 'REBAR');
+  for (const cx of getRowXs(zone.botLayers[1], rBot2)) dxf.solidCircle(cx, yBot2, rBot2, 'REBAR');
 
-  // Alternating crossties (隔根繫筋, RC05 剖面附註 2)
-  if (top1Xs.length >= 3) {
-    for (let i = 1; i < top1Xs.length - 1; i += 2) {
-      dxf.line(top1Xs[i], yBot1 - rBot, top1Xs[i], yTop1 + rTop, 'C-6');
-    }
-  }
-
-  // Waist bars if h > 90cm (RC05 Note 7)
+  // Waist bars if h > 90cm
   if (h > 90) {
-    dxf.circle(ox + inset + 2, oy + h / 2, 0.9, 'C-6');
-    dxf.circle(ox + b - inset - 2, oy + h / 2, 0.9, 'C-6');
+    const rw = 0.75;
+    dxf.solidCircle(ox + inset + rw + seatPad, oy + h / 2, rw, 'REBAR');
+    dxf.solidCircle(ox + b - inset - rw - seatPad, oy + h / 2, rw, 'REBAR');
   }
 
-  // Dimensions & RC05 Section Title Bubble (crisp print-ready sizing)
-  dxf.dimensionHorizontal(ox, ox + b, oy, -15, `b=${b} (<=15cm)`, 0.9);
-  dxf.dimensionVertical(oy, oy + h, ox - slabExt, -16, `h=${h}`, 0.9);
+  // Green dot-ended width dimension (pure numeric b at bottom)
+  const yDimBot = oy - dimBotOff;
+  dxf.line(ox, oy - extGap, ox, yDimBot, 'STIRRUP');
+  dxf.line(ox + b, oy - extGap, ox + b, yDimBot, 'STIRRUP');
+  dxf.line(ox, yDimBot, ox + b, yDimBot, 'STIRRUP');
+  dxf.solidCircle(ox, yDimBot, dotR, 'STIRRUP');
+  dxf.solidCircle(ox + b, yDimBot, dotR, 'STIRRUP');
+  dxf.text(ox + b / 2, yDimBot + 3.2, dimFs, String(b), 'STIRRUP', 'center');
 
-  // Cyan title underline + bubble
-  const titleY = oy - 38;
-  const bubbleR = 10;
-  const bubbleCx = ox + b + 16;
-  dxf.text(ox + b / 2 - 12, titleY + 4.5, 6.0, sectionTag, 'TEXT', 'center');
-  dxf.line(ox - 14, titleY, bubbleCx - bubbleR, titleY, 'C-4');
-  dxf.circle(bubbleCx, titleY, bubbleR, 'C-4');
-  dxf.line(bubbleCx - bubbleR, titleY, bubbleCx + bubbleR, titleY, 'C-4');
-  dxf.text(bubbleCx, titleY + 2.2, 5.2, bubbleLetter, 'C-4', 'center');
-  dxf.text(bubbleCx, titleY - 6.8, 3.6, '1:20', 'C-4', 'center');
+  // Green dot-ended depth dimension (pure numeric h rotated 90° CCW on right)
+  const xDimRightExt = ox + b + slabExt + extGap;
+  const xDimRight = ox + b + slabExt + dimRightOff;
+  dxf.line(xDimRightExt, oy, xDimRight, oy, 'STIRRUP');
+  dxf.line(xDimRightExt, oy + h, xDimRight, oy + h, 'STIRRUP');
+  dxf.line(xDimRight, oy, xDimRight, oy + h, 'STIRRUP');
+  dxf.solidCircle(xDimRight, oy, dotR, 'STIRRUP');
+  dxf.solidCircle(xDimRight, oy + h, dotR, 'STIRRUP');
+  dxf.text(xDimRight - 3.6, oy + h / 2, dimFs, String(h), 'STIRRUP', 'center', false, 90);
 
-  dxf.text(ox + b / 2, oy - 56, 4.8, `TOP: ${zone.topCount}-${zone.topBar.size} / BOT: ${zone.botCount}-${zone.botBar.size}`, 'TEXT', 'center');
-  dxf.text(ox + b / 2, oy - 65, 4.5, `STIRRUP: ${stirrupNote}`, 'C-TEXT', 'center');
+  // Concise metric rebar & stirrup callouts below bottom dimension
+  const topStr =
+    zone.topLayers[1] > 0
+      ? `${zone.topLayers[0]}-${zone.topBar.metricName}/${zone.topLayers[1]}-${(zone.topBar2 || zone.topBar).metricName}`
+      : `${zone.topCount}-${zone.topBar.metricName}`;
+  const botStr =
+    zone.botLayers[1] > 0
+      ? `${zone.botLayers[0]}-${zone.botBar.metricName}/${zone.botLayers[1]}-${(zone.botBar2 || zone.botBar).metricName}`
+      : `${zone.botCount}-${zone.botBar.metricName}`;
+  const visualCx = (ox - slabExt + xDimRight) / 2;
+  dxf.text(visualCx, yDimBot - 13.0, 4.6, `TOP: ${topStr}  BOT: ${botStr}`, 'STIRRUP', 'center');
+  dxf.text(visualCx, yDimBot - 22.0, 4.3, `${sectionTag}  ${stirrupNote}`, 'B-TITLE', 'center');
 }
 
 /**
@@ -1534,10 +1605,18 @@ function sortBeamsForDxf(beams: BeamRebarDesignResult[], storyOrder?: string[]):
   });
 }
 
+const DXF_ISO_SHEET_MM: Record<'A0' | 'A1' | 'A2' | 'A3' | 'A4', { w: number; h: number; m: number }> = {
+  A0: { w: 1189, h: 841, m: 20 },
+  A1: { w: 841, h: 594, m: 15 },
+  A2: { w: 594, h: 420, m: 12 },
+  A3: { w: 420, h: 297, m: 10 },
+  A4: { w: 297, h: 210, m: 8 },
+};
+
 /**
- * Consolidates ALL beam cross-sections onto dedicated, classified DXF sheets (sorted by Beam ID,
- * columns for Left End / Midspan / Right End), automatically paginating into additional sheets
- * whenever a sheet reaches capacity.
+ * Consolidates ALL beam cross-sections onto dedicated, true-scale (1:1 cm model space) DXF sheets
+ * with crisp white TABLE borders and columns for Start (End I) / Mid (Center M) / End (End J),
+ * automatically paginating into sheets sized to the requested ISO paper frame & plotting scale.
  */
 function appendConsolidatedBeamSectionsSheets(
   dxf: DxfBuilder,
@@ -1545,121 +1624,197 @@ function appendConsolidatedBeamSectionsSheets(
   params: ConcreteDesignParams,
   originX: number,
   startY: number,
-  storyOrder?: string[]
+  storyOrder?: string[],
+  drawingScale = 20,
+  sheetSize: 'A0' | 'A1' | 'A2' | 'A3' | 'A4' = 'A1'
 ): number {
   const sorted = sortBeamsForDxf(beams, storyOrder);
   if (sorted.length === 0) return startY;
 
-  const maxRowsPerSheet = 4;
-  const maxB = Math.max(...sorted.map((s) => s.b), 50);
-  const colSpacing = Math.max(maxB + 155, 240);
-  const idColW = 165;
-  const sheetW = idColW + colSpacing * 3 + 95;
-  const totalPages = Math.ceil(sorted.length / maxRowsPerSheet);
+  const iso = DXF_ISO_SHEET_MM[sheetSize] || DXF_ISO_SHEET_MM.A1;
+  const scaleFactor = Math.max(5, drawingScale);
+  // Real-world cm occupied by the selected ISO paper frame at 1:drawingScale
+  const paperWcm = (iso.w / 10) * scaleFactor;
+  const paperHcm = (iso.h / 10) * scaleFactor;
+  const marginCm = (iso.m / 10) * scaleFactor;
 
+  let maxVisualW = 100;
+  let maxLeftSpan = 35;
+  let maxRightSpan = 65;
+  for (const sp of sorted) {
+    const g = getDxfBeamSectionGeomCm(sp.b, sp.h);
+    const lSpan = sp.b / 2 + g.slabExt;
+    const rSpan = sp.b / 2 + g.slabExt + g.dimRightOff + g.dotR;
+    if (lSpan > maxLeftSpan) maxLeftSpan = lSpan;
+    if (rSpan > maxRightSpan) maxRightSpan = rSpan;
+    if (lSpan + rSpan > maxVisualW) maxVisualW = lSpan + rSpan;
+  }
+
+  const idColW = 135;
+  const minColW = Math.max(Math.ceil(maxVisualW + 52), 185);
+  const availInnerW = Math.max(0, paperWcm - marginCm * 2 - idColW);
+  const colW = Math.max(minColW, Math.floor(availInnerW / 3));
+  const tableW = idColW + colW * 3;
+  const sheetW = Math.max(paperWcm, tableW + marginCm * 2);
+  const headerH = 58;
+  const tableHeaderH = 26;
+  const footerH = 24;
+  const availRowsH = Math.max(240, paperHcm - marginCm * 2 - headerH - tableHeaderH - footerH);
+
+  // Paginate rows cleanly by true-scale cm height (never shrinking beam geometry)
+  const pages: Array<Array<{ beam: BeamRebarDesignResult; rowH: number; topPad: number }>> = [];
+  let curPage: Array<{ beam: BeamRebarDesignResult; rowH: number; topPad: number }> = [];
+  let usedH = 0;
+
+  for (const sp of sorted) {
+    const g = getDxfBeamSectionGeomCm(sp.b, sp.h);
+    const topPad = Math.max(8, Math.round(sp.h * 0.12));
+    const rowH = Math.ceil(topPad + sp.h + g.dimBotOff + 32);
+    if (curPage.length > 0 && usedH + rowH > availRowsH) {
+      pages.push(curPage);
+      curPage = [{ beam: sp, rowH, topPad }];
+      usedH = rowH;
+    } else {
+      curPage.push({ beam: sp, rowH, topPad });
+      usedH += rowH;
+    }
+  }
+  if (curPage.length > 0) pages.push(curPage);
+
+  const totalPages = pages.length;
+  const rightBias = (maxRightSpan - maxLeftSpan) / 2;
   let cursorY = startY;
 
   for (let p = 0; p < totalPages; p++) {
-    const pageBeams = sorted.slice(p * maxRowsPerSheet, (p + 1) * maxRowsPerSheet);
-    const rowHeights = pageBeams.map((sp) => Math.max(sp.h + 118, 205));
-    const totalRowsH = rowHeights.reduce((a, b) => a + b, 0);
-    const sheetH = totalRowsH + 115;
+    const pageRows = pages[p];
+    const totalRowsH = pageRows.reduce((a, r) => a + r.rowH, 0);
+    const sheetH = Math.max(paperHcm, totalRowsH + headerH + tableHeaderH + footerH + marginCm * 2);
     const sheetBottomY = cursorY - sheetH;
+    const tableLeftX = originX + marginCm;
+    const tableRightX = tableLeftX + tableW;
+    const tableTopY = cursorY - marginCm - headerH;
+    const headerBotY = tableTopY - tableHeaderH;
+    const tableBotY = headerBotY - totalRowsH;
 
-    // Sheet Frame
-    dxf.rect(originX - 48, sheetBottomY, sheetW, sheetH, 'STL');
-    dxf.rect(originX - 42, sheetBottomY + 6, sheetW - 12, sheetH - 12, 'C-TEXT');
-
-    const rangeLabel =
-      pageBeams.length === 1
-        ? `${pageBeams[0].story} ${pageBeams[0].label}`
-        : `${pageBeams[0].label} ~ ${pageBeams[pageBeams.length - 1].label}`;
-
-    // Sheet Title
-    dxf.text(
-      originX - 24,
-      cursorY - 26,
-      10.0,
-      `BEAM CROSS-SECTIONS SHEET (${p + 1}/${totalPages}): ${rangeLabel} (TOTAL ${sorted.length} BEAMS)`,
-      'TEXT'
-    );
-    dxf.text(
-      originX - 24,
-      cursorY - 42,
-      5.8,
-      `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${params.fc} | fy=${params.fy} | CLASSIFIED BY BEAM ID & END / MID SECTIONS`,
+    // Outer ISO Sheet Frame (exact 1:drawingScale paper size in cm)
+    dxf.rect(originX, sheetBottomY, sheetW, sheetH, 'STL');
+    dxf.rect(
+      originX + marginCm * 0.4,
+      sheetBottomY + marginCm * 0.4,
+      sheetW - marginCm * 0.8,
+      sheetH - marginCm * 0.8,
       'C-TEXT'
     );
 
+    const firstB = pageRows[0].beam;
+    const lastB = pageRows[pageRows.length - 1].beam;
+    const rangeLabel =
+      pageRows.length === 1
+        ? `${firstB.story} ${firstB.label}`
+        : `${firstB.label} ~ ${lastB.label}`;
+
+    // Sheet Title & True Scale Stamp
+    dxf.text(
+      tableLeftX,
+      cursorY - marginCm - 18,
+      10.5,
+      `BEAM CROSS-SECTIONS SHEET (${p + 1}/${totalPages}): ${rangeLabel} (SCALE 1:${drawingScale}, ${sheetSize})`,
+      'TEXT'
+    );
+    dxf.text(
+      tableLeftX,
+      cursorY - marginCm - 36,
+      6.0,
+      `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${params.fc} | fy=${params.fy} | START (I) / MID (M) / END (J) TRUE SCALE (1 UNIT = 1 CM)`,
+      'B-TITLE'
+    );
+
+    // Crisp White Table Outer Frame & Column Dividers (matching MIDAS DShop schedule)
+    const idDivX = tableLeftX + idColW;
+    const col12X = idDivX + colW;
+    const col23X = col12X + colW;
+    dxf.rect(tableLeftX, tableBotY, tableW, tableTopY - tableBotY, 'TABLE');
+    dxf.line(tableLeftX, headerBotY, tableRightX, headerBotY, 'TABLE');
+    dxf.line(idDivX, tableTopY, idDivX, tableBotY, 'TABLE');
+    dxf.line(col12X, tableTopY, col12X, tableBotY, 'TABLE');
+    dxf.line(col23X, tableTopY, col23X, tableBotY, 'TABLE');
+
     // Table Column Headers
-    const headerY = cursorY - 64;
-    const col1X = originX + idColW + 25;
-    const col2X = col1X + colSpacing;
-    const col3X = col2X + colSpacing;
-    dxf.line(originX - 28, headerY - 8, originX - 48 + sheetW - 20, headerY - 8, 'C-TEXT');
-    dxf.text(originX - 22, headerY, 6.0, 'BEAM ID', 'TEXT');
-    dxf.text(col1X + maxB / 2, headerY, 6.0, 'END SECTION (LEFT I)', 'C-4', 'center');
-    dxf.text(col2X + maxB / 2, headerY, 6.0, 'MID SECTION (MID M)', 'TEXT', 'center');
-    dxf.text(col3X + maxB / 2, headerY, 6.0, 'END SECTION (RIGHT J)', 'C-4', 'center');
+    const headerMidY = (tableTopY + headerBotY) / 2;
+    dxf.text((tableLeftX + idDivX) / 2, headerMidY, 6.2, 'BEAM ID', 'TEXT', 'center', true);
+    dxf.text((idDivX + col12X) / 2, headerMidY, 6.2, 'START (LEFT I)', 'B-TITLE', 'center', true);
+    dxf.text((col12X + col23X) / 2, headerMidY, 6.2, 'MID (CENTER M)', 'TEXT', 'center', true);
+    dxf.text((col23X + tableRightX) / 2, headerMidY, 6.2, 'END (RIGHT J)', 'B-TITLE', 'center', true);
 
-    let rowTopY = headerY - 22;
-    pageBeams.forEach((sp, idx) => {
-      const rh = rowHeights[idx];
-      const secOy = rowTopY - sp.h - 14;
+    const colCenterXs = [
+      idDivX + colW * 0.5 - rightBias,
+      col12X + colW * 0.5 - rightBias,
+      col23X + colW * 0.5 - rightBias,
+    ];
 
+    let rowTopRuleY = headerBotY;
+    pageRows.forEach((entry, idx) => {
+      const { beam: sp, rowH, topPad } = entry;
+      const secOy = rowTopRuleY - topPad - sp.h;
+      const stMetric = sp.stirrupBar.metricName;
+      const sLeft = sp.stirrupSpacingLeftCm ?? sp.stirrupSpacingEndCm;
+      const sMid = sp.stirrupSpacingMidCm;
+      const sRight = sp.stirrupSpacingRightCm ?? sp.stirrupSpacingEndCm;
+
+      // Crisp white horizontal top rule directly above each row's beam cross-sections (matching screenshot)
       if (idx > 0) {
-        dxf.line(originX - 28, rowTopY + 6, originX - 48 + sheetW - 20, rowTopY + 6, 'C-TEXT');
+        dxf.line(tableLeftX, rowTopRuleY, tableRightX, rowTopRuleY, 'TABLE');
       }
 
-      // Beam ID Label Column
-      dxf.text(originX - 22, secOy + sp.h * 0.68, 7.2, `${sp.label}`, 'TEXT');
-      dxf.text(originX - 22, secOy + sp.h * 0.44, 5.0, `${sp.story} (${sp.sectionLabel})`, 'C-TEXT');
-      dxf.text(originX - 22, secOy + sp.h * 0.24, 4.6, `${sp.lengthCm} cm`, 'C-TEXT');
+      // Beam ID Cell
+      const idMidY = rowTopRuleY - rowH * 0.45;
+      dxf.text(tableLeftX + 10, idMidY + 12, 7.6, `${sp.label}`, 'TEXT');
+      dxf.text(tableLeftX + 10, idMidY - 2, 5.4, `${sp.story} (${sp.b}x${sp.h})`, 'B-TITLE');
+      dxf.text(tableLeftX + 10, idMidY - 14, 4.8, `L=${sp.lengthCm}cm`, 'STIRRUP');
+      dxf.text(tableLeftX + 10, idMidY - 25, 4.5, `${stMetric}@${sLeft}/${sMid}/${sRight}`, 'STIRRUP');
 
+      // Start (End I), Mid (Center M), End (End J)
       drawBeamSectionToDxf(
         dxf,
-        col1X,
+        colCenterXs[0] - sp.b / 2,
         secOy,
         sp.b,
         sp.h,
         params.cover,
         sp.stirrupBar.db,
         sp.zones.left,
-        `${sp.label} END-L`,
-        'L',
-        `${sp.stirrupBar.size}@${sp.stirrupSpacingEndCm}cm`
+        `${sp.label} START(I)`,
+        `${stMetric}@${sLeft}`
       );
       drawBeamSectionToDxf(
         dxf,
-        col2X,
+        colCenterXs[1] - sp.b / 2,
         secOy,
         sp.b,
         sp.h,
         params.cover,
         sp.stirrupBar.db,
         sp.zones.mid,
-        `${sp.label} MID`,
-        'M',
-        `${sp.stirrupBar.size}@${sp.stirrupSpacingMidCm}cm`
+        `${sp.label} MID(M)`,
+        `${stMetric}@${sMid}`
       );
       drawBeamSectionToDxf(
         dxf,
-        col3X,
+        colCenterXs[2] - sp.b / 2,
         secOy,
         sp.b,
         sp.h,
         params.cover,
         sp.stirrupBar.db,
         sp.zones.right,
-        `${sp.label} END-R`,
-        'R',
-        `${sp.stirrupBar.size}@${sp.stirrupSpacingEndCm}cm`
+        `${sp.label} END(J)`,
+        `${stMetric}@${sRight}`
       );
 
-      rowTopY -= rh;
+      rowTopRuleY -= rowH;
     });
 
-    cursorY = sheetBottomY - 65;
+    cursorY = sheetBottomY - Math.max(80, marginCm * 2);
   }
 
   return cursorY;
@@ -1668,6 +1823,8 @@ function appendConsolidatedBeamSectionsSheets(
 export interface SingleMemberDxfOptions {
   mode?: 'elevation' | 'sections';
   beamStyle?: 'girder' | 'secondary';
+  drawingScale?: number;
+  sheetSize?: 'A0' | 'A1' | 'A2' | 'A3' | 'A4';
   allBeamDesigns?: BeamRebarDesignResult[];
   storyOrder?: string[];
   continuousJointSupports?: boolean[];
@@ -1693,7 +1850,16 @@ export function generateSingleMemberDxf(
           : continuousSpans && continuousSpans.length >= 2
           ? continuousSpans
           : [design];
-      appendConsolidatedBeamSectionsSheets(dxf, targetBeams, params, 0, 0, options.storyOrder);
+      appendConsolidatedBeamSectionsSheets(
+        dxf,
+        targetBeams,
+        params,
+        0,
+        0,
+        options.storyOrder,
+        options.drawingScale ?? 20,
+        options.sheetSize ?? 'A1'
+      );
     } else if (options?.stackedElevationRows && options.stackedElevationRows.length > 0) {
       appendStackedBeamElevationRowsToDxf(dxf, options.stackedElevationRows, 0, 0, params, beamKind);
     } else if (continuousSpans && continuousSpans.length >= 2) {
