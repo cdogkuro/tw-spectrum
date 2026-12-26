@@ -919,11 +919,11 @@ const BeamElevationCadSvg: React.FC<{
                   const yBD = beamY + beamH + (maxBotRows >= 2 ? 37 : 27);
                   const drawDim = (xa: number, xb: number, yD: number, isTop: boolean, val: number, k: string) => (
                     <g key={k}>
-                      <line x1={xa} y1={yD + (isTop ? 7 : -7)} x2={xa} y2={yD} stroke="#00ff00" strokeWidth="0.8" />
-                      <line x1={xb} y1={yD + (isTop ? 7 : -7)} x2={xb} y2={yD} stroke="#00ff00" strokeWidth="0.8" />
-                      <line x1={xa} y1={yD} x2={xb} y2={yD} stroke="#00ff00" strokeWidth="0.85" />
-                      <circle cx={xa} cy={yD} r={1.5} fill="#00ff00" />
-                      <circle cx={xb} cy={yD} r={1.5} fill="#00ff00" />
+                      <line x1={xa} y1={yD + (isTop ? 7 : -7)} x2={xa} y2={yD + (isTop ? -2 : 2)} stroke="#00ff00" strokeWidth="0.75" />
+                      <line x1={xb} y1={yD + (isTop ? 7 : -7)} x2={xb} y2={yD + (isTop ? -2 : 2)} stroke="#00ff00" strokeWidth="0.75" />
+                      <line x1={xa - 2} y1={yD} x2={xb + 2} y2={yD} stroke="#00ff00" strokeWidth="0.8" />
+                      <line x1={xa - 2.2} y1={yD + 2.2} x2={xa + 2.2} y2={yD - 2.2} stroke="#00ff00" strokeWidth="1.0" />
+                      <line x1={xb - 2.2} y1={yD + 2.2} x2={xb + 2.2} y2={yD - 2.2} stroke="#00ff00" strokeWidth="1.0" />
                       <text
                         x={(xa + xb) / 2}
                         y={yD - 2.5}
@@ -971,8 +971,8 @@ const BeamElevationCadSvg: React.FC<{
                     <g key={`cst-${si}`}>
                       {[x0, x1, x2, x3].map((dx, di) => (
                         <g key={di}>
-                          <line x1={dx} y1={yTop1} x2={dx} y2={yBot1} stroke="#00ff00" strokeWidth="0.95" />
-                          <circle cx={dx} cy={yMid} r={1.8} fill="#00ff00" />
+                          <line x1={dx} y1={yTop1} x2={dx} y2={yBot1} stroke="#00ff00" strokeWidth="0.9" />
+                          <line x1={dx - 2.4} y1={yMid + 2.4} x2={dx + 2.4} y2={yMid - 2.4} stroke="#00ff00" strokeWidth="1.05" />
                         </g>
                       ))}
                       {(layers.dim || layers.stirrup) && (

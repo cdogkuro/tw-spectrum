@@ -2063,7 +2063,7 @@ const CadZigzagBreakH: React.FC<{
   const ext = Math.min(7 * scale, Math.max(2 * scale, w * 0.14));
   const halfZig = Math.min(4.2 * scale, Math.max(1.6 * scale, w * 0.09));
   const z = 4.2 * scale;
-  const sw = Math.max(0.65, 1.2 * Math.sqrt(scale));
+  const sw = Math.max(0.14, 0.85 * scale);
   const d = `M ${x1 - ext} ${y} L ${mid - halfZig * 1.5} ${y} L ${mid - halfZig * 0.6} ${y - z} L ${mid + halfZig * 0.6} ${y + z} L ${mid + halfZig * 1.5} ${y} L ${x2 + ext} ${y}`;
   return <path d={d} fill="none" stroke={stroke} strokeWidth={sw} strokeLinejoin="miter" />;
 };
@@ -2081,7 +2081,7 @@ const CadZigzagBreakV: React.FC<{
   const ext = Math.min(6 * scale, Math.max(2 * scale, h * 0.12));
   const halfZig = Math.min(4.0 * scale, Math.max(1.5 * scale, h * 0.085));
   const z = 4.0 * scale;
-  const sw = Math.max(0.65, 1.25 * Math.sqrt(scale));
+  const sw = Math.max(0.14, 0.85 * scale);
   const d = `M ${x} ${y1 - ext} L ${x} ${mid - halfZig * 1.5} L ${x - z} ${mid - halfZig * 0.6} L ${x + z} ${mid + halfZig * 0.6} L ${x} ${mid + halfZig * 1.5} L ${x} ${y2 + ext}`;
   return <path d={d} fill="none" stroke={stroke} strokeWidth={sw} strokeLinejoin="miter" />;
 };
@@ -2116,8 +2116,8 @@ const RebarLeaderFlag: React.FC<{
       ? Math.min(...tickYs)
       : Math.max(...tickYs);
 
-  const sw = Math.max(0.55, 1.05 * Math.sqrt(annotScale));
-  const dotR = Math.max(0.9, 1.85 * annotScale);
+  const sw = Math.max(0.12, 0.72 * annotScale);
+  const dotR = Math.max(0.35, 1.35 * annotScale);
 
   return (
     <g>
@@ -2446,7 +2446,7 @@ const Rc05BeamContent: React.FC<{
     beamStyle
   );
   const { annotScale } = layout;
-  const swScale = Math.max(0.55, Math.min(1.4, Math.sqrt(annotScale)));
+  const swScale = Math.max(0.14, Math.min(1.8, (pxPerCm / 0.8323) * 0.72));
   const isSecondaryBeam = beamStyle === 'secondary';
 
   return (
@@ -2904,7 +2904,7 @@ const Rc05BeamContent: React.FC<{
               <g stroke={elevColors.rebar} fill="none" strokeLinecap="round" strokeLinejoin="round">
                 {/* Top Layer 1 Continuous Bar (parallel slanted/90° downward hooks at exterior ends) */}
                 <path
-                  strokeWidth="1.35"
+                  strokeWidth={1.35 * swScale}
                   d={`${
                     rowLeftContinues
                       ? `M ${leftContX} ${yTop1}`
@@ -2933,7 +2933,7 @@ const Rc05BeamContent: React.FC<{
                 {/* Physical Top Layer 2 Bars (yTop2) — drawn ONLY in zones where MIDAS/design actually has layers[1] > 0 */}
                 {allTopL2 ? (
                   <path
-                    strokeWidth="1.25"
+                    strokeWidth={1.25 * swScale}
                     d={`${
                       rowLeftContinues
                         ? `M ${leftContX} ${yTop2}`
@@ -2958,7 +2958,7 @@ const Rc05BeamContent: React.FC<{
                       return (
                         <path
                           key={`tl2-cont-${rIdx}-${si}`}
-                          strokeWidth="1.25"
+                          strokeWidth={1.25 * swScale}
                           d={`${
                             si === 0 && !rowLeftContinues
                               ? buildLeftTopHookStart(yTop2, topInsetL2, hookDrop2, 2.5)
@@ -2982,7 +2982,7 @@ const Rc05BeamContent: React.FC<{
                         : spanGeom[0].x + spanGeom[0].w;
                       return (
                         <path
-                          strokeWidth="1.25"
+                          strokeWidth={1.25 * swScale}
                           d={`${
                             rowLeftContinues
                               ? `M ${leftContX} ${yTop2}`
@@ -3003,7 +3003,7 @@ const Rc05BeamContent: React.FC<{
                         : lastG.x;
                       return (
                         <path
-                          strokeWidth="1.25"
+                          strokeWidth={1.25 * swScale}
                           d={`M ${cutLeftX} ${yTop2} ${
                             rowRightContinues
                               ? `L ${rightContX} ${yTop2}`
@@ -3040,7 +3040,7 @@ const Rc05BeamContent: React.FC<{
                         return (
                           <path
                             key={`tl2-int-${rIdx}-${si}`}
-                            strokeWidth="1.25"
+                            strokeWidth={1.25 * swScale}
                             d={`M ${xL} ${yTop2} L ${xR} ${yTop2}`}
                           />
                         );
@@ -3053,7 +3053,7 @@ const Rc05BeamContent: React.FC<{
                         return (
                           <path
                             key={`tl2-intL-${rIdx}-${si}`}
-                            strokeWidth="1.25"
+                            strokeWidth={1.25 * swScale}
                             d={`M ${xL} ${yTop2} L ${xAnchor - 2} ${yTop2} Q ${xAnchor} ${yTop2} ${xAnchor} ${yTop2 + 2} L ${xAnchor} ${yTop2 + hookDrop2 * 0.75}`}
                           />
                         );
@@ -3063,7 +3063,7 @@ const Rc05BeamContent: React.FC<{
                       return (
                         <path
                           key={`tl2-intR-${rIdx}-${si}`}
-                          strokeWidth="1.25"
+                          strokeWidth={1.25 * swScale}
                           d={`M ${xAnchor} ${yTop2 + hookDrop2 * 0.75} L ${xAnchor} ${yTop2 + 2} Q ${xAnchor} ${yTop2} ${xAnchor + 2} ${yTop2} L ${xR} ${yTop2}`}
                         />
                       );
@@ -3217,7 +3217,7 @@ const Rc05BeamContent: React.FC<{
                       <g key={`bl2-${rIdx}-${si}`}>
                         {spanHasFullBotL2 ? (
                           <path
-                            strokeWidth="1.25"
+                            strokeWidth={1.25 * swScale}
                             d={`${
                               si === 0 && !rowLeftContinues
                                 ? buildLeftBotHookStart(yB2, botInsetL2, botHookRise2, 2.5)
@@ -3258,7 +3258,7 @@ const Rc05BeamContent: React.FC<{
                               const intHookR = !cutR && rightDepthStep;
                               return (
                                 <path
-                                  strokeWidth="1.25"
+                                  strokeWidth={1.25 * swScale}
                                   d={`${
                                     hookL
                                       ? buildLeftBotHookStart(yB2, botInsetL2, botHookRise2, 2.2)
@@ -3281,7 +3281,7 @@ const Rc05BeamContent: React.FC<{
                               const cutX = plan.hasLeftBotEndCut ? g.x + cut.botEndLeftCutPx : g.x + g.w;
                               return (
                                 <path
-                                  strokeWidth="1.25"
+                                  strokeWidth={1.25 * swScale}
                                   d={`${
                                     si === 0 && !rowLeftContinues
                                       ? buildLeftBotHookStart(yB2, botInsetL2, botHookRise2, 2.2)
@@ -3298,7 +3298,7 @@ const Rc05BeamContent: React.FC<{
                               const cutX = plan.hasRightBotEndCut ? g.x + g.w - cut.botEndRightCutPx : g.x;
                               return (
                                 <path
-                                  strokeWidth="1.25"
+                                  strokeWidth={1.25 * swScale}
                                   d={`M ${cutX} ${yB2} ${
                                     si === nSpans - 1 && !rowRightContinues
                                       ? buildRightBotHookEnd(yB2, botInsetR2, botHookRise2, 2.2)
@@ -3353,17 +3353,19 @@ const Rc05BeamContent: React.FC<{
                 const yBotDim = beamBotY + (maxBotRows >= 2 ? botCutDimOffset : Math.min(botCutDimOffset, 33 * annotScale));
                 const yBotExtTop = yBotDim - 11 * annotScale;
                 const yBotExtBot = yBotDim;
-                const cutDotR = Math.max(0.9, 1.85 * annotScale);
+                const cutTick = Math.max(1.1, 2.8 * annotScale);
+                const cutExtOver = cutTick * 0.9;
+                const cutDimOver = cutTick * 0.85;
 
                 const renderTopCutDim = (xa: number, xb: number, valCm: number, key: string) => {
                   const midX = (xa + xb) / 2;
                   return (
                     <g key={key}>
-                      <line x1={xa} y1={yTopExtBot} x2={xa} y2={yTopExtTop} stroke={elevColors.stirrup} strokeWidth={0.9 * swScale} />
-                      <line x1={xb} y1={yTopExtBot} x2={xb} y2={yTopExtTop} stroke={elevColors.stirrup} strokeWidth={0.9 * swScale} />
-                      <line x1={xa} y1={yTopDim} x2={xb} y2={yTopDim} stroke={elevColors.stirrup} strokeWidth={0.95 * swScale} />
-                      <circle cx={xa} cy={yTopDim} r={cutDotR} fill={elevColors.stirrup} />
-                      <circle cx={xb} cy={yTopDim} r={cutDotR} fill={elevColors.stirrup} />
+                      <line x1={xa} y1={yTopExtBot} x2={xa} y2={yTopExtTop - cutExtOver} stroke={elevColors.stirrup} strokeWidth={0.85 * swScale} />
+                      <line x1={xb} y1={yTopExtBot} x2={xb} y2={yTopExtTop - cutExtOver} stroke={elevColors.stirrup} strokeWidth={0.85 * swScale} />
+                      <line x1={xa - cutDimOver} y1={yTopDim} x2={xb + cutDimOver} y2={yTopDim} stroke={elevColors.stirrup} strokeWidth={0.9 * swScale} />
+                      <line x1={xa - cutTick} y1={yTopDim + cutTick} x2={xa + cutTick} y2={yTopDim - cutTick} stroke={elevColors.stirrup} strokeWidth={1.15 * swScale} />
+                      <line x1={xb - cutTick} y1={yTopDim + cutTick} x2={xb + cutTick} y2={yTopDim - cutTick} stroke={elevColors.stirrup} strokeWidth={1.15 * swScale} />
                       <text
                         x={midX}
                         y={yTopDim - 3.5 * annotScale}
@@ -3383,11 +3385,11 @@ const Rc05BeamContent: React.FC<{
                   const midX = (xa + xb) / 2;
                   return (
                     <g key={key}>
-                      <line x1={xa} y1={yBotExtTop} x2={xa} y2={yBotExtBot} stroke={elevColors.stirrup} strokeWidth={0.9 * swScale} />
-                      <line x1={xb} y1={yBotExtTop} x2={xb} y2={yBotExtBot} stroke={elevColors.stirrup} strokeWidth={0.9 * swScale} />
-                      <line x1={xa} y1={yBotDim} x2={xb} y2={yBotDim} stroke={elevColors.stirrup} strokeWidth={0.95 * swScale} />
-                      <circle cx={xa} cy={yBotDim} r={cutDotR} fill={elevColors.stirrup} />
-                      <circle cx={xb} cy={yBotDim} r={cutDotR} fill={elevColors.stirrup} />
+                      <line x1={xa} y1={yBotExtTop} x2={xa} y2={yBotExtBot + cutExtOver} stroke={elevColors.stirrup} strokeWidth={0.85 * swScale} />
+                      <line x1={xb} y1={yBotExtTop} x2={xb} y2={yBotExtBot + cutExtOver} stroke={elevColors.stirrup} strokeWidth={0.85 * swScale} />
+                      <line x1={xa - cutDimOver} y1={yBotDim} x2={xb + cutDimOver} y2={yBotDim} stroke={elevColors.stirrup} strokeWidth={0.9 * swScale} />
+                      <line x1={xa - cutTick} y1={yBotDim + cutTick} x2={xa + cutTick} y2={yBotDim - cutTick} stroke={elevColors.stirrup} strokeWidth={1.15 * swScale} />
+                      <line x1={xb - cutTick} y1={yBotDim + cutTick} x2={xb + cutTick} y2={yBotDim - cutTick} stroke={elevColors.stirrup} strokeWidth={1.15 * swScale} />
                       <text
                         x={midX}
                         y={yBotDim - 3.5 * annotScale}
@@ -3471,7 +3473,7 @@ const Rc05BeamContent: React.FC<{
                   { xa: x2, xb: x3, label: `${nRight}-${dMetric}@${sRight}` },
                 ];
 
-                const stDotR = Math.max(1.0, 2.1 * annotScale);
+                const stTick = Math.max(1.2, 3.0 * annotScale);
                 const dividerXs = [x0, x1, x2, x3];
 
                 return (
@@ -3485,7 +3487,7 @@ const Rc05BeamContent: React.FC<{
                         x2={dx}
                         y2={yDivBot}
                         stroke={elevColors.stirrup}
-                        strokeWidth={1.05 * swScale}
+                        strokeWidth={0.95 * swScale}
                       />
                     ))}
 
@@ -3497,19 +3499,20 @@ const Rc05BeamContent: React.FC<{
                         x2={x3}
                         y2={yMid}
                         stroke={elevColors.stirrup}
-                        strokeWidth={0.95 * swScale}
+                        strokeWidth={0.9 * swScale}
                       />
                     )}
 
-                    {/* 4 filled green dots at vertical divider intersections */}
+                    {/* 4 crisp 45° diagonal tick slashes at vertical divider intersections */}
                     {dividerXs.map((dx, di) => (
-                      <circle
+                      <line
                         key={`d-${di}`}
-                        cx={dx}
-                        cy={yMid}
-                        r={stDotR}
-                        fill={elevColors.stirrup}
-                        stroke="none"
+                        x1={dx - stTick}
+                        y1={yMid + stTick}
+                        x2={dx + stTick}
+                        y2={yMid - stTick}
+                        stroke={elevColors.stirrup}
+                        strokeWidth={1.15 * swScale}
                       />
                     ))}
 
