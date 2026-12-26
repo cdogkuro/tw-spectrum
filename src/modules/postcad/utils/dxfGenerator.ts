@@ -451,7 +451,10 @@ function drawTaiwanBeamElevationRowToDxf(
   const maxH = Math.max(...spans.map((s) => s.h), 45);
   const minH = Math.min(...spans.map((s) => s.h), maxH);
   const beamTopY = beamBotBaseY + maxH;
-  const stubH = Math.max(22, Math.round(maxH * 0.4));
+  const isSecondaryBeam = beamKind === 'secondary';
+  const stubH = isSecondaryBeam
+    ? Math.max(15, Math.round(maxH * 0.3))
+    : Math.max(22, Math.round(maxH * 0.4));
   const totalSpanCm = spans.reduce((a, s) => a + Math.max(s.lengthCm, 50), 0);
   const totalW = totalSpanCm + colWidths.reduce((a, w) => a + w, 0);
   const textScale = Math.min(1.6, Math.max(0.95, totalW / 950));
@@ -514,33 +517,50 @@ function drawTaiwanBeamElevationRowToDxf(
     jointBotYs.push(jointBotY);
 
     if (supports[i] && cw > 0) {
-      const upperY = beamTopY + stubH;
-      const lowerY = jointBotY - stubH;
-      const loStubL = cursorX + stubH * sLo;
-      const loStubR = cursorX + cw + stubH * sLo;
-      const upStubL = topL + stubH * sUp;
-      const upStubR = topR + stubH * sUp;
+      if (isSecondaryBeam) {
+        // Secondary beam (小梁): hanging flat-bottom girder support below beam soffit (flush top, no zigzag)
+        const girderBotY = jointBotY - stubH;
+        dxf.line(cursorX, jointBotY, cursorX, girderBotY, 'COL');
+        dxf.line(cursorX + cw, jointBotY, cursorX + cw, girderBotY, 'COL');
+        dxf.line(cursorX, girderBotY, cursorX + cw, girderBotY, 'COL');
+        if (i === 0 && !rowLeftContinues) {
+          dxf.line(cursorX, jointBotY, cursorX, beamTopY, 'COL');
+        }
+        if (i > 0 && leftH < jointH) {
+          dxf.line(cursorX, jointBotY, cursorX, beamTopY - leftH, 'COL');
+        }
+        if (rightH < jointH) {
+          dxf.line(cursorX + cw, jointBotY, cursorX + cw, beamTopY - rightH, 'COL');
+        }
+      } else {
+        const upperY = beamTopY + stubH;
+        const lowerY = jointBotY - stubH;
+        const loStubL = cursorX + stubH * sLo;
+        const loStubR = cursorX + cw + stubH * sLo;
+        const upStubL = topL + stubH * sUp;
+        const upStubR = topR + stubH * sUp;
 
-      // Upper column stub (omitted on Roof / top story; slanted when upper column leans)
-      if (!row.isTopStory) {
-        dxf.line(topL, beamTopY, upStubL, upperY, 'COL');
-        dxf.line(topR, beamTopY, upStubR, upperY, 'COL');
-        dxf.breakLineH(upStubL, upStubR, upperY, 'COL', textScale * 0.85);
-      }
-      // Lower column stub (slanted when lower column leans)
-      dxf.line(cursorX, jointBotY, loStubL, lowerY, 'COL');
-      dxf.line(cursorX + cw, jointBotY, loStubR, lowerY, 'COL');
-      dxf.breakLineH(loStubL, loStubR, lowerY, 'COL', textScale * 0.85);
-      // Outer exterior left face continuous ONLY when beam does not continue past left column
-      if (i === 0 && !rowLeftContinues) {
-        dxf.line(cursorX, jointBotY, topL, beamTopY, 'COL');
-      }
-      // Close stepped interior column face when adjacent span soffits have different depths
-      if (i > 0 && leftH < jointH) {
-        dxf.line(cursorX, jointBotY, cursorX, beamTopY - leftH, 'COL');
-      }
-      if (rightH < jointH) {
-        dxf.line(cursorX + cw, jointBotY, cursorX + cw, beamTopY - rightH, 'COL');
+        // Upper column stub (omitted on Roof / top story; slanted when upper column leans)
+        if (!row.isTopStory) {
+          dxf.line(topL, beamTopY, upStubL, upperY, 'COL');
+          dxf.line(topR, beamTopY, upStubR, upperY, 'COL');
+          dxf.breakLineH(upStubL, upStubR, upperY, 'COL', textScale * 0.85);
+        }
+        // Lower column stub (slanted when lower column leans)
+        dxf.line(cursorX, jointBotY, loStubL, lowerY, 'COL');
+        dxf.line(cursorX + cw, jointBotY, loStubR, lowerY, 'COL');
+        dxf.breakLineH(loStubL, loStubR, lowerY, 'COL', textScale * 0.85);
+        // Outer exterior left face continuous ONLY when beam does not continue past left column
+        if (i === 0 && !rowLeftContinues) {
+          dxf.line(cursorX, jointBotY, topL, beamTopY, 'COL');
+        }
+        // Close stepped interior column face when adjacent span soffits have different depths
+        if (i > 0 && leftH < jointH) {
+          dxf.line(cursorX, jointBotY, cursorX, beamTopY - leftH, 'COL');
+        }
+        if (rightH < jointH) {
+          dxf.line(cursorX + cw, jointBotY, cursorX + cw, beamTopY - rightH, 'COL');
+        }
       }
       cursorX += cw;
     }
@@ -562,31 +582,41 @@ function drawTaiwanBeamElevationRowToDxf(
   jointTopR.push(rightTopR);
   jointBotYs.push(lastBotY);
 
-  if (!row.isTopStory) {
-    const upStubL = rightTopL + stubH * sUpR;
-    const upStubR = rightTopR + stubH * sUpR;
-    dxf.line(rightTopL, beamTopY, upStubL, beamTopY + stubH, 'COL');
-    dxf.line(rightTopR, beamTopY, upStubR, beamTopY + stubH, 'COL');
-    dxf.breakLineH(upStubL, upStubR, beamTopY + stubH, 'COL', textScale * 0.85);
-  }
-  const loStubRL = cursorX + stubH * sLoR;
-  const loStubRR = cursorX + rightColW + stubH * sLoR;
-  dxf.line(cursorX, lastBotY, loStubRL, lastBotY - stubH, 'COL');
-  dxf.line(cursorX + rightColW, lastBotY, loStubRR, lastBotY - stubH, 'COL');
-  dxf.breakLineH(loStubRL, loStubRR, lastBotY - stubH, 'COL', textScale * 0.85);
-  if (!rowRightContinues) {
-    dxf.line(cursorX + rightColW, lastBotY, rightTopR, beamTopY, 'COL');
+  if (isSecondaryBeam) {
+    const girderBotY = lastBotY - stubH;
+    dxf.line(cursorX, lastBotY, cursorX, girderBotY, 'COL');
+    dxf.line(cursorX + rightColW, lastBotY, cursorX + rightColW, girderBotY, 'COL');
+    dxf.line(cursorX, girderBotY, cursorX + rightColW, girderBotY, 'COL');
+    if (!rowRightContinues) {
+      dxf.line(cursorX + rightColW, lastBotY, cursorX + rightColW, beamTopY, 'COL');
+    }
+  } else {
+    if (!row.isTopStory) {
+      const upStubL = rightTopL + stubH * sUpR;
+      const upStubR = rightTopR + stubH * sUpR;
+      dxf.line(rightTopL, beamTopY, upStubL, beamTopY + stubH, 'COL');
+      dxf.line(rightTopR, beamTopY, upStubR, beamTopY + stubH, 'COL');
+      dxf.breakLineH(upStubL, upStubR, beamTopY + stubH, 'COL', textScale * 0.85);
+    }
+    const loStubRL = cursorX + stubH * sLoR;
+    const loStubRR = cursorX + rightColW + stubH * sLoR;
+    dxf.line(cursorX, lastBotY, loStubRL, lastBotY - stubH, 'COL');
+    dxf.line(cursorX + rightColW, lastBotY, loStubRR, lastBotY - stubH, 'COL');
+    dxf.breakLineH(loStubRL, loStubRR, lastBotY - stubH, 'COL', textScale * 0.85);
+    if (!rowRightContinues) {
+      dxf.line(cursorX + rightColW, lastBotY, rightTopR, beamTopY, 'COL');
+    }
   }
 
   const endTotalX = cursorX + rightColW;
   const rightContX = endTotalX + contStubCm;
 
   // Magenta beam top & bottom concrete outlines + vertical zigzag break lines at continuing supports
-  if (row.isTopStory) {
+  if (row.isTopStory || isSecondaryBeam) {
     dxf.line(
-      rowLeftContinues ? leftContX : jointTopL[0],
+      rowLeftContinues ? leftContX : isSecondaryBeam ? originX : jointTopL[0],
       beamTopY,
-      rowRightContinues ? rightContX : rightTopR,
+      rowRightContinues ? rightContX : isSecondaryBeam ? endTotalX : rightTopR,
       beamTopY,
       'BEAM'
     );
@@ -628,8 +658,8 @@ function drawTaiwanBeamElevationRowToDxf(
   const yBot2 = yBot1 + layerGap;
 
   const leftColW = colWidths[0];
-  const sL = lowerSlopes[0];
-  const sR = lowerSlopes[nSpans];
+  const sL = isSecondaryBeam ? 0 : lowerSlopes[0];
+  const sR = isSecondaryBeam ? 0 : lowerSlopes[nSpans];
   const lenL = Math.hypot(sL, 1);
   const lenR = Math.hypot(sR, 1);
   const firstJointBotY = jointBotYs[0];
@@ -667,12 +697,16 @@ function drawTaiwanBeamElevationRowToDxf(
   };
   const drawLeftBotHook = (yBar: number, inset: number, riseY: number): number => {
     const cx = colLeftOuterX(yBar) + inset * lenL;
-    dxf.line(cx - riseY * sL, yBar + riseY, cx, yBar, 'REBAR');
+    if (!isSecondaryBeam) {
+      dxf.line(cx - riseY * sL, yBar + riseY, cx, yBar, 'REBAR');
+    }
     return cx;
   };
   const drawRightBotHook = (yBar: number, inset: number, riseY: number): number => {
     const cx = colRightOuterX(yBar) - inset * lenR;
-    dxf.line(cx, yBar, cx - riseY * sR, yBar + riseY, 'REBAR');
+    if (!isSecondaryBeam) {
+      dxf.line(cx, yBar, cx - riseY * sR, yBar + riseY, 'REBAR');
+    }
     return cx;
   };
 
@@ -875,36 +909,72 @@ function drawTaiwanBeamElevationRowToDxf(
     }
   }
 
-  // Helper: draw continuous bottom rebar following each span's true soffit elevation (sp.h),
-  // smoothly stepping inside the interior column core when adjacent spans have different depths.
+  // Helpers: interior column 90° upward anchorage hooks when adjacent spans have different depths.
+  const drawIntBotHookLeftStart = (
+    colIdx: number,
+    yBar: number,
+    rise: number,
+    layerIndex: 0 | 1
+  ): number => {
+    const cw = colWidths[colIdx];
+    const intRise = rise * 0.82;
+    if (cw > 0) {
+      const baseInset = Math.max(5, Math.min(10, cw * 0.18));
+      const extraInset = layerIndex === 1 ? Math.max(4, Math.min(6, cw * 0.12)) : 0;
+      const colInset = Math.min(cw * 0.36, baseInset + extraInset);
+      const xAnchorStart = jointXs[colIdx] + colInset;
+      dxf.line(xAnchorStart, yBar + intRise, xAnchorStart, yBar, 'REBAR');
+      return xAnchorStart;
+    }
+    const stepX = spanStarts[colIdx];
+    dxf.line(stepX, yBar + intRise, stepX, yBar, 'REBAR');
+    return stepX;
+  };
+
+  const drawIntBotHookRightEnd = (
+    colIdx: number,
+    yBar: number,
+    rise: number,
+    layerIndex: 0 | 1
+  ): number => {
+    const cw = colWidths[colIdx];
+    const intRise = rise * 0.82;
+    if (cw > 0) {
+      const baseInset = Math.max(5, Math.min(10, cw * 0.18));
+      const extraInset = layerIndex === 1 ? Math.max(4, Math.min(6, cw * 0.12)) : 0;
+      const colInset = Math.min(cw * 0.36, baseInset + extraInset);
+      const xAnchorEnd = jointXs[colIdx] + cw - colInset;
+      dxf.line(xAnchorEnd, yBar, xAnchorEnd, yBar + intRise, 'REBAR');
+      return xAnchorEnd;
+    }
+    const stepX = spanStarts[colIdx - 1] + Math.max(spans[colIdx - 1].lengthCm, 50);
+    dxf.line(stepX, yBar, stepX, yBar + intRise, 'REBAR');
+    return stepX;
+  };
+
+  // Helper: draw continuous bottom rebar following each span's true soffit elevation (sp.h).
+  // When adjacent spans have different depths, BOTH spans' bottom bars anchor independently inside the
+  // interior column with 90° upward standard hooks (at opposite faces of the column core).
   const drawSteppedBottomRebar = (
     getY: (spanIdx: number) => number,
     insetL: number,
     insetR: number,
     riseL: number,
-    riseR: number
+    riseR: number,
+    layerIndex: 0 | 1
   ) => {
     let curX = rowLeftContinues ? leftContX : drawLeftBotHook(getY(0), insetL, riseL);
     let curY = getY(0);
     for (let i = 0; i < nSpans; i++) {
-      const spEndX = spanStarts[i] + Math.max(spans[i].lengthCm, 50);
       if (i < nSpans - 1) {
         const nextY = getY(i + 1);
         if (Math.abs(nextY - curY) > 0.01) {
-          const cw = colWidths[i + 1];
-          if (cw > 0) {
-            const bendL = jointXs[i + 1] + cw * 0.3;
-            const bendR = jointXs[i + 1] + cw * 0.7;
-            dxf.line(curX, curY, bendL, curY, 'REBAR');
-            dxf.line(bendL, curY, bendR, nextY, 'REBAR');
-            curX = bendR;
-            curY = nextY;
-          } else {
-            dxf.line(curX, curY, spEndX, curY, 'REBAR');
-            dxf.line(spEndX, curY, spEndX, nextY, 'REBAR');
-            curX = spEndX;
-            curY = nextY;
-          }
+          // Left span bottom bar anchors near far-right of interior column with 90° upward hook
+          const xAnchorEnd = drawIntBotHookRightEnd(i + 1, curY, riseL, layerIndex);
+          dxf.line(curX, curY, xAnchorEnd, curY, 'REBAR');
+          // Right span bottom bar anchors near far-left of interior column with 90° upward hook
+          curX = drawIntBotHookLeftStart(i + 1, nextY, riseR, layerIndex);
+          curY = nextY;
         }
       } else {
         const endX = rowRightContinues ? rightContX : drawRightBotHook(curY, insetR, riseR);
@@ -913,13 +983,14 @@ function drawTaiwanBeamElevationRowToDxf(
     }
   };
 
-  // Bottom Layer 1 continuous (follows each span's true soffit + barCover so dots, hooks & stirrups align 100%)
+  // Bottom Layer 1 continuous (follows each span's true soffit + barCover; 90° upward hooks at depth steps)
   drawSteppedBottomRebar(
     (idx) => beamTopY - spans[idx].h + barCover,
     botInsetL1,
     botInsetR1,
     botHookRise1,
-    botHookRise1
+    botHookRise1,
+    0
   );
 
   // Curved upward cutoff hooks on Bottom Layer 1 (exact spYBot1)
@@ -952,7 +1023,8 @@ function drawTaiwanBeamElevationRowToDxf(
       botInsetL2,
       botInsetR2,
       botHookRise2,
-      botHookRise2
+      botHookRise2,
+      1
     );
   } else {
     for (let i = 0; i < nSpans; i++) {
@@ -960,6 +1032,8 @@ function drawTaiwanBeamElevationRowToDxf(
       const plan = cutoffPlans[i];
       const spYBot1 = beamTopY - sp.h + barCover;
       const spYBot2 = spYBot1 + layerGap;
+      const leftDepthStep = i > 0 && Math.abs(sp.h - spans[i - 1].h) > 0.01;
+      const rightDepthStep = i < nSpans - 1 && Math.abs(sp.h - spans[i + 1].h) > 0.01;
       const spanFullBotL2 =
         (plan.leftHasBotL2 && plan.midHasBotLayer2 && plan.rightHasBotL2) ||
         (plan.botEndMergedAcrossSpan && (plan.leftHasBotL2 || plan.rightHasBotL2));
@@ -970,36 +1044,46 @@ function drawTaiwanBeamElevationRowToDxf(
             ? rowLeftContinues
               ? leftContX
               : drawLeftBotHook(spYBot2, botInsetL2, botHookRise2)
-            : spanStarts[i];
+            : leftDepthStep
+              ? drawIntBotHookLeftStart(i, spYBot2, botHookRise2, 1)
+              : spanStarts[i];
         const xR =
           i === nSpans - 1
             ? rowRightContinues
               ? rightContX
               : drawRightBotHook(spYBot2, botInsetR2, botHookRise2)
-            : spanStarts[i] + sp.lengthCm;
+            : rightDepthStep
+              ? drawIntBotHookRightEnd(i + 1, spYBot2, botHookRise2, 1)
+              : spanStarts[i] + sp.lengthCm;
         dxf.line(xL, spYBot2, xR, spYBot2, 'REBAR');
       } else {
         if (plan.midHasBotLayer2) {
+          const cutL = !plan.leftHasBotL2 && plan.hasLeftBotMidCut;
+          const cutR = !plan.rightHasBotL2 && plan.hasRightBotMidCut;
           const hookL = !plan.hasLeftBotMidCut && plan.leftHasBotL2 && i === 0 && !rowLeftContinues;
           const hookR = !plan.hasRightBotMidCut && plan.rightHasBotL2 && i === nSpans - 1 && !rowRightContinues;
           const xStart = hookL
             ? drawLeftBotHook(spYBot2, botInsetL2, botHookRise2)
-            : !plan.leftHasBotL2 && plan.hasLeftBotMidCut
+            : cutL
               ? spanStarts[i] + plan.botMidLeftCutFromColCm
-              : i === 0
-                ? rowLeftContinues
-                  ? leftContX
-                  : colLeftOuterX(spYBot2) + botInsetL2 * lenL
-                : spanStarts[i];
+              : leftDepthStep
+                ? drawIntBotHookLeftStart(i, spYBot2, botHookRise2, 1)
+                : i === 0
+                  ? rowLeftContinues
+                    ? leftContX
+                    : colLeftOuterX(spYBot2) + botInsetL2 * lenL
+                  : spanStarts[i];
           const xEnd = hookR
             ? drawRightBotHook(spYBot2, botInsetR2, botHookRise2)
-            : !plan.rightHasBotL2 && plan.hasRightBotMidCut
+            : cutR
               ? spanStarts[i] + sp.lengthCm - plan.botMidRightCutFromColCm
-              : i === nSpans - 1
-                ? rowRightContinues
-                  ? rightContX
-                  : colRightOuterX(spYBot2) - botInsetR2 * lenR
-                : spanStarts[i] + sp.lengthCm;
+              : rightDepthStep
+                ? drawIntBotHookRightEnd(i + 1, spYBot2, botHookRise2, 1)
+                : i === nSpans - 1
+                  ? rowRightContinues
+                    ? rightContX
+                    : colRightOuterX(spYBot2) - botInsetR2 * lenR
+                  : spanStarts[i] + sp.lengthCm;
           dxf.line(xStart, spYBot2, xEnd, spYBot2, 'REBAR');
         }
         if (plan.leftHasBotL2 && !plan.midHasBotLayer2) {
@@ -1011,7 +1095,9 @@ function drawTaiwanBeamElevationRowToDxf(
               ? rowLeftContinues
                 ? leftContX
                 : drawLeftBotHook(spYBot2, botInsetL2, botHookRise2)
-              : spanStarts[i] - Math.min(colWidths[i] * 0.5, 20);
+              : leftDepthStep
+                ? drawIntBotHookLeftStart(i, spYBot2, botHookRise2, 1)
+                : spanStarts[i] - Math.min(colWidths[i] * 0.5, 20);
           dxf.line(xStart, spYBot2, cutX, spYBot2, 'REBAR');
         }
         if (plan.rightHasBotL2 && !plan.midHasBotLayer2) {
@@ -1023,7 +1109,9 @@ function drawTaiwanBeamElevationRowToDxf(
               ? rowRightContinues
                 ? rightContX
                 : drawRightBotHook(spYBot2, botInsetR2, botHookRise2)
-              : spanStarts[i] + sp.lengthCm + Math.min(colWidths[i + 1] * 0.5, 20);
+              : rightDepthStep
+                ? drawIntBotHookRightEnd(i + 1, spYBot2, botHookRise2, 1)
+                : spanStarts[i] + sp.lengthCm + Math.min(colWidths[i + 1] * 0.5, 20);
           dxf.line(cutX, spYBot2, xEnd, spYBot2, 'REBAR');
         }
       }
@@ -1187,7 +1275,8 @@ function drawTaiwanBeamElevationRowToDxf(
 
   const hasAnyAxisBubble = resolvedAxisLabels.some((lbl) => Boolean(lbl));
   const axisBubbleR = 14 * textScale;
-  const upperColTopY = row.isTopStory ? beamTopY : beamTopY + stubH;
+  const hasUpperStub = !row.isTopStory && !isSecondaryBeam;
+  const upperColTopY = hasUpperStub ? beamTopY + stubH : beamTopY;
   const axisBubbleCy = Math.max(upperColTopY + 10 * textScale, beamTopY + maxRowTopCutOffset + 6 * textScale) + axisBubbleR;
 
   if (hasAnyAxisBubble) {
@@ -1195,7 +1284,7 @@ function drawTaiwanBeamElevationRowToDxf(
       const axisLbl = resolvedAxisLabels[i];
       if (!supports[i] || !axisLbl) continue;
       const topCenter = (jointTopL[i] + jointTopR[i]) / 2;
-      const axisCx = row.isTopStory ? topCenter : topCenter + stubH * upperSlopes[i];
+      const axisCx = hasUpperStub ? topCenter + stubH * upperSlopes[i] : topCenter;
       const isCompound = axisLbl.includes('/') || axisLbl.length > 3;
       const bubbleR = isCompound ? axisBubbleR * 1.25 : axisBubbleR;
       const txtH = (isCompound ? 8.2 : 10.0) * textScale;

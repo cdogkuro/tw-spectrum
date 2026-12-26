@@ -502,7 +502,10 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
       const id = `ent-${idx++}`;
       el.setAttribute('data-cad-id', id);
 
-      // Temporarily read base transform/attributes before any override
+      const isText = el.tagName.toLowerCase() === 'text';
+
+      // Save base attributes once; ALWAYS refresh data-orig-text from React's fresh render
+      // whenever the text has not been manually overridden by the user (fixes stale numbers on param/ratio changes!)
       if (!el.hasAttribute('data-orig-saved')) {
         el.setAttribute('data-orig-saved', '1');
         el.setAttribute('data-orig-transform', el.getAttribute('transform') || '');
@@ -510,8 +513,10 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
         el.setAttribute('data-orig-fill', el.getAttribute('fill') || '');
         el.setAttribute('data-orig-sw', el.getAttribute('stroke-width') || '');
         el.setAttribute('data-orig-fs', el.getAttribute('font-size') || '');
-        el.setAttribute('data-orig-text', el.tagName.toLowerCase() === 'text' ? el.textContent || '' : '');
+        el.setAttribute('data-orig-text', isText ? el.textContent || '' : '');
         el.setAttribute('data-orig-display', el.style.display || '');
+      } else if (isText && el.getAttribute('data-cad-text-overridden') !== '1') {
+        el.setAttribute('data-orig-text', el.textContent || '');
       }
 
       const bbox = getSvgRootBBox(el, svg);
@@ -530,13 +535,15 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
         origFontSize: el.getAttribute('data-orig-fs') || '',
         origText: el.getAttribute('data-orig-text') || '',
         origDisplay: el.getAttribute('data-orig-display') || '',
-        isText: el.tagName.toLowerCase() === 'text',
+        isText,
       });
     });
     setCadEntities(list);
   }, [
     isVisible,
     design,
+    continuousSpans,
+    stackedElevationRows,
     params,
     beamStyle,
     beamViewMode,
@@ -602,11 +609,13 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
         el.style.removeProperty('stroke-width');
       }
 
-      // Text & Font size override
+      // Text & Font size override (ONLY mutate textContent when user explicitly overrode it or is reverting an override!)
       if (ent.isText) {
         if (ov?.text !== undefined) {
+          el.setAttribute('data-cad-text-overridden', '1');
           el.textContent = ov.text;
-        } else {
+        } else if (el.getAttribute('data-cad-text-overridden') === '1') {
+          el.removeAttribute('data-cad-text-overridden');
           el.textContent = ent.origText;
         }
         if (ov?.fontSize !== undefined) {
