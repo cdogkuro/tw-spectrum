@@ -924,21 +924,24 @@ function drawTaiwanBeamElevationRowToDxf(
       plan.botRightLabels.length
     );
     const yTopDim = beamTopY + (maxTopRows >= 2 ? 46 : 34) * textScale;
+    const cutTick = 3.0 * textScale;
+    const cutExtOver = 2.6 * textScale;
+    const cutDimOver = 2.4 * textScale;
     const drawTopCutDim = (xa: number, xb: number, valCm: number) => {
-      dxf.line(xa, yTopDim - 11 * textScale, xa, yTopDim, 'STIRRUP');
-      dxf.line(xb, yTopDim - 11 * textScale, xb, yTopDim, 'STIRRUP');
-      dxf.line(xa, yTopDim, xb, yTopDim, 'STIRRUP');
-      dxf.circle(xa, yTopDim, 2.0 * textScale, 'STIRRUP');
-      dxf.circle(xb, yTopDim, 2.0 * textScale, 'STIRRUP');
+      dxf.line(xa, yTopDim - 11 * textScale, xa, yTopDim + cutExtOver, 'STIRRUP');
+      dxf.line(xb, yTopDim - 11 * textScale, xb, yTopDim + cutExtOver, 'STIRRUP');
+      dxf.line(xa - cutDimOver, yTopDim, xb + cutDimOver, yTopDim, 'STIRRUP');
+      dxf.line(xa - cutTick, yTopDim - cutTick, xa + cutTick, yTopDim + cutTick, 'STIRRUP');
+      dxf.line(xb - cutTick, yTopDim - cutTick, xb + cutTick, yTopDim + cutTick, 'STIRRUP');
       dxf.text((xa + xb) / 2, yTopDim + 4 * textScale, 8.2 * textScale, String(valCm), 'STIRRUP', 'center');
     };
     const yBotDim = spBotY - (maxBotRows >= 2 ? 48 : 36) * textScale;
     const drawBotCutDim = (xa: number, xb: number, valCm: number) => {
-      dxf.line(xa, yBotDim + 12 * textScale, xa, yBotDim, 'STIRRUP');
-      dxf.line(xb, yBotDim + 12 * textScale, xb, yBotDim, 'STIRRUP');
-      dxf.line(xa, yBotDim, xb, yBotDim, 'STIRRUP');
-      dxf.circle(xa, yBotDim, 2.0 * textScale, 'STIRRUP');
-      dxf.circle(xb, yBotDim, 2.0 * textScale, 'STIRRUP');
+      dxf.line(xa, yBotDim + 12 * textScale, xa, yBotDim - cutExtOver, 'STIRRUP');
+      dxf.line(xb, yBotDim + 12 * textScale, xb, yBotDim - cutExtOver, 'STIRRUP');
+      dxf.line(xa - cutDimOver, yBotDim, xb + cutDimOver, yBotDim, 'STIRRUP');
+      dxf.line(xa - cutTick, yBotDim - cutTick, xa + cutTick, yBotDim + cutTick, 'STIRRUP');
+      dxf.line(xb - cutTick, yBotDim - cutTick, xb + cutTick, yBotDim + cutTick, 'STIRRUP');
       dxf.text((xa + xb) / 2, yBotDim + 4 * textScale, 8.2 * textScale, String(valCm), 'STIRRUP', 'center');
     };
 
@@ -1259,10 +1262,11 @@ function drawTaiwanBeamElevationRowToDxf(
     const nLeft = Math.max(1, Math.ceil(Math.max(0, endCm - 5) / sLeft) + 1);
     const nRight = Math.max(1, Math.ceil(Math.max(0, endCm - 5) / sRight) + 1);
 
-    // 4 vertical green dividers + dot markers
+    // 4 vertical green dividers + 45° diagonal tick slashes
+    const stTick = 3.0 * textScale;
     for (const dx of [x0, x1, x2, x3]) {
       dxf.line(dx, yDivBot, dx, yDivTop, 'STIRRUP');
-      dxf.circle(dx, yMid, 1.8 * textScale, 'STIRRUP');
+      dxf.line(dx - stTick, yMid - stTick, dx + stTick, yMid + stTick, 'STIRRUP');
     }
 
     // 3 broken horizontal segments with centered inline stirrup text
