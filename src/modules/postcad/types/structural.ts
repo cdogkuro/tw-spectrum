@@ -197,6 +197,13 @@ export interface MidasColumnRebarDesign {
 
 export type MidasMemberRebarDesign = MidasBeamRebarDesign | MidasColumnRebarDesign;
 
+/**
+ * Midas Gen RC Design rebar grouping mode:
+ * - 'property': Sorted by Property (RcDesignBeamSectTable / RcDesignColumnSectTable — unified per Section ID, matches MIDAS DShop)
+ * - 'member': Sorted by Member (RcDesignBeamTable / RcDesignColumnTable — individual per BeamMember / ColumnMember)
+ */
+export type MidasRebarSortMode = 'property' | 'member';
+
 export interface MidasMaterialSummary {
   name: string;
   fcMpa: number;
@@ -216,8 +223,56 @@ export interface StructuralModel {
   loadCases: LoadCaseDef[];
   resultsByCase: Record<string, CaseResults>;
   modalData: ModalMode[];
+  /** Legacy / default combined map (backward compatible with previously saved projects) */
   midasRebarByFrame?: Record<string, MidasMemberRebarDesign>;
+  /** Midas Gen "Sorted by Property" rebar (RcDesignBeamSectTable / RcDesignColumnSectTable) */
+  midasRebarByProperty?: Record<string, MidasMemberRebarDesign>;
+  /** Midas Gen "Sorted by Member" rebar (RcDesignBeamTable / RcDesignColumnTable) */
+  midasRebarByMember?: Record<string, MidasMemberRebarDesign>;
   midasMaterial?: MidasMaterialSummary;
+}
+
+export function hasMidasRebarData(model: StructuralModel): boolean {
+  return Boolean(
+    (model.midasRebarByProperty && Object.keys(model.midasRebarByProperty).length > 0) ||
+      (model.midasRebarByMember && Object.keys(model.midasRebarByMember).length > 0) ||
+      (model.midasRebarByFrame && Object.keys(model.midasRebarByFrame).length > 0)
+  );
+}
+
+export function getMidasRebarMap(
+  model: StructuralModel,
+  sortMode: MidasRebarSortMode = 'property'
+): Record<string, MidasMemberRebarDesign> | undefined {
+  if (sortMode === 'member') {
+    if (model.midasRebarByMember && Object.keys(model.midasRebarByMember).length > 0) {
+      return model.midasRebarByMember;
+    }
+    return model.midasRebarByFrame || model.midasRebarByProperty;
+  }
+  if (model.midasRebarByProperty && Object.keys(model.midasRebarByProperty).length > 0) {
+    return model.midasRebarByProperty;
+  }
+  return model.midasRebarByFrame || model.midasRebarByMember;
+}
+
+export function getMidasRebarForFrame(
+  model: StructuralModel,
+  frameId: string,
+  sortMode: MidasRebarSortMode = 'property'
+): MidasMemberRebarDesign | undefined {
+  if (sortMode === 'member') {
+    return (
+      model.midasRebarByMember?.[frameId] ??
+      model.midasRebarByFrame?.[frameId] ??
+      model.midasRebarByProperty?.[frameId]
+    );
+  }
+  return (
+    model.midasRebarByProperty?.[frameId] ??
+    model.midasRebarByFrame?.[frameId] ??
+    model.midasRebarByMember?.[frameId]
+  );
 }
 
 export interface LocalSnapshot {
