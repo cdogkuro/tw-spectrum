@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, FolderOpen, Save } from 'lucide-react';
 import type { ContentAdminTab } from '../../components/ContentAdminModal';
 import type { VersionInfoContent } from '../../config/version';
@@ -32,10 +32,12 @@ import {
   saveProjectToDb,
   setLastActiveProjectId,
 } from './utils/projectStorage';
+import { buildDrawingCatalog } from './utils/drawingCatalog';
 import {
   type ConcreteDesignParams,
   DEFAULT_CONCRETE_PARAMS,
   deriveConcreteParamsFromModel,
+  getGoverningEnvelopeResults,
 } from './utils/twConcreteCode';
 
 export interface PostCadModuleProps {
@@ -77,11 +79,25 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
   const [activeTab, setActiveTab] = useState<ActiveTab>('rebarCad');
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
   const [focusRequestCounter, setFocusRequestCounter] = useState<number>(0);
+  const [jumpRequestCounter, setJumpRequestCounter] = useState<number>(0);
   const [concreteParams, setConcreteParams] = useState<ConcreteDesignParams>(
     DEFAULT_CONCRETE_PARAMS
   );
   const [rebarSourceMode, setRebarSourceMode] = useState<RebarSourceMode>('recalc');
   const [midasRebarSortMode, setMidasRebarSortMode] = useState<MidasRebarSortMode>('property');
+
+  const activeResults = useMemo(() => getGoverningEnvelopeResults(model), [model]);
+  const drawingCatalog = useMemo(
+    () =>
+      buildDrawingCatalog(
+        model,
+        activeResults,
+        rebarSourceMode,
+        concreteParams,
+        midasRebarSortMode
+      ),
+    [model, activeResults, rebarSourceMode, concreteParams, midasRebarSortMode]
+  );
 
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
@@ -451,6 +467,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
   const handleOpenRebar = (frameId: string) => {
     setSelectedFrameId(frameId);
     setActiveTab('rebarCad');
+    setJumpRequestCounter((c) => c + 1);
   };
 
   const handleSwitchToRcDemo = () => {
@@ -590,6 +607,8 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
             onChangeRebarSourceMode={handleChangeRebarSourceMode}
             midasRebarSortMode={midasRebarSortMode}
             onChangeMidasRebarSortMode={handleChangeMidasRebarSortMode}
+            drawingCatalog={drawingCatalog}
+            jumpRequestCounter={jumpRequestCounter}
           />
         )}
         {activeTab === 'viewport3d' && (
@@ -599,6 +618,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
             onSelectFrame={setSelectedFrameId}
             onOpenRebar={handleOpenRebar}
             focusRequestCounter={focusRequestCounter}
+            drawingCatalog={drawingCatalog}
           />
         )}
       </main>
