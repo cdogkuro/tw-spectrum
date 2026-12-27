@@ -25,6 +25,11 @@ import {
 import { downloadTextFile } from '../utils/etabsBridge';
 import { generateBatchRebarDxf, generateSingleMemberDxf } from '../utils/dxfGenerator';
 import {
+  buildBeamCrossSectionSteelGeometry,
+  buildColumnCrossSectionSteelGeometry,
+  primitivesToSvgPath,
+} from '../utils/stirrupHookGeometry';
+import {
   buildDrawingCatalog,
   DrawingCatalog,
   findDrawingSheetForFrame,
@@ -97,13 +102,13 @@ const BeamSectionSvg: React.FC<{
   h: number;
   cover: number;
   stirrupDb: number;
+  stirrupLegs?: number;
   zone: BeamZoneRebar;
   title?: string;
   stirrupNote: string;
   drawingScale?: Rc05DrawingScale;
   layers: CadLayerVisibility;
-}> = ({ b, h, cover, stirrupDb, zone, title, stirrupNote, drawingScale = 20, layers }) => {
-  void stirrupDb;
+}> = ({ b, h, cover, stirrupDb, stirrupLegs = 2, zone, title, stirrupNote, drawingScale = 20, layers }) => {
   const slabH = Math.min(18, Math.max(10, Math.round(h * 0.25)));
   const slabExt = Math.max(5, Math.min(10, Math.round(b * 0.14 * 10) / 10));
   const extGap = 4.0;
@@ -161,6 +166,21 @@ const BeamSectionSvg: React.FC<{
   const swDim = 0.30;
   const swTick = 0.48;
 
+  const beamSteel = buildBeamCrossSectionSteelGeometry({
+    b,
+    h,
+    cover,
+    stirrupDb,
+    zone,
+    stirrupLegs,
+  });
+  const uStirrupPath = primitivesToSvgPath(beamSteel.uStirrup, ox, oy, h, 1);
+  const capTiePath = primitivesToSvgPath(beamSteel.capTie, ox, oy, h, 1);
+  const crosstiesPath =
+    beamSteel.crossties.length > 0
+      ? primitivesToSvgPath(beamSteel.crossties, ox, oy, h, 1)
+      : '';
+
   const topStr =
     zone.topLayers[1] > 0
       ? `${zone.topLayers[0]}-${zone.topBar.metricName}/${zone.topLayers[1]}-${(zone.topBar2 || zone.topBar).metricName}`
@@ -189,18 +209,13 @@ const BeamSectionSvg: React.FC<{
           </g>
         )}
 
-        {/* Green closed stirrup hoop */}
+        {/* Two-piece seismic beam stirrup (U-stirrup 135° + cap tie 135°/90°) & crossties */}
         {layers.stirrup && (
-          <rect
-            x={ox + inset}
-            y={oy + inset}
-            width={Math.max(4, b - inset * 2)}
-            height={Math.max(4, h - inset * 2)}
-            rx={1.2}
-            fill="none"
-            stroke="#00ff00"
-            strokeWidth={swStirrup}
-          />
+          <g fill="none" stroke="#00ff00" strokeLinecap="round" strokeLinejoin="round">
+            <path d={uStirrupPath} strokeWidth={swStirrup} />
+            <path d={capTiePath} strokeWidth={swStirrup * 0.92} />
+            {crosstiesPath && <path d={crosstiesPath} strokeWidth={swStirrup * 0.9} />}
+          </g>
         )}
 
         {/* Bright red solid filled longitudinal main bars */}
@@ -1172,7 +1187,23 @@ const ColumnCadSheet: React.FC<{
   const pad = 42;
   const svgW = drawW + pad * 2;
   const svgH = drawH + pad * 2;
-  const inset = (params.cover + design.stirrupBar.db / 2) * scale;
+  const colSteel = buildColumnCrossSectionSteelGeometry({
+    b: design.b,
+    h: design.h,
+    cover: params.cover,
+    stirrupDb: design.stirrupBar.db,
+    mainDb: design.mainBar.db,
+    nx: design.nx,
+    ny: design.ny,
+    legsX: design.legsX,
+    legsY: design.legsY,
+    barCoords: design.barCoords,
+  });
+  const colOuterHoopPath = primitivesToSvgPath(colSteel.outerHoop, pad, pad, design.h, scale);
+  const colCrosstiesPath =
+    colSteel.crossties.length > 0
+      ? primitivesToSvgPath(colSteel.crossties, pad, pad, design.h, scale)
+      : '';
   const barR = Math.max(3, (design.mainBar.db / 2) * scale);
 
   // 2. P-M Interaction SVG geometry
@@ -1225,38 +1256,11 @@ const ColumnCadSheet: React.FC<{
           )}
 
           {layers.stirrup && (
-            <g stroke="#22c55e" strokeWidth="1.4" fill="none">
-              <rect
-                x={pad + inset}
-                y={pad + inset}
-                width={Math.max(4, drawW - inset * 2)}
-                height={Math.max(4, drawH - inset * 2)}
-                rx="4"
-              />
-              {/* Interior Crossties */}
-              {design.legsX >= 3 && (
-                <line
-                  x1={pad + inset}
-                  y1={pad + drawH / 2}
-                  x2={pad + drawW - inset}
-                  y2={pad + drawH / 2}
-                />
-              )}
-              {design.legsY >= 3 && (
-                <line
-                  x1={pad + drawW / 2}
-                  y1={pad + inset}
-                  x2={pad + drawW / 2}
-                  y2={pad + drawH - inset}
-                />
-              )}
-              {/* 135-deg seismic hook */}
-              <line
-                x1={pad + drawW - inset}
-                y1={pad + inset}
-                x2={pad + drawW - inset - 10}
-                y2={pad + inset + 10}
-              />
+            <g stroke="#22c55e" fill="none" strokeLinecap="round" strokeLinejoin="round">
+              {/* Outer closed seismic hoop with dual 135° hooks */}
+              <path d={colOuterHoopPath} strokeWidth="1.45" />
+              {/* Interior alternating 135°/90° crossties engaging exact longitudinal bars */}
+              {colCrosstiesPath && <path d={colCrosstiesPath} strokeWidth="1.25" />}
             </g>
           )}
 
@@ -2921,6 +2925,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                           h={activeDesign.h}
                           cover={params.cover}
                           stirrupDb={activeDesign.stirrupBar.db}
+                          stirrupLegs={activeDesign.stirrupLegs}
                           zone={activeDesign.zones.left}
                           title="起點斷面（左端 I）"
                           stirrupNote={`${activeDesign.stirrupBar.metricName}@${activeDesign.stirrupSpacingLeftCm ?? activeDesign.stirrupSpacingEndCm}cm`}
@@ -2932,6 +2937,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                           h={activeDesign.h}
                           cover={params.cover}
                           stirrupDb={activeDesign.stirrupBar.db}
+                          stirrupLegs={activeDesign.stirrupLegs}
                           zone={activeDesign.zones.mid}
                           title="中點斷面（跨中 M）"
                           stirrupNote={`${activeDesign.stirrupBar.metricName}@${activeDesign.stirrupSpacingMidCm}cm`}
@@ -2943,6 +2949,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                           h={activeDesign.h}
                           cover={params.cover}
                           stirrupDb={activeDesign.stirrupBar.db}
+                          stirrupLegs={activeDesign.stirrupLegs}
                           zone={activeDesign.zones.right}
                           title="終點斷面（右端 J）"
                           stirrupNote={`${activeDesign.stirrupBar.metricName}@${activeDesign.stirrupSpacingRightCm ?? activeDesign.stirrupSpacingEndCm}cm`}

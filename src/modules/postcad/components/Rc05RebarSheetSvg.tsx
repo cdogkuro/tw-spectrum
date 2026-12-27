@@ -1,5 +1,10 @@
 import React, { useEffect, useRef } from 'react';
 import {
+  buildBeamCrossSectionSteelGeometry,
+  buildColumnCrossSectionSteelGeometry,
+  primitivesToSvgPath,
+} from '../utils/stirrupHookGeometry';
+import {
   BeamElevationRowData,
   BeamRebarDesignResult,
   BeamZoneRebar,
@@ -414,6 +419,7 @@ const Rc05BeamSectionDetail: React.FC<{
   h: number;
   cover: number;
   stirrupDb: number;
+  stirrupLegs?: number;
   zone: BeamZoneRebar;
   positionTag: string;
   pxPerCm: number;
@@ -427,6 +433,7 @@ const Rc05BeamSectionDetail: React.FC<{
   h,
   cover,
   stirrupDb,
+  stirrupLegs = 2,
   zone,
   positionTag,
   pxPerCm,
@@ -434,7 +441,6 @@ const Rc05BeamSectionDetail: React.FC<{
   elevColors,
   layers,
 }) => {
-  void stirrupDb;
   const scale = pxPerCm;
   const drawW = b * scale;
   const drawH = h * scale;
@@ -490,6 +496,20 @@ const Rc05BeamSectionDetail: React.FC<{
   const bot2Xs = getRowXs(zone.botLayers[1], rBot2);
   const hasWaistBars = h > 90;
   const rWaist = Math.max(0.4, 0.75 * scale);
+  const beamSteel = buildBeamCrossSectionSteelGeometry({
+    b,
+    h,
+    cover,
+    stirrupDb,
+    zone,
+    stirrupLegs,
+  });
+  const uStirrupPath = primitivesToSvgPath(beamSteel.uStirrup, ox, oy, h, scale);
+  const capTiePath = primitivesToSvgPath(beamSteel.capTie, ox, oy, h, scale);
+  const crosstiesPath =
+    beamSteel.crossties.length > 0
+      ? primitivesToSvgPath(beamSteel.crossties, ox, oy, h, scale)
+      : '';
 
   const yDimBot = oy + drawH + dimBotOffPx;
   const xDimRightExt = ox + drawW + slabExtPx + extGapPx;
@@ -525,18 +545,18 @@ const Rc05BeamSectionDetail: React.FC<{
         </g>
       )}
 
-      {/* Green closed stirrup hoop hugging the longitudinal bars */}
+      {/* Two-piece seismic beam stirrup (U-stirrup dual 135° hooks + top cap tie 135°/90°) & crossties */}
       {layers.stirrup && (
-        <rect
-          x={ox + insetPx}
-          y={oy + insetPx}
-          width={Math.max(1.5, drawW - insetPx * 2)}
-          height={Math.max(1.5, drawH - insetPx * 2)}
-          rx={Math.max(0.3, 1.2 * scale)}
+        <g
           fill="none"
           stroke={elevColors.stirrup}
-          strokeWidth={swStirrup}
-        />
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d={uStirrupPath} strokeWidth={swStirrup} />
+          <path d={capTiePath} strokeWidth={swStirrup * 0.92} />
+          {crosstiesPath && <path d={crosstiesPath} strokeWidth={swStirrup * 0.9} />}
+        </g>
       )}
 
       {/* Bright red solid filled longitudinal main rebar dots */}
@@ -2381,6 +2401,7 @@ const Rc05BeamContent: React.FC<{
                 h={sp.h}
                 cover={params.cover}
                 stirrupDb={sp.stirrupBar.db}
+                stirrupLegs={sp.stirrupLegs}
                 zone={sp.zones.left}
                 positionTag="起點 (I)"
                 pxPerCm={effectivePxPerCm}
@@ -2397,6 +2418,7 @@ const Rc05BeamContent: React.FC<{
                 h={sp.h}
                 cover={params.cover}
                 stirrupDb={sp.stirrupBar.db}
+                stirrupLegs={sp.stirrupLegs}
                 zone={sp.zones.mid}
                 positionTag="中點 (M)"
                 pxPerCm={effectivePxPerCm}
@@ -2413,6 +2435,7 @@ const Rc05BeamContent: React.FC<{
                 h={sp.h}
                 cover={params.cover}
                 stirrupDb={sp.stirrupBar.db}
+                stirrupLegs={sp.stirrupLegs}
                 zone={sp.zones.right}
                 positionTag="終點 (J)"
                 pxPerCm={effectivePxPerCm}
@@ -3849,7 +3872,23 @@ const Rc05ColumnContent: React.FC<{
   for (let y = loPx + sMidPx; y < elevH - loPx; y += sMidPx) hoopYs.push(y);
   for (let y = elevH - loPx; y <= elevH - firstHoopPx; y += sEndPx) hoopYs.push(y);
 
-  const inset = (params.cover + design.stirrupBar.db / 2) * secScale;
+  const colSteel = buildColumnCrossSectionSteelGeometry({
+    b: design.b,
+    h: design.h,
+    cover: params.cover,
+    stirrupDb: design.stirrupBar.db,
+    mainDb: design.mainBar.db,
+    nx: design.nx,
+    ny: design.ny,
+    legsX: design.legsX,
+    legsY: design.legsY,
+    barCoords: design.barCoords,
+  });
+  const colOuterHoopPath = primitivesToSvgPath(colSteel.outerHoop, secOx, secOy, design.h, secScale);
+  const colCrosstiesPath =
+    colSteel.crossties.length > 0
+      ? primitivesToSvgPath(colSteel.crossties, secOx, secOy, design.h, secScale)
+      : '';
   const barR = Math.max(1.5, (design.mainBar.db / 2) * secScale);
   const colCoverPx = Math.max(2, (params.cover + design.stirrupBar.db / 2) * elevScaleX);
 
@@ -4027,43 +4066,16 @@ const Rc05ColumnContent: React.FC<{
           />
         )}
         {layers.stirrup && (
-          <g stroke={pal.stirrup} strokeWidth="1.15" fill="none">
-            <rect
-              x={secOx + inset}
-              y={secOy + inset}
-              width={Math.max(6, drawW - inset * 2)}
-              height={Math.max(6, drawH - inset * 2)}
-              rx="5"
-            />
-            {/* 135-deg seismic hook */}
-            <line
-              x1={secOx + drawW - inset}
-              y1={secOy + inset}
-              x2={secOx + drawW - inset - 15}
-              y2={secOy + inset + 15}
-            />
-            <line
-              x1={secOx + drawW - inset - 3}
-              y1={secOy + inset + 2}
-              x2={secOx + drawW - inset - 17}
-              y2={secOy + inset + 12}
-            />
-            {design.legsX >= 3 && (
-              <line
-                x1={secOx + inset}
-                y1={secOy + drawH / 2}
-                x2={secOx + drawW - inset}
-                y2={secOy + drawH / 2}
-              />
-            )}
-            {design.legsY >= 3 && (
-              <line
-                x1={secOx + drawW / 2}
-                y1={secOy + inset}
-                x2={secOx + drawW / 2}
-                y2={secOy + drawH - inset}
-              />
-            )}
+          <g
+            stroke={pal.stirrup}
+            fill="none"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            {/* Outer closed seismic hoop with dual 135° hooks */}
+            <path d={colOuterHoopPath} strokeWidth="1.2" />
+            {/* Interior alternating 135°/90° crossties engaging exact longitudinal bars */}
+            {colCrosstiesPath && <path d={colCrosstiesPath} strokeWidth="1.05" />}
           </g>
         )}
         {layers.rebar && (
