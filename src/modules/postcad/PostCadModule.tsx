@@ -32,7 +32,11 @@ import {
   saveProjectToDb,
   setLastActiveProjectId,
 } from './utils/projectStorage';
-import { type ConcreteDesignParams, DEFAULT_CONCRETE_PARAMS } from './utils/twConcreteCode';
+import {
+  type ConcreteDesignParams,
+  DEFAULT_CONCRETE_PARAMS,
+  deriveConcreteParamsFromModel,
+} from './utils/twConcreteCode';
 
 export interface PostCadModuleProps {
   isDark: boolean;
@@ -59,22 +63,7 @@ function deriveInitialConcreteParams(
   nextModel: StructuralModel,
   base: ConcreteDesignParams = DEFAULT_CONCRETE_PARAMS
 ): ConcreteDesignParams {
-  if (!nextModel.midasMaterial) {
-    return { ...base, overrideB: undefined, overrideH: undefined };
-  }
-  const m = nextModel.midasMaterial;
-  const snappedFc = m.fcKgfCm2 >= 385 ? 420 : m.fcKgfCm2 >= 315 ? 350 : 280;
-  const fy = m.mainRebarGrade.includes('280') ? 2800 : 4200;
-  const fyt = m.subRebarGrade.includes('280') ? 2800 : 4200;
-  return {
-    ...base,
-    fc: snappedFc,
-    fy,
-    fyt,
-    allowedStirrupSpacings: hasMidasRebarData(nextModel) ? undefined : base.allowedStirrupSpacings,
-    overrideB: undefined,
-    overrideH: undefined,
-  };
+  return deriveConcreteParamsFromModel(nextModel, base);
 }
 
 export const PostCadModule: React.FC<PostCadModuleProps> = ({
@@ -125,8 +114,9 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
     setModel(proj.model);
     setActiveTab(proj.workspace.activeTab === 'viewport3d' ? 'viewport3d' : 'rebarCad');
     setSelectedFrameId(proj.workspace.selectedFrameId ?? null);
+    const derivedBase = deriveInitialConcreteParams(proj.model, DEFAULT_CONCRETE_PARAMS);
     setConcreteParams({
-      ...DEFAULT_CONCRETE_PARAMS,
+      ...derivedBase,
       ...(proj.workspace.concreteParams || {}),
     });
     setRebarSourceMode(
@@ -303,6 +293,16 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
           ? 'member'
           : 'property';
 
+    const mMat = nextModel.midasMaterial;
+    const matNote = mMat
+      ? `（已套用 .mgn 材料：f'c=${
+          nextModel.midasMaterials && nextModel.midasMaterials.length > 1
+            ? Array.from(new Set(nextModel.midasMaterials.map((x) => x.fcKgfCm2))).sort((a, b) => a - b).join('/')
+            : nextConcreteParams.fc
+        } · fy=${nextConcreteParams.fy} · fys=${nextConcreteParams.fyt} kgf/cm²）`
+      : '';
+    const finalToast = matNote && !toastMsg.includes('f\'c=') ? `${toastMsg}${matNote}` : toastMsg;
+
     setModel(nextModel);
     setSelectedFrameId(null);
     setConcreteParams(nextConcreteParams);
@@ -315,7 +315,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
       setCurrentProjectNotes('');
       setLastSavedAt(null);
       setHasUnsavedChanges(false);
-      showToast(toastMsg);
+      showToast(finalToast);
       return;
     }
 
@@ -361,11 +361,11 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
       .then(() => setLastActiveProjectId(projectId))
       .then(() => refreshProjectList())
       .then(() => {
-        showToast(`${toastMsg}（已自動存檔至本機專案）`);
+        showToast(`${finalToast}（已自動存檔至本機專案）`);
       })
       .catch(() => {
         setHasUnsavedChanges(true);
-        showToast(toastMsg);
+        showToast(finalToast);
       });
   };
 

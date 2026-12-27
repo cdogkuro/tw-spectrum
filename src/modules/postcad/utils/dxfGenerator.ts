@@ -7,6 +7,7 @@ import {
   computeBeamStirrupEndZoneCm,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
+  formatUniqueStrengthLabel,
   isTopRoofStory,
   RebarDesignResult,
 } from './twConcreteCode';
@@ -1458,11 +1459,14 @@ function appendColumnDrawing(
     `COLUMN REBAR DETAILING: ${design.label} (${design.sectionLabel}, H=${lengthCm}cm)`,
     'TEXT'
   );
+  const colFc = design.fc ?? params.fc;
+  const colFy = design.fy ?? params.fy;
+  const colFys = design.fyt ?? params.fyt;
   dxf.text(
     originX - 28 * s,
     topInsideY - 40 * s,
     5.8 * s,
-    `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${params.fc} | fy=${params.fy} | ${design.rebarSummaryText}`,
+    `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${colFc} | fy=${colFy} | fys=${colFys} kgf/cm2 | ${design.rebarSummaryText}`,
     'C-TEXT'
   );
 
@@ -1712,6 +1716,19 @@ function appendConsolidatedBeamSectionsSheets(
         ? `${firstB.story} ${firstB.label}`
         : `${firstB.label} ~ ${lastB.label}`;
 
+    const pageFcLabel = formatUniqueStrengthLabel(
+      pageRows.map((r) => r.beam.fc),
+      params.fc
+    );
+    const pageFyLabel = formatUniqueStrengthLabel(
+      pageRows.map((r) => r.beam.fy),
+      params.fy
+    );
+    const pageFysLabel = formatUniqueStrengthLabel(
+      pageRows.map((r) => r.beam.fyt),
+      params.fyt
+    );
+
     // Sheet Title & True Scale Stamp
     dxf.text(
       tableLeftX,
@@ -1724,7 +1741,7 @@ function appendConsolidatedBeamSectionsSheets(
       tableLeftX,
       cursorY - marginCm - 36,
       6.0,
-      `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${params.fc} | fy=${params.fy} | START (I) / MID (M) / END (J) TRUE SCALE (1 UNIT = 1 CM)`,
+      `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${pageFcLabel} | fy=${pageFyLabel} | fys=${pageFysLabel} kgf/cm2 | START (I) / MID (M) / END (J) TRUE SCALE (1 UNIT = 1 CM)`,
       'B-TITLE'
     );
 

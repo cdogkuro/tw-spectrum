@@ -49,6 +49,9 @@ export interface FrameDef {
   nodeJ: string;
   section: string;
   material: string;
+  fcKgfCm2?: number; // Member-specific concrete f'c (kgf/cm²) from Midas .mgn DesignMaterialTable
+  fyKgfCm2?: number; // Member-specific main rebar yield fy (kgf/cm²) from Midas .mgn
+  fysKgfCm2?: number; // Member-specific stirrup yield fys (kgf/cm²) from Midas .mgn
   width: number; // visual cross-section width (m)
   depth: number; // visual cross-section depth (m)
   length: number; // computed member length (m)
@@ -205,11 +208,14 @@ export type MidasMemberRebarDesign = MidasBeamRebarDesign | MidasColumnRebarDesi
 export type MidasRebarSortMode = 'property' | 'member';
 
 export interface MidasMaterialSummary {
+  id?: number;
   name: string;
   fcMpa: number;
   fcKgfCm2: number;
-  mainRebarGrade: string; // e.g. 'SD420W'
-  subRebarGrade: string; // e.g. 'SD280W'
+  mainRebarGrade: string; // e.g. 'SD420', 'SD420W'
+  subRebarGrade: string; // e.g. 'SD420', 'SD280W'
+  fyKgfCm2?: number; // main bar yield strength fy (kgf/cm²)
+  fysKgfCm2?: number; // stirrup yield strength fys / fyt (kgf/cm²)
   designCode: string; // e.g. 'TWN-USD112'
   rebarCode?: string; // e.g. 'CNS560(RC)'
 }
@@ -230,6 +236,8 @@ export interface StructuralModel {
   /** Midas Gen "Sorted by Member" rebar (RcDesignBeamTable / RcDesignColumnTable) */
   midasRebarByMember?: Record<string, MidasMemberRebarDesign>;
   midasMaterial?: MidasMaterialSummary;
+  /** All concrete design materials from Midas Gen .mgn DesignMaterialTable */
+  midasMaterials?: MidasMaterialSummary[];
 }
 
 export function hasMidasRebarData(model: StructuralModel): boolean {

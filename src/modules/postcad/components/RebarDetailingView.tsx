@@ -1945,12 +1945,18 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
             <p className="text-xs text-slate-400 mt-1">
               {hasMidasRebar
                 ? rebarSourceMode === 'midas'
-                  ? `已載入 Midas Gen .mgn DesignDB（${model.midasMaterial?.designCode || 'TWN-USD112'} · ${model.midasMaterial?.name || 'RC'}）· 目前採用：${
+                  ? `已載入 Midas Gen .mgn DesignDB（${model.midasMaterial?.designCode || 'TWN-USD112'} · ${
+                      model.midasMaterials && model.midasMaterials.length > 0
+                        ? model.midasMaterials.map((m) => m.name).join('/')
+                        : model.midasMaterial?.name || 'RC'
+                    } · f'c=${
+                      activeDesign?.fc ?? params.fc
+                    } · fy=${activeDesign?.fy ?? params.fy} · fys=${activeDesign?.fyt ?? params.fyt}）· 目前採用：${
                       midasRebarSortMode === 'property'
                         ? 'Sorted by Property（依斷面屬性 RcDesignBeamSectTable / RcDesignColumnSectTable）'
                         : 'Sorted by Member（依單支構件 RcDesignBeamTable / RcDesignColumnTable）'
                     }`
-                  : `目前切換為「依內力規範重算」（台灣 112 年規範 · ${params.seismicClass}），可隨時切回 Midas .mgn 配筋`
+                  : `目前切換為「依內力規範重算」（台灣 112 年規範 · f'c=${activeDesign?.fc ?? params.fc} · fy=${activeDesign?.fy ?? params.fy} · fys=${activeDesign?.fyt ?? params.fyt} · ${params.seismicClass}），可隨時切回 Midas .mgn 配筋`
                 : `依據台灣《建築物混凝土結構設計規範》（112 年修訂版 · ${params.seismicClass}）由分析內力自動計算配筋並匯出 AutoCAD DXF`}
             </p>
           </div>
@@ -2867,7 +2873,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                       《建築物混凝土結構設計規範》條文檢核計算摘要
                     </h2>
                     <span className="text-xs font-mono text-slate-400">
-                      f&apos;c={params.fc} · fy={params.fy} kgf/cm² · {params.seismicClass}
+                      f&apos;c={activeDesign.fc ?? params.fc} · fy={activeDesign.fy ?? params.fy} · fys={activeDesign.fyt ?? params.fyt} kgf/cm² · {params.seismicClass}
                     </span>
                   </div>
                   <div className="overflow-x-auto">

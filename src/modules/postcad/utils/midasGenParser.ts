@@ -476,6 +476,101 @@ class MgnXmlReader {
 }
 
 // ---------------------------------------------------------------------------
+const STANDARD_TW_FC_GRADES = [140, 175, 210, 245, 280, 315, 350, 420, 490, 560, 630, 700];
+
+/** Convert concrete f'c (MPa) to kgf/cm², snapping within ±3 kgf/cm² of standard Taiwan grades. */
+export function normalizeConcreteFcKgfCm2(fcMpa: number): number {
+  const raw = fcMpa * 10.19716;
+  for (const std of STANDARD_TW_FC_GRADES) {
+    if (Math.abs(raw - std) <= 3.5) return std;
+  }
+  return Math.max(140, Math.round(raw));
+}
+
+/**
+ * Parse nominal rebar yield strength fy / fys (kgf/cm²) from a Midas Gen rebar material grade string
+ * (e.g. CNS 560 SD280/SD280W -> 2800, SD420/SD420W -> 4200, SD490 -> 4900, SD550 -> 5500,
+ * KS/JIS SD300/SD400/SD500/SD600, ASTM Grade40/Grade60/Grade75/Grade80).
+ */
+export function parseRebarGradeYieldKgfCm2(grade: string | undefined, fallback = 4200): number {
+  const g = (grade || '').trim().toUpperCase();
+  if (!g) return fallback;
+  const sdMatch = g.match(/(?:SD|SHD|HD|HRB|SR|B)\s*(\d{3,4})/);
+  if (sdMatch) {
+    const v = Number(sdMatch[1]);
+    if (Number.isFinite(v) && v > 0) {
+      return v <= 1000 ? v * 10 : Math.round(v);
+    }
+  }
+  const astmMatch = g.match(/(?:GRADE|GR\.?)\s*(\d{2,3})/);
+  if (astmMatch) {
+    const ksi = Number(astmMatch[1]);
+    if (Number.isFinite(ksi) && ksi > 0) {
+      if (ksi === 40) return 2800;
+      if (ksi === 60) return 4200;
+      if (ksi === 75) return 5250;
+      if (ksi === 80) return 5600;
+      return Math.round(ksi * 70.307);
+    }
+  }
+  const numMatch = g.match(/(\d{3,4})/);
+  if (numMatch) {
+    const v = Number(numMatch[1]);
+    if (v >= 200 && v <= 900) return v * 10;
+    if (v >= 2000 && v <= 9000) return Math.round(v);
+  }
+  return fallback;
+}
+
+function parseDesignMaterialRecord(
+  id: number,
+  mv: XmlNode,
+  designCode: string,
+  rebarCode?: string
+): MidasMaterialSummary & { matType: string } {
+  const matType = (xmlText(mv, 'Type') || 'C').toUpperCase();
+  const name = xmlText(mv, 'Name') || 'C280';
+  const mainRebarGrade = xmlText(mv, 'MainRebarMatlName') || 'SD420W';
+  const subRebarGrade = xmlText(mv, 'SubRebarMatlName') || 'SD280W';
+  const rawFc = xmlOptFloat(mv, 'Data1/Design/C_fc') ?? xmlOptFloat(mv, 'Fc');
+  const fcMpa = rawFc && rawFc > 0 ? (rawFc > 10000 ? rawFc / 1e6 : rawFc) : 27.46;
+  const fcKgfCm2 = normalizeConcreteFcKgfCm2(fcMpa);
+
+  const parseOptYield = (paths: string[], grade: string): number => {
+    for (const p of paths) {
+      const v = xmlOptFloat(mv, p);
+      if (v && v > 0) {
+        const mpa = v > 10000 ? v / 1e6 : v;
+        return mpa < 1500 ? Math.round((mpa * 10.19716) / 10) * 10 : Math.round(mpa);
+      }
+    }
+    return parseRebarGradeYieldKgfCm2(grade, 4200);
+  };
+
+  const fyKgfCm2 = parseOptYield(
+    ['MainRebarFy', 'Data1/Design/R_fy', 'Data1/Design/Fy_main'],
+    mainRebarGrade
+  );
+  const fysKgfCm2 = parseOptYield(
+    ['SubRebarFy', 'Data1/Design/R_fys', 'Data1/Design/Fy_sub'],
+    subRebarGrade
+  );
+
+  return {
+    id,
+    matType,
+    name,
+    fcMpa: Number(fcMpa.toFixed(2)),
+    fcKgfCm2,
+    mainRebarGrade,
+    subRebarGrade,
+    fyKgfCm2,
+    fysKgfCm2,
+    designCode,
+    rebarCode,
+  };
+}
+
 // Rebar Diameter & Area Helpers (CNS 560 / KS D 3504)
 // ---------------------------------------------------------------------------
 
@@ -773,20 +868,17 @@ export function inspectMidasFile(bytes: ArrayBuffer, fileName: string): MidasIns
     let materialSummary: string | undefined;
     const matRecs = reader.iterRecords('ModelDB', 'DesignMaterialTable');
     if (matRecs.length > 0) {
-      const mv = matRecs[0].value;
-      const mName = xmlText(mv, 'Name');
-      const mainR = xmlText(mv, 'MainRebarMatlName');
-      const subR = xmlText(mv, 'SubRebarMatlName');
-      const rawFc = xmlOptFloat(mv, 'Data1/Design/C_fc') ?? xmlOptFloat(mv, 'Fc');
-      const fcMpa = rawFc && rawFc > 10000 ? rawFc / 1e6 : rawFc;
-      materialSummary = [
-        mName,
-        fcMpa ? `f'c=${fcMpa.toFixed(1)}MPa` : '',
-        mainR ? `主筋 ${mainR}` : '',
-        subR ? `箍筋 ${subR}` : '',
-      ]
-        .filter(Boolean)
-        .join(' · ');
+      const parsedMats = matRecs
+        .map((r) => parseDesignMaterialRecord(r.id, r.value, designCode || 'TWN-USD112', rebarCode))
+        .filter((m) => m.matType === 'C' || m.fcMpa > 0);
+      if (parsedMats.length > 0) {
+        const fcDesc = parsedMats
+          .map((m) => `${m.name}(f'c=${m.fcKgfCm2})`)
+          .join(' / ');
+        const fyList = Array.from(new Set(parsedMats.map((m) => `${m.mainRebarGrade}(${m.fyKgfCm2})`))).join('/');
+        const fysList = Array.from(new Set(parsedMats.map((m) => `${m.subRebarGrade}(${m.fysKgfCm2})`))).join('/');
+        materialSummary = `${fcDesc} · 主筋 fy=${fyList} · 箍筋 fys=${fysList} kgf/cm²`;
+      }
     }
 
     return {
@@ -964,26 +1056,18 @@ export function parseMidasFileToModel(
     rebarCode = xmlText(codeRecs[0].value, 'RebarMaterialCode') || rebarCode;
   }
 
-  // 2. Materials (DesignMaterialTable)
+  // 2. Materials (DesignMaterialTable — preserve ALL concrete materials & exact f'c / fy / fys)
   const materialMap = new Map<number, MidasMaterialSummary>();
+  const concreteMaterials: MidasMaterialSummary[] = [];
   for (const { id, value } of reader.iterRecords('ModelDB', 'DesignMaterialTable')) {
-    const name = xmlText(value, 'Name') || `C280`;
-    const mainRebarGrade = xmlText(value, 'MainRebarMatlName') || 'SD420W';
-    const subRebarGrade = xmlText(value, 'SubRebarMatlName') || 'SD280W';
-    const rawFc = xmlOptFloat(value, 'Data1/Design/C_fc') ?? xmlOptFloat(value, 'Fc');
-    const fcMpa = rawFc && rawFc > 0 ? (rawFc > 10000 ? rawFc / 1e6 : rawFc) : 27.46;
-    const fcKgfCm2 = Math.round(fcMpa * 10.19716);
-    materialMap.set(id, {
-      name,
-      fcMpa: Number(fcMpa.toFixed(2)),
-      fcKgfCm2,
-      mainRebarGrade,
-      subRebarGrade,
-      designCode,
-      rebarCode,
-    });
+    const parsedMat = parseDesignMaterialRecord(id, value, designCode, rebarCode);
+    const { matType, ...matSummary } = parsedMat;
+    materialMap.set(id, matSummary);
+    if (matType === 'C' || matSummary.fcKgfCm2 > 0) {
+      concreteMaterials.push(matSummary);
+    }
   }
-  const primaryMaterial = materialMap.values().next().value;
+  const matUsageCount = new Map<number, number>();
 
   // 3. Sections (SectionTable)
   // Midas Gen SB convention: Size[0] = H (depth m), Size[1] = B (width m)
@@ -1146,7 +1230,7 @@ export function parseMidasFileToModel(
 
     const memberInfo = elemToMember.get(elemId);
     const sect = sectionMap.get(sectId);
-    const mat = materialMap.get(matId) || primaryMaterial;
+    const mat = materialMap.get(matId) || concreteMaterials[0] || materialMap.values().next().value;
 
     // 3 or 4 nodes -> shear wall panel
     if (nodeVals.length >= 3 || memberInfo?.type === 'wall') {
@@ -1201,6 +1285,10 @@ export function parseMidasFileToModel(
         ? 'C60×60'
         : 'B40×65';
 
+    if (mat && mat.id !== undefined) {
+      matUsageCount.set(mat.id, (matUsageCount.get(mat.id) || 0) + 1);
+    }
+
     const frame: FrameDef = {
       id: frameId,
       label: sect?.name ? `${sect.name}-${elemId}` : `${prefix}${elemId}`,
@@ -1211,6 +1299,9 @@ export function parseMidasFileToModel(
       nodeJ: nJ.id,
       section: sectLabel,
       material: mat ? `${mat.name} / ${mat.mainRebarGrade}` : 'RC',
+      fcKgfCm2: mat?.fcKgfCm2,
+      fyKgfCm2: mat?.fyKgfCm2,
+      fysKgfCm2: mat?.fysKgfCm2,
       width: sect?.width ?? (mType === 'column' ? 0.6 : 0.4),
       depth: sect?.depth ?? (mType === 'column' ? 0.6 : 0.65),
       length: Number(length.toFixed(3)),
@@ -1326,6 +1417,17 @@ export function parseMidasFileToModel(
   const columnCount = frames.filter((f) => f.type === 'column').length;
   const braceCount = frames.filter((f) => f.type === 'brace').length;
 
+  // Pick the most frequently assigned concrete material as primaryMaterial (fallback to first concrete material)
+  let primaryMaterial: MidasMaterialSummary | undefined = concreteMaterials[0] ?? materialMap.values().next().value;
+  let bestMatCount = -1;
+  for (const cm of concreteMaterials) {
+    const cnt = cm.id !== undefined ? (matUsageCount.get(cm.id) || 0) : 0;
+    if (cnt > bestMatCount) {
+      bestMatCount = cnt;
+      primaryMaterial = cm;
+    }
+  }
+
   let model: StructuralModel = {
     metadata: {
       id: `midas-mgn-${Date.now()}`,
@@ -1355,6 +1457,7 @@ export function parseMidasFileToModel(
     midasRebarByProperty: propertyRebarMatchedFrames > 0 ? midasRebarByProperty : undefined,
     midasRebarByMember: memberRebarMatchedFrames > 0 ? midasRebarByMember : undefined,
     midasMaterial: primaryMaterial,
+    midasMaterials: concreteMaterials.length > 0 ? concreteMaterials : undefined,
   };
 
   let appliedForceRows = 0;
