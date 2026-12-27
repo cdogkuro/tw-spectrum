@@ -6,8 +6,10 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  FileSpreadsheet,
   Layers,
   RotateCcw,
+  Tag,
   X,
 } from 'lucide-react';
 import {
@@ -18,6 +20,10 @@ import {
   sampleEngineeringColorHex,
   StructuralModel,
 } from '../types/structural';
+import {
+  DrawingCatalog,
+  findDrawingSheetForFrame,
+} from '../utils/drawingCatalog';
 import { getGoverningEnvelopeResults } from '../utils/twConcreteCode';
 import { MemberForceDiagram } from './MemberForceDiagram';
 
@@ -29,6 +35,7 @@ interface StructuralViewport3DProps {
   onSelectFrame: (frameId: string | null) => void;
   onOpenRebar: (frameId: string) => void;
   focusRequestCounter: number;
+  drawingCatalog?: DrawingCatalog;
 }
 
 // Reusable pre-allocated math objects (Zero GC inside render/animation loop)
@@ -36,11 +43,154 @@ const _vI = new THREE.Vector3();
 const _vJ = new THREE.Vector3();
 const _mid = new THREE.Vector3();
 const _dir = new THREE.Vector3();
-const _up = new THREE.Vector3(0, 1, 0);
+const _worldUp = new THREE.Vector3(0, 1, 0);
+const _refZ = new THREE.Vector3(0, 0, 1);
+const _refX = new THREE.Vector3(1, 0, 0);
+const _eWidth = new THREE.Vector3();
+const _eDepth = new THREE.Vector3();
+const _basisMat = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _color = new THREE.Color();
 const _targetCamPos = new THREE.Vector3();
 const _targetCtrl = new THREE.Vector3();
+const _proj = new THREE.Vector3();
+const _camInvQuat = new THREE.Quaternion();
+const _gizmoVec = new THREE.Vector3();
+const _STRUCT_GLOBAL_X = new THREE.Vector3(1, 0, 0);
+const _STRUCT_GLOBAL_Y = new THREE.Vector3(0, 0, -1);
+const _STRUCT_GLOBAL_Z = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Build a right-handed Structural Global Z-up Coordinate Triad in Three.js space:
+ * - Global +X (Red)   -> Three.js (+1,  0,  0)
+ * - Global +Y (Green) -> Three.js ( 0,  0, -1)
+ * - Global +Z (Blue)  -> Three.js ( 0, +1,  0)  [Vertical UP]
+ */
+function createStructuralGlobalAxesTriad(
+  origin: THREE.Vector3,
+  axisLen: number
+): {
+  group: THREE.Group;
+  tips: { x: THREE.Vector3; y: THREE.Vector3; z: THREE.Vector3 };
+} {
+  const group = new THREE.Group();
+  group.position.copy(origin);
+
+  const shaftR = Math.max(0.055, axisLen * 0.015);
+  const headR = shaftR * 2.5;
+  const headLen = Math.max(0.38, axisLen * 0.16);
+  const shaftLen = Math.max(0.5, axisLen - headLen);
+
+  // Origin junction sphere
+  const originDot = new THREE.Mesh(
+    new THREE.SphereGeometry(shaftR * 1.9, 12, 12),
+    new THREE.MeshBasicMaterial({ color: '#e2e8f0' })
+  );
+  group.add(originDot);
+
+  const addAxisArrow = (dir: THREE.Vector3, colorHex: string) => {
+    const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+    const q = new THREE.Quaternion().setFromUnitVectors(_worldUp, dir);
+
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(shaftR, shaftR, shaftLen, 10),
+      mat
+    );
+    shaft.quaternion.copy(q);
+    shaft.position.copy(dir).multiplyScalar(shaftLen * 0.5);
+    group.add(shaft);
+
+    const head = new THREE.Mesh(
+      new THREE.ConeGeometry(headR, headLen, 12),
+      mat.clone()
+    );
+    head.quaternion.copy(q);
+    head.position.copy(dir).multiplyScalar(shaftLen + headLen * 0.5);
+    group.add(head);
+  };
+
+  addAxisArrow(_STRUCT_GLOBAL_X, '#ef4444');
+  addAxisArrow(_STRUCT_GLOBAL_Y, '#22c55e');
+  addAxisArrow(_STRUCT_GLOBAL_Z, '#3b82f6');
+
+  const tipPad = axisLen + headLen * 0.65;
+  return {
+    group,
+    tips: {
+      x: origin.clone().addScaledVector(_STRUCT_GLOBAL_X, tipPad),
+      y: origin.clone().addScaledVector(_STRUCT_GLOBAL_Y, tipPad),
+      z: origin.clone().addScaledVector(_STRUCT_GLOBAL_Z, tipPad),
+    },
+  };
+}
+
+/**
+ * Compute a proper right-handed orthonormal local-axis quaternion for a BoxGeometry(width, len, depth):
+ * - Local Y = unit longitudinal member axis (dir, scaled by length)
+ * - Local X = cross-section width axis (scaled by frame.width = b)
+ * - Local Z = cross-section depth axis (scaled by frame.depth = h)
+ *
+ * For beams/braces (any X, Y, skewed, or sloped direction):
+ *   Local X (width b) is strictly horizontal, and Local Z (depth h) lies upright in the vertical plane.
+ * For columns (vertical or slanted):
+ *   Local X (width b) aligns with structural X, and Local Z (depth h) aligns with structural Y.
+ */
+function setFrameBasisQuaternion(
+  dir: THREE.Vector3,
+  memberType: FrameDef['type'],
+  outQuat: THREE.Quaternion
+) {
+  const isNearVertical = Math.abs(dir.y) > 0.995;
+  if (memberType === 'column' || isNearVertical) {
+    const ref = Math.abs(dir.z) > 0.99 ? _refX : _refZ;
+    _eWidth.crossVectors(dir, ref).normalize();
+    _eDepth.crossVectors(_eWidth, dir).normalize();
+  } else {
+    _eWidth.crossVectors(dir, _worldUp).normalize();
+    _eDepth.crossVectors(_eWidth, dir).normalize();
+  }
+  _basisMat.makeBasis(_eWidth, dir, _eDepth);
+  outQuat.setFromRotationMatrix(_basisMat);
+}
+
+function getFrameTagParts(
+  frame: FrameDef,
+  showId: boolean,
+  showSection: boolean
+): { idText: string; secText: string } {
+  const isNumericId = /^\d+$/.test(frame.id);
+  const idText = showId
+    ? isNumericId && showSection
+      ? `#${frame.id}`
+      : frame.label || `#${frame.id}`
+    : '';
+  const secText = showSection
+    ? (frame.section || '').replace(/\s+\(/g, '(').trim()
+    : '';
+  return { idText, secText };
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.lineTo(x + w - rr, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+  ctx.lineTo(x + w, y + h - rr);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+  ctx.lineTo(x + rr, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+  ctx.lineTo(x, y + rr);
+  ctx.quadraticCurveTo(x, y, x + rr, y);
+  ctx.closePath();
+}
 
 interface FrameMeshRecord {
   frame: FrameDef;
@@ -78,11 +228,15 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
   onSelectFrame,
   onOpenRebar,
   focusRequestCounter,
+  drawingCatalog,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const labelCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [colorMode, setColorMode] = useState<ColorMapMode>('dcRatio');
   const [showSlabs, setShowSlabs] = useState<boolean>(true);
   const [showWalls, setShowWalls] = useState<boolean>(true);
+  const [showMemberIds, setShowMemberIds] = useState<boolean>(true);
+  const [showSectionLabels, setShowSectionLabels] = useState<boolean>(true);
   const [storyFilter, setStoryFilter] = useState<string>('ALL');
   const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
   const [webglLost, setWebglLost] = useState<boolean>(false);
@@ -166,6 +320,7 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
     frameRecords: FrameMeshRecord[];
     slabRecords: SlabRecord[];
     wallRecords: WallRecord[];
+    globalAxesTips: { x: THREE.Vector3; y: THREE.Vector3; z: THREE.Vector3 } | null;
     isSoftwareGl: boolean;
     requestRender: () => void;
     transitionCamera: (pos: THREE.Vector3, target: THREE.Vector3) => void;
@@ -176,19 +331,25 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
   const stateRef = useRef({
     showSlabs,
     showWalls,
+    showMemberIds,
+    showSectionLabels,
     storyFilter,
     selectedFrameId,
     hoveredFrameId,
     onSelectFrame,
+    onOpenRebar,
   });
 
   stateRef.current = {
     showSlabs,
     showWalls,
+    showMemberIds,
+    showSectionLabels,
     storyFilter,
     selectedFrameId,
     hoveredFrameId,
     onSelectFrame,
+    onOpenRebar,
   };
 
   // Reset story filter when model changes
@@ -351,7 +512,7 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
         _dir.subVectors(_vJ, _vI);
         const len = Math.max(_dir.length(), 0.05);
         _dir.divideScalar(len);
-        _quat.setFromUnitVectors(_up, _dir);
+        setFrameBasisQuaternion(_dir, rec.frame.type, _quat);
 
         rec.mesh.position.copy(_mid);
         rec.mesh.quaternion.copy(_quat);
@@ -441,6 +602,262 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
 
       renderer.render(scene, camera);
 
+      // Synchronized HiDPI 2D Label Overlay (桿件編號 & 斷面編號)
+      const labelCanvas = labelCanvasRef.current;
+      const eng = engineRef.current;
+      if (labelCanvas && eng) {
+        const cssW = container.clientWidth || 1;
+        const cssH = container.clientHeight || 1;
+        const dpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+        const targetW = Math.max(1, Math.round(cssW * dpr));
+        const targetH = Math.max(1, Math.round(cssH * dpr));
+        if (labelCanvas.width !== targetW || labelCanvas.height !== targetH) {
+          labelCanvas.width = targetW;
+          labelCanvas.height = targetH;
+        }
+        const ctx = labelCanvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, cssW, cssH);
+
+          const showId = stateRef.current.showMemberIds;
+          const showSec = stateRef.current.showSectionLabels;
+          const selId = stateRef.current.selectedFrameId;
+          const hovId = stateRef.current.hoveredFrameId;
+
+          if (showId || showSec || selId || hovId) {
+            const candidates: Array<{
+              rec: FrameMeshRecord;
+              sx: number;
+              sy: number;
+              depth: number;
+              isSel: boolean;
+              isHov: boolean;
+            }> = [];
+
+            for (const rec of eng.frameRecords) {
+              if (!rec.mesh.visible) continue;
+              const isSel = rec.frame.id === selId;
+              const isHov = rec.frame.id === hovId;
+              if (!showId && !showSec && !isSel && !isHov) continue;
+
+              _proj.copy(rec.mesh.position).project(camera);
+              if (_proj.z < -1 || _proj.z > 1) continue;
+              if (_proj.x < -1.04 || _proj.x > 1.04 || _proj.y < -1.04 || _proj.y > 1.04) continue;
+
+              const sx = (_proj.x * 0.5 + 0.5) * cssW;
+              const sy = (-_proj.y * 0.5 + 0.5) * cssH;
+              candidates.push({ rec, sx, sy, depth: _proj.z, isSel, isHov });
+            }
+
+            // Priority: selected -> hovered -> closest to camera
+            candidates.sort((a, b) => {
+              if (a.isSel !== b.isSel) return a.isSel ? -1 : 1;
+              if (a.isHov !== b.isHov) return a.isHov ? -1 : 1;
+              return a.depth - b.depth;
+            });
+
+            const placed: Array<[number, number, number, number]> = [];
+            const fontRegular = '600 10px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
+            const fontHighlight = '700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
+            ctx.textBaseline = 'middle';
+            ctx.textAlign = 'left';
+
+            for (const item of candidates) {
+              const forceShowBoth = item.isSel || item.isHov;
+              const { idText, secText } = getFrameTagParts(
+                item.rec.frame,
+                forceShowBoth ? true : showId,
+                forceShowBoth ? true : showSec
+              );
+              if (!idText && !secText) continue;
+
+              ctx.font = forceShowBoth ? fontHighlight : fontRegular;
+              const sepText = idText && secText ? ' · ' : '';
+              const wId = idText ? ctx.measureText(idText).width : 0;
+              const wSep = sepText ? ctx.measureText(sepText).width : 0;
+              const wSec = secText ? ctx.measureText(secText).width : 0;
+
+              const padX = forceShowBoth ? 6 : 4;
+              const boxH = forceShowBoth ? 19 : 16;
+              const boxW = wId + wSep + wSec + padX * 2;
+              const bx = Math.round(item.sx - boxW / 2);
+              const by = Math.round(item.sy - boxH / 2);
+
+              // Skip offscreen / occluded labels except selected & hovered
+              if (!forceShowBoth) {
+                const margin = 2;
+                const x1 = bx - margin;
+                const y1 = by - margin;
+                const x2 = bx + boxW + margin;
+                const y2 = by + boxH + margin;
+                let overlaps = false;
+                for (let k = 0; k < placed.length; k++) {
+                  const r = placed[k];
+                  if (x1 < r[2] && x2 > r[0] && y1 < r[3] && y2 > r[1]) {
+                    overlaps = true;
+                    break;
+                  }
+                }
+                if (overlaps) continue;
+                placed.push([x1, y1, x2, y2]);
+              } else {
+                placed.push([bx - 3, by - 3, bx + boxW + 3, by + boxH + 3]);
+              }
+
+              // Background pill & border
+              drawRoundedRectPath(ctx, bx, by, boxW, boxH, 3);
+              if (item.isSel) {
+                ctx.fillStyle = 'rgba(12, 74, 110, 0.94)';
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 1.4;
+              } else if (item.isHov) {
+                ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+                ctx.strokeStyle = '#7dd3fc';
+                ctx.lineWidth = 1.1;
+              } else {
+                ctx.fillStyle = 'rgba(9, 13, 22, 0.80)';
+                ctx.strokeStyle =
+                  item.rec.frame.type === 'column'
+                    ? 'rgba(52, 211, 153, 0.42)'
+                    : 'rgba(148, 163, 184, 0.36)';
+                ctx.lineWidth = 0.8;
+              }
+              ctx.fill();
+              ctx.stroke();
+
+              // Crisp two-tone text (Member ID in bright white, Section in amber/emerald)
+              let tx = bx + padX;
+              const ty = by + boxH / 2 + 0.5;
+              if (idText) {
+                ctx.fillStyle = item.isSel ? '#ffffff' : '#f1f5f9';
+                ctx.fillText(idText, tx, ty);
+                tx += wId;
+              }
+              if (sepText) {
+                ctx.fillStyle = item.isSel ? '#7dd3fc' : '#64748b';
+                ctx.fillText(sepText, tx, ty);
+                tx += wSep;
+              }
+              if (secText) {
+                ctx.fillStyle = item.isSel
+                  ? '#fde047'
+                  : item.rec.frame.type === 'column'
+                    ? '#34d399'
+                    : item.rec.frame.type === 'beam'
+                      ? '#fbbf24'
+                      : '#c084fc';
+                ctx.fillText(secText, tx, ty);
+              }
+            }
+          }
+
+          // Project 3D Global Axes Triad tip labels (X Red, Y Green, Z Blue UP)
+          if (eng.globalAxesTips) {
+            const axisTipSpecs: Array<{
+              key: 'X' | 'Y' | 'Z';
+              pos: THREE.Vector3;
+              color: string;
+            }> = [
+              { key: 'X', pos: eng.globalAxesTips.x, color: '#f87171' },
+              { key: 'Y', pos: eng.globalAxesTips.y, color: '#4ade80' },
+              { key: 'Z', pos: eng.globalAxesTips.z, color: '#60a5fa' },
+            ];
+            ctx.font = '700 12px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            for (const tip of axisTipSpecs) {
+              _proj.copy(tip.pos).project(camera);
+              if (_proj.z < -1 || _proj.z > 1) continue;
+              if (_proj.x < -1.02 || _proj.x > 1.02 || _proj.y < -1.02 || _proj.y > 1.02) continue;
+              const sx = (_proj.x * 0.5 + 0.5) * cssW;
+              const sy = (-_proj.y * 0.5 + 0.5) * cssH;
+              drawRoundedRectPath(ctx, sx - 9, sy - 9, 18, 18, 4);
+              ctx.fillStyle = 'rgba(9, 13, 22, 0.84)';
+              ctx.strokeStyle = tip.color;
+              ctx.lineWidth = 1.1;
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = tip.color;
+              ctx.fillText(tip.key, sx, sy + 0.5);
+            }
+          }
+
+          // Fixed Live Rotating Structural Global XYZ Orientation Compass (top-left below title card)
+          if (cssW >= 320 && cssH >= 280) {
+            const gCx = 56;
+            const gCy = 122;
+            const gLen = 25;
+            _camInvQuat.copy(camera.quaternion).invert();
+
+            // Subtle circular compass backing
+            ctx.beginPath();
+            ctx.arc(gCx, gCy, 36, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(17, 24, 39, 0.86)';
+            ctx.strokeStyle = 'rgba(51, 65, 85, 0.9)';
+            ctx.lineWidth = 1;
+            ctx.fill();
+            ctx.stroke();
+
+            const gizmoAxes: Array<{
+              label: 'X' | 'Y' | 'Z';
+              dir: THREE.Vector3;
+              color: string;
+              vx: number;
+              vy: number;
+              vz: number;
+            }> = [
+              { label: 'X', dir: _STRUCT_GLOBAL_X, color: '#ef4444', vx: 0, vy: 0, vz: 0 },
+              { label: 'Y', dir: _STRUCT_GLOBAL_Y, color: '#22c55e', vx: 0, vy: 0, vz: 0 },
+              { label: 'Z', dir: _STRUCT_GLOBAL_Z, color: '#3b82f6', vx: 0, vy: 0, vz: 0 },
+            ];
+
+            for (const ax of gizmoAxes) {
+              _gizmoVec.copy(ax.dir).applyQuaternion(_camInvQuat);
+              ax.vx = _gizmoVec.x;
+              ax.vy = _gizmoVec.y;
+              ax.vz = _gizmoVec.z;
+            }
+            // Depth-sort back-to-front so closer axes paint cleanly on top
+            gizmoAxes.sort((a, b) => a.vz - b.vz);
+
+            ctx.font = '700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            for (const ax of gizmoAxes) {
+              const ex = gCx + ax.vx * gLen;
+              const ey = gCy - ax.vy * gLen;
+              ctx.beginPath();
+              ctx.moveTo(gCx, gCy);
+              ctx.lineTo(ex, ey);
+              ctx.strokeStyle = ax.color;
+              ctx.lineWidth = ax.vz >= 0 ? 2.1 : 1.3;
+              ctx.stroke();
+
+              const lx = gCx + ax.vx * (gLen + 8.5);
+              const ly = gCy - ax.vy * (gLen + 8.5);
+              ctx.beginPath();
+              ctx.arc(lx, ly, 6.5, 0, Math.PI * 2);
+              ctx.fillStyle = ax.color;
+              ctx.fill();
+              ctx.fillStyle = '#090d16';
+              ctx.fillText(ax.label, lx, ly + 0.5);
+            }
+
+            // Center origin dot + caption
+            ctx.beginPath();
+            ctx.arc(gCx, gCy, 2.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#e2e8f0';
+            ctx.fill();
+
+            ctx.font = '600 8.5px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillText('GLOBAL', gCx, gCy + 45);
+          }
+        }
+      }
+
       const finish = () => {
         renderBusy = false;
         if (disposed) return;
@@ -487,6 +904,7 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
       frameRecords: [],
       slabRecords: [],
       wallRecords: [],
+      globalAxesTips: null,
       isSoftwareGl,
       requestRender,
       transitionCamera,
@@ -539,9 +957,21 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
       }
     };
 
+    const onDoubleClick = (e: MouseEvent) => {
+      const hits = getPointerHits(e as unknown as PointerEvent);
+      if (hits.length > 0) {
+        const hitId = hits[0].object.userData.frameId as string | undefined;
+        if (hitId) {
+          stateRef.current.onSelectFrame(hitId);
+          stateRef.current.onOpenRebar(hitId);
+        }
+      }
+    };
+
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('dblclick', onDoubleClick);
 
     // ResizeObserver for crisp responsive viewport
     const resizeObserver = new ResizeObserver((entries) => {
@@ -566,6 +996,7 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('dblclick', onDoubleClick);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       envTex.dispose();
@@ -599,6 +1030,7 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
     eng.slabRecords = [];
     eng.wallRecords = [];
     eng.ghostLines = null;
+    eng.globalAxesTips = null;
 
     // Dynamically adapt camera frustum, orbit limits, and atmospheric fog to real building scale
     eng.camera.near = Math.max(0.2, Math.min(2.0, bounds.radius * 0.004));
@@ -656,10 +1088,17 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
     contactPlane.position.set(0, -0.02, 0);
     eng.envGroup.add(contactPlane);
 
-    // Coordinate Axis Triad at corner
-    const axes = new THREE.AxesHelper(Math.max(4.5, bounds.radius * 0.1));
-    axes.position.set(-bounds.spanX / 2 - 2.6, 0.05, bounds.spanY / 2 + 2.6);
-    eng.envGroup.add(axes);
+    // Structural Global Z-Up Coordinate Axis Triad at (minX, minY, minZ) corner
+    // +X Red (Right), +Y Green (North / -Z_three), +Z Blue (Vertical Up / +Y_three)
+    const axisLen = Math.max(4.5, bounds.radius * 0.14);
+    const axisOrigin = new THREE.Vector3(
+      -bounds.spanX / 2 - 2.6,
+      0.06,
+      bounds.spanY / 2 + 2.6
+    );
+    const triad = createStructuralGlobalAxesTriad(axisOrigin, axisLen);
+    eng.envGroup.add(triad.group);
+    eng.globalAxesTips = triad.tips;
 
     // Map ETABS coordinates (X, Y, Z_up) -> Three.js centered coordinates (X - cx, Z - minZ, -(Y - cy))
     const nodePosMap = new Map<string, THREE.Vector3>();
@@ -870,7 +1309,15 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
     if (!eng) return;
     eng.applySelectionVisuals();
     eng.requestRender();
-  }, [showSlabs, showWalls, storyFilter, selectedFrameId, hoveredFrameId]);
+  }, [
+    showSlabs,
+    showWalls,
+    showMemberIds,
+    showSectionLabels,
+    storyFilter,
+    selectedFrameId,
+    hoveredFrameId,
+  ]);
 
   // 5. Focus camera smoothly on a specific member when requested from MemberCheck table
   useEffect(() => {
@@ -908,11 +1355,20 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
     [model.frames, selectedFrameId]
   );
   const selectedForce = selectedFrame && activeResults ? activeResults.frameForces[selectedFrame.id] : null;
+  const selectedSheetMatch = useMemo(
+    () => (drawingCatalog && selectedFrame ? findDrawingSheetForFrame(drawingCatalog, selectedFrame) : null),
+    [drawingCatalog, selectedFrame]
+  );
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#090d16]">
       {/* Dedicated isolated WebGL canvas mount */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+      {/* Synchronized HiDPI 2D Overlay for crisp 桿件編號 / 斷面編號 */}
+      <canvas
+        ref={labelCanvasRef}
+        className="pointer-events-none absolute inset-0 w-full h-full z-[5]"
+      />
 
       {/* Graceful WebGL Fallback */}
       {webglLost && (
@@ -995,16 +1451,22 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
         </div>
       </div>
 
-      {/* Selected Member Precision Inspector (Appears only when user picks a 3D frame) */}
-      {selectedFrame && selectedForce && (
-        <div className="absolute top-4 right-4 z-20 w-[340px] max-w-[calc(100vw-2rem)] rounded-lg bg-[#111827] border border-slate-700/90 shadow-2xl overflow-hidden">
-          <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
-            <div>
-              <div className="flex items-center gap-2">
+      {/* Selected Member Precision Inspector (Appears whenever user picks a 3D frame) */}
+      {selectedFrame && (
+        <div className="absolute top-4 right-4 z-20 w-[348px] max-w-[calc(100vw-2rem)] rounded-lg bg-[#111827] border border-slate-700/90 shadow-2xl overflow-hidden">
+          <div className="flex items-start justify-between px-4 py-3 border-b border-slate-800">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <h3 className="text-sm font-semibold text-slate-100 font-mono">
                   {selectedFrame.label}
                 </h3>
+                {/^\d+$/.test(selectedFrame.id) && (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-sky-300">
+                    桿件 #{selectedFrame.id}
+                  </span>
+                )}
                 <span className="text-xs text-slate-400">
+                  {selectedFrame.story} ·{' '}
                   {selectedFrame.type === 'column'
                     ? '柱構件'
                     : selectedFrame.type === 'beam'
@@ -1012,14 +1474,20 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
                       : '斜撐構件'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 font-mono mt-0.5">
-                {selectedFrame.section} · {selectedFrame.material} · L={selectedFrame.length.toFixed(2)}m
-              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono">
+                <span className="text-amber-300 font-medium">
+                  斷面：{selectedFrame.section}
+                </span>
+                <span className="text-slate-600">·</span>
+                <span className="text-slate-400">
+                  {selectedFrame.material} · L={selectedFrame.length.toFixed(2)}m
+                </span>
+              </div>
             </div>
             <button
               type="button"
               onClick={() => onSelectFrame(null)}
-              className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors shrink-0"
               aria-label="關閉構件檢核視窗"
             >
               <X className="w-4 h-4" />
@@ -1027,75 +1495,101 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
           </div>
 
           <div className="p-4 space-y-3.5 max-h-[calc(100vh-14rem)] overflow-y-auto">
-            {/* D/C Ratio & Code Status */}
-            {(() => {
-              const status = getCheckStatus(selectedForce.dcRatio);
-              const statusColor =
-                status === 'fail'
-                  ? 'text-red-400'
-                  : status === 'warn'
-                    ? 'text-amber-400'
-                    : 'text-emerald-400';
-              const barColor =
-                status === 'fail'
-                  ? 'bg-red-500'
-                  : status === 'warn'
-                    ? 'bg-amber-500'
-                    : 'bg-emerald-500';
-              return (
-                <div className="space-y-1.5">
-                  <div className="flex items-baseline justify-between">
-                    <span className="text-xs text-slate-400">設計應力比 (D/C Ratio)</span>
-                    <div className={`font-mono tabular-nums text-sm font-semibold ${statusColor}`}>
-                      {selectedForce.dcRatio.toFixed(3)} · {getCheckStatusLabel(status)}
+            {selectedForce && (
+              <>
+                {/* D/C Ratio & Code Status */}
+                {(() => {
+                  const status = getCheckStatus(selectedForce.dcRatio);
+                  const statusColor =
+                    status === 'fail'
+                      ? 'text-red-400'
+                      : status === 'warn'
+                        ? 'text-amber-400'
+                        : 'text-emerald-400';
+                  const barColor =
+                    status === 'fail'
+                      ? 'bg-red-500'
+                      : status === 'warn'
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500';
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex items-baseline justify-between">
+                        <span className="text-xs text-slate-400">設計應力比 (D/C Ratio)</span>
+                        <div className={`font-mono tabular-nums text-sm font-semibold ${statusColor}`}>
+                          {selectedForce.dcRatio.toFixed(3)} · {getCheckStatusLabel(status)}
+                        </div>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${barColor}`}
+                          style={{ width: `${Math.min(100, (selectedForce.dcRatio / 1.2) * 100)}%` }}
+                        />
+                      </div>
+                      <p className="text-[11px] text-slate-400">{selectedForce.governingNote}</p>
+                    </div>
+                  );
+                })()}
+
+                {/* Governing Forces Grid */}
+                <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-800/80">
+                  <div>
+                    <div className="text-[11px] text-slate-400">軸力 P</div>
+                    <div className="font-mono tabular-nums text-xs font-semibold text-slate-100 mt-0.5">
+                      {selectedForce.maxP.toFixed(1)} kN
                     </div>
                   </div>
-                  <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${barColor}`}
-                      style={{ width: `${Math.min(100, (selectedForce.dcRatio / 1.2) * 100)}%` }}
-                    />
+                  <div>
+                    <div className="text-[11px] text-slate-400">剪力 V2</div>
+                    <div className="font-mono tabular-nums text-xs font-semibold text-slate-100 mt-0.5">
+                      {selectedForce.maxV2.toFixed(1)} kN
+                    </div>
                   </div>
-                  <p className="text-[11px] text-slate-400">{selectedForce.governingNote}</p>
+                  <div>
+                    <div className="text-[11px] text-slate-400">主軸彎矩 M3</div>
+                    <div className="font-mono tabular-nums text-xs font-semibold text-slate-100 mt-0.5">
+                      {selectedForce.maxM3.toFixed(1)} kN·m
+                    </div>
+                  </div>
                 </div>
-              );
-            })()}
 
-            {/* Governing Forces Grid */}
-            <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-800/80">
-              <div>
-                <div className="text-[11px] text-slate-400">軸力 P</div>
-                <div className="font-mono tabular-nums text-xs font-semibold text-slate-100 mt-0.5">
-                  {selectedForce.maxP.toFixed(1)} kN
+                {/* Embedded 2D Force Diagram */}
+                <div className="pt-2 border-t border-slate-800/80">
+                  <MemberForceDiagram frame={selectedFrame} force={selectedForce} compact />
                 </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-400">剪力 V2</div>
-                <div className="font-mono tabular-nums text-xs font-semibold text-slate-100 mt-0.5">
-                  {selectedForce.maxV2.toFixed(1)} kN
+              </>
+            )}
+
+            {/* Linked CAD Rebar Sheet Indicator + Jump Action */}
+            <div className="pt-2 border-t border-slate-800/80 space-y-2">
+              {selectedSheetMatch && (
+                <div className="flex items-center gap-2 rounded-md bg-[#090d16] border border-sky-500/30 px-2.5 py-1.5 text-[11px]">
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="text-slate-400">對應圖紙：</span>
+                    <span className="font-semibold text-sky-300">
+                      {selectedSheetMatch.sheetLabel}
+                    </span>
+                    {selectedSheetMatch.axisSummary && (
+                      <span className="text-slate-400"> ({selectedSheetMatch.axisSummary})</span>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-400">主軸彎矩 M3</div>
-                <div className="font-mono tabular-nums text-xs font-semibold text-slate-100 mt-0.5">
-                  {selectedForce.maxM3.toFixed(1)} kN·m
-                </div>
-              </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onOpenRebar(selectedFrame.id)}
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-sky-500 text-slate-950 hover:bg-sky-400 transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>
+                  {selectedSheetMatch
+                    ? `於 CAD 配筋圖查看配筋（${selectedSheetMatch.sheetLabel}）`
+                    : '於 CAD 配筋圖查看配筋'}
+                </span>
+              </button>
             </div>
-
-            {/* Embedded 2D Force Diagram */}
-            <div className="pt-2 border-t border-slate-800/80">
-              <MemberForceDiagram frame={selectedFrame} force={selectedForce} compact />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onOpenRebar(selectedFrame.id)}
-              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>於 CAD 配筋圖查看配筋</span>
-            </button>
           </div>
         </div>
       )}
@@ -1171,7 +1665,31 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
           {/* Row 2: Display Layers & Camera Presets */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
             {/* Layer Toggles */}
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowMemberIds((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border transition-colors whitespace-nowrap shrink-0 ${
+                  showMemberIds
+                    ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                    : 'border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Tag className="w-3 h-3" />
+                <span>桿件編號</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSectionLabels((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border transition-colors whitespace-nowrap shrink-0 ${
+                  showSectionLabels
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                    : 'border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <span>斷面編號</span>
+              </button>
+              <span className="h-4 w-px bg-slate-800 mx-0.5 hidden sm:inline-block" />
               <button
                 type="button"
                 onClick={() => setShowSlabs((v) => !v)}

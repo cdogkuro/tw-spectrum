@@ -110,6 +110,99 @@ export interface DrawingCatalog {
   columnSheets: ColumnScheduleSheetItem[];
 }
 
+export interface FrameDrawingMatch {
+  drawingId: string;
+  sheetLabel: string;
+  sheetKind: 'girder' | 'secondary' | 'column' | 'elevation' | 'plan';
+  axisSummary?: string;
+}
+
+/**
+ * Resolve the exact CAD drawing sheet in DrawingCatalog that contains a given 3D frame member:
+ * - Beams  -> 大梁縱向配筋表 / 小梁縱向配筋表 (matching frameId or mergedFrameIds)
+ * - Columns -> 柱斷面表 (matching any story stack cell)
+ * - Braces / fallback -> 柱線立面圖 or 結構平面圖
+ */
+export function findDrawingSheetForFrame(
+  catalog: DrawingCatalog,
+  frame: FrameDef | null | undefined
+): FrameDrawingMatch | null {
+  if (!frame) return null;
+
+  if (frame.type === 'column') {
+    const colSheet = catalog.columnSheets.find((cs) =>
+      cs.stacks.some((st) =>
+        Object.values(st.byStory).some((entry) => entry.frame.id === frame.id)
+      )
+    );
+    if (colSheet) {
+      return {
+        drawingId: colSheet.id,
+        sheetLabel: colSheet.label,
+        sheetKind: 'column',
+        axisSummary: colSheet.rangeSummary,
+      };
+    }
+  }
+
+  if (frame.type === 'beam') {
+    const girderSheet = catalog.girderSheets.find((bs) =>
+      bs.rows.some((r) =>
+        r.spans.some(
+          (sp) => sp.frameId === frame.id || Boolean(sp.mergedFrameIds?.includes(frame.id))
+        )
+      )
+    );
+    if (girderSheet) {
+      return {
+        drawingId: girderSheet.id,
+        sheetLabel: girderSheet.label,
+        sheetKind: 'girder',
+        axisSummary: girderSheet.axisSummary,
+      };
+    }
+
+    const secondarySheet = catalog.secondaryBeamSheets.find((bs) =>
+      bs.rows.some((r) =>
+        r.spans.some(
+          (sp) => sp.frameId === frame.id || Boolean(sp.mergedFrameIds?.includes(frame.id))
+        )
+      )
+    );
+    if (secondarySheet) {
+      return {
+        drawingId: secondarySheet.id,
+        sheetLabel: secondarySheet.label,
+        sheetKind: 'secondary',
+        axisSummary: secondarySheet.axisSummary,
+      };
+    }
+  }
+
+  // Fallback for braces (non-RC-schedule members): grid elevation -> story plan
+  if (frame.type === 'brace') {
+    const elevSheet = catalog.elevations.find((e) => e.frameIds.includes(frame.id));
+    if (elevSheet) {
+      return {
+        drawingId: elevSheet.id,
+        sheetLabel: elevSheet.label,
+        sheetKind: 'elevation',
+      };
+    }
+
+    const planSheet = catalog.plans.find((p) => p.story === frame.story);
+    if (planSheet) {
+      return {
+        drawingId: planSheet.id,
+        sheetLabel: planSheet.label,
+        sheetKind: 'plan',
+      };
+    }
+  }
+
+  return null;
+}
+
 /** Return unique structural stories ordered strictly top-to-bottom (highest elevation first) */
 export function getModelStoriesTopDown(model: StructuralModel): StoryDef[] {
   const beamStorySet = new Set(

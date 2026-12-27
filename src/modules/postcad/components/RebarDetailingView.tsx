@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Crosshair,
@@ -24,7 +24,11 @@ import {
 } from '../types/structural';
 import { downloadTextFile } from '../utils/etabsBridge';
 import { generateBatchRebarDxf, generateSingleMemberDxf } from '../utils/dxfGenerator';
-import { buildDrawingCatalog } from '../utils/drawingCatalog';
+import {
+  buildDrawingCatalog,
+  DrawingCatalog,
+  findDrawingSheetForFrame,
+} from '../utils/drawingCatalog';
 import {
   BeamElevationRowData,
   BeamRebarDesignResult,
@@ -76,6 +80,8 @@ interface RebarDetailingViewProps {
   onChangeRebarSourceMode: (mode: 'midas' | 'recalc') => void;
   midasRebarSortMode?: MidasRebarSortMode;
   onChangeMidasRebarSortMode?: (mode: MidasRebarSortMode) => void;
+  drawingCatalog?: DrawingCatalog;
+  jumpRequestCounter?: number;
 }
 
 interface CadLayerVisibility {
@@ -1428,9 +1434,49 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   onChangeRebarSourceMode: setRebarSourceMode,
   midasRebarSortMode = 'property',
   onChangeMidasRebarSortMode,
+  drawingCatalog: externalDrawingCatalog,
+  jumpRequestCounter = 0,
 }) => {
-  const [sidebarMode, setSidebarMode] = useState<'tree' | 'member'>('tree');
-  const [selectedDrawingId, setSelectedDrawingId] = useState<string>('');
+  const treeContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastHandledJumpRef = useRef<number>(-1);
+
+  const activeResults = useMemo(() => getGoverningEnvelopeResults(model), [model]);
+
+  const hasMidasRebar = useMemo(() => hasMidasRebarData(model), [model]);
+  const hasMidasPropertyRebar = Boolean(
+    model.midasRebarByProperty && Object.keys(model.midasRebarByProperty).length > 0
+  );
+  const hasMidasMemberRebar = Boolean(
+    model.midasRebarByMember && Object.keys(model.midasRebarByMember).length > 0
+  );
+  const hasSeparatedMidasModes = hasMidasPropertyRebar && hasMidasMemberRebar;
+
+  // Complete Taiwan CAD Drawing Tree Catalog (一般事項 / 平面圖 / 立面圖 / 構件列表)
+  const drawingCatalog = useMemo(
+    () =>
+      externalDrawingCatalog ??
+      buildDrawingCatalog(model, activeResults, rebarSourceMode, params, midasRebarSortMode),
+    [externalDrawingCatalog, model, activeResults, rebarSourceMode, params, midasRebarSortMode]
+  );
+
+  // Resolve initial sheet synchronously if arriving with a pre-selected 3D member (zero flicker)
+  const initialFrameMatch = useMemo(() => {
+    if (!selectedFrameId) return null;
+    const frame = model.frames.find((f) => f.id === selectedFrameId) || null;
+    return findDrawingSheetForFrame(drawingCatalog, frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [sidebarMode, setSidebarMode] = useState<'tree' | 'member'>(() => {
+    if (selectedFrameId && !initialFrameMatch) {
+      const frame = model.frames.find((f) => f.id === selectedFrameId);
+      if (frame && (frame.type === 'beam' || frame.type === 'column')) return 'member';
+    }
+    return 'tree';
+  });
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string>(
+    () => initialFrameMatch?.drawingId || ''
+  );
   const [expandedFolders, setExpandedFolders] = useState<{
     plans: boolean;
     elevations: boolean;
@@ -1455,7 +1501,9 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   }, [selectedFrameId, model.frames]);
   const [storyFilter, setStoryFilter] = useState<string>('ALL');
   const [inlineDrawingMode, setInlineDrawingMode] = useState<'rc05' | 'classic'>('rc05');
-  const [inlineBeamStyle, setInlineBeamStyle] = useState<Rc05BeamStyle>('girder');
+  const [inlineBeamStyle, setInlineBeamStyle] = useState<Rc05BeamStyle>(() =>
+    initialFrameMatch?.sheetKind === 'secondary' ? 'secondary' : 'girder'
+  );
   const [isDetailingSettingsOpen, setIsDetailingSettingsOpen] = useState<boolean>(false);
   const [detailingSettingsTab, setDetailingSettingsTab] = useState<Rc05BeamStyle>('girder');
   const [beamViewMode, setBeamViewMode] = useState<Rc05BeamViewMode>('elevation');
@@ -1470,23 +1518,6 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
     dim: true,
     text: true,
   });
-
-  const activeResults = useMemo(() => getGoverningEnvelopeResults(model), [model]);
-
-  const hasMidasRebar = useMemo(() => hasMidasRebarData(model), [model]);
-  const hasMidasPropertyRebar = Boolean(
-    model.midasRebarByProperty && Object.keys(model.midasRebarByProperty).length > 0
-  );
-  const hasMidasMemberRebar = Boolean(
-    model.midasRebarByMember && Object.keys(model.midasRebarByMember).length > 0
-  );
-  const hasSeparatedMidasModes = hasMidasPropertyRebar && hasMidasMemberRebar;
-
-  // Complete Taiwan CAD Drawing Tree Catalog (一般事項 / 平面圖 / 立面圖 / 構件列表)
-  const drawingCatalog = useMemo(
-    () => buildDrawingCatalog(model, activeResults, rebarSourceMode, params, midasRebarSortMode),
-    [model, activeResults, rebarSourceMode, params, midasRebarSortMode]
-  );
 
   // Ensure selectedDrawingId always points to a valid node in the current model's catalog
   const validDrawingIds = useMemo(() => {
@@ -1510,6 +1541,65 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
       'general'
     );
   }, [selectedDrawingId, validDrawingIds, drawingCatalog]);
+
+  const navigateToFrameSheet = useCallback(
+    (frame: FrameDef) => {
+      const match = findDrawingSheetForFrame(drawingCatalog, frame);
+      if (match) {
+        setSidebarMode('tree');
+        setSelectedDrawingId(match.drawingId);
+        if (match.sheetKind === 'girder' || match.sheetKind === 'secondary') {
+          setMemberFilter('beam');
+          setInlineBeamStyle(match.sheetKind);
+          setBeamViewMode('elevation');
+          setStoryFilter('ALL');
+          setExpandedFolders((prev) => ({ ...prev, members: true }));
+        } else if (match.sheetKind === 'column') {
+          setMemberFilter('column');
+          setStoryFilter('ALL');
+          setExpandedFolders((prev) => ({ ...prev, members: true }));
+        } else if (match.sheetKind === 'elevation') {
+          setExpandedFolders((prev) => ({ ...prev, elevations: true }));
+        } else if (match.sheetKind === 'plan') {
+          setExpandedFolders((prev) => ({ ...prev, plans: true }));
+        }
+        return;
+      }
+
+      // Fallback when a member is not present on any tree sheet
+      setSidebarMode('member');
+      if (frame.type === 'beam' || frame.type === 'column') {
+        setMemberFilter(frame.type);
+      }
+      setStoryFilter(frame.story);
+    },
+    [drawingCatalog]
+  );
+
+  // Auto-jump to the exact rebar sheet whenever triggered from 3D Viewport (or mounted after 3D jump)
+  useEffect(() => {
+    if (jumpRequestCounter <= 0 || jumpRequestCounter === lastHandledJumpRef.current) return;
+    if (!selectedFrameId) return;
+    const targetFrame = model.frames.find((f) => f.id === selectedFrameId);
+    if (!targetFrame) return;
+    lastHandledJumpRef.current = jumpRequestCounter;
+    navigateToFrameSheet(targetFrame);
+  }, [jumpRequestCounter, selectedFrameId, model.frames, navigateToFrameSheet]);
+
+  // Smoothly scroll the active sheet into view inside the left drawing tree
+  useEffect(() => {
+    if (sidebarMode !== 'tree' || !effectiveDrawingId) return;
+    const container = treeContainerRef.current;
+    if (!container) return;
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(effectiveDrawingId)
+        : effectiveDrawingId.replace(/"/g, '\\"');
+    const el = container.querySelector<HTMLElement>(`[data-drawing-id="${escaped}"]`);
+    if (el) {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [sidebarMode, effectiveDrawingId, jumpRequestCounter]);
 
   const activePlanSheet = useMemo(
     () =>
@@ -1672,7 +1762,27 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   // - In member search mode, when a specific story is selected, strictly display THAT exact story (no +1 offset).
   const stackedElevationRows = useMemo<BeamElevationRowData[] | undefined>(() => {
     if (sidebarMode === 'tree' && activeBeamScheduleSheet) {
-      return activeBeamScheduleSheet.rows.length > 0 ? activeBeamScheduleSheet.rows : undefined;
+      if (activeBeamScheduleSheet.rows.length === 0) return undefined;
+      if (activeFrame) {
+        const hasMatchRow = activeBeamScheduleSheet.rows.some((r) =>
+          r.spans.some(
+            (sp) =>
+              sp.frameId === activeFrame.id ||
+              Boolean(sp.mergedFrameIds?.includes(activeFrame.id))
+          )
+        );
+        if (hasMatchRow) {
+          return activeBeamScheduleSheet.rows.map((r) => ({
+            ...r,
+            isActiveStory: r.spans.some(
+              (sp) =>
+                sp.frameId === activeFrame.id ||
+                Boolean(sp.mergedFrameIds?.includes(activeFrame.id))
+            ),
+          }));
+        }
+      }
+      return activeBeamScheduleSheet.rows;
     }
     if (!activeFrame || activeFrame.type !== 'beam') return undefined;
     if (storyFilter !== 'ALL') {
@@ -1889,36 +1999,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
 
   const handleInspectFrameFromPlanOrElev = (frame: FrameDef) => {
     onSelectFrame(frame.id);
-    if (frame.type === 'column') {
-      setMemberFilter('column');
-      const foundCol = drawingCatalog.columnSheets.find((cs) =>
-        cs.stacks.some((st) => Object.values(st.byStory).some((e) => e.frame.id === frame.id))
-      );
-      if (foundCol) {
-        setSidebarMode('tree');
-        setSelectedDrawingId(foundCol.id);
-        return;
-      }
-    } else if (frame.type === 'beam') {
-      setMemberFilter('beam');
-      const foundBeamSheet = [...drawingCatalog.girderSheets, ...drawingCatalog.secondaryBeamSheets].find(
-        (bs) =>
-          bs.rows.some((r) =>
-            r.spans.some(
-              (sp) => sp.frameId === frame.id || Boolean(sp.mergedFrameIds?.includes(frame.id))
-            )
-          )
-      );
-      if (foundBeamSheet) {
-        setSidebarMode('tree');
-        setSelectedDrawingId(foundBeamSheet.id);
-        setInlineBeamStyle(foundBeamSheet.kind);
-        setBeamViewMode('elevation');
-        return;
-      }
-    }
-    setSidebarMode('member');
-    setStoryFilter(frame.story);
+    navigateToFrameSheet(frame);
   };
 
   const handleStoryFilterChange = (nextStory: string) => {
@@ -2211,10 +2292,14 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
 
               {sidebarMode === 'tree' ? (
                 /* Taiwan RC CAD Classic Hierarchical Tree (設計圖列表) */
-                <div className="max-h-[680px] overflow-y-auto py-2 px-2 text-xs select-none font-sans">
+                <div
+                  ref={treeContainerRef}
+                  className="max-h-[680px] overflow-y-auto py-2 px-2 text-xs select-none font-sans"
+                >
                   {/* Root Leaf: 一般事項 */}
                   <button
                     type="button"
+                    data-drawing-id="general"
                     onClick={() => handleSelectTreeDrawing('general')}
                     className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-left transition-colors ${
                       effectiveDrawingId === 'general'
@@ -2264,6 +2349,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                             <button
                               key={pl.id}
                               type="button"
+                              data-drawing-id={pl.id}
                               onClick={() => handleSelectTreeDrawing(pl.id)}
                               className={`w-full flex items-center gap-2 px-2 py-1 rounded text-left transition-colors ${
                                 isSel
@@ -2317,6 +2403,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                             <button
                               key={el.id}
                               type="button"
+                              data-drawing-id={el.id}
                               onClick={() => handleSelectTreeDrawing(el.id)}
                               className={`w-full flex items-center gap-2 px-2 py-1 rounded text-left transition-colors ${
                                 isSel
@@ -2373,6 +2460,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                             <button
                               key={gs.id}
                               type="button"
+                              data-drawing-id={gs.id}
                               title={`${gs.label} (${gs.axisSummary})`}
                               onClick={() => handleSelectTreeDrawing(gs.id)}
                               className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded text-left transition-colors ${
@@ -2407,6 +2495,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                             <button
                               key={ss.id}
                               type="button"
+                              data-drawing-id={ss.id}
                               title={`${ss.label} (${ss.axisSummary})`}
                               onClick={() => handleSelectTreeDrawing(ss.id)}
                               className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded text-left transition-colors ${
@@ -2443,6 +2532,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                             <button
                               key={cs.id}
                               type="button"
+                              data-drawing-id={cs.id}
                               title={`${cs.label} (${cs.rangeSummary})`}
                               onClick={() => handleSelectTreeDrawing(cs.id)}
                               className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded text-left transition-colors ${
