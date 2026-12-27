@@ -1,4 +1,9 @@
 import {
+  buildBeamCrossSectionSteelGeometry,
+  buildColumnCrossSectionSteelGeometry,
+  SectionPrimitive,
+} from './stirrupHookGeometry';
+import {
   BeamElevationRowData,
   BeamRebarDesignResult,
   BeamZoneRebar,
@@ -390,6 +395,22 @@ function getDxfBeamSectionGeomCm(b: number, h: number) {
   return { slabH, slabExt, extGap, dimBotOff, dimRightOff, tickHalf, extOver, dimOver, dimFs };
 }
 
+function drawSectionPrimitivesToDxf(
+  dxf: DxfBuilder,
+  primitives: SectionPrimitive[],
+  ox: number,
+  oy: number,
+  layer: string
+) {
+  for (const p of primitives) {
+    if (p.kind === 'line') {
+      dxf.line(ox + p.x1, oy + p.y1, ox + p.x2, oy + p.y2, layer);
+    } else if (p.r > 1e-4) {
+      dxf.arc(ox + p.cx, oy + p.cy, p.r, p.startDeg, p.endDeg, layer);
+    }
+  }
+}
+
 function drawBeamSectionToDxf(
   dxf: DxfBuilder,
   ox: number,
@@ -400,9 +421,9 @@ function drawBeamSectionToDxf(
   stirrupDb: number,
   zone: BeamZoneRebar,
   sectionTag: string,
-  stirrupNote: string
+  stirrupNote: string,
+  stirrupLegs = 2
 ) {
-  void stirrupDb;
   const g = getDxfBeamSectionGeomCm(b, h);
   const { slabH, slabExt, extGap, dimBotOff, dimRightOff, tickHalf, extOver, dimOver, dimFs } = g;
 
@@ -414,9 +435,19 @@ function drawBeamSectionToDxf(
   dxf.line(ox + b, oy, ox + b, oy + h - slabH, 'BEAM');
   dxf.line(ox + b, oy + h - slabH, ox + b + slabExt, oy + h - slabH, 'BEAM');
 
-  // Green closed stirrup hoop hugging the longitudinal bars
+  // Green two-piece seismic beam stirrup (U-stirrup dual 135° hooks + cap tie 135°/90°) & crossties
   const inset = Math.min(b * 0.22, h * 0.22, cover);
-  dxf.rect(ox + inset, oy + inset, Math.max(4, b - 2 * inset), Math.max(4, h - 2 * inset), 'STIRRUP');
+  const beamSteel = buildBeamCrossSectionSteelGeometry({
+    b,
+    h,
+    cover,
+    stirrupDb,
+    zone,
+    stirrupLegs,
+  });
+  drawSectionPrimitivesToDxf(dxf, beamSteel.uStirrup, ox, oy, 'STIRRUP');
+  drawSectionPrimitivesToDxf(dxf, beamSteel.capTie, ox, oy, 'STIRRUP');
+  drawSectionPrimitivesToDxf(dxf, beamSteel.crossties, ox, oy, 'STIRRUP');
 
   const dTop1 = zone.topBar.db;
   const dTop2 = (zone.topBar2 || zone.topBar).db;
@@ -1476,19 +1507,22 @@ function appendColumnDrawing(
   dxf.rect(sx, sy, b, h, 'C-MAIN');
 
   const inset = params.cover + stirrupBar.db / 2;
-  dxf.rect(sx + inset, sy + inset, b - 2 * inset, h - 2 * inset, 'C-6');
 
-  // 135-deg hook + interior crossties
-  const hookLen = Math.max(7.5, 6 * stirrupBar.db);
-  dxf.line(sx + b - inset, sy + h - inset, sx + b - inset - hookLen * 0.7, sy + h - inset - hookLen * 0.7, 'C-6');
-  if (design.legsX >= 3) {
-    const midY = sy + h / 2;
-    dxf.line(sx + inset, midY, sx + b - inset, midY, 'C-6');
-  }
-  if (design.legsY >= 3) {
-    const midX = sx + b / 2;
-    dxf.line(midX, sy + inset, midX, sy + h - inset, 'C-6');
-  }
+  // Outer closed seismic hoop (dual 135° hooks) + alternating 135°/90° interior crossties aligned to barCoords
+  const colSteel = buildColumnCrossSectionSteelGeometry({
+    b,
+    h,
+    cover: params.cover,
+    stirrupDb: stirrupBar.db,
+    mainDb: mainBar.db,
+    nx: design.nx,
+    ny: design.ny,
+    legsX: design.legsX,
+    legsY: design.legsY,
+    barCoords,
+  });
+  drawSectionPrimitivesToDxf(dxf, colSteel.outerHoop, sx, sy, 'C-6');
+  drawSectionPrimitivesToDxf(dxf, colSteel.crossties, sx, sy, 'C-6');
 
   for (const pt of barCoords) {
     dxf.circle(sx + pt.x, sy + pt.y, mainBar.db / 2, 'C-6');
@@ -1800,7 +1834,8 @@ function appendConsolidatedBeamSectionsSheets(
         sp.stirrupBar.db,
         sp.zones.left,
         `${sp.label} START(I)`,
-        `${stMetric}@${sLeft}`
+        `${stMetric}@${sLeft}`,
+        sp.stirrupLegs
       );
       drawBeamSectionToDxf(
         dxf,
@@ -1812,7 +1847,8 @@ function appendConsolidatedBeamSectionsSheets(
         sp.stirrupBar.db,
         sp.zones.mid,
         `${sp.label} MID(M)`,
-        `${stMetric}@${sMid}`
+        `${stMetric}@${sMid}`,
+        sp.stirrupLegs
       );
       drawBeamSectionToDxf(
         dxf,
@@ -1824,7 +1860,8 @@ function appendConsolidatedBeamSectionsSheets(
         sp.stirrupBar.db,
         sp.zones.right,
         `${sp.label} END(J)`,
-        `${stMetric}@${sRight}`
+        `${stMetric}@${sRight}`,
+        sp.stirrupLegs
       );
 
       rowTopRuleY -= rowH;

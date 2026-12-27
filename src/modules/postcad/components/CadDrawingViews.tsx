@@ -12,6 +12,10 @@ import {
   projectPointOnAxis,
 } from '../utils/drawingCatalog';
 import {
+  buildColumnCrossSectionSteelGeometry,
+  primitivesToSvgPath,
+} from '../utils/stirrupHookGeometry';
+import {
   CNS_REBAR_TABLE,
   ConcreteDesignParams,
   DEFAULT_CONCRETE_PARAMS,
@@ -316,7 +320,9 @@ export const GeneralNotesCadView: React.FC<{
               <div className="text-[#ffff00] font-semibold mb-1">三、耐震配筋細則與彎鉤</div>
               <ul className="space-y-1 text-[#00ff00] text-[11.5px] pl-3">
                 <li>1. 梁端 2h 範圍內為耐震圍束塑鉸區，第一支箍筋距柱面 5 cm 處配置。</li>
-                <li>2. 梁柱閉合箍筋與繫筋兩端均須設 135° 標準耐震彎鉤，延伸長度 ≥ max(6db, 7.5 cm)。</li>
+                <li>
+                  2. 柱閉合箍筋兩端須設 135° 標準耐震彎鉤；梁採兩片式耐震箍筋（U 型箍筋兩端 135° 彎鉤＋上蓋筋一端 135°、一端 90° 彎鉤）；梁柱繫筋採一端 135°、另一端 90° 彎鉤交錯配置，延伸長度 ≥ max(6db, 7.5 cm)。
+                </li>
                 <li>3. 梁頂層主筋錨定於邊柱時須設 90° 向下標準彎鉤，伸入柱核心區並滿足 Ldh 規定。</li>
                 <li>4. 柱端圍束區 lo = max(Ln/6, 柱大邊, 50 cm)，水平支撐間距 hx ≤ 35 cm。</li>
               </ul>
@@ -1637,8 +1643,30 @@ export const ColumnScheduleCadView: React.FC<{
                   const dh = design.h * secScale;
                   const sx = x0 + (colW - dw) / 2;
                   const sy = y0 + 16 + (68 - dh) / 2;
-                  const inset = Math.max(3, (params.cover + design.stirrupBar.db / 2) * secScale);
                   const barR = Math.max(1.8, (design.mainBar.db / 2) * secScale);
+                  const colSteel = buildColumnCrossSectionSteelGeometry({
+                    b: design.b,
+                    h: design.h,
+                    cover: params.cover,
+                    stirrupDb: design.stirrupBar.db,
+                    mainDb: design.mainBar.db,
+                    nx: design.nx,
+                    ny: design.ny,
+                    legsX: design.legsX,
+                    legsY: design.legsY,
+                    barCoords: design.barCoords,
+                  });
+                  const outerHoopPath = primitivesToSvgPath(
+                    colSteel.outerHoop,
+                    sx,
+                    sy,
+                    design.h,
+                    secScale
+                  );
+                  const crosstiesPath =
+                    colSteel.crossties.length > 0
+                      ? primitivesToSvgPath(colSteel.crossties, sx, sy, design.h, secScale)
+                      : '';
 
                   return (
                     <g
@@ -1666,37 +1694,16 @@ export const ColumnScheduleCadView: React.FC<{
                         stroke="#ffff00"
                         strokeWidth="1.25"
                       />
-                      {/* Seismic hoop + crossties (Green) */}
-                      <rect
-                        x={sx + inset}
-                        y={sy + inset}
-                        width={Math.max(4, dw - inset * 2)}
-                        height={Math.max(4, dh - inset * 2)}
-                        rx="2"
+                      {/* Seismic outer hoop (dual 135° hooks) + alternating 135°/90° crossties (Green) */}
+                      <g
                         fill="none"
                         stroke="#00ff00"
-                        strokeWidth="0.95"
-                      />
-                      {design.legsX >= 3 && (
-                        <line
-                          x1={sx + inset}
-                          y1={sy + dh / 2}
-                          x2={sx + dw - inset}
-                          y2={sy + dh / 2}
-                          stroke="#00ff00"
-                          strokeWidth="0.85"
-                        />
-                      )}
-                      {design.legsY >= 3 && (
-                        <line
-                          x1={sx + dw / 2}
-                          y1={sy + inset}
-                          x2={sx + dw / 2}
-                          y2={sy + dh - inset}
-                          stroke="#00ff00"
-                          strokeWidth="0.85"
-                        />
-                      )}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d={outerHoopPath} strokeWidth="0.95" />
+                        {crosstiesPath && <path d={crosstiesPath} strokeWidth="0.82" />}
+                      </g>
                       {/* Main longitudinal bars (Red) */}
                       {design.barCoords.map((pt, bi) => (
                         <circle
