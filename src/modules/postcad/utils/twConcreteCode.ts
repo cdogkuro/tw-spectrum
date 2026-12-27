@@ -3,6 +3,7 @@ import {
   FrameDef,
   FrameForceResult,
   getMidasRebarForFrame,
+  hasMidasRebarData,
   MidasBeamRebarDesign,
   MidasBeamSectionRebar,
   MidasColumnRebarDesign,
@@ -154,12 +155,14 @@ export function computeBeamStirrupEndZoneCm(
 export interface ConcreteDesignParams {
   fc: number; // kgf/cm^2 (e.g. 280, 350, 420)
   fy: number; // kgf/cm^2 (e.g. 4200 for SD420W)
-  fyt: number; // kgf/cm^2 (e.g. 4200 or 2800 for stirrups)
+  fyt: number; // kgf/cm^2 (e.g. 4200 or 2800 for stirrups, fys)
   cover: number; // cm (default 4.0 cm)
   seismicClass: 'SMRF' | 'IMRF'; // 耐震特別抗彎矩構架 / 中度抗彎矩構架
   preferredBeamBar: string; // e.g. '#8'
   preferredColBar: string; // e.g. '#8'
   preferredStirrup: string; // e.g. '#4'
+  /** When true (default for .mgn models), each member uses its own f'c/fy/fys from DesignMaterialTable */
+  useMemberMaterial?: boolean;
   /** User-configured standard construction stirrup spacings (cm); empty = keep raw Midas/code values */
   allowedStirrupSpacings?: number[];
   /** User-configured girder & secondary beam rebar cutoff and stirrup zone ratio settings (a, b, c, d, e, f) */
@@ -177,6 +180,7 @@ export const DEFAULT_CONCRETE_PARAMS: ConcreteDesignParams = {
   preferredBeamBar: '#8',
   preferredColBar: '#8',
   preferredStirrup: '#4',
+  useMemberMaterial: true,
   // undefined = auto: preserve exact Midas Gen spacing in 'midas' mode, snap to DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM in 'recalc' mode
   allowedStirrupSpacings: undefined,
   beamDetailing: {
@@ -184,6 +188,87 @@ export const DEFAULT_CONCRETE_PARAMS: ConcreteDesignParams = {
     secondary: { ...DEFAULT_SECONDARY_BEAM_DETAILING_RATIOS },
   },
 };
+
+function inferYieldKgfFromGrade(grade: string | undefined, fallback = 4200): number {
+  const g = (grade || '').trim().toUpperCase();
+  if (!g) return fallback;
+  const m = g.match(/(?:SD|SHD|HD|HRB|SR|B)\s*(\d{3,4})/);
+  if (m) {
+    const v = Number(m[1]);
+    if (Number.isFinite(v) && v > 0) return v <= 1000 ? v * 10 : Math.round(v);
+  }
+  const astm = g.match(/(?:GRADE|GR\.?)\s*(\d{2,3})/);
+  if (astm) {
+    const ksi = Number(astm[1]);
+    if (ksi === 40) return 2800;
+    if (ksi === 60) return 4200;
+    if (ksi === 75) return 5250;
+    if (ksi === 80) return 5600;
+  }
+  return fallback;
+}
+
+/**
+ * Derive initial ConcreteDesignParams directly from an imported model's `.mgn` DesignMaterialTable
+ * (preserving exact f'c, fy, fys without artificial 3-step clamping, and enabling per-member materials).
+ */
+export function deriveConcreteParamsFromModel(
+  model: StructuralModel,
+  base: ConcreteDesignParams = DEFAULT_CONCRETE_PARAMS
+): ConcreteDesignParams {
+  const m = model.midasMaterial;
+  if (!m) {
+    return {
+      ...base,
+      useMemberMaterial: false,
+      overrideB: undefined,
+      overrideH: undefined,
+    };
+  }
+  const fc = m.fcKgfCm2 > 0 ? Math.round(m.fcKgfCm2) : base.fc;
+  const fy = m.fyKgfCm2 && m.fyKgfCm2 > 0 ? Math.round(m.fyKgfCm2) : inferYieldKgfFromGrade(m.mainRebarGrade, base.fy);
+  const fyt =
+    m.fysKgfCm2 && m.fysKgfCm2 > 0 ? Math.round(m.fysKgfCm2) : inferYieldKgfFromGrade(m.subRebarGrade, base.fyt);
+  return {
+    ...base,
+    fc,
+    fy,
+    fyt,
+    useMemberMaterial: true,
+    allowedStirrupSpacings: hasMidasRebarData(model) ? undefined : base.allowedStirrupSpacings,
+    overrideB: undefined,
+    overrideH: undefined,
+  };
+}
+
+/**
+ * Resolve effective f'c, fy, fys (fyt) for an individual beam/column member.
+ * When `params.useMemberMaterial !== false` and the frame carries `.mgn` DesignMaterialTable
+ * strengths (e.g. C350 on 2F/3F vs C280 on 4F/Roof), those exact strengths govern that member.
+ */
+export function resolveFrameConcreteParams(
+  frame: FrameDef,
+  params: ConcreteDesignParams
+): ConcreteDesignParams {
+  if (params.useMemberMaterial === false) return params;
+  const fc = frame.fcKgfCm2 && frame.fcKgfCm2 > 0 ? Math.round(frame.fcKgfCm2) : params.fc;
+  const fy = frame.fyKgfCm2 && frame.fyKgfCm2 > 0 ? Math.round(frame.fyKgfCm2) : params.fy;
+  const fyt = frame.fysKgfCm2 && frame.fysKgfCm2 > 0 ? Math.round(frame.fysKgfCm2) : params.fyt;
+  if (fc === params.fc && fy === params.fy && fyt === params.fyt) return params;
+  return { ...params, fc, fy, fyt };
+}
+
+/** Format unique numeric material values across one or more designs (e.g. "280" or "280/350") */
+export function formatUniqueStrengthLabel(values: Array<number | undefined>, fallback: number): string {
+  const uniq = Array.from(
+    new Set(
+      values
+        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0)
+        .map((v) => Math.round(v))
+    )
+  ).sort((a, b) => a - b);
+  return uniq.length > 0 ? uniq.join('/') : String(Math.round(fallback));
+}
 
 export interface CodeCheckItem {
   clause: string;
@@ -225,6 +310,10 @@ export interface BeamRebarDesignResult {
   sectionLabel: string;
   b: number; // cm
   h: number; // cm
+  /** Effective concrete & rebar strengths (kgf/cm²) actually used for this member's design/checks */
+  fc?: number;
+  fy?: number;
+  fyt?: number;
   lengthCm: number; // cm
   d: number; // effective depth cm
   beta1: number;
@@ -299,6 +388,10 @@ export interface ColumnRebarDesignResult {
   sectionLabel: string;
   b: number; // cm
   h: number; // cm
+  /** Effective concrete & rebar strengths (kgf/cm²) actually used for this column's design/checks */
+  fc?: number;
+  fy?: number;
+  fyt?: number;
   lengthCm: number; // cm
   ag: number; // cm^2
   puKn: number; // positive = compression
@@ -498,9 +591,10 @@ export interface BeamDesignSpanOptions {
 export function designConcreteBeam(
   frame: FrameDef,
   force: FrameForceResult,
-  params: ConcreteDesignParams,
+  rawParams: ConcreteDesignParams,
   spanOptions?: BeamDesignSpanOptions
 ): BeamRebarDesignResult {
+  const params = resolveFrameConcreteParams(frame, rawParams);
   const { b, h } = inferConcreteSectionCm(frame, params);
   const mainBar = getRebarSpec(params.preferredBeamBar);
   const stirrupBar = getRebarSpec(params.preferredStirrup);
@@ -715,6 +809,9 @@ export function designConcreteBeam(
     sectionLabel: `${b}×${h} cm`,
     b,
     h,
+    fc: params.fc,
+    fy: params.fy,
+    fyt: params.fyt,
     lengthCm,
     clearSpanCm: lengthCm,
     centerToCenterCm: rawCenterToCenterCm,
@@ -878,8 +975,9 @@ function evaluatePMUtilization(puKn: number, muKnm: number, curve: ColumnPMPoint
 export function designConcreteColumn(
   frame: FrameDef,
   force: FrameForceResult,
-  params: ConcreteDesignParams
+  rawParams: ConcreteDesignParams
 ): ColumnRebarDesignResult {
+  const params = resolveFrameConcreteParams(frame, rawParams);
   const { b, h } = inferConcreteSectionCm(frame, params);
   const ag = b * h;
   const lengthCm = Math.round(frame.length * 100);
@@ -1025,6 +1123,9 @@ export function designConcreteColumn(
     sectionLabel: `${b}×${h} cm`,
     b,
     h,
+    fc: params.fc,
+    fy: params.fy,
+    fyt: params.fyt,
     lengthCm,
     ag,
     puKn: Number(puKn.toFixed(1)),
@@ -1074,8 +1175,9 @@ function buildBeamFromMidasRebar(
   frame: FrameDef,
   midas: MidasBeamRebarDesign,
   force: FrameForceResult | null,
-  params: ConcreteDesignParams
+  rawParams: ConcreteDesignParams
 ): BeamRebarDesignResult {
+  const params = resolveFrameConcreteParams(frame, rawParams);
   const b = Math.round(
     params.overrideB && params.overrideB >= 20 ? params.overrideB : Math.max(frame.width * 100, 20)
   );
@@ -1312,6 +1414,9 @@ function buildBeamFromMidasRebar(
     sectionLabel: `${b}×${h} cm`,
     b,
     h,
+    fc: params.fc,
+    fy: params.fy,
+    fyt: params.fyt,
     lengthCm,
     d,
     beta1,
@@ -1343,8 +1448,9 @@ function buildColumnFromMidasRebar(
   frame: FrameDef,
   midas: MidasColumnRebarDesign,
   force: FrameForceResult | null,
-  params: ConcreteDesignParams
+  rawParams: ConcreteDesignParams
 ): ColumnRebarDesignResult {
+  const params = resolveFrameConcreteParams(frame, rawParams);
   const b = Math.round(
     params.overrideB && params.overrideB >= 25 ? params.overrideB : Math.max(frame.width * 100, 30)
   );
@@ -1470,6 +1576,9 @@ function buildColumnFromMidasRebar(
     sectionLabel: `${b}×${h} cm`,
     b,
     h,
+    fc: params.fc,
+    fy: params.fy,
+    fyt: params.fyt,
     lengthCm,
     ag,
     puKn: Number(puKn.toFixed(1)),
@@ -2870,12 +2979,14 @@ export function computeGirderCutoffPlan(
   beamKind: 'girder' | 'secondary' = 'girder'
 ): GirderSpanCutoffPlan[] {
   const nSpans = spans.length;
-  const fc = params?.fc ?? 350;
-  const fy = params?.fy ?? 4200;
+  const defaultFc = params?.fc ?? 350;
+  const defaultFy = params?.fy ?? 4200;
   const ratios = getBeamDetailingRatios(params, beamKind);
   const { topOuterRatio: aRatio, topInnerRatio: bRatio, botOuterRatio: cRatio, botInnerRatio: dRatio } = ratios;
 
   return spans.map((sp, i) => {
+    const fc = sp.fc ?? defaultFc;
+    const fy = sp.fy ?? defaultFy;
     const lnCm = Math.max(sp.lengthCm, 100);
     const prevLnCm = i > 0 ? Math.max(spans[i - 1].lengthCm, 100) : lnCm;
     const nextLnCm = i < nSpans - 1 ? Math.max(spans[i + 1].lengthCm, 100) : lnCm;

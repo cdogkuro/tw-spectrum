@@ -8,6 +8,7 @@ import {
   computeBeamStirrupEndZoneCm,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
+  formatUniqueStrengthLabel,
   isTopRoofStory,
   RebarDesignResult,
 } from '../utils/twConcreteCode';
@@ -1120,6 +1121,30 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
   const isBeamSheet = design.kind === 'beam';
   const canvasBgFill = isBeamSheet ? BEAM_ELEV_COLORS[theme].bg : pal.bg;
 
+  // Compute effective f'c, fy, fys displayed on this sheet's title block directly from rendered members
+  const sheetDisplayedDesigns: RebarDesignResult[] =
+    design.kind === 'beam'
+      ? beamViewMode === 'sections' && activeSectionPage && activeSectionPage.rows.length > 0
+        ? activeSectionPage.rows.map((r) => r.beam)
+        : stackedElevationRows && stackedElevationRows.length > 0
+          ? stackedElevationRows.flatMap((r) => r.spans)
+          : continuousSpans && continuousSpans.length >= 2
+            ? continuousSpans
+            : [design]
+      : [design];
+  const titleFcLabel = formatUniqueStrengthLabel(
+    sheetDisplayedDesigns.map((d) => d.fc),
+    params.fc
+  );
+  const titleFyLabel = formatUniqueStrengthLabel(
+    sheetDisplayedDesigns.map((d) => d.fy),
+    params.fy
+  );
+  const titleFysLabel = formatUniqueStrengthLabel(
+    sheetDisplayedDesigns.map((d) => d.fyt),
+    params.fyt
+  );
+
   // Apply persisted entityOverrides directly when rendered standalone (e.g. inline preview after closing modal)
   useEffect(() => {
     const svg = resolvedSvgRef.current;
@@ -1404,8 +1429,8 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
           <text x="376" y="881" fill={pal.textSub} fontSize="12" fontWeight="600">
             設計規範：建築物混凝土結構設計規範 (112年修訂 · {params.seismicClass})
           </text>
-          <text x="376" y="926" fill={pal.text} fontSize="12.5" fontWeight="600" fontFamily="JetBrains Mono, monospace">
-            f&apos;c = {params.fc} kgf/cm² · fy = {params.fy} kgf/cm² · 保護層 = {params.cover} cm
+          <text x="376" y="926" fill={pal.text} fontSize="11.2" fontWeight="600" fontFamily="JetBrains Mono, monospace">
+            f&apos;c={titleFcLabel} · fy={titleFyLabel} · fys={titleFysLabel} kgf/cm² · 保護層={params.cover}cm
           </text>
 
           {/* Col 3: Drawing Title */}

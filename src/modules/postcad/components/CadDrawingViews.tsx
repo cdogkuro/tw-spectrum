@@ -15,6 +15,8 @@ import {
   CNS_REBAR_TABLE,
   ConcreteDesignParams,
   DEFAULT_CONCRETE_PARAMS,
+  deriveConcreteParamsFromModel,
+  formatUniqueStrengthLabel,
   getActualMemberSectionCm,
 } from '../utils/twConcreteCode';
 
@@ -30,6 +32,64 @@ export const GeneralNotesCadView: React.FC<{
   const beamCount = model.frames.filter((f) => f.type === 'beam').length;
   const colCount = model.frames.filter((f) => f.type === 'column').length;
 
+  const fcOptions = useMemo(() => {
+    const set = new Set<number>([210, 245, 280, 315, 350, 420, 490, params.fc]);
+    model.midasMaterials?.forEach((m) => {
+      if (m.fcKgfCm2 > 0) set.add(Math.round(m.fcKgfCm2));
+    });
+    if (model.midasMaterial?.fcKgfCm2) set.add(Math.round(model.midasMaterial.fcKgfCm2));
+    return Array.from(set).sort((a, b) => a - b);
+  }, [params.fc, model.midasMaterial, model.midasMaterials]);
+
+  const fyOptions = useMemo(() => {
+    const set = new Set<number>([2800, 4200, 4900, 5500, params.fy]);
+    model.midasMaterials?.forEach((m) => {
+      if (m.fyKgfCm2 && m.fyKgfCm2 > 0) set.add(Math.round(m.fyKgfCm2));
+    });
+    return Array.from(set).sort((a, b) => a - b);
+  }, [params.fy, model.midasMaterials]);
+
+  const fysOptions = useMemo(() => {
+    const set = new Set<number>([2800, 4200, 4900, params.fyt]);
+    model.midasMaterials?.forEach((m) => {
+      if (m.fysKgfCm2 && m.fysKgfCm2 > 0) set.add(Math.round(m.fysKgfCm2));
+    });
+    return Array.from(set).sort((a, b) => a - b);
+  }, [params.fyt, model.midasMaterials]);
+
+  // Group concrete f'c by story when .mgn carries per-story/per-member materials
+  const perStoryFcSummary = useMemo(() => {
+    if (params.useMemberMaterial === false) return null;
+    const byFc = new Map<number, Set<string>>();
+    for (const f of model.frames) {
+      if ((f.type === 'beam' || f.type === 'column') && f.fcKgfCm2 && f.fcKgfCm2 > 0) {
+        const fc = Math.round(f.fcKgfCm2);
+        if (!byFc.has(fc)) byFc.set(fc, new Set<string>());
+        byFc.get(fc)!.add(f.story);
+      }
+    }
+    if (byFc.size <= 1) return null;
+    const storyIdx = new Map<string, number>();
+    catalog.storiesTopDown.forEach((s, i) => storyIdx.set(s.name, i));
+    return Array.from(byFc.entries())
+      .sort((a, b) => b[0] - a[0])
+      .map(([fc, stSet]) => {
+        const stList = Array.from(stSet).sort(
+          (a, b) => (storyIdx.get(a) ?? 999) - (storyIdx.get(b) ?? 999)
+        );
+        return `${stList.join('、')}：f'c = ${fc} kgf/cm²`;
+      })
+      .join('；');
+  }, [model.frames, catalog.storiesTopDown, params.useMemberMaterial]);
+
+  const formatRebarOptionLabel = (val: number) => {
+    if (val === 2800) return 'SD280W (2800)';
+    if (val === 4200) return 'SD420W (4200)';
+    if (val === 4900) return 'SD490 (4900)';
+    if (val === 5500) return 'SD550W (5500)';
+    return `SD${Math.round(val / 10)} (${val})`;
+  };
+
   return (
     <div className="space-y-4">
       {/* Editable Taiwan 112 RC Design Criteria Bar */}
@@ -40,17 +100,30 @@ export const GeneralNotesCadView: React.FC<{
               結構設計一般事項 · 混凝土與鋼筋材料參數設定
             </h2>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              修改下列規範參數將即時套用至所有大梁、小梁及柱配筋詳圖與檢核計算
+              {model.midasMaterial && params.useMemberMaterial !== false
+                ? '已自動套用 .mgn 檔案內之混凝土 f\'c、主筋 fy 與箍筋 fys；手動調整下拉值將覆寫為全模型統一強度'
+                : '修改下列規範參數將即時套用至所有大梁、小梁及柱配筋詳圖與檢核計算'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onChangeParams({ ...DEFAULT_CONCRETE_PARAMS })}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded bg-slate-800 border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-700 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>重設預設值</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {model.midasMaterial && (
+              <button
+                type="button"
+                onClick={() => onChangeParams((p) => deriveConcreteParamsFromModel(model, p))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 hover:bg-sky-500/25 transition-colors"
+              >
+                <span>套用 .mgn 材料</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onChangeParams({ ...DEFAULT_CONCRETE_PARAMS, useMemberMaterial: false })}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded bg-slate-800 border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-700 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>重設預設值</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
@@ -58,10 +131,16 @@ export const GeneralNotesCadView: React.FC<{
             <span className="block text-[11px] text-slate-400">混凝土強度 f&apos;c (kgf/cm²)</span>
             <select
               value={params.fc}
-              onChange={(e) => onChangeParams((p) => ({ ...p, fc: Number(e.target.value) }))}
+              onChange={(e) =>
+                onChangeParams((p) => ({
+                  ...p,
+                  fc: Number(e.target.value),
+                  useMemberMaterial: false,
+                }))
+              }
               className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
             >
-              {[210, 280, 350, 420, 490].map((v) => (
+              {fcOptions.map((v) => (
                 <option key={v} value={v}>
                   {v} kgf/cm²
                 </option>
@@ -73,24 +152,41 @@ export const GeneralNotesCadView: React.FC<{
             <span className="block text-[11px] text-slate-400">主筋降伏強度 fy (kgf/cm²)</span>
             <select
               value={params.fy}
-              onChange={(e) => onChangeParams((p) => ({ ...p, fy: Number(e.target.value) }))}
+              onChange={(e) =>
+                onChangeParams((p) => ({
+                  ...p,
+                  fy: Number(e.target.value),
+                  useMemberMaterial: false,
+                }))
+              }
               className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
             >
-              <option value={2800}>SD280W (2800)</option>
-              <option value={4200}>SD420W (4200)</option>
-              <option value={4900}>SD490 (4900)</option>
+              {fyOptions.map((v) => (
+                <option key={v} value={v}>
+                  {formatRebarOptionLabel(v)}
+                </option>
+              ))}
             </select>
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] text-slate-400">箍筋降伏強度 fyt (kgf/cm²)</span>
+            <span className="block text-[11px] text-slate-400">箍筋降伏強度 fys (kgf/cm²)</span>
             <select
               value={params.fyt}
-              onChange={(e) => onChangeParams((p) => ({ ...p, fyt: Number(e.target.value) }))}
+              onChange={(e) =>
+                onChangeParams((p) => ({
+                  ...p,
+                  fyt: Number(e.target.value),
+                  useMemberMaterial: false,
+                }))
+              }
               className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
             >
-              <option value={2800}>SD280W (2800)</option>
-              <option value={4200}>SD420W (4200)</option>
+              {fysOptions.map((v) => (
+                <option key={v} value={v}>
+                  {formatRebarOptionLabel(v)}
+                </option>
+              ))}
             </select>
           </label>
 
@@ -207,8 +303,11 @@ export const GeneralNotesCadView: React.FC<{
             <div>
               <div className="text-[#ffff00] font-semibold mb-1">二、構造材料規定</div>
               <ul className="space-y-1 text-[#00ff00] text-[11.5px] pl-3">
-                <li>1. 混凝土 28 天設計抗壓強度：f&apos;c = {params.fc} kgf/cm²。</li>
-                <li>2. 竹節鋼筋符合 CNS 560 規定：主筋 fy = {params.fy} kgf/cm²、箍筋 fyt = {params.fyt} kgf/cm²。</li>
+                <li>
+                  1. 混凝土 28 天設計抗壓強度：
+                  {perStoryFcSummary ? perStoryFcSummary : `f'c = ${params.fc} kgf/cm²`}。
+                </li>
+                <li>2. 竹節鋼筋符合 CNS 560 規定：主筋 fy = {params.fy} kgf/cm²、箍筋 fys = {params.fyt} kgf/cm²。</li>
                 <li>3. 梁柱淨保護層厚度除圖面另有註明外，採 {params.cover.toFixed(1)} cm（接觸土壤處採 7.5 cm）。</li>
               </ul>
             </div>
@@ -1364,6 +1463,22 @@ export const ColumnScheduleCadView: React.FC<{
   const svgW = pad * 2 + storyColW + numCols * colW;
   const svgH = pad * 2 + headerH + numRows * rowH + 56;
 
+  const sheetColDesigns = sheet.stacks.flatMap((st) =>
+    Object.values(st.byStory).map((e) => e.design)
+  );
+  const colSheetFc = formatUniqueStrengthLabel(
+    sheetColDesigns.map((d) => d.fc),
+    params.fc
+  );
+  const colSheetFy = formatUniqueStrengthLabel(
+    sheetColDesigns.map((d) => d.fy),
+    params.fy
+  );
+  const colSheetFys = formatUniqueStrengthLabel(
+    sheetColDesigns.map((d) => d.fyt),
+    params.fyt
+  );
+
   return (
     <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
@@ -1374,7 +1489,7 @@ export const ColumnScheduleCadView: React.FC<{
           </span>
         </div>
         <span className="text-[11px] font-mono text-emerald-400">
-          f&apos;c={params.fc} · fy={params.fy} · {params.seismicClass}
+          f&apos;c={colSheetFc} · fy={colSheetFy} · fys={colSheetFys} · {params.seismicClass}
         </span>
       </div>
 
