@@ -98,9 +98,36 @@ export function primitivesToSvgPath(
   return parts.join(' ');
 }
 
+export interface RowLateralSupportEval {
+  barCount: number;
+  /** Clear spacing between adjacent longitudinal bars along the face (cm) */
+  adjacentClearSpacingCm: number;
+  /** Center-to-center spacing between adjacent longitudinal bars along the face (cm) */
+  adjacentCtcSpacingCm: number;
+  /** Minimum interior bars that must be tied to satisfy alternate-bar + <=15cm clear (+ optional maxHxCm) */
+  minRequiredInteriorTies: number;
+  /** Minimum total legs (2 outer hoop legs + minRequiredInteriorTies) */
+  minRequiredLegs: number;
+  /** Optimal interior bar indices laterally supported for the provided leg count */
+  supportedInteriorIndices: number[];
+  /** Maximum index gap between consecutive supported bars (<= 2 satisfies every-alternate-bar rule) */
+  maxIndexGap: number;
+  /** Maximum clear distance (cm) from any unsupported bar to its bounding supported bar along the tie */
+  maxUnsupportedClearDistCm: number;
+  /** Maximum center-to-center spacing hx (cm) between consecutive laterally supported bars */
+  hxCm: number;
+  /** True iff every-alternate-bar (gap <= 2), unsupported clear distance <= 15 cm, and hx <= maxHxCm (if set) */
+  passed: boolean;
+}
+
 /**
- * Pick `tieCount` evenly distributed interior bar indices from `[1 .. totalBarsOnFace - 2]`.
- * Guarantees every selected crosstie engages an actual longitudinal bar.
+ * Pick `tieCount` evenly distributed interior bar indices from `[1 .. totalBarsOnFace - 2]`
+ * dividing the full face `[0 .. totalBarsOnFace - 1]` into `tieCount + 1` equal intervals.
+ * Guarantees:
+ * - Every selected crosstie engages an actual longitudinal bar.
+ * - Whenever `tieCount >= floor((totalBarsOnFace - 2) / 2)`, maximum index gap between supported
+ *   bars is strictly <= 2 (no two consecutive unsupported bars — satisfies every-alternate-bar rule).
+ *   Examples: n=4,k=1 -> [2]; n=5,k=1 -> [2]; n=6,k=2 -> [2,3]; n=7,k=2 -> [2,4]; n=8,k=3 -> [2,4,5].
  */
 export function pickInteriorBarIndices(totalBarsOnFace: number, tieCount: number): number[] {
   const interiorCount = totalBarsOnFace - 2;
@@ -108,15 +135,112 @@ export function pickInteriorBarIndices(totalBarsOnFace: number, tieCount: number
   if (tieCount >= interiorCount) {
     return Array.from({ length: interiorCount }, (_, k) => k + 1);
   }
-  if (tieCount === 1) {
-    return [Math.floor(totalBarsOnFace / 2)];
-  }
   const indices: number[] = [];
   for (let k = 0; k < tieCount; k++) {
-    const idx = 1 + Math.round((k * (interiorCount - 1)) / (tieCount - 1));
-    if (!indices.includes(idx)) indices.push(idx);
+    const raw = Math.round(((k + 1) * (totalBarsOnFace - 1)) / (tieCount + 1));
+    const clamped = Math.max(1, Math.min(totalBarsOnFace - 2, raw));
+    if (!indices.includes(clamped)) indices.push(clamped);
   }
   return indices;
+}
+
+/**
+ * Evaluate lateral support compliance along a single perimeter face of a beam or column per
+ * Taiwan 112 Concrete Code §18.6.4.2 / §18.7.5.2 / §25.7.2.3:
+ * - Corner bars (0 and n-1) are laterally supported by outer closed hoop corners (included angle <= 135°).
+ * - Every alternate longitudinal bar must be laterally supported by a closed hoop corner (<= 135°)
+ *   or crosstie hook (maxIndexGap <= 2).
+ * - Clear distance from any unsupported longitudinal bar to a laterally supported bar <= 15.0 cm.
+ * - Optional center-to-center spacing hx between laterally supported bars <= maxHxCm (e.g. 35.0 cm for columns).
+ */
+export function evaluateRowLateralSupport(params: {
+  faceWidthCm: number;
+  coverCm: number;
+  stirrupDbCm: number;
+  mainDbCm: number;
+  barCount: number;
+  providedLegs?: number;
+  maxHxCm?: number;
+}): RowLateralSupportEval {
+  const { faceWidthCm, coverCm, stirrupDbCm, mainDbCm, barCount, providedLegs, maxHxCm } = params;
+  const n = Math.max(2, Math.round(barCount));
+  const ctcSpan = Math.max(0, faceWidthCm - 2 * (coverCm + stirrupDbCm + mainDbCm / 2));
+
+  if (n <= 2) {
+    const clearSpacing = Math.max(0, ctcSpan - mainDbCm);
+    const hxCm = Number(ctcSpan.toFixed(2));
+    return {
+      barCount: n,
+      adjacentClearSpacingCm: Number(clearSpacing.toFixed(2)),
+      adjacentCtcSpacingCm: Number(ctcSpan.toFixed(2)),
+      minRequiredInteriorTies: 0,
+      minRequiredLegs: 2,
+      supportedInteriorIndices: [],
+      maxIndexGap: 1,
+      maxUnsupportedClearDistCm: 0,
+      hxCm,
+      passed: maxHxCm === undefined ? true : hxCm <= maxHxCm + 1e-6,
+    };
+  }
+
+  const adjacentCtc = ctcSpan / (n - 1);
+  const adjacentClear = Math.max(0, adjacentCtc - mainDbCm);
+  const canSkipAlternateBar =
+    adjacentClear <= 15.0 + 1e-6 &&
+    (maxHxCm === undefined || 2 * adjacentCtc <= maxHxCm + 1e-6);
+
+  // If skipping a bar keeps unsupported clear distance <= 15 cm (and 2*step <= maxHxCm),
+  // we need floor((n-2)/2) interior ties so max gap <= 2; otherwise every interior bar must be tied.
+  const minRequiredInteriorTies = canSkipAlternateBar ? Math.floor((n - 2) / 2) : n - 2;
+  const minRequiredLegs = 2 + minRequiredInteriorTies;
+
+  const actualTies =
+    providedLegs !== undefined
+      ? Math.max(0, Math.min(n - 2, Math.round(providedLegs) - 2))
+      : minRequiredInteriorTies;
+
+  const supportedInteriorIndices = pickInteriorBarIndices(n, actualTies);
+  const supported = [0, ...supportedInteriorIndices, n - 1];
+
+  let maxIndexGap = 1;
+  let maxUnsupportedClear = 0;
+  for (let m = 0; m < supported.length - 1; m++) {
+    const a = supported[m];
+    const bIdx = supported[m + 1];
+    const gap = bIdx - a;
+    if (gap > maxIndexGap) maxIndexGap = gap;
+    if (gap > 1) {
+      // Check every unsupported bar u strictly between supported[m] and supported[m+1]
+      for (let u = a + 1; u < bIdx; u++) {
+        const distLeft = Math.max(0, (u - a) * adjacentCtc - mainDbCm);
+        const distRight = Math.max(0, (bIdx - u) * adjacentCtc - mainDbCm);
+        // When gap === 2, distLeft === distRight === adjacentClear.
+        // When gap >= 3, at least one side exceeds 1 spacing (and maxIndexGap > 2 also fails).
+        const worstSide = Math.max(distLeft, distRight);
+        if (worstSide > maxUnsupportedClear) maxUnsupportedClear = worstSide;
+      }
+    }
+  }
+
+  const hxCm = Number((maxIndexGap * adjacentCtc).toFixed(2));
+  const maxUnsupportedClearDistCm = Number(maxUnsupportedClear.toFixed(2));
+  const passed =
+    maxIndexGap <= 2 &&
+    maxUnsupportedClearDistCm <= 15.0 + 1e-6 &&
+    (maxHxCm === undefined || hxCm <= maxHxCm + 1e-6);
+
+  return {
+    barCount: n,
+    adjacentClearSpacingCm: Number(adjacentClear.toFixed(2)),
+    adjacentCtcSpacingCm: Number(adjacentCtc.toFixed(2)),
+    minRequiredInteriorTies,
+    minRequiredLegs,
+    supportedInteriorIndices,
+    maxIndexGap,
+    maxUnsupportedClearDistCm,
+    hxCm,
+    passed,
+  };
 }
 
 /**
@@ -214,13 +338,113 @@ export function buildVerticalCrosstie(
 }
 
 /**
+ * Build a general seismic crosstie engaging a bottom longitudinal bar `(xB, yB)` and a top
+ * longitudinal bar `(xT, yT)`. When `xB === xT`, produces an exact vertical crosstie; when
+ * top and bottom row bar counts differ (e.g. 4 top bars vs 3 bottom bars), produces a clean
+ * tangent slightly-inclined crosstie engaging real longitudinal bars at BOTH ends (no floating hooks).
+ */
+export function buildSpanningVerticalCrosstie(
+  xB: number,
+  yB: number,
+  xT: number,
+  yT: number,
+  rTie: number,
+  hookLen: number,
+  hook135Side: 'top' | 'bottom'
+): SectionPrimitive[] {
+  if (yT <= yB || rTie <= 0) return [];
+  if (Math.abs(xT - xB) < 0.05) {
+    return buildVerticalCrosstie((xB + xT) / 2, yB, yT, rTie, hookLen, hook135Side);
+  }
+
+  const dx = xT - xB;
+  const dy = yT - yB;
+  const alphaDeg = Math.atan2(dy, dx) * (180 / Math.PI); // ~90 deg
+  const prims: SectionPrimitive[] = [];
+
+  if (hook135Side === 'top') {
+    // Shank runs tangent along left side of both bar circles
+    const tDeg = alphaDeg + 90;
+    const pB = pointOnCircle(xB, yB, rTie, tDeg);
+    const pT = pointOnCircle(xT, yT, rTie, tDeg);
+    prims.push(makeLine(pB.x, pB.y, pT.x, pT.y));
+
+    // Top 135° seismic hook: wraps CW 135° from tDeg -> tDeg - 135, kicking inward into confined core
+    const topEndDeg = tDeg - 135;
+    prims.push(makeArcCCW(xT, yT, rTie, topEndDeg, tDeg));
+    const p135 = pointOnCircle(xT, yT, rTie, topEndDeg);
+    const tail135Rad = (topEndDeg - 90) * DEG2RAD;
+    prims.push(
+      makeLine(
+        p135.x,
+        p135.y,
+        p135.x + hookLen * Math.cos(tail135Rad),
+        p135.y + hookLen * Math.sin(tail135Rad)
+      )
+    );
+
+    // Bottom 90° hook: wraps CCW 90° from tDeg -> tDeg + 90
+    const botEndDeg = tDeg + 90;
+    prims.push(makeArcCCW(xB, yB, rTie, tDeg, botEndDeg));
+    const p90 = pointOnCircle(xB, yB, rTie, botEndDeg);
+    const tail90Rad = (botEndDeg + 90) * DEG2RAD;
+    prims.push(
+      makeLine(
+        p90.x,
+        p90.y,
+        p90.x + hookLen * Math.cos(tail90Rad),
+        p90.y + hookLen * Math.sin(tail90Rad)
+      )
+    );
+  } else {
+    // Shank runs tangent along right side of both bar circles
+    const tDeg = alphaDeg - 90;
+    const pB = pointOnCircle(xB, yB, rTie, tDeg);
+    const pT = pointOnCircle(xT, yT, rTie, tDeg);
+    prims.push(makeLine(pB.x, pB.y, pT.x, pT.y));
+
+    // Bottom 135° seismic hook: wraps CW 135° from tDeg -> tDeg - 135, kicking inward into confined core
+    const botEndDeg = tDeg - 135;
+    prims.push(makeArcCCW(xB, yB, rTie, botEndDeg, tDeg));
+    const p135 = pointOnCircle(xB, yB, rTie, botEndDeg);
+    const tail135Rad = (botEndDeg - 90) * DEG2RAD;
+    prims.push(
+      makeLine(
+        p135.x,
+        p135.y,
+        p135.x + hookLen * Math.cos(tail135Rad),
+        p135.y + hookLen * Math.sin(tail135Rad)
+      )
+    );
+
+    // Top 90° hook: wraps CCW 90° from tDeg -> tDeg + 90
+    const topEndDeg = tDeg + 90;
+    prims.push(makeArcCCW(xT, yT, rTie, tDeg, topEndDeg));
+    const p90 = pointOnCircle(xT, yT, rTie, topEndDeg);
+    const tail90Rad = (topEndDeg + 90) * DEG2RAD;
+    prims.push(
+      makeLine(
+        p90.x,
+        p90.y,
+        p90.x + hookLen * Math.cos(tail90Rad),
+        p90.y + hookLen * Math.sin(tail90Rad)
+      )
+    );
+  }
+
+  return prims;
+}
+
+/**
  * Compute Taiwan 112 concrete code (§18.6.4.2) two-piece seismic beam stirrup + crossties:
  * 1. Bottom U-stirrup wrapping both bottom corner bars with 90° bends and terminating at both top corners
  *    with 135° seismic hooks pointing 45° into the confined beam core.
  * 2. Top seismic cap tie closing the stirrup across both top corner bars, with a 135° seismic hook at
  *    the top-left corner and a 90° hook at the top-right corner (cleanly offset radially outside the U-stirrup).
- * 3. Interior vertical crossties (each 135° + 90°, alternating) when `stirrupLegs >= 3`, and a horizontal
- *    waist-bar crosstie (135° + 90°) when `h > 90 cm`.
+ * 3. Interior crossties (each 135° + 90°, alternating) inside the 2h confinement zone guaranteeing
+ *    every corner & alternate longitudinal bar is laterally supported (included angle <= 135°) and no
+ *    unsupported bar exceeds 15 cm clear from a supported bar — always engaging real top & bottom bars
+ *    (never floating in empty concrete) — plus a horizontal waist-bar crosstie when `h > 90 cm`.
  */
 export function buildBeamCrossSectionSteelGeometry(params: {
   b: number;
@@ -229,8 +453,10 @@ export function buildBeamCrossSectionSteelGeometry(params: {
   stirrupDb: number;
   zone: BeamZoneRebar;
   stirrupLegs?: number;
+  /** True for sections within the 2h end confinement zone (default true); false for unconfined midspan */
+  inConfinementZone?: boolean;
 }): BeamCrossSectionSteelGeometry {
-  const { b, h, cover, stirrupDb, zone, stirrupLegs = 2 } = params;
+  const { b, h, cover, stirrupDb, zone, stirrupLegs = 2, inConfinementZone = true } = params;
   const inset = Math.min(b * 0.22, h * 0.22, cover);
   const innerW = Math.max(4, b - inset * 2);
   const innerH = Math.max(4, h - inset * 2);
@@ -288,57 +514,160 @@ export function buildBeamCrossSectionSteelGeometry(params: {
   const rCap = rTopWrap + capGap;
   const capTie = buildHorizontalCrosstie(cxTL, cxTR, cyT, rCap, hookLen, 'left');
 
-  // 3. Beam crossties: vertical interior crossties when stirrupLegs >= 3 + horizontal waist tie when h > 90cm
+  // 3. Beam crossties: interior ties engaging real top & bottom longitudinal bars per §18.6.4.2 + waist tie (h > 90cm)
   const crossties: SectionPrimitive[] = [];
-  const nVertTies = Math.max(0, Math.round(stirrupLegs) - 2);
-  if (nVertTies > 0 && cxTR > cxTL + 2 * rTopWrap) {
-    const getRowXs = (count: number, rBar: number): number[] => {
-      if (count <= 0) return [];
-      const xStart = inset + rBar + seatPad;
-      const xEnd = b - inset - rBar - seatPad;
-      if (count === 1 || xEnd <= xStart) return [b / 2];
-      return Array.from({ length: count }, (_, i) => xStart + ((xEnd - xStart) * i) / (count - 1));
-    };
+  const nTop1 = Math.max(2, zone.topLayers[0]);
+  const nBot1 = Math.max(2, zone.botLayers[0]);
 
-    const top1Xs = getRowXs(zone.topLayers[0], rTop1);
-    const bot1Xs = getRowXs(zone.botLayers[0], rBot1);
-    const topInterior = top1Xs.slice(1, -1);
-    const botInterior = bot1Xs.slice(1, -1);
+  const getRowXs = (count: number, rBar: number): number[] => {
+    if (count <= 0) return [];
+    const xStart = inset + rBar + seatPad;
+    const xEnd = b - inset - rBar - seatPad;
+    if (count === 1 || xEnd <= xStart) return [b / 2];
+    return Array.from({ length: count }, (_, i) => xStart + ((xEnd - xStart) * i) / (count - 1));
+  };
 
-    // Choose target X coordinates aligned to real interior longitudinal bars whenever present
-    const tieXs: number[] = [];
-    for (let k = 0; k < nVertTies; k++) {
-      const idealX = cxTL + ((cxTR - cxTL) * (k + 1)) / (nVertTies + 1);
-      // Prefer a bar present in both top and bottom interior rows, else nearest interior bar, else idealX
-      const candidates = topInterior.length > 0 ? topInterior : botInterior;
-      if (candidates.length > 0) {
-        let bestX: number | null = null;
-        let bestScore = Infinity;
-        for (const cx of candidates) {
-          if (tieXs.some((used) => Math.abs(used - cx) < 1.5)) continue;
-          const distIdeal = Math.abs(cx - idealX);
-          const distBot =
-            botInterior.length > 0
-              ? Math.min(...botInterior.map((bx) => Math.abs(bx - cx)))
-              : 0;
-          const score = distIdeal + distBot * 0.6;
-          if (score < bestScore) {
-            bestScore = score;
-            bestX = cx;
+  const top1Xs = getRowXs(nTop1, rTop1);
+  const bot1Xs = getRowXs(nBot1, rBot1);
+
+  const shearExtraTies = Math.max(0, Math.round(stirrupLegs) - 2);
+  const topEval = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: cover,
+    stirrupDbCm: stirrupDb,
+    mainDbCm: zone.topBar.db,
+    barCount: nTop1,
+  });
+  const botEval = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: cover,
+    stirrupDbCm: stirrupDb,
+    mainDbCm: zone.botBar.db,
+    barCount: nBot1,
+  });
+
+  const targetTopTies = inConfinementZone
+    ? Math.min(Math.max(0, nTop1 - 2), Math.max(topEval.minRequiredInteriorTies, shearExtraTies))
+    : Math.min(Math.max(0, nTop1 - 2), shearExtraTies);
+  const targetBotTies = inConfinementZone
+    ? Math.min(Math.max(0, nBot1 - 2), Math.max(botEval.minRequiredInteriorTies, shearExtraTies))
+    : Math.min(Math.max(0, nBot1 - 2), shearExtraTies);
+
+  const reqTopIndices = pickInteriorBarIndices(nTop1, targetTopTies);
+  const reqBotIndices = pickInteriorBarIndices(nBot1, targetBotTies);
+
+  if ((reqTopIndices.length > 0 || reqBotIndices.length > 0) && cxTR > cxTL + 2 * rTopWrap) {
+    const remTop = new Set<number>(reqTopIndices);
+    const remBot = new Set<number>(reqBotIndices);
+    const usedTop = new Set<number>();
+    const usedBot = new Set<number>();
+    const pairs: Array<{ ti: number; bi: number; xT: number; xB: number }> = [];
+
+    // Step 1: Greedily match required top & bottom interior bars by closest horizontal alignment
+    while (remTop.size > 0 && remBot.size > 0) {
+      let bestPair: { ti: number; bi: number; dist: number } | null = null;
+      for (const ti of remTop) {
+        for (const bi of remBot) {
+          const dist = Math.abs(top1Xs[ti] - bot1Xs[bi]);
+          if (!bestPair || dist < bestPair.dist - 1e-6) {
+            bestPair = { ti, bi, dist };
           }
         }
-        tieXs.push(bestX !== null ? bestX : idealX);
-      } else {
-        tieXs.push(idealX);
       }
+      if (!bestPair) break;
+      pairs.push({
+        ti: bestPair.ti,
+        bi: bestPair.bi,
+        xT: top1Xs[bestPair.ti],
+        xB: bot1Xs[bestPair.bi],
+      });
+      usedTop.add(bestPair.ti);
+      usedBot.add(bestPair.bi);
+      remTop.delete(bestPair.ti);
+      remBot.delete(bestPair.bi);
+    }
+
+    // Step 2: Pair remaining required top interior bars to real bottom bars (preferring unused interior bars)
+    for (const ti of Array.from(remTop).sort((a, bVal) => a - bVal)) {
+      const xT = top1Xs[ti];
+      const pickBestBot = (pool: number[]): number | null => {
+        if (pool.length === 0) return null;
+        let best = pool[0];
+        let bestDist = Math.abs(bot1Xs[best] - xT);
+        for (const bi of pool) {
+          const d = Math.abs(bot1Xs[bi] - xT);
+          if (d < bestDist - 1e-6) {
+            bestDist = d;
+            best = bi;
+          }
+        }
+        return best;
+      };
+      const allBotInterior = Array.from({ length: Math.max(0, nBot1 - 2) }, (_, k) => k + 1);
+      const unusedBotInterior = allBotInterior.filter((bi) => !usedBot.has(bi));
+      const allBotBars = Array.from({ length: nBot1 }, (_, k) => k);
+      const bi =
+        pickBestBot(unusedBotInterior) ??
+        pickBestBot(allBotInterior) ??
+        pickBestBot(allBotBars) ??
+        0;
+      pairs.push({ ti, bi, xT, xB: bot1Xs[bi] });
+      usedTop.add(ti);
+      usedBot.add(bi);
+    }
+
+    // Step 3: Pair remaining required bottom interior bars to real top bars (preferring unused interior bars)
+    for (const bi of Array.from(remBot).sort((a, bVal) => a - bVal)) {
+      const xB = bot1Xs[bi];
+      const pickBestTop = (pool: number[]): number | null => {
+        if (pool.length === 0) return null;
+        let best = pool[0];
+        let bestDist = Math.abs(top1Xs[best] - xB);
+        for (const ti of pool) {
+          const d = Math.abs(top1Xs[ti] - xB);
+          if (d < bestDist - 1e-6) {
+            bestDist = d;
+            best = ti;
+          }
+        }
+        return best;
+      };
+      const allTopInterior = Array.from({ length: Math.max(0, nTop1 - 2) }, (_, k) => k + 1);
+      const unusedTopInterior = allTopInterior.filter((ti) => !usedTop.has(ti));
+      const allTopBars = Array.from({ length: nTop1 }, (_, k) => k);
+      const ti =
+        pickBestTop(unusedTopInterior) ??
+        pickBestTop(allTopInterior) ??
+        pickBestTop(allTopBars) ??
+        0;
+      pairs.push({ ti, bi, xT: top1Xs[ti], xB });
+      usedTop.add(ti);
+      usedBot.add(bi);
     }
 
     const vertTieGap = Math.min(inset * 0.45, capGap + Math.max(0.38, stirrupDb * 0.32));
     const rVertTie = Math.max(rTopWrap, rBotWrap) + vertTieGap;
-    tieXs.sort((a, bVal) => a - bVal);
-    tieXs.forEach((xM, idx) => {
-      const hook135Side: 'top' | 'bottom' = idx % 2 === 0 ? 'top' : 'bottom';
-      crossties.push(...buildVerticalCrosstie(xM, cyB, cyT, rVertTie, hookLen, hook135Side));
+    pairs.sort((a, bVal) => (a.xT + a.xB) / 2 - (bVal.xT + bVal.xB) / 2);
+
+    pairs.forEach((pair, idx) => {
+      const touchesLeftCorner = pair.bi === 0 || pair.ti === 0;
+      const touchesRightCorner = pair.bi === nBot1 - 1 || pair.ti === nTop1 - 1;
+      let hook135Side: 'top' | 'bottom' = idx % 2 === 0 ? 'top' : 'bottom';
+      // Ensure hooks never protrude outside side concrete cover when anchoring to a corner bar:
+      // 'top' directs all hook tails rightward/inward; 'bottom' directs all hook tails leftward/inward.
+      if (touchesLeftCorner && !touchesRightCorner) hook135Side = 'top';
+      else if (touchesRightCorner && !touchesLeftCorner) hook135Side = 'bottom';
+      crossties.push(
+        ...buildSpanningVerticalCrosstie(
+          pair.xB,
+          cyB,
+          pair.xT,
+          cyT,
+          rVertTie,
+          hookLen,
+          hook135Side
+        )
+      );
     });
   }
 

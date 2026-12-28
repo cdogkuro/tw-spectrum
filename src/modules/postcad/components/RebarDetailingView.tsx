@@ -103,12 +103,13 @@ const BeamSectionSvg: React.FC<{
   cover: number;
   stirrupDb: number;
   stirrupLegs?: number;
+  inConfinementZone?: boolean;
   zone: BeamZoneRebar;
   title?: string;
   stirrupNote: string;
   drawingScale?: Rc05DrawingScale;
   layers: CadLayerVisibility;
-}> = ({ b, h, cover, stirrupDb, stirrupLegs = 2, zone, title, stirrupNote, drawingScale = 20, layers }) => {
+}> = ({ b, h, cover, stirrupDb, stirrupLegs = 2, inConfinementZone = true, zone, title, stirrupNote, drawingScale = 20, layers }) => {
   const slabH = Math.min(18, Math.max(10, Math.round(h * 0.25)));
   const slabExt = Math.max(5, Math.min(10, Math.round(b * 0.14 * 10) / 10));
   const extGap = 4.0;
@@ -173,6 +174,7 @@ const BeamSectionSvg: React.FC<{
     stirrupDb,
     zone,
     stirrupLegs,
+    inConfinementZone,
   });
   const uStirrupPath = primitivesToSvgPath(beamSteel.uStirrup, ox, oy, h, 1);
   const capTiePath = primitivesToSvgPath(beamSteel.capTie, ox, oy, h, 1);
@@ -972,17 +974,20 @@ const BeamElevationCadSvg: React.FC<{
               {/* Green 3-Zone Stirrup Dividers & Inline Dot-Ended Callouts */}
               {layers.stirrup &&
                 spanBoxes.map((sb, si) => {
-                  const x0 = sb.x + 1;
+                  // First closed hoop strictly <= 5 cm from support face (規範 18.6.4.4)
+                  const firstOffsetCm = Math.min(5, sb.span.firstStirrupOffsetCm ?? 5);
+                  const firstHoopPx = Math.min(sb.endPx * 0.25, Math.max(1.5, firstOffsetCm * scaleX));
+                  const x0 = sb.x + firstHoopPx;
                   const x1 = sb.x + sb.endPx;
                   const x2 = sb.x + sb.w - sb.endPx;
-                  const x3 = sb.x + sb.w - 1;
+                  const x3 = sb.x + sb.w - firstHoopPx;
                   const yMid = beamY + beamH / 2;
                   const dM = sb.span.stirrupBar.metricName;
                   const sL = Math.max(1, sb.span.stirrupSpacingLeftCm ?? sb.span.stirrupSpacingEndCm);
                   const sR = Math.max(1, sb.span.stirrupSpacingRightCm ?? sb.span.stirrupSpacingEndCm);
                   const sM = Math.max(1, sb.span.stirrupSpacingMidCm);
-                  const nL = Math.max(1, Math.ceil(Math.max(0, sb.endCm - 5) / sL) + 1);
-                  const nR = Math.max(1, Math.ceil(Math.max(0, sb.endCm - 5) / sR) + 1);
+                  const nL = Math.max(1, Math.ceil(Math.max(0, sb.endCm - firstOffsetCm) / sL) + 1);
+                  const nR = Math.max(1, Math.ceil(Math.max(0, sb.endCm - firstOffsetCm) / sR) + 1);
                   const zones = [
                     { xa: x0, xb: x1, lbl: `${nL}-${dM}@${sL}` },
                     { xa: x1, xb: x2, lbl: `${dM}@${sM}` },
@@ -2920,42 +2925,59 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                         layers={layers}
                       />
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <BeamSectionSvg
-                          b={activeDesign.b}
-                          h={activeDesign.h}
-                          cover={params.cover}
-                          stirrupDb={activeDesign.stirrupBar.db}
-                          stirrupLegs={activeDesign.stirrupLegs}
-                          zone={activeDesign.zones.left}
-                          title="起點斷面（左端 I）"
-                          stirrupNote={`${activeDesign.stirrupBar.metricName}@${activeDesign.stirrupSpacingLeftCm ?? activeDesign.stirrupSpacingEndCm}cm`}
-                          drawingScale={drawingScale}
-                          layers={layers}
-                        />
-                        <BeamSectionSvg
-                          b={activeDesign.b}
-                          h={activeDesign.h}
-                          cover={params.cover}
-                          stirrupDb={activeDesign.stirrupBar.db}
-                          stirrupLegs={activeDesign.stirrupLegs}
-                          zone={activeDesign.zones.mid}
-                          title="中點斷面（跨中 M）"
-                          stirrupNote={`${activeDesign.stirrupBar.metricName}@${activeDesign.stirrupSpacingMidCm}cm`}
-                          drawingScale={drawingScale}
-                          layers={layers}
-                        />
-                        <BeamSectionSvg
-                          b={activeDesign.b}
-                          h={activeDesign.h}
-                          cover={params.cover}
-                          stirrupDb={activeDesign.stirrupBar.db}
-                          stirrupLegs={activeDesign.stirrupLegs}
-                          zone={activeDesign.zones.right}
-                          title="終點斷面（右端 J）"
-                          stirrupNote={`${activeDesign.stirrupBar.metricName}@${activeDesign.stirrupSpacingRightCm ?? activeDesign.stirrupSpacingEndCm}cm`}
-                          drawingScale={drawingScale}
-                          layers={layers}
-                        />
+                        {(() => {
+                          const legsL = activeDesign.stirrupLegsLeft ?? activeDesign.stirrupLegs;
+                          const legsM = activeDesign.stirrupLegsMid ?? 2;
+                          const legsR = activeDesign.stirrupLegsRight ?? activeDesign.stirrupLegs;
+                          const midConfined = 2 * activeDesign.h >= activeDesign.lengthCm / 2;
+                          const sL = activeDesign.stirrupSpacingLeftCm ?? activeDesign.stirrupSpacingEndCm;
+                          const sM = activeDesign.stirrupSpacingMidCm;
+                          const sR = activeDesign.stirrupSpacingRightCm ?? activeDesign.stirrupSpacingEndCm;
+                          const dM = activeDesign.stirrupBar.metricName;
+                          return (
+                            <>
+                              <BeamSectionSvg
+                                b={activeDesign.b}
+                                h={activeDesign.h}
+                                cover={params.cover}
+                                stirrupDb={activeDesign.stirrupBar.db}
+                                stirrupLegs={legsL}
+                                inConfinementZone={true}
+                                zone={activeDesign.zones.left}
+                                title="起點斷面（左端 I）"
+                                stirrupNote={legsL >= 3 ? `${dM}@${sL}cm (${legsL}肢)` : `${dM}@${sL}cm`}
+                                drawingScale={drawingScale}
+                                layers={layers}
+                              />
+                              <BeamSectionSvg
+                                b={activeDesign.b}
+                                h={activeDesign.h}
+                                cover={params.cover}
+                                stirrupDb={activeDesign.stirrupBar.db}
+                                stirrupLegs={legsM}
+                                inConfinementZone={midConfined}
+                                zone={activeDesign.zones.mid}
+                                title="中點斷面（跨中 M）"
+                                stirrupNote={legsM >= 3 ? `${dM}@${sM}cm (${legsM}肢)` : `${dM}@${sM}cm`}
+                                drawingScale={drawingScale}
+                                layers={layers}
+                              />
+                              <BeamSectionSvg
+                                b={activeDesign.b}
+                                h={activeDesign.h}
+                                cover={params.cover}
+                                stirrupDb={activeDesign.stirrupBar.db}
+                                stirrupLegs={legsR}
+                                inConfinementZone={true}
+                                zone={activeDesign.zones.right}
+                                title="終點斷面（右端 J）"
+                                stirrupNote={legsR >= 3 ? `${dM}@${sR}cm (${legsR}肢)` : `${dM}@${sR}cm`}
+                                drawingScale={drawingScale}
+                                layers={layers}
+                              />
+                            </>
+                          );
+                        })()}
                       </div>
                     </div>
                   ) : (

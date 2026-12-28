@@ -422,7 +422,8 @@ function drawBeamSectionToDxf(
   zone: BeamZoneRebar,
   sectionTag: string,
   stirrupNote: string,
-  stirrupLegs = 2
+  stirrupLegs = 2,
+  inConfinementZone = true
 ) {
   const g = getDxfBeamSectionGeomCm(b, h);
   const { slabH, slabExt, extGap, dimBotOff, dimRightOff, tickHalf, extOver, dimOver, dimFs } = g;
@@ -444,6 +445,7 @@ function drawBeamSectionToDxf(
     stirrupDb,
     zone,
     stirrupLegs,
+    inConfinementZone,
   });
   drawSectionPrimitivesToDxf(dxf, beamSteel.uStirrup, ox, oy, 'STIRRUP');
   drawSectionPrimitivesToDxf(dxf, beamSteel.capTie, ox, oy, 'STIRRUP');
@@ -1278,17 +1280,19 @@ function drawTaiwanBeamElevationRowToDxf(
     const yMid = (yDivTop + yDivBot) / 2;
 
     const endCm = computeBeamStirrupEndZoneCm(sp, params, beamKind);
-    const x0 = sx + 2;
+    // First closed hoop strictly <= 5 cm from support face (規範 18.6.4.4)
+    const firstOffsetCm = Math.min(5, sp.firstStirrupOffsetCm ?? 5, endCm * 0.25);
+    const x0 = sx + firstOffsetCm;
     const x1 = sx + endCm;
     const x2 = sx + spLen - endCm;
-    const x3 = sx + spLen - 2;
+    const x3 = sx + spLen - firstOffsetCm;
 
     const dM = sp.stirrupBar.metricName;
     const sLeft = Math.max(1, sp.stirrupSpacingLeftCm ?? sp.stirrupSpacingEndCm);
     const sRight = Math.max(1, sp.stirrupSpacingRightCm ?? sp.stirrupSpacingEndCm);
     const sMid = Math.max(1, sp.stirrupSpacingMidCm);
-    const nLeft = Math.max(1, Math.ceil(Math.max(0, endCm - 5) / sLeft) + 1);
-    const nRight = Math.max(1, Math.ceil(Math.max(0, endCm - 5) / sRight) + 1);
+    const nLeft = Math.max(1, Math.ceil(Math.max(0, endCm - firstOffsetCm) / sLeft) + 1);
+    const nRight = Math.max(1, Math.ceil(Math.max(0, endCm - firstOffsetCm) / sRight) + 1);
 
     // 4 vertical green dividers + 45° diagonal tick slashes
     const stTick = 3.0 * textScale;
@@ -1551,7 +1555,7 @@ function appendColumnDrawing(
   for (let y = loCm + sMid; y < lengthCm - loCm; y += sMid) {
     dxf.line(ex + inset, ey + y, ex + b - inset, ey + y, 'C-6');
   }
-  for (let y = lengthCm - loCm; y <= lengthCm - 5; y += sEnd) {
+  for (let y = lengthCm - 5; y >= lengthCm - loCm; y -= sEnd) {
     dxf.line(ex + inset, ey + y, ex + b - inset, ey + y, 'C-6');
   }
 
@@ -1810,6 +1814,10 @@ function appendConsolidatedBeamSectionsSheets(
       const sLeft = sp.stirrupSpacingLeftCm ?? sp.stirrupSpacingEndCm;
       const sMid = sp.stirrupSpacingMidCm;
       const sRight = sp.stirrupSpacingRightCm ?? sp.stirrupSpacingEndCm;
+      const legsLeft = sp.stirrupLegsLeft ?? sp.stirrupLegs;
+      const legsMid = sp.stirrupLegsMid ?? 2;
+      const legsRight = sp.stirrupLegsRight ?? sp.stirrupLegs;
+      const midConfined = 2 * sp.h >= sp.lengthCm / 2;
 
       // Crisp white horizontal top rule directly above each row's beam cross-sections (matching screenshot)
       if (idx > 0) {
@@ -1823,7 +1831,7 @@ function appendConsolidatedBeamSectionsSheets(
       dxf.text(tableLeftX + 10, idMidY - 14, 4.8, `L=${sp.lengthCm}cm`, 'STIRRUP');
       dxf.text(tableLeftX + 10, idMidY - 25, 4.5, `${stMetric}@${sLeft}/${sMid}/${sRight}`, 'STIRRUP');
 
-      // Start (End I), Mid (Center M), End (End J)
+      // Start (End I — 2h confinement zone), Mid (Center M), End (End J — 2h confinement zone)
       drawBeamSectionToDxf(
         dxf,
         colCenterXs[0] - sp.b / 2,
@@ -1834,8 +1842,9 @@ function appendConsolidatedBeamSectionsSheets(
         sp.stirrupBar.db,
         sp.zones.left,
         `${sp.label} START(I)`,
-        `${stMetric}@${sLeft}`,
-        sp.stirrupLegs
+        legsLeft >= 3 ? `${stMetric}@${sLeft} (${legsLeft}L)` : `${stMetric}@${sLeft}`,
+        legsLeft,
+        true
       );
       drawBeamSectionToDxf(
         dxf,
@@ -1847,8 +1856,9 @@ function appendConsolidatedBeamSectionsSheets(
         sp.stirrupBar.db,
         sp.zones.mid,
         `${sp.label} MID(M)`,
-        `${stMetric}@${sMid}`,
-        sp.stirrupLegs
+        legsMid >= 3 ? `${stMetric}@${sMid} (${legsMid}L)` : `${stMetric}@${sMid}`,
+        legsMid,
+        midConfined
       );
       drawBeamSectionToDxf(
         dxf,
@@ -1860,8 +1870,9 @@ function appendConsolidatedBeamSectionsSheets(
         sp.stirrupBar.db,
         sp.zones.right,
         `${sp.label} END(J)`,
-        `${stMetric}@${sRight}`,
-        sp.stirrupLegs
+        legsRight >= 3 ? `${stMetric}@${sRight} (${legsRight}L)` : `${stMetric}@${sRight}`,
+        legsRight,
+        true
       );
 
       rowTopRuleY -= rowH;

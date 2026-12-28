@@ -420,6 +420,7 @@ const Rc05BeamSectionDetail: React.FC<{
   cover: number;
   stirrupDb: number;
   stirrupLegs?: number;
+  inConfinementZone?: boolean;
   zone: BeamZoneRebar;
   positionTag: string;
   pxPerCm: number;
@@ -434,6 +435,7 @@ const Rc05BeamSectionDetail: React.FC<{
   cover,
   stirrupDb,
   stirrupLegs = 2,
+  inConfinementZone = true,
   zone,
   positionTag,
   pxPerCm,
@@ -503,6 +505,7 @@ const Rc05BeamSectionDetail: React.FC<{
     stirrupDb,
     zone,
     stirrupLegs,
+    inConfinementZone,
   });
   const uStirrupPath = primitivesToSvgPath(beamSteel.uStirrup, ox, oy, h, scale);
   const capTiePath = primitivesToSvgPath(beamSteel.capTie, ox, oy, h, scale);
@@ -2324,6 +2327,10 @@ const Rc05BeamContent: React.FC<{
           const sLeft = sp.stirrupSpacingLeftCm ?? sp.stirrupSpacingEndCm;
           const sMid = sp.stirrupSpacingMidCm;
           const sRight = sp.stirrupSpacingRightCm ?? sp.stirrupSpacingEndCm;
+          const legsLeft = sp.stirrupLegsLeft ?? sp.stirrupLegs;
+          const legsMid = sp.stirrupLegsMid ?? 2;
+          const legsRight = sp.stirrupLegsRight ?? sp.stirrupLegs;
+          const midConfined = 2 * sp.h >= sp.lengthCm / 2;
 
           return (
             <g key={sp.frameId}>
@@ -2393,7 +2400,7 @@ const Rc05BeamContent: React.FC<{
                 </g>
               )}
 
-              {/* Column 1: Start Section (起點 左端 I) */}
+              {/* Column 1: Start Section (起點 左端 I — 2h 圍束區) */}
               <Rc05BeamSectionDetail
                 cx={colLeftX}
                 topY={rowY}
@@ -2401,11 +2408,12 @@ const Rc05BeamContent: React.FC<{
                 h={sp.h}
                 cover={params.cover}
                 stirrupDb={sp.stirrupBar.db}
-                stirrupLegs={sp.stirrupLegs}
+                stirrupLegs={legsLeft}
+                inConfinementZone={true}
                 zone={sp.zones.left}
                 positionTag="起點 (I)"
                 pxPerCm={effectivePxPerCm}
-                stirrupNote={`${stMetric}@${sLeft}`}
+                stirrupNote={legsLeft >= 3 ? `${stMetric}@${sLeft} (${legsLeft}肢)` : `${stMetric}@${sLeft}`}
                 elevColors={elevColors}
                 layers={layers}
               />
@@ -2418,16 +2426,17 @@ const Rc05BeamContent: React.FC<{
                 h={sp.h}
                 cover={params.cover}
                 stirrupDb={sp.stirrupBar.db}
-                stirrupLegs={sp.stirrupLegs}
+                stirrupLegs={legsMid}
+                inConfinementZone={midConfined}
                 zone={sp.zones.mid}
                 positionTag="中點 (M)"
                 pxPerCm={effectivePxPerCm}
-                stirrupNote={`${stMetric}@${sMid}`}
+                stirrupNote={legsMid >= 3 ? `${stMetric}@${sMid} (${legsMid}肢)` : `${stMetric}@${sMid}`}
                 elevColors={elevColors}
                 layers={layers}
               />
 
-              {/* Column 3: End Section (終點 右端 J) */}
+              {/* Column 3: End Section (終點 右端 J — 2h 圍束區) */}
               <Rc05BeamSectionDetail
                 cx={colRightX}
                 topY={rowY}
@@ -2435,11 +2444,12 @@ const Rc05BeamContent: React.FC<{
                 h={sp.h}
                 cover={params.cover}
                 stirrupDb={sp.stirrupBar.db}
-                stirrupLegs={sp.stirrupLegs}
+                stirrupLegs={legsRight}
+                inConfinementZone={true}
                 zone={sp.zones.right}
                 positionTag="終點 (J)"
                 pxPerCm={effectivePxPerCm}
-                stirrupNote={`${stMetric}@${sRight}`}
+                stirrupNote={legsRight >= 3 ? `${stMetric}@${sRight} (${legsRight}肢)` : `${stMetric}@${sRight}`}
                 elevColors={elevColors}
                 layers={layers}
               />
@@ -3491,11 +3501,13 @@ const Rc05BeamContent: React.FC<{
             {/* === 4. GREEN 3-ZONE STIRRUP DIVIDERS + INLINE DOT-ENDED METRIC CALLOUTS === */}
             {layers.stirrup &&
               spanGeom.map((g, si) => {
-                const stEdge = Math.max(0.6, 1.5 * annotScale);
-                const x0 = g.x + stEdge;
+                // First closed hoop strictly <= 5 cm from support face (規範 18.6.4.4)
+                const firstOffsetCm = Math.min(5, g.span.firstStirrupOffsetCm ?? 5);
+                const firstHoopPx = Math.min(g.endPx * 0.25, Math.max(1.2, firstOffsetCm * pxPerCm));
+                const x0 = g.x + firstHoopPx;
                 const x1 = g.x + g.endPx;
                 const x2 = g.x + g.w - g.endPx;
-                const x3 = g.x + g.w - stEdge;
+                const x3 = g.x + g.w - firstHoopPx;
                 const yDivTop = yTop1;
                 const yDivBot = beamTopY + g.hPx - barCoverPx;
                 const yMid = (yDivTop + yDivBot) / 2;
@@ -3504,8 +3516,8 @@ const Rc05BeamContent: React.FC<{
                 const sLeft = Math.max(1, g.span.stirrupSpacingLeftCm ?? g.span.stirrupSpacingEndCm);
                 const sRight = Math.max(1, g.span.stirrupSpacingRightCm ?? g.span.stirrupSpacingEndCm);
                 const sMid = Math.max(1, g.span.stirrupSpacingMidCm);
-                const nLeft = Math.max(1, Math.ceil(Math.max(0, g.endCm - 5) / sLeft) + 1);
-                const nRight = Math.max(1, Math.ceil(Math.max(0, g.endCm - 5) / sRight) + 1);
+                const nLeft = Math.max(1, Math.ceil(Math.max(0, g.endCm - firstOffsetCm) / sLeft) + 1);
+                const nRight = Math.max(1, Math.ceil(Math.max(0, g.endCm - firstOffsetCm) / sRight) + 1);
 
                 const zones: Array<{ xa: number; xb: number; label: string }> = [
                   { xa: x0, xb: x1, label: `${nLeft}-${dMetric}@${sLeft}` },
@@ -3870,7 +3882,7 @@ const Rc05ColumnContent: React.FC<{
   const hoopYs: number[] = [];
   for (let y = firstHoopPx; y <= loPx; y += sEndPx) hoopYs.push(y);
   for (let y = loPx + sMidPx; y < elevH - loPx; y += sMidPx) hoopYs.push(y);
-  for (let y = elevH - loPx; y <= elevH - firstHoopPx; y += sEndPx) hoopYs.push(y);
+  for (let y = elevH - firstHoopPx; y >= elevH - loPx; y -= sEndPx) hoopYs.push(y);
 
   const colSteel = buildColumnCrossSectionSteelGeometry({
     b: design.b,
