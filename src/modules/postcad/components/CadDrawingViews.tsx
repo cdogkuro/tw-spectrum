@@ -1717,7 +1717,7 @@ export const ColumnScheduleCadView: React.FC<{
                         height={dh}
                         fill="none"
                         stroke="#ffff00"
-                        strokeWidth="1.25"
+                        strokeWidth={Math.max(0.35, 0.55 * secScale)}
                       />
                       {/* Seismic outer hoop (dual 135° hooks) + alternating 135°/90° crossties (Green) */}
                       <g
@@ -1726,8 +1726,10 @@ export const ColumnScheduleCadView: React.FC<{
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       >
-                        <path d={outerHoopPath} strokeWidth="0.95" />
-                        {crosstiesPath && <path d={crosstiesPath} strokeWidth="0.82" />}
+                        <path d={outerHoopPath} strokeWidth={Math.max(0.3, 0.45 * secScale)} />
+                        {crosstiesPath && (
+                          <path d={crosstiesPath} strokeWidth={Math.max(0.28, 0.4 * secScale)} />
+                        )}
                       </g>
                       {/* Main longitudinal bars (Red) */}
                       {design.barCoords.map((pt, bi) => (
