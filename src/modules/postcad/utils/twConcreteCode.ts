@@ -158,6 +158,8 @@ export interface ConcreteDesignParams {
   fy: number; // kgf/cm^2 (e.g. 4200 for SD420W)
   fyt: number; // kgf/cm^2 (e.g. 4200 or 2800 for stirrups, fys)
   cover: number; // cm (default 4.0 cm)
+  /** Nominal maximum size of coarse aggregate d_agg (cm, default 1.9 cm = 3/4" 六分石) for §25.2.1 / §25.2.3 */
+  maxAggSizeCm?: number;
   seismicClass: 'SMRF' | 'IMRF'; // 耐震特別抗彎矩構架 / 中度抗彎矩構架
   preferredBeamBar: string; // e.g. '#8'
   preferredColBar: string; // e.g. '#8'
@@ -177,6 +179,7 @@ export const DEFAULT_CONCRETE_PARAMS: ConcreteDesignParams = {
   fy: 4200,
   fyt: 4200,
   cover: 4.0,
+  maxAggSizeCm: 1.9,
   seismicClass: 'SMRF',
   preferredBeamBar: '#8',
   preferredColBar: '#8',
@@ -335,6 +338,12 @@ export interface BeamRebarDesignResult {
   firstStirrupOffsetCm?: number;
   /** Max clear distance (cm) from an unsupported bar to a laterally supported bar in 2h zones (code limit <= 15.0 cm) */
   endMaxUnsupportedClearCm?: number;
+  /** Minimum actual horizontal clear spacing between beam longitudinal bars (cm, §25.2.1) */
+  minBarClearSpacingCm?: number;
+  /** Governing required horizontal clear spacing max(2.5, db, 4/3 d_agg) (cm, §25.2.1) */
+  reqBarClearSpacingCm?: number;
+  /** Clear vertical spacing between Layer 1 and Layer 2 bars when multi-layer (cm, §25.2.2 >= 2.5 cm) */
+  layerClearSpacingCm?: number;
   endZoneLengthCm: number; // 2h (or max(2h, Ln/4) in Midas Gen) confinement length
   stirrupSpacingEndCm: number; // s0 (governing end spacing)
   stirrupSpacingLeftCm?: number; // optional distinct left-end spacing (Midas Gen End I)
@@ -382,6 +391,8 @@ export interface BeamRebarDesignResult {
 export interface ColumnBarCoord {
   x: number; // cm from bottom-left of section (0..b)
   y: number; // cm from bottom-left of section (0..h)
+  /** 1 = outer perimeter ring (default), 2 = inner 2nd row when 1st row exceeds §25.2.3 clear spacing */
+  layer?: 1 | 2;
 }
 
 export interface ColumnPMPoint {
@@ -407,8 +418,14 @@ export interface ColumnRebarDesignResult {
   muKnm: number;
   vuKn: number;
   mainBar: RebarSpec;
-  nx: number; // bars along X face (including corners)
-  ny: number; // bars along Y face (including corners)
+  nx: number; // outer bars along X face (including corners)
+  ny: number; // outer bars along Y face (including corners)
+  /** Number of bars automatically placed on inner 2nd row when 1st row cannot satisfy §25.2.3 */
+  innerBarCount?: number;
+  /** Minimum actual pairwise clear spacing across all column longitudinal bars (cm, §25.2.3) */
+  minBarClearSpacingCm?: number;
+  /** Required minimum clear spacing max(4.0, 1.5*db, 4/3*d_agg) (cm, §25.2.3) */
+  reqBarClearSpacingCm?: number;
   totalBars: number;
   astProvided: number; // cm^2
   rhoG: number; // longitudinal steel ratio
@@ -527,17 +544,257 @@ export function inferConcreteSectionCm(frame: FrameDef, params: ConcreteDesignPa
   return getActualMemberSectionCm(frame);
 }
 
-function splitIntoLayers(totalBars: number, maxPerRow: number): [number, number] {
-  const safeMax = Math.max(2, maxPerRow);
-  if (totalBars <= safeMax) return [totalBars, 0];
-  return [safeMax, totalBars - safeMax];
+export const DEFAULT_MAX_AGG_SIZE_CM = 1.9; // 台灣一般建築常用 3/4" (六分石) 粗粒料
+export const BEAM_MIN_LAYER_CLEAR_SPACING_CM = 2.5; // 規範 25.2.2 層間最小淨間距 2.5 cm
+
+export function getMaxAggSizeCm(params?: Pick<ConcreteDesignParams, 'maxAggSizeCm'>): number {
+  const v = params?.maxAggSizeCm;
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : DEFAULT_MAX_AGG_SIZE_CM;
 }
 
-function calcMaxBarsPerRow(bCm: number, coverCm: number, stirrupDb: number, mainDb: number): number {
-  const clearSpacingMin = Math.max(2.5, mainDb);
-  const availWidth = bCm - 2 * coverCm - 2 * stirrupDb;
+/**
+ * 規範 25.2.1：同層之水平非預力鋼筋間之淨間距 >= max(2.5 cm, db, (4/3) d_agg).
+ */
+export function calcBeamMinHorizontalClearSpacingCm(
+  mainDbCm: number,
+  maxAggSizeCm = DEFAULT_MAX_AGG_SIZE_CM
+): number {
+  return Number(Math.max(2.5, mainDbCm, (4 / 3) * maxAggSizeCm).toFixed(3));
+}
+
+/**
+ * 規範 25.2.2：水平兩層以上鋼筋之層間淨間距至少為 2.5 cm → 中心距 = (db1 + db2)/2 + 2.5 cm.
+ */
+export function calcBeamLayerCtcSpacingCm(dbLayer1Cm: number, dbLayer2Cm = dbLayer1Cm): number {
+  return Number(((dbLayer1Cm + dbLayer2Cm) / 2 + BEAM_MIN_LAYER_CLEAR_SPACING_CM).toFixed(3));
+}
+
+/**
+ * 規範 25.2.3：柱縱向鋼筋間之淨距 >= max(4.0 cm, 1.5 db, (4/3) d_agg).
+ */
+export function calcColumnMinClearSpacingCm(
+  mainDbCm: number,
+  maxAggSizeCm = DEFAULT_MAX_AGG_SIZE_CM
+): number {
+  return Number(Math.max(4.0, 1.5 * mainDbCm, (4 / 3) * maxAggSizeCm).toFixed(3));
+}
+
+/**
+ * Actual horizontal clear spacing (cm) between `barCount` evenly spaced bars of diameter `mainDbCm`
+ * inside a section face of width `faceWidthCm` with clear cover `coverCm` and stirrup `stirrupDbCm`.
+ */
+export function calcRowClearSpacingCm(
+  faceWidthCm: number,
+  coverCm: number,
+  stirrupDbCm: number,
+  mainDbCm: number,
+  barCount: number
+): number {
+  const n = Math.round(barCount);
+  if (n <= 1) return Infinity;
+  const availWidth = faceWidthCm - 2 * (coverCm + stirrupDbCm);
+  return Number(((availWidth - n * mainDbCm) / (n - 1)).toFixed(3));
+}
+
+/**
+ * Maximum number of longitudinal bars of diameter `mainDb` that fit in ONE horizontal row of a beam
+ * of width `bCm` while satisfying 規範 25.2.1: s_clear >= max(2.5 cm, db, (4/3) d_agg).
+ */
+export function calcMaxBarsPerRow(
+  bCm: number,
+  coverCm: number,
+  stirrupDb: number,
+  mainDb: number,
+  maxAggSizeCm = DEFAULT_MAX_AGG_SIZE_CM
+): number {
+  const clearSpacingMin = calcBeamMinHorizontalClearSpacingCm(mainDb, maxAggSizeCm);
+  const availWidth = bCm - 2 * (coverCm + stirrupDb);
   if (availWidth <= mainDb) return 2;
-  return Math.max(2, Math.floor((availWidth + clearSpacingMin) / (mainDb + clearSpacingMin)));
+  return Math.max(2, Math.floor((availWidth + clearSpacingMin + 1e-6) / (mainDb + clearSpacingMin)));
+}
+
+/**
+ * Split beam longitudinal bars into [Layer 1, Layer 2] per 規範 25.2.1 & 25.2.2:
+ * - Preserves an explicit Midas Layer 2 when Layer 1 already fits within `maxPerRow`.
+ * - Whenever Layer 1 exceeds `maxPerRow` (一排排不下), automatically moves excess bars into Layer 2
+ *   symmetrically (keeping >= 2 bars in Layer 2 whenever total allows and Layer 2 <= Layer 1).
+ */
+export function splitBeamBarsIntoLayers(
+  l1OrTotal: number,
+  maxPerRow: number,
+  explicitL2 = 0
+): [number, number] {
+  const safeMax = Math.max(2, Math.floor(maxPerRow));
+  const rawL1 = Math.max(2, Math.round(l1OrTotal));
+  const rawL2 = Math.max(0, Math.round(explicitL2));
+
+  if (rawL2 > 0) {
+    if (rawL1 <= safeMax) {
+      return [rawL1, rawL2];
+    }
+    const overflow = rawL1 - safeMax;
+    return [safeMax, rawL2 + overflow];
+  }
+
+  if (rawL1 <= safeMax) {
+    return [rawL1, 0];
+  }
+
+  // Overflow to 2nd row: prefer at least 2 symmetric bars on Layer 2 while keeping Layer 1 >= Layer 2
+  const minLayer2 = rawL1 - safeMax;
+  if (minLayer2 === 1 && rawL1 >= 4) {
+    const symL1 = rawL1 - 2;
+    if (symL1 >= 2 && symL1 <= safeMax) {
+      return [symL1, 2];
+    }
+  }
+  return [safeMax, minLayer2];
+}
+
+/**
+ * 規範 25.2.2：「上層鋼筋應直接配置於下層鋼筋之上」。
+ * Picks `layer2Count` X coordinates symmetrically (outside-in) directly from `layer1Xs` so every
+ * Layer-2 bar sits strictly aligned vertically with a Layer-1 bar.
+ */
+export function pickAlignedLayer2Xs(layer1Xs: number[], layer2Count: number): number[] {
+  const n2 = Math.round(layer2Count);
+  const n1 = layer1Xs.length;
+  if (n2 <= 0 || n1 <= 0) return [];
+  if (n2 >= n1) {
+    if (n2 === n1) return [...layer1Xs];
+    // Extreme congestion fallback (n2 > n1): distribute across the same outer bounds
+    const xStart = layer1Xs[0];
+    const xEnd = layer1Xs[n1 - 1];
+    return Array.from({ length: n2 }, (_, i) => xStart + ((xEnd - xStart) * i) / (n2 - 1));
+  }
+  if (n2 === 1) {
+    return [layer1Xs[Math.floor(n1 / 2)]];
+  }
+
+  const pickedIndices: number[] = [];
+  const pairs = Math.floor(n2 / 2);
+  for (let k = 0; k < pairs; k++) {
+    pickedIndices.push(k);
+    pickedIndices.push(n1 - 1 - k);
+  }
+  if (n2 % 2 === 1) {
+    // Pick the center-most unused index
+    const mid = Math.floor(n1 / 2);
+    if (!pickedIndices.includes(mid)) {
+      pickedIndices.push(mid);
+    } else {
+      for (let d = 1; d < n1; d++) {
+        if (mid - d >= 0 && !pickedIndices.includes(mid - d)) {
+          pickedIndices.push(mid - d);
+          break;
+        }
+        if (mid + d < n1 && !pickedIndices.includes(mid + d)) {
+          pickedIndices.push(mid + d);
+          break;
+        }
+      }
+    }
+  }
+  pickedIndices.sort((a, b) => a - b);
+  return pickedIndices.map((idx) => layer1Xs[idx]);
+}
+
+function calcBeamCentroidEffectiveDepth(
+  dOuter: number,
+  layers: [number, number],
+  bar1: RebarSpec,
+  bar2?: RebarSpec
+): number {
+  if (layers[1] <= 0) return dOuter;
+  const spec2 = bar2 || bar1;
+  const as1 = layers[0] * bar1.area;
+  const as2 = layers[1] * spec2.area;
+  const layerCtc = calcBeamLayerCtcSpacingCm(bar1.db, spec2.db);
+  const centroidShift = (as2 * layerCtc) / Math.max(as1 + as2, 1e-6);
+  return Number(Math.max(dOuter * 0.5, dOuter - centroidShift).toFixed(2));
+}
+
+interface BeamSpacingAudit {
+  minHorizClearCm: number;
+  reqHorizClearCm: number;
+  horizPassed: boolean;
+  hasTwoLayers: boolean;
+  layerClearCm: number;
+  allLayersAligned: boolean;
+  maxPerRowSample: number;
+}
+
+function evaluateBeamSectionBarSpacing(
+  b: number,
+  cover: number,
+  stirrupDb: number,
+  zones: { left: BeamZoneRebar; mid: BeamZoneRebar; right: BeamZoneRebar },
+  maxAggSizeCm: number
+): BeamSpacingAudit {
+  let minMargin = Infinity;
+  let govActual = Infinity;
+  let govReq = calcBeamMinHorizontalClearSpacingCm(zones.left.topBar.db, maxAggSizeCm);
+  let horizPassed = true;
+  let hasTwoLayers = false;
+  let allLayersAligned = true;
+
+  const inspectSide = (layers: [number, number], bar1: RebarSpec, bar2?: RebarSpec) => {
+    const n1 = layers[0];
+    const n2 = layers[1];
+    const req1 = calcBeamMinHorizontalClearSpacingCm(bar1.db, maxAggSizeCm);
+    const clear1 = calcRowClearSpacingCm(b, cover, stirrupDb, bar1.db, n1);
+    const margin1 = clear1 - req1;
+    if (clear1 < req1 - 0.02) horizPassed = false;
+    if (margin1 < minMargin) {
+      minMargin = margin1;
+      govActual = clear1;
+      govReq = req1;
+    }
+
+    if (n2 > 0) {
+      hasTwoLayers = true;
+      if (n2 > n1) allLayersAligned = false;
+      const spec2 = bar2 || bar1;
+      const req2 = calcBeamMinHorizontalClearSpacingCm(spec2.db, maxAggSizeCm);
+      // Compute actual horizontal clear spacing on Layer 2 using its §25.2.2 aligned X coordinates
+      const xStart = cover + stirrupDb + bar1.db / 2;
+      const xEnd = b - xStart;
+      const l1Xs =
+        n1 <= 1
+          ? [b / 2]
+          : Array.from({ length: n1 }, (_, i) => xStart + ((xEnd - xStart) * i) / (n1 - 1));
+      const l2Xs = pickAlignedLayer2Xs(l1Xs, n2);
+      if (l2Xs.length >= 2) {
+        let minL2Clear = Infinity;
+        for (let i = 0; i < l2Xs.length - 1; i++) {
+          const c = l2Xs[i + 1] - l2Xs[i] - spec2.db;
+          if (c < minL2Clear) minL2Clear = c;
+        }
+        const margin2 = minL2Clear - req2;
+        if (minL2Clear < req2 - 0.02) horizPassed = false;
+        if (margin2 < minMargin) {
+          minMargin = margin2;
+          govActual = Number(minL2Clear.toFixed(3));
+          govReq = req2;
+        }
+      }
+    }
+  };
+
+  for (const z of [zones.left, zones.mid, zones.right]) {
+    inspectSide(z.topLayers, z.topBar, z.topBar2);
+    inspectSide(z.botLayers, z.botBar, z.botBar2);
+  }
+
+  return {
+    minHorizClearCm: Number((Number.isFinite(govActual) ? govActual : 0).toFixed(2)),
+    reqHorizClearCm: Number(govReq.toFixed(2)),
+    horizPassed,
+    hasTwoLayers,
+    layerClearCm: BEAM_MIN_LAYER_CLEAR_SPACING_CM,
+    allLayersAligned,
+    maxPerRowSample: calcMaxBarsPerRow(b, cover, stirrupDb, zones.left.topBar.db, maxAggSizeCm),
+  };
 }
 
 function calcFlexuralAsReq(muKnm: number, b: number, d: number, fc: number, fy: number): number {
@@ -669,7 +926,8 @@ export function designConcreteBeam(
   const rhoTensionCtrl = 0.85 * beta1 * (params.fc / params.fy) * (0.003 / (0.003 + 0.005));
   const rhoMax = Math.min(params.seismicClass === 'SMRF' ? 0.025 : 0.03, rhoTensionCtrl);
   const asMin = rhoMin * b * d;
-  const maxPerRow = calcMaxBarsPerRow(b, params.cover, stirrupBar.db, mainBar.db);
+  const maxAggSizeCm = getMaxAggSizeCm(params);
+  const maxPerRow = calcMaxBarsPerRow(b, params.cover, stirrupBar.db, mainBar.db, maxAggSizeCm);
 
   // Extract Left / Mid / Right design moments from ETABS/Midas stations (or merged column-to-column bay envelope)
   const stations = force.stations;
@@ -721,10 +979,10 @@ export function designConcreteBeam(
     const botCount = Math.max(2, Math.ceil(asBotReq / mainBar.area));
     const topProvided = Number((topCount * mainBar.area).toFixed(2));
     const botProvided = Number((botCount * mainBar.area).toFixed(2));
-    const topLayers = splitIntoLayers(topCount, maxPerRow);
-    const botLayers = splitIntoLayers(botCount, maxPerRow);
-    const dEffTop = topLayers[1] > 0 ? d - 2.2 : d;
-    const dEffBot = botLayers[1] > 0 ? d - 2.2 : d;
+    const topLayers = splitBeamBarsIntoLayers(topCount, maxPerRow);
+    const botLayers = splitBeamBarsIntoLayers(botCount, maxPerRow);
+    const dEffTop = calcBeamCentroidEffectiveDepth(d, topLayers, mainBar);
+    const dEffBot = calcBeamCentroidEffectiveDepth(d, botLayers, mainBar);
 
     return {
       zoneName,
@@ -829,6 +1087,13 @@ export function designConcreteBeam(
   const minRhoProvided = Math.min(left.rhoTop, left.rhoBot, mid.rhoTop, mid.rhoBot, right.rhoTop, right.rhoBot);
   const maxMuNeg = Math.max(left.muNegKnm, right.muNegKnm);
   const minEndPhiMnNeg = Math.min(left.phiMnTopKnm, right.phiMnTopKnm);
+  const spacingAudit = evaluateBeamSectionBarSpacing(
+    b,
+    params.cover,
+    stirrupBar.db,
+    { left, mid, right },
+    maxAggSizeCm
+  );
 
   const checks: CodeCheckItem[] = [
     {
@@ -858,6 +1123,22 @@ export function designConcreteBeam(
       requirement: `φMn ≥ ${maxMuNeg.toFixed(1)} kN·m`,
       provided: `${minEndPhiMnNeg.toFixed(1)} kN·m`,
       passed: minEndPhiMnNeg >= maxMuNeg - 0.5,
+    },
+    {
+      clause: '規範 25.2.1',
+      title: '同層水平主筋最小淨間距 (≥max(2.5cm, db, 4/3dagg))',
+      requirement: `≥ ${spacingAudit.reqHorizClearCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm，單排上限 ${spacingAudit.maxPerRowSample} 支）`,
+      provided: `${spacingAudit.minHorizClearCm.toFixed(2)} cm${spacingAudit.hasTwoLayers ? '（單排排不下，已自動排第二排）' : '（單排配置）'}`,
+      passed: spacingAudit.horizPassed,
+    },
+    {
+      clause: '規範 25.2.2',
+      title: '多層水平主筋對齊與層間淨間距',
+      requirement: '上層直接配置於下層之上，層間淨間距 ≥ 2.50 cm',
+      provided: spacingAudit.hasTwoLayers
+        ? `雙排垂直對齊，層間淨間距 ${spacingAudit.layerClearCm.toFixed(2)} cm`
+        : '單排配置（不適用雙層）',
+      passed: !spacingAudit.hasTwoLayers || (spacingAudit.allLayersAligned && spacingAudit.layerClearCm >= 2.5),
     },
     {
       clause: '規範 18.6.4.4',
@@ -925,6 +1206,9 @@ export function designConcreteBeam(
     stirrupLegsRight,
     firstStirrupOffsetCm,
     endMaxUnsupportedClearCm,
+    minBarClearSpacingCm: spacingAudit.minHorizClearCm,
+    reqBarClearSpacingCm: spacingAudit.reqHorizClearCm,
+    layerClearSpacingCm: spacingAudit.hasTwoLayers ? spacingAudit.layerClearCm : undefined,
     endZoneLengthCm,
     stirrupSpacingEndCm,
     stirrupSpacingMidCm,
@@ -939,37 +1223,185 @@ export function designConcreteBeam(
 }
 
 /**
- * Generates perimeter bar coordinates for an nx × ny rectangular RC column section.
+ * Maximum number of longitudinal bars of diameter `mainDb` fitting along ONE outer face of a column
+ * of width `faceWidthCm` satisfying 規範 25.2.3: s_clear >= max(4.0 cm, 1.5*db, (4/3)*d_agg).
  */
-function generateColumnBarCoords(
+export function calcMaxColumnBarsPerFace(
+  faceWidthCm: number,
+  coverCm: number,
+  stirrupDbCm: number,
+  mainDbCm: number,
+  maxAggSizeCm = DEFAULT_MAX_AGG_SIZE_CM
+): number {
+  const sMin = calcColumnMinClearSpacingCm(mainDbCm, maxAggSizeCm);
+  const availWidth = faceWidthCm - 2 * (coverCm + stirrupDbCm);
+  if (availWidth <= mainDbCm) return 2;
+  return Math.max(2, Math.floor((availWidth + sMin + 1e-6) / (mainDbCm + sMin)));
+}
+
+export interface ColumnBarSpacingLayout {
+  barCoords: ColumnBarCoord[];
+  nxOuter: number;
+  nyOuter: number;
+  outerBarCount: number;
+  innerBarCount: number;
+  minClearSpacingCm: number;
+  reqClearSpacingCm: number;
+  isTwoLayer: boolean;
+  passed: boolean;
+}
+
+/**
+ * Generates column longitudinal bar coordinates enforcing 規範 25.2.3:
+ * - Minimum clear spacing between longitudinal bars >= max(4.0 cm, 1.5*db, (4/3)*d_agg).
+ * - Whenever requested `nx` or `ny` cannot fit in a single outer perimeter row, automatically caps
+ *   the outer row to `maxNxOuter` / `maxNyOuter` and places overflow bars on a symmetric inner 2nd row
+ *   offset inward by `db + s_min` (aligned with outer bars per §25.2.2 when clearance allows).
+ */
+export function generateColumnBarCoordsWithSpacing(
   b: number,
   h: number,
   cover: number,
   stirrupDb: number,
   mainDb: number,
   nx: number,
-  ny: number
-): ColumnBarCoord[] {
+  ny: number,
+  maxAggSizeCm = DEFAULT_MAX_AGG_SIZE_CM
+): ColumnBarSpacingLayout {
+  const reqClear = calcColumnMinClearSpacingCm(mainDb, maxAggSizeCm);
+  const minCtc = mainDb + reqClear;
+  const maxNxOuter = calcMaxColumnBarsPerFace(b, cover, stirrupDb, mainDb, maxAggSizeCm);
+  const maxNyOuter = calcMaxColumnBarsPerFace(h, cover, stirrupDb, mainDb, maxAggSizeCm);
+
+  const safeNx = Math.max(2, Math.round(nx));
+  const safeNy = Math.max(2, Math.round(ny));
+  const targetTotal = 2 * safeNx + 2 * Math.max(0, safeNy - 2);
+
+  const nxOuter = Math.min(safeNx, maxNxOuter);
+  const nyOuter = Math.min(safeNy, maxNyOuter);
+
   const offset = cover + stirrupDb + mainDb / 2;
   const x0 = offset;
   const x1 = b - offset;
   const y0 = offset;
   const y1 = h - offset;
-  const coords: ColumnBarCoord[] = [];
 
-  // Bottom & Top rows
-  for (let i = 0; i < nx; i++) {
-    const x = nx > 1 ? x0 + ((x1 - x0) * i) / (nx - 1) : b / 2;
-    coords.push({ x, y: y0 });
-    coords.push({ x, y: y1 });
+  const outerX = Array.from({ length: nxOuter }, (_, i) =>
+    nxOuter > 1 ? x0 + ((x1 - x0) * i) / (nxOuter - 1) : b / 2
+  );
+  const outerY = Array.from({ length: nyOuter }, (_, j) =>
+    nyOuter > 1 ? y0 + ((y1 - y0) * j) / (nyOuter - 1) : h / 2
+  );
+
+  const coords: ColumnBarCoord[] = [];
+  // Outer bottom & top rows (layer = 1)
+  for (const x of outerX) {
+    coords.push({ x, y: y0, layer: 1 });
+    coords.push({ x, y: y1, layer: 1 });
   }
-  // Left & Right intermediate vertical bars
-  for (let j = 1; j < ny - 1; j++) {
-    const y = y0 + ((y1 - y0) * j) / (ny - 1);
-    coords.push({ x: x0, y });
-    coords.push({ x: x1, y });
+  // Outer left & right intermediate vertical bars (layer = 1)
+  for (let j = 1; j < nyOuter - 1; j++) {
+    coords.push({ x: x0, y: outerY[j], layer: 1 });
+    coords.push({ x: x1, y: outerY[j], layer: 1 });
   }
-  return coords;
+
+  const outerBarCount = coords.length;
+  const overflow = Math.max(0, targetTotal - outerBarCount);
+
+  if (overflow > 0) {
+    const ix0 = Math.min(b / 2, x0 + minCtc);
+    const ix1 = Math.max(b / 2, x1 - minCtc);
+    const iy0 = Math.min(h / 2, y0 + minCtc);
+    const iy1 = Math.max(h / 2, y1 - minCtc);
+
+    // Helper: pick `count` symmetric coordinates along [lo, hi], snapping to aligned outer interior bars
+    // whenever those interior bars stay strictly inside [lo - 0.1, hi + 0.1] (preserving §25.2.3 side clearance).
+    const buildInnerFacePositions = (
+      count: number,
+      lo: number,
+      hi: number,
+      outerFaceCoords: number[]
+    ): number[] => {
+      if (count <= 0) return [];
+      const mid = (lo + hi) / 2;
+      if (hi <= lo + 0.25) return Array.from({ length: count }, () => mid);
+      const safeOuterInterior = outerFaceCoords
+        .slice(1, -1)
+        .filter((v) => v >= lo - 0.1 && v <= hi + 0.1);
+      if (safeOuterInterior.length >= count) {
+        return pickAlignedLayer2Xs(safeOuterInterior, count);
+      }
+      if (count === 1) return [mid];
+      return Array.from({ length: count }, (_, i) => lo + ((hi - lo) * i) / (count - 1));
+    };
+
+    const xOverPerFace = Math.max(0, safeNx - nxOuter);
+    const yOverPerFace = Math.max(0, safeNy - nyOuter);
+
+    if (xOverPerFace > 0 && yOverPerFace === 0) {
+      // Overflow only on X faces (top & bottom): place inner bars along y = iy0 & y = iy1
+      const innerXs = buildInnerFacePositions(xOverPerFace, ix0, ix1, outerX);
+      for (const x of innerXs) {
+        coords.push({ x, y: iy0, layer: 2 });
+        coords.push({ x, y: iy1, layer: 2 });
+      }
+    } else if (yOverPerFace > 0 && xOverPerFace === 0) {
+      // Overflow only on Y faces (left & right): place inner bars along x = ix0 & x = ix1
+      const innerYs = buildInnerFacePositions(yOverPerFace, iy0, iy1, outerY);
+      for (const y of innerYs) {
+        coords.push({ x: ix0, y, layer: 2 });
+        coords.push({ x: ix1, y, layer: 2 });
+      }
+    } else {
+      // Overflow on both X and Y faces: form a symmetric concentric inner rectangular ring of exact count `overflow`
+      const m = Math.max(2, Math.round(overflow / 2));
+      const half = Math.max(2, Math.floor((m + 2) / 2));
+      let innerNx: number;
+      let innerNy: number;
+      if (xOverPerFace >= yOverPerFace) {
+        innerNx = Math.max(2, m + 2 - half);
+        innerNy = half;
+      } else {
+        innerNy = Math.max(2, m + 2 - half);
+        innerNx = half;
+      }
+      const innerXs = buildInnerFacePositions(innerNx, ix0, ix1, outerX);
+      const innerYs = buildInnerFacePositions(innerNy, iy0, iy1, outerY);
+
+      for (const x of innerXs) {
+        coords.push({ x, y: iy0, layer: 2 });
+        coords.push({ x, y: iy1, layer: 2 });
+      }
+      for (let j = 1; j < innerYs.length - 1; j++) {
+        coords.push({ x: ix0, y: innerYs[j], layer: 2 });
+        coords.push({ x: ix1, y: innerYs[j], layer: 2 });
+      }
+    }
+  }
+
+  // Exact pairwise minimum clear distance across ALL longitudinal bars (outer-outer, outer-inner, inner-inner)
+  let minPairClear = Infinity;
+  for (let i = 0; i < coords.length; i++) {
+    for (let j = i + 1; j < coords.length; j++) {
+      const clearDist = Math.hypot(coords[i].x - coords[j].x, coords[i].y - coords[j].y) - mainDb;
+      if (clearDist < minPairClear) minPairClear = clearDist;
+    }
+  }
+  const minClearSpacingCm = Number((Number.isFinite(minPairClear) ? Math.max(0, minPairClear) : 0).toFixed(2));
+  const reqClearSpacingCm = Number(reqClear.toFixed(2));
+  const innerBarCount = coords.length - outerBarCount;
+
+  return {
+    barCoords: coords,
+    nxOuter,
+    nyOuter,
+    outerBarCount,
+    innerBarCount,
+    minClearSpacingCm,
+    reqClearSpacingCm,
+    isTwoLayer: innerBarCount > 0,
+    passed: minClearSpacingCm >= reqClear - 0.02,
+  };
 }
 
 /**
@@ -1101,10 +1533,26 @@ export function designConcreteColumn(
     [7, 7], // 24 bars
   ];
 
-  let chosenNx = 4;
-  let chosenNy = 4;
-  let chosenCoords = generateColumnBarCoords(b, h, params.cover, stirrupBar.db, mainBar.db, 4, 4);
-  let chosenCurve = computeColumnPMCurve(b, h, chosenCoords, mainBar.area, params.fc, params.fy, beta1);
+  const maxAggSizeCm = getMaxAggSizeCm(params);
+  let chosenLayout = generateColumnBarCoordsWithSpacing(
+    b,
+    h,
+    params.cover,
+    stirrupBar.db,
+    mainBar.db,
+    4,
+    4,
+    maxAggSizeCm
+  );
+  let chosenCurve = computeColumnPMCurve(
+    b,
+    h,
+    chosenLayout.barCoords,
+    mainBar.area,
+    params.fc,
+    params.fy,
+    beta1
+  );
   let chosenUtil = 1.0;
 
   for (const [nx, ny] of candidates) {
@@ -1112,18 +1560,28 @@ export function designConcreteColumn(
     const ast = total * mainBar.area;
     const rhoG = ast / ag;
     if (rhoG < 0.01) continue; // 規範 18.7.4.1: rho_g >= 1%
-    const coords = generateColumnBarCoords(b, h, params.cover, stirrupBar.db, mainBar.db, nx, ny);
-    const curve = computeColumnPMCurve(b, h, coords, mainBar.area, params.fc, params.fy, beta1);
+    const layout = generateColumnBarCoordsWithSpacing(
+      b,
+      h,
+      params.cover,
+      stirrupBar.db,
+      mainBar.db,
+      nx,
+      ny,
+      maxAggSizeCm
+    );
+    const curve = computeColumnPMCurve(b, h, layout.barCoords, mainBar.area, params.fc, params.fy, beta1);
     const util = evaluatePMUtilization(puKn, muKnm, curve);
 
-    chosenNx = nx;
-    chosenNy = ny;
-    chosenCoords = coords;
+    chosenLayout = layout;
     chosenCurve = curve;
     chosenUtil = util;
     if (util <= 0.92 || rhoG >= 0.045) break;
   }
 
+  const chosenNx = chosenLayout.nxOuter;
+  const chosenNy = chosenLayout.nyOuter;
+  const chosenCoords = chosenLayout.barCoords;
   const totalBars = chosenCoords.length;
   const astProvided = Number((totalBars * mainBar.area).toFixed(2));
   const rhoG = Number((astProvided / ag).toFixed(4));
@@ -1221,6 +1679,15 @@ export function designConcreteColumn(
       passed: chosenUtil <= 1.0,
     },
     {
+      clause: '規範 25.2.3',
+      title: '柱縱向鋼筋最小淨距 (≥max(4cm, 1.5db, 4/3dagg))',
+      requirement: `≥ ${chosenLayout.reqClearSpacingCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm）`,
+      provided: chosenLayout.isTwoLayer
+        ? `${chosenLayout.minClearSpacingCm.toFixed(2)} cm（外排排不下，已自動排第二排：外 ${chosenLayout.outerBarCount}＋內 ${chosenLayout.innerBarCount} 支）`
+        : `${chosenLayout.minClearSpacingCm.toFixed(2)} cm（單排外圈 ${totalBars} 支）`,
+      passed: chosenLayout.passed,
+    },
+    {
       clause: '規範 18.7.5.2',
       title: '箍筋/繫筋橫向支撐間距 hx 與無支承淨距',
       requirement: '每隔一根主筋受支撐(≤135°)，hx ≤ 35.0 cm 且無支承淨距 ≤ 15.0 cm',
@@ -1276,6 +1743,9 @@ export function designConcreteColumn(
     mainBar,
     nx: chosenNx,
     ny: chosenNy,
+    innerBarCount: chosenLayout.innerBarCount,
+    minBarClearSpacingCm: chosenLayout.minClearSpacingCm,
+    reqBarClearSpacingCm: chosenLayout.reqClearSpacingCm,
     totalBars,
     astProvided,
     rhoG,
@@ -1365,32 +1835,17 @@ function buildBeamFromMidasRebar(
   const mMid = Math.abs(stations[Math.floor(stations.length / 2)]?.m3 ?? (force?.maxM3 ?? 0) * 0.5);
   const mRight = Math.abs(stations[stations.length - 1]?.m3 ?? force?.maxM3 ?? 0);
 
-  // Split Midas Gen beam bars into 2 physical layers when either explicitly defined in XML
-  // (layer >= 2) or when Layer-1 count exceeds single-row spacing capacity for beam width b
-  // (e.g., 6-D22 in a 40x60 beam -> 4-D22 Layer 1 + 2-D22 Layer 2, matching Midas Gen detailing).
+  // Split Midas Gen beam bars into 2 physical layers per 規範 25.2.1 & 25.2.2:
+  // Preserves explicit Layer-2 XML splits when Layer-1 fits, and automatically overflows Layer-1 to
+  // Layer-2 whenever actual horizontal clear spacing falls below max(2.5 cm, db, (4/3) d_agg).
+  const maxAggSizeCm = getMaxAggSizeCm(params);
   const splitMidasBarsIntoLayers = (
     l1Count: number,
     l2Count: number,
     barDb: number
   ): [number, number] => {
-    if (l2Count > 0) {
-      return [Math.max(2, l1Count), l2Count];
-    }
-    const total = Math.max(2, l1Count);
-    const sideCov = Math.max(midas.coverSideCm || 6.35, params.cover + stirrupBar.db + barDb / 2);
-    const ctcAvail = b - 2 * sideCov;
-    const minCtc = Math.max(2.5 * barDb, barDb + 4.0);
-    const maxPerRow = ctcAvail > minCtc ? Math.max(2, Math.floor(ctcAvail / minCtc) + 1) : 2;
-    if (total <= maxPerRow) {
-      return [total, 0];
-    }
-    // Always place at least 2 symmetric bars on Layer 2 when wrapping to a second row
-    const layer2 = Math.max(2, total - maxPerRow);
-    const layer1 = total - layer2;
-    if (layer1 >= 2) {
-      return [layer1, layer2];
-    }
-    return [total, 0];
+    const maxPerRow = calcMaxBarsPerRow(b, params.cover, stirrupBar.db, barDb, maxAggSizeCm);
+    return splitBeamBarsIntoLayers(l1Count, maxPerRow, l2Count);
   };
 
   const buildZoneFromMidas = (
@@ -1438,8 +1893,8 @@ function buildBeamFromMidasRebar(
       sec.bottomBars.reduce((s, x) => s + x.number * getRebarSpecByName(x.rebarName).area, 0).toFixed(2)
     );
 
-    const dTop = topLayers[1] > 0 ? d - 2.5 : d;
-    const dBot = botLayers[1] > 0 ? d - 2.5 : d;
+    const dTop = calcBeamCentroidEffectiveDepth(d, topLayers, topBar, topBar2);
+    const dBot = calcBeamCentroidEffectiveDepth(d, botLayers, botBar, botBar2);
     const reqTopMidas = (sec.reqAsTopCornerCm2 || 0) + (sec.reqAsTopMiddleCm2 || 0);
     const asTopReq =
       reqTopMidas > 0
@@ -1524,6 +1979,13 @@ function buildBeamFromMidasRebar(
     params.seismicClass === 'SMRF'
       ? Math.min(d / 4, 6 * left.topBar.db, 15)
       : Math.min(d / 4, 8 * left.topBar.db, 15);
+  const spacingAudit = evaluateBeamSectionBarSpacing(
+    b,
+    params.cover,
+    stirrupBar.db,
+    { left, mid, right },
+    maxAggSizeCm
+  );
 
   const checks: CodeCheckItem[] = [
     {
@@ -1553,6 +2015,22 @@ function buildBeamFromMidasRebar(
       requirement: maxMuNeg > 0.1 ? `φMn ≥ ${maxMuNeg.toFixed(1)} kN·m` : '依 Midas DesignDB',
       provided: `${minEndPhiMnNeg.toFixed(1)} kN·m`,
       passed: maxMuNeg <= 0.1 || minEndPhiMnNeg >= maxMuNeg - 0.5,
+    },
+    {
+      clause: '規範 25.2.1',
+      title: '同層水平主筋最小淨間距 (≥max(2.5cm, db, 4/3dagg))',
+      requirement: `≥ ${spacingAudit.reqHorizClearCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm，單排上限 ${spacingAudit.maxPerRowSample} 支）`,
+      provided: `${spacingAudit.minHorizClearCm.toFixed(2)} cm${spacingAudit.hasTwoLayers ? '（雙排配置）' : '（單排配置）'}`,
+      passed: spacingAudit.horizPassed,
+    },
+    {
+      clause: '規範 25.2.2',
+      title: '多層水平主筋對齊與層間淨間距',
+      requirement: '上層直接配置於下層之上，層間淨間距 ≥ 2.50 cm',
+      provided: spacingAudit.hasTwoLayers
+        ? `雙排垂直對齊，層間淨間距 ${spacingAudit.layerClearCm.toFixed(2)} cm`
+        : '單排配置（不適用雙層）',
+      passed: !spacingAudit.hasTwoLayers || (spacingAudit.allLayersAligned && spacingAudit.layerClearCm >= 2.5),
     },
     {
       clause: '規範 18.6.4.4',
@@ -1612,6 +2090,9 @@ function buildBeamFromMidasRebar(
     stirrupLegsRight,
     firstStirrupOffsetCm,
     endMaxUnsupportedClearCm,
+    minBarClearSpacingCm: spacingAudit.minHorizClearCm,
+    reqBarClearSpacingCm: spacingAudit.reqHorizClearCm,
+    layerClearSpacingCm: spacingAudit.hasTwoLayers ? spacingAudit.layerClearCm : undefined,
     endZoneLengthCm,
     stirrupSpacingEndCm,
     stirrupSpacingLeftCm,
@@ -1657,11 +2138,24 @@ function buildColumnFromMidasRebar(
   // 4 corner bars + 2 faces along X (midMajorAxisBar) + 2 faces along Y (midMinorAxisBar)
   const midXPerFace = Math.max(0, Math.round(midas.midMajorAxisBar.number / 2));
   const midYPerFace = Math.max(0, Math.round(midas.midMinorAxisBar.number / 2));
-  const nx = Math.max(2, 2 + midXPerFace);
-  const ny = Math.max(2, 2 + midYPerFace);
+  const rawNx = Math.max(2, 2 + midXPerFace);
+  const rawNy = Math.max(2, 2 + midYPerFace);
 
   const coverClear = Math.max(3.5, Math.min(midas.coverCm - stirrupBar.db - mainBar.db / 2, 6.0));
-  const barCoords = generateColumnBarCoords(b, h, coverClear, stirrupBar.db, mainBar.db, nx, ny);
+  const maxAggSizeCm = getMaxAggSizeCm(params);
+  const colLayout = generateColumnBarCoordsWithSpacing(
+    b,
+    h,
+    coverClear,
+    stirrupBar.db,
+    mainBar.db,
+    rawNx,
+    rawNy,
+    maxAggSizeCm
+  );
+  const nx = colLayout.nxOuter;
+  const ny = colLayout.nyOuter;
+  const barCoords = colLayout.barCoords;
   const totalBars = barCoords.length;
   const astProvided = Number((totalBars * mainBar.area).toFixed(2));
   const rhoG = Number((astProvided / Math.max(ag, 1)).toFixed(4));
@@ -1765,6 +2259,15 @@ function buildColumnFromMidasRebar(
       passed: pmUtilization <= 1.0,
     },
     {
+      clause: '規範 25.2.3',
+      title: '柱縱向鋼筋最小淨距 (≥max(4cm, 1.5db, 4/3dagg))',
+      requirement: `≥ ${colLayout.reqClearSpacingCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm）`,
+      provided: colLayout.isTwoLayer
+        ? `${colLayout.minClearSpacingCm.toFixed(2)} cm（外排排不下，已自動排第二排：外 ${colLayout.outerBarCount}＋內 ${colLayout.innerBarCount} 支）`
+        : `${colLayout.minClearSpacingCm.toFixed(2)} cm（單排外圈 ${totalBars} 支）`,
+      passed: colLayout.passed,
+    },
+    {
       clause: '規範 18.7.5.2',
       title: '箍筋/繫筋橫向支撐間距 hx 與無支承淨距',
       requirement: '每隔一根主筋受支撐(≤135°)，hx ≤ 35.0 cm 且無支承淨距 ≤ 15.0 cm',
@@ -1820,6 +2323,9 @@ function buildColumnFromMidasRebar(
     mainBar,
     nx,
     ny,
+    innerBarCount: colLayout.innerBarCount,
+    minBarClearSpacingCm: colLayout.minClearSpacingCm,
+    reqBarClearSpacingCm: colLayout.reqClearSpacingCm,
     totalBars,
     astProvided,
     rhoG,

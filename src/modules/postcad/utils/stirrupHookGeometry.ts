@@ -723,9 +723,10 @@ export function buildColumnCrossSectionSteelGeometry(params: {
 
   let xBars: number[] = [];
   let yBars: number[] = [];
-  if (barCoords && barCoords.length >= 4) {
-    xBars = dedupeSorted(barCoords.map((p) => p.x));
-    yBars = dedupeSorted(barCoords.map((p) => p.y));
+  const outerCoords = barCoords ? barCoords.filter((p) => p.layer !== 2) : [];
+  if (outerCoords.length >= 4) {
+    xBars = dedupeSorted(outerCoords.map((p) => p.x));
+    yBars = dedupeSorted(outerCoords.map((p) => p.y));
   }
   if (xBars.length < 2 || yBars.length < 2) {
     const offset = Math.min(b * 0.28, h * 0.28, cover + stirrupDb + mainDb / 2);

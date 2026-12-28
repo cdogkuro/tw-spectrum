@@ -8,6 +8,7 @@ import {
   BeamElevationRowData,
   BeamRebarDesignResult,
   BeamZoneRebar,
+  calcBeamLayerCtcSpacingCm,
   ColumnRebarDesignResult,
   compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
@@ -15,6 +16,7 @@ import {
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
   isTopRoofStory,
+  pickAlignedLayer2Xs,
   RebarDesignResult,
 } from '../utils/twConcreteCode';
 
@@ -488,14 +490,14 @@ const Rc05BeamSectionDetail: React.FC<{
   };
 
   const yTop1 = oy + insetPx + rTop1 + barSeatPad;
-  const yTop2 = yTop1 + Math.max(4.5, dTop1 * 1.85) * scale;
+  const yTop2 = yTop1 + calcBeamLayerCtcSpacingCm(dTop1, dTop2) * scale;
   const yBot1 = oy + drawH - insetPx - rBot1 - barSeatPad;
-  const yBot2 = yBot1 - Math.max(4.5, dBot1 * 1.85) * scale;
+  const yBot2 = yBot1 - calcBeamLayerCtcSpacingCm(dBot1, dBot2) * scale;
 
   const top1Xs = getRowXs(zone.topLayers[0], rTop1);
-  const top2Xs = getRowXs(zone.topLayers[1], rTop2);
+  const top2Xs = pickAlignedLayer2Xs(top1Xs, zone.topLayers[1]);
   const bot1Xs = getRowXs(zone.botLayers[0], rBot1);
-  const bot2Xs = getRowXs(zone.botLayers[1], rBot2);
+  const bot2Xs = pickAlignedLayer2Xs(bot1Xs, zone.botLayers[1]);
   const hasWaistBars = h > 90;
   const rWaist = Math.max(0.4, 0.75 * scale);
   const beamSteel = buildBeamCrossSectionSteelGeometry({
@@ -4137,7 +4139,11 @@ const Rc05ColumnContent: React.FC<{
         {layers.text && (
           <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" fontSize="12" fill={pal.text}>
             <text x={secCx} y={secOy + drawH + 124} textAnchor="middle" fill={pal.rebar} fontSize="12.5" fontWeight="700">
-              主筋：{design.totalBars}-{design.mainBar.size} (Ast = {design.astProvided} cm²)
+              主筋：{design.totalBars}-{design.mainBar.size}
+              {design.innerBarCount && design.innerBarCount > 0
+                ? `〔雙排 外${design.totalBars - design.innerBarCount}+內${design.innerBarCount}〕`
+                : ''}{' '}
+              (Ast = {design.astProvided} cm²)
             </text>
             <text x={secCx} y={secOy + drawH + 148} textAnchor="middle" fill={pal.textSub}>
               圍束箍筋：{design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm ({design.legsX}×{design.legsY} 肢)

@@ -7,6 +7,7 @@ import {
   BeamElevationRowData,
   BeamRebarDesignResult,
   BeamZoneRebar,
+  calcBeamLayerCtcSpacingCm,
   ColumnRebarDesignResult,
   compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
@@ -14,6 +15,7 @@ import {
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
   isTopRoofStory,
+  pickAlignedLayer2Xs,
   RebarDesignResult,
 } from './twConcreteCode';
 
@@ -471,15 +473,19 @@ function drawBeamSectionToDxf(
   };
 
   const yTop1 = oy + h - inset - rTop1 - seatPad;
-  const yTop2 = yTop1 - Math.max(4.5, dTop1 * 1.85);
+  const yTop2 = yTop1 - calcBeamLayerCtcSpacingCm(dTop1, dTop2);
   const yBot1 = oy + inset + rBot1 + seatPad;
-  const yBot2 = yBot1 + Math.max(4.5, dBot1 * 1.85);
+  const yBot2 = yBot1 + calcBeamLayerCtcSpacingCm(dBot1, dBot2);
 
-  // Solid filled red longitudinal main rebar dots (Layer 1 & corner-seated Layer 2)
-  for (const cx of getRowXs(zone.topLayers[0], rTop1)) dxf.solidCircle(cx, yTop1, rTop1, 'REBAR');
-  for (const cx of getRowXs(zone.topLayers[1], rTop2)) dxf.solidCircle(cx, yTop2, rTop2, 'REBAR');
-  for (const cx of getRowXs(zone.botLayers[0], rBot1)) dxf.solidCircle(cx, yBot1, rBot1, 'REBAR');
-  for (const cx of getRowXs(zone.botLayers[1], rBot2)) dxf.solidCircle(cx, yBot2, rBot2, 'REBAR');
+  // Solid filled red longitudinal main rebar dots (Layer 2 strictly aligned with Layer 1 per §25.2.2)
+  const top1Xs = getRowXs(zone.topLayers[0], rTop1);
+  const top2Xs = pickAlignedLayer2Xs(top1Xs, zone.topLayers[1]);
+  const bot1Xs = getRowXs(zone.botLayers[0], rBot1);
+  const bot2Xs = pickAlignedLayer2Xs(bot1Xs, zone.botLayers[1]);
+  for (const cx of top1Xs) dxf.solidCircle(cx, yTop1, rTop1, 'REBAR');
+  for (const cx of top2Xs) dxf.solidCircle(cx, yTop2, rTop2, 'REBAR');
+  for (const cx of bot1Xs) dxf.solidCircle(cx, yBot1, rBot1, 'REBAR');
+  for (const cx of bot2Xs) dxf.solidCircle(cx, yBot2, rBot2, 'REBAR');
 
   // Waist bars if h > 90cm
   if (h > 90) {
