@@ -12,7 +12,14 @@ import {
   StructuralModel,
 } from '../types/structural';
 import { resolveBeamJointAxisLabels } from './gridAxes';
-import { evaluateRowLateralSupport, type RowLateralSupportEval } from './stirrupHookGeometry';
+import {
+  calcStirrupCornerBarInsetCm,
+  calcStirrupInsideBendRadiusCm,
+  evaluateRowLateralSupport,
+  type RowLateralSupportEval,
+} from './stirrupHookGeometry';
+
+export { calcStirrupCornerBarInsetCm, calcStirrupInsideBendRadiusCm };
 
 export interface RebarSpec {
   size: string; // e.g. '#8'
@@ -580,8 +587,23 @@ export function calcColumnMinClearSpacingCm(
 }
 
 /**
- * Actual horizontal clear spacing (cm) between `barCount` evenly spaced bars of diameter `mainDbCm`
- * inside a section face of width `faceWidthCm` with clear cover `coverCm` and stirrup `stirrupDbCm`.
+ * Effective clear width inside stirrup bends available for longitudinal bars (cm):
+ *   W_eff = faceWidth - 2 * (cover + d_st + δ_bend)
+ * where δ_bend = (1 - 1/√2) * max(0, r_i - d_b/2) accounts for §25.3.2 stirrup corner bend radius r_i.
+ */
+export function calcEffectiveRowClearWidthCm(
+  faceWidthCm: number,
+  coverCm: number,
+  stirrupDbCm: number,
+  mainDbCm: number
+): number {
+  const bendInset = calcStirrupCornerBarInsetCm(stirrupDbCm, mainDbCm);
+  return Number((faceWidthCm - 2 * (coverCm + stirrupDbCm + bendInset)).toFixed(3));
+}
+
+/**
+ * Actual edge-to-edge horizontal clear spacing (cm) between `barCount` evenly spaced bars of
+ * diameter `mainDbCm` inside a section face of width `faceWidthCm`, including §25.3.2 stirrup bend inset.
  */
 export function calcRowClearSpacingCm(
   faceWidthCm: number,
@@ -592,13 +614,13 @@ export function calcRowClearSpacingCm(
 ): number {
   const n = Math.round(barCount);
   if (n <= 1) return Infinity;
-  const availWidth = faceWidthCm - 2 * (coverCm + stirrupDbCm);
+  const availWidth = calcEffectiveRowClearWidthCm(faceWidthCm, coverCm, stirrupDbCm, mainDbCm);
   return Number(((availWidth - n * mainDbCm) / (n - 1)).toFixed(3));
 }
 
 /**
  * Maximum number of longitudinal bars of diameter `mainDb` that fit in ONE horizontal row of a beam
- * of width `bCm` while satisfying 規範 25.2.1: s_clear >= max(2.5 cm, db, (4/3) d_agg).
+ * of width `bCm` while satisfying 規範 25.2.1 (s_clear >= max(2.5 cm, db, (4/3) d_agg)) and §25.3.2 bend inset.
  */
 export function calcMaxBarsPerRow(
   bCm: number,
@@ -608,7 +630,7 @@ export function calcMaxBarsPerRow(
   maxAggSizeCm = DEFAULT_MAX_AGG_SIZE_CM
 ): number {
   const clearSpacingMin = calcBeamMinHorizontalClearSpacingCm(mainDb, maxAggSizeCm);
-  const availWidth = bCm - 2 * (coverCm + stirrupDb);
+  const availWidth = calcEffectiveRowClearWidthCm(bCm, coverCm, stirrupDb, mainDb);
   if (availWidth <= mainDb) return 2;
   return Math.max(2, Math.floor((availWidth + clearSpacingMin + 1e-6) / (mainDb + clearSpacingMin)));
 }
@@ -756,8 +778,9 @@ function evaluateBeamSectionBarSpacing(
       if (n2 > n1) allLayersAligned = false;
       const spec2 = bar2 || bar1;
       const req2 = calcBeamMinHorizontalClearSpacingCm(spec2.db, maxAggSizeCm);
-      // Compute actual horizontal clear spacing on Layer 2 using its §25.2.2 aligned X coordinates
-      const xStart = cover + stirrupDb + bar1.db / 2;
+      // Compute actual horizontal clear spacing on Layer 2 using its §25.2.2 aligned X coordinates (incl. §25.3.2 bend inset)
+      const bendInset1 = calcStirrupCornerBarInsetCm(stirrupDb, bar1.db);
+      const xStart = cover + stirrupDb + bendInset1 + bar1.db / 2;
       const xEnd = b - xStart;
       const l1Xs =
         n1 <= 1
@@ -1127,7 +1150,7 @@ export function designConcreteBeam(
     {
       clause: '規範 25.2.1',
       title: '同層水平主筋最小淨間距 (≥max(2.5cm, db, 4/3dagg))',
-      requirement: `≥ ${spacingAudit.reqHorizClearCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm，單排上限 ${spacingAudit.maxPerRowSample} 支）`,
+      requirement: `≥ ${spacingAudit.reqHorizClearCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm，含§25.3.2彎折內縮，單排上限 ${spacingAudit.maxPerRowSample} 支）`,
       provided: `${spacingAudit.minHorizClearCm.toFixed(2)} cm${spacingAudit.hasTwoLayers ? '（單排排不下，已自動排第二排）' : '（單排配置）'}`,
       passed: spacingAudit.horizPassed,
     },
@@ -1234,7 +1257,7 @@ export function calcMaxColumnBarsPerFace(
   maxAggSizeCm = DEFAULT_MAX_AGG_SIZE_CM
 ): number {
   const sMin = calcColumnMinClearSpacingCm(mainDbCm, maxAggSizeCm);
-  const availWidth = faceWidthCm - 2 * (coverCm + stirrupDbCm);
+  const availWidth = calcEffectiveRowClearWidthCm(faceWidthCm, coverCm, stirrupDbCm, mainDbCm);
   if (availWidth <= mainDbCm) return 2;
   return Math.max(2, Math.floor((availWidth + sMin + 1e-6) / (mainDbCm + sMin)));
 }
@@ -1280,7 +1303,8 @@ export function generateColumnBarCoordsWithSpacing(
   const nxOuter = Math.min(safeNx, maxNxOuter);
   const nyOuter = Math.min(safeNy, maxNyOuter);
 
-  const offset = cover + stirrupDb + mainDb / 2;
+  const bendInset = calcStirrupCornerBarInsetCm(stirrupDb, mainDb);
+  const offset = cover + stirrupDb + bendInset + mainDb / 2;
   const x0 = offset;
   const x1 = b - offset;
   const y0 = offset;
@@ -1681,7 +1705,7 @@ export function designConcreteColumn(
     {
       clause: '規範 25.2.3',
       title: '柱縱向鋼筋最小淨距 (≥max(4cm, 1.5db, 4/3dagg))',
-      requirement: `≥ ${chosenLayout.reqClearSpacingCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm）`,
+      requirement: `≥ ${chosenLayout.reqClearSpacingCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm，含§25.3.2彎折內縮）`,
       provided: chosenLayout.isTwoLayer
         ? `${chosenLayout.minClearSpacingCm.toFixed(2)} cm（外排排不下，已自動排第二排：外 ${chosenLayout.outerBarCount}＋內 ${chosenLayout.innerBarCount} 支）`
         : `${chosenLayout.minClearSpacingCm.toFixed(2)} cm（單排外圈 ${totalBars} 支）`,
@@ -2019,7 +2043,7 @@ function buildBeamFromMidasRebar(
     {
       clause: '規範 25.2.1',
       title: '同層水平主筋最小淨間距 (≥max(2.5cm, db, 4/3dagg))',
-      requirement: `≥ ${spacingAudit.reqHorizClearCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm，單排上限 ${spacingAudit.maxPerRowSample} 支）`,
+      requirement: `≥ ${spacingAudit.reqHorizClearCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm，含§25.3.2彎折內縮，單排上限 ${spacingAudit.maxPerRowSample} 支）`,
       provided: `${spacingAudit.minHorizClearCm.toFixed(2)} cm${spacingAudit.hasTwoLayers ? '（雙排配置）' : '（單排配置）'}`,
       passed: spacingAudit.horizPassed,
     },
@@ -2261,7 +2285,7 @@ function buildColumnFromMidasRebar(
     {
       clause: '規範 25.2.3',
       title: '柱縱向鋼筋最小淨距 (≥max(4cm, 1.5db, 4/3dagg))',
-      requirement: `≥ ${colLayout.reqClearSpacingCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm）`,
+      requirement: `≥ ${colLayout.reqClearSpacingCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm，含§25.3.2彎折內縮）`,
       provided: colLayout.isTwoLayer
         ? `${colLayout.minClearSpacingCm.toFixed(2)} cm（外排排不下，已自動排第二排：外 ${colLayout.outerBarCount}＋內 ${colLayout.innerBarCount} 支）`
         : `${colLayout.minClearSpacingCm.toFixed(2)} cm（單排外圈 ${totalBars} 支）`,
