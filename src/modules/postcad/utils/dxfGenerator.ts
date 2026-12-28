@@ -7,7 +7,6 @@ import {
   BeamElevationRowData,
   BeamRebarDesignResult,
   BeamZoneRebar,
-  calcBeamLayerCtcSpacingCm,
   ColumnRebarDesignResult,
   compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
@@ -15,7 +14,6 @@ import {
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
   isTopRoofStory,
-  pickAlignedLayer2Xs,
   RebarDesignResult,
 } from './twConcreteCode';
 
@@ -464,28 +462,17 @@ function drawBeamSectionToDxf(
   const rBot2 = (dBot2 / 2) * 1.05;
   const seatPad = 0.3;
 
-  const getRowXs = (count: number, rBar: number): number[] => {
-    if (count <= 0) return [];
-    const xStart = ox + inset + rBar + seatPad;
-    const xEnd = ox + b - inset - rBar - seatPad;
-    if (count === 1 || xEnd <= xStart) return [ox + b / 2];
-    return Array.from({ length: count }, (_, i) => xStart + ((xEnd - xStart) * i) / (count - 1));
-  };
+  const { barLayout } = beamSteel;
+  const yTop1 = oy + barLayout.yTop1;
+  const yTop2 = oy + barLayout.yTop2;
+  const yBot1 = oy + barLayout.yBot1;
+  const yBot2 = oy + barLayout.yBot2;
 
-  const yTop1 = oy + h - inset - rTop1 - seatPad;
-  const yTop2 = yTop1 - calcBeamLayerCtcSpacingCm(dTop1, dTop2);
-  const yBot1 = oy + inset + rBot1 + seatPad;
-  const yBot2 = yBot1 + calcBeamLayerCtcSpacingCm(dBot1, dBot2);
-
-  // Solid filled red longitudinal main rebar dots (Layer 2 strictly aligned with Layer 1 per §25.2.2)
-  const top1Xs = getRowXs(zone.topLayers[0], rTop1);
-  const top2Xs = pickAlignedLayer2Xs(top1Xs, zone.topLayers[1]);
-  const bot1Xs = getRowXs(zone.botLayers[0], rBot1);
-  const bot2Xs = pickAlignedLayer2Xs(bot1Xs, zone.botLayers[1]);
-  for (const cx of top1Xs) dxf.solidCircle(cx, yTop1, rTop1, 'REBAR');
-  for (const cx of top2Xs) dxf.solidCircle(cx, yTop2, rTop2, 'REBAR');
-  for (const cx of bot1Xs) dxf.solidCircle(cx, yBot1, rBot1, 'REBAR');
-  for (const cx of bot2Xs) dxf.solidCircle(cx, yBot2, rBot2, 'REBAR');
+  // Solid filled red longitudinal main rebar dots (Top/Bottom & Layer-2 all vertically aligned with crossties)
+  for (const cx of barLayout.top1Xs) dxf.solidCircle(ox + cx, yTop1, rTop1, 'REBAR');
+  for (const cx of barLayout.top2Xs) dxf.solidCircle(ox + cx, yTop2, rTop2, 'REBAR');
+  for (const cx of barLayout.bot1Xs) dxf.solidCircle(ox + cx, yBot1, rBot1, 'REBAR');
+  for (const cx of barLayout.bot2Xs) dxf.solidCircle(ox + cx, yBot2, rBot2, 'REBAR');
 
   // Waist bars if h > 90cm
   if (h > 90) {
