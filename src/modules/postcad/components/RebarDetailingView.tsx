@@ -42,7 +42,6 @@ import {
   buildMergedStoryBeamDesigns,
   buildRebarDesignFromMidas,
   buildStackedBeamElevationRows,
-  calcBeamLayerCtcSpacingCm,
   ColumnRebarDesignResult,
   computeBeamStirrupEndZoneCm,
   computeGirderCutoffPlan,
@@ -54,7 +53,6 @@ import {
   getBeamDetailingRatios,
   getGoverningEnvelopeResults,
   isTopRoofStory,
-  pickAlignedLayer2Xs,
   STIRRUP_SPACING_CANDIDATES_CM,
 } from '../utils/twConcreteCode';
 import { BeamDetailingSettingsModal } from './BeamDetailingSettingsModal';
@@ -141,25 +139,6 @@ const BeamSectionSvg: React.FC<{
   const rTop2 = (dTop2 / 2) * 1.05;
   const rBot1 = (dBot1 / 2) * 1.05;
   const rBot2 = (dBot2 / 2) * 1.05;
-  const seatPad = 0.3;
-
-  const getRowXs = (count: number, rBar: number): number[] => {
-    if (count <= 0) return [];
-    const xStart = ox + inset + rBar + seatPad;
-    const xEnd = ox + b - inset - rBar - seatPad;
-    if (count === 1 || xEnd <= xStart) return [ox + b / 2];
-    return Array.from({ length: count }, (_, i) => xStart + ((xEnd - xStart) * i) / (count - 1));
-  };
-
-  const yTop1 = oy + inset + rTop1 + seatPad;
-  const yTop2 = yTop1 + calcBeamLayerCtcSpacingCm(dTop1, dTop2);
-  const yBot1 = oy + h - inset - rBot1 - seatPad;
-  const yBot2 = yBot1 - calcBeamLayerCtcSpacingCm(dBot1, dBot2);
-
-  const top1Xs = getRowXs(zone.topLayers[0], rTop1);
-  const top2Xs = pickAlignedLayer2Xs(top1Xs, zone.topLayers[1]);
-  const bot1Xs = getRowXs(zone.botLayers[0], rBot1);
-  const bot2Xs = pickAlignedLayer2Xs(bot1Xs, zone.botLayers[1]);
 
   const yDimBot = oy + h + dimBotOff;
   const xDimRightExt = ox + b + slabExt + extGap;
@@ -180,6 +159,15 @@ const BeamSectionSvg: React.FC<{
     stirrupLegs,
     inConfinementZone,
   });
+  const { barLayout } = beamSteel;
+  const yTop1 = oy + (h - barLayout.yTop1);
+  const yTop2 = oy + (h - barLayout.yTop2);
+  const yBot1 = oy + (h - barLayout.yBot1);
+  const yBot2 = oy + (h - barLayout.yBot2);
+  const top1Xs = barLayout.top1Xs.map((x) => ox + x);
+  const top2Xs = barLayout.top2Xs.map((x) => ox + x);
+  const bot1Xs = barLayout.bot1Xs.map((x) => ox + x);
+  const bot2Xs = barLayout.bot2Xs.map((x) => ox + x);
   const uStirrupPath = primitivesToSvgPath(beamSteel.uStirrup, ox, oy, h, 1);
   const capTiePath = primitivesToSvgPath(beamSteel.capTie, ox, oy, h, 1);
   const crosstiesPath =

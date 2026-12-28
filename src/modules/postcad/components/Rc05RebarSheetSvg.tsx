@@ -8,7 +8,6 @@ import {
   BeamElevationRowData,
   BeamRebarDesignResult,
   BeamZoneRebar,
-  calcBeamLayerCtcSpacingCm,
   ColumnRebarDesignResult,
   compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
@@ -16,7 +15,6 @@ import {
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
   isTopRoofStory,
-  pickAlignedLayer2Xs,
   RebarDesignResult,
 } from '../utils/twConcreteCode';
 
@@ -481,23 +479,6 @@ const Rc05BeamSectionDetail: React.FC<{
   const rBot2 = Math.max(0.45, (dBot2 / 2) * 1.05 * scale);
   const barSeatPad = 0.3 * scale;
 
-  const getRowXs = (count: number, rBar: number): number[] => {
-    if (count <= 0) return [];
-    const xStart = ox + insetPx + rBar + barSeatPad;
-    const xEnd = ox + drawW - insetPx - rBar - barSeatPad;
-    if (count === 1 || xEnd <= xStart) return [ox + drawW / 2];
-    return Array.from({ length: count }, (_, i) => xStart + ((xEnd - xStart) * i) / (count - 1));
-  };
-
-  const yTop1 = oy + insetPx + rTop1 + barSeatPad;
-  const yTop2 = yTop1 + calcBeamLayerCtcSpacingCm(dTop1, dTop2) * scale;
-  const yBot1 = oy + drawH - insetPx - rBot1 - barSeatPad;
-  const yBot2 = yBot1 - calcBeamLayerCtcSpacingCm(dBot1, dBot2) * scale;
-
-  const top1Xs = getRowXs(zone.topLayers[0], rTop1);
-  const top2Xs = pickAlignedLayer2Xs(top1Xs, zone.topLayers[1]);
-  const bot1Xs = getRowXs(zone.botLayers[0], rBot1);
-  const bot2Xs = pickAlignedLayer2Xs(bot1Xs, zone.botLayers[1]);
   const hasWaistBars = h > 90;
   const rWaist = Math.max(0.4, 0.75 * scale);
   const beamSteel = buildBeamCrossSectionSteelGeometry({
@@ -509,6 +490,15 @@ const Rc05BeamSectionDetail: React.FC<{
     stirrupLegs,
     inConfinementZone,
   });
+  const { barLayout } = beamSteel;
+  const yTop1 = oy + (h - barLayout.yTop1) * scale;
+  const yTop2 = oy + (h - barLayout.yTop2) * scale;
+  const yBot1 = oy + (h - barLayout.yBot1) * scale;
+  const yBot2 = oy + (h - barLayout.yBot2) * scale;
+  const top1Xs = barLayout.top1Xs.map((x) => ox + x * scale);
+  const top2Xs = barLayout.top2Xs.map((x) => ox + x * scale);
+  const bot1Xs = barLayout.bot1Xs.map((x) => ox + x * scale);
+  const bot2Xs = barLayout.bot2Xs.map((x) => ox + x * scale);
   const uStirrupPath = primitivesToSvgPath(beamSteel.uStirrup, ox, oy, h, scale);
   const capTiePath = primitivesToSvgPath(beamSteel.capTie, ox, oy, h, scale);
   const crosstiesPath =
