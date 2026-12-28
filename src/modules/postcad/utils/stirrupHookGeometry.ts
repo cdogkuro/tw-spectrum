@@ -145,6 +145,29 @@ export function pickInteriorBarIndices(totalBarsOnFace: number, tieCount: number
 }
 
 /**
+ * 規範 §25.3.2（表 25.3.2）箍筋與繫筋之最小內彎半徑 r_i：
+ * - D10～D16（#3～#5）：內彎直徑 4*d_st → r_i = 2*d_st
+ * - D19～D25（#6～#8）：內彎直徑 6*d_st → r_i = 3*d_st
+ */
+export function calcStirrupInsideBendRadiusCm(stirrupDbCm: number): number {
+  const dst = Math.max(0, stirrupDbCm);
+  return dst <= 1.65 ? 2 * dst : 3 * dst;
+}
+
+/**
+ * 角隅主筋受箍筋 90° 轉角內彎半徑 r_i（§25.3.2）擠壓產生之單側內縮量 δ_bend (cm)：
+ * 當主筋半徑 r_b = d_b / 2 < r_i 時，角隅主筋緊貼內彎圓弧 45° 對角處，其圓心相對直段內緣內縮：
+ *   δ_bend = (1 - 1/√2) * (r_i - r_b) ≈ 0.2929 * (r_i - r_b)
+ * 每側可用寬度扣除 (cover + d_st + δ_bend)，使單排上限與淨間距計算更保守精確。
+ */
+export function calcStirrupCornerBarInsetCm(stirrupDbCm: number, mainDbCm: number): number {
+  const ri = calcStirrupInsideBendRadiusCm(stirrupDbCm);
+  const rb = Math.max(0, mainDbCm) / 2;
+  if (rb >= ri) return 0;
+  return Number(((1 - INV_SQRT2) * (ri - rb)).toFixed(3));
+}
+
+/**
  * Evaluate lateral support compliance along a single perimeter face of a beam or column per
  * Taiwan 112 Concrete Code §18.6.4.2 / §18.7.5.2 / §25.7.2.3:
  * - Corner bars (0 and n-1) are laterally supported by outer closed hoop corners (included angle <= 135°).
@@ -164,7 +187,11 @@ export function evaluateRowLateralSupport(params: {
 }): RowLateralSupportEval {
   const { faceWidthCm, coverCm, stirrupDbCm, mainDbCm, barCount, providedLegs, maxHxCm } = params;
   const n = Math.max(2, Math.round(barCount));
-  const ctcSpan = Math.max(0, faceWidthCm - 2 * (coverCm + stirrupDbCm + mainDbCm / 2));
+  const bendInset = calcStirrupCornerBarInsetCm(stirrupDbCm, mainDbCm);
+  const ctcSpan = Math.max(
+    0,
+    faceWidthCm - 2 * (coverCm + stirrupDbCm + bendInset + mainDbCm / 2)
+  );
 
   if (n <= 2) {
     const clearSpacing = Math.max(0, ctcSpan - mainDbCm);

@@ -348,7 +348,7 @@ export const GeneralNotesCadView: React.FC<{
                 <li>4. 梁頂層主筋錨定於邊柱時須設 90° 向下標準彎鉤，伸入柱核心區並滿足 Ldh 規定。</li>
                 <li>5. 柱端圍束區 lo = max(Ln/6, 柱大邊, 50 cm)，每隔一根主筋受支撐且水平支撐間距 hx ≤ 35 cm、無支承淨距 ≤ 15 cm。</li>
                 <li>
-                  6. 鋼筋最小淨間距（規範 25.2.1～25.2.3，dagg = {getMaxAggSizeCm(params).toFixed(2)} cm）：梁同層水平淨間距 ≥ max(2.5 cm, db, 4/3 dagg)，排不下自動排第二排並直接對齊下層主筋、層間淨距 ≥ 2.5 cm；柱縱向主筋淨距 ≥ max(4.0 cm, 1.5 db, 4/3 dagg)，外排排不下自動排內排。
+                  6. 鋼筋最小淨間距（規範 25.2.1～25.2.3，dagg = {getMaxAggSizeCm(params).toFixed(2)} cm，並計入規範 25.3.2 箍筋轉角內彎半徑內縮量）：梁同層水平淨間距 ≥ max(2.5 cm, db, 4/3 dagg)，排不下自動排第二排並直接對齊下層主筋、層間淨距 ≥ 2.5 cm；柱縱向主筋淨距 ≥ max(4.0 cm, 1.5 db, 4/3 dagg)，外排排不下自動排內排。
                 </li>
               </ul>
             </div>
