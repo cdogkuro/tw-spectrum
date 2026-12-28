@@ -42,6 +42,7 @@ import {
   buildMergedStoryBeamDesigns,
   buildRebarDesignFromMidas,
   buildStackedBeamElevationRows,
+  calcBeamLayerCtcSpacingCm,
   ColumnRebarDesignResult,
   computeBeamStirrupEndZoneCm,
   computeGirderCutoffPlan,
@@ -53,6 +54,7 @@ import {
   getBeamDetailingRatios,
   getGoverningEnvelopeResults,
   isTopRoofStory,
+  pickAlignedLayer2Xs,
   STIRRUP_SPACING_CANDIDATES_CM,
 } from '../utils/twConcreteCode';
 import { BeamDetailingSettingsModal } from './BeamDetailingSettingsModal';
@@ -141,21 +143,23 @@ const BeamSectionSvg: React.FC<{
   const rBot2 = (dBot2 / 2) * 1.05;
   const seatPad = 0.3;
 
-  const renderRow = (count: number, yCm: number, rBar: number, keyPrefix: string) => {
-    if (count <= 0) return null;
+  const getRowXs = (count: number, rBar: number): number[] => {
+    if (count <= 0) return [];
     const xStart = ox + inset + rBar + seatPad;
     const xEnd = ox + b - inset - rBar - seatPad;
-    return Array.from({ length: count }).map((_, i) => {
-      const cx =
-        count > 1 && xEnd > xStart ? xStart + ((xEnd - xStart) * i) / (count - 1) : ox + b / 2;
-      return <circle key={`${keyPrefix}-${i}`} cx={cx} cy={yCm} r={rBar} fill="#ff0000" stroke="none" />;
-    });
+    if (count === 1 || xEnd <= xStart) return [ox + b / 2];
+    return Array.from({ length: count }, (_, i) => xStart + ((xEnd - xStart) * i) / (count - 1));
   };
 
   const yTop1 = oy + inset + rTop1 + seatPad;
-  const yTop2 = yTop1 + Math.max(4.5, dTop1 * 1.85);
+  const yTop2 = yTop1 + calcBeamLayerCtcSpacingCm(dTop1, dTop2);
   const yBot1 = oy + h - inset - rBot1 - seatPad;
-  const yBot2 = yBot1 - Math.max(4.5, dBot1 * 1.85);
+  const yBot2 = yBot1 - calcBeamLayerCtcSpacingCm(dBot1, dBot2);
+
+  const top1Xs = getRowXs(zone.topLayers[0], rTop1);
+  const top2Xs = pickAlignedLayer2Xs(top1Xs, zone.topLayers[1]);
+  const bot1Xs = getRowXs(zone.botLayers[0], rBot1);
+  const bot2Xs = pickAlignedLayer2Xs(bot1Xs, zone.botLayers[1]);
 
   const yDimBot = oy + h + dimBotOff;
   const xDimRightExt = ox + b + slabExt + extGap;
@@ -220,13 +224,21 @@ const BeamSectionSvg: React.FC<{
           </g>
         )}
 
-        {/* Bright red solid filled longitudinal main bars */}
+        {/* Bright red solid filled longitudinal main bars (Layer 2 vertically aligned with Layer 1 per §25.2.2) */}
         {layers.main && (
           <g>
-            {renderRow(zone.topLayers[0], yTop1, rTop1, 't1')}
-            {renderRow(zone.topLayers[1], yTop2, rTop2, 't2')}
-            {renderRow(zone.botLayers[0], yBot1, rBot1, 'b1')}
-            {renderRow(zone.botLayers[1], yBot2, rBot2, 'b2')}
+            {top1Xs.map((cx, i) => (
+              <circle key={`t1-${i}`} cx={cx} cy={yTop1} r={rTop1} fill="#ff0000" stroke="none" />
+            ))}
+            {top2Xs.map((cx, i) => (
+              <circle key={`t2-${i}`} cx={cx} cy={yTop2} r={rTop2} fill="#ff0000" stroke="none" />
+            ))}
+            {bot1Xs.map((cx, i) => (
+              <circle key={`b1-${i}`} cx={cx} cy={yBot1} r={rBot1} fill="#ff0000" stroke="none" />
+            ))}
+            {bot2Xs.map((cx, i) => (
+              <circle key={`b2-${i}`} cx={cx} cy={yBot2} r={rBot2} fill="#ff0000" stroke="none" />
+            ))}
             {h > 90 && (
               <>
                 <circle cx={ox + inset + 1.05} cy={oy + h / 2} r={0.75} fill="#ff0000" />
@@ -1314,7 +1326,14 @@ const ColumnCadSheet: React.FC<{
 
         <div className="w-full mt-2 pt-2 border-t border-slate-800/80 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums text-slate-400">
           <div>
-            配置主筋：<span className="text-slate-100">{design.totalBars}-{design.mainBar.size} ({design.astProvided} cm²)</span>
+            配置主筋：
+            <span className="text-slate-100">
+              {design.totalBars}-{design.mainBar.size}
+              {design.innerBarCount && design.innerBarCount > 0
+                ? ` (雙排 外${design.totalBars - design.innerBarCount}+內${design.innerBarCount})`
+                : ''}{' '}
+              ({design.astProvided} cm²)
+            </span>
           </div>
           <div>
             箍筋肢數：<span className="text-emerald-400">{design.legsX}×{design.legsY} 肢 (hx={design.hxCm}cm)</span>

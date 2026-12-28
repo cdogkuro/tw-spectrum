@@ -22,6 +22,7 @@ import {
   deriveConcreteParamsFromModel,
   formatUniqueStrengthLabel,
   getActualMemberSectionCm,
+  getMaxAggSizeCm,
 } from '../utils/twConcreteCode';
 
 /**
@@ -279,6 +280,24 @@ export const GeneralNotesCadView: React.FC<{
               className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
             />
           </label>
+
+          <label className="space-y-1">
+            <span className="block text-[11px] text-slate-400">粗粒料最大粒徑 dagg (cm)</span>
+            <select
+              value={getMaxAggSizeCm(params)}
+              onChange={(e) =>
+                onChangeParams((p) => ({
+                  ...p,
+                  maxAggSizeCm: Number(e.target.value),
+                }))
+              }
+              className="w-full bg-[#090d16] border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+            >
+              <option value={1.25}>1.25 cm (1/2&quot; 四分石)</option>
+              <option value={1.9}>1.90 cm (3/4&quot; 六分石 · 常用)</option>
+              <option value={2.5}>2.50 cm (1&quot; 八分石)</option>
+            </select>
+          </label>
         </div>
       </div>
 
@@ -328,6 +347,9 @@ export const GeneralNotesCadView: React.FC<{
                 </li>
                 <li>4. 梁頂層主筋錨定於邊柱時須設 90° 向下標準彎鉤，伸入柱核心區並滿足 Ldh 規定。</li>
                 <li>5. 柱端圍束區 lo = max(Ln/6, 柱大邊, 50 cm)，每隔一根主筋受支撐且水平支撐間距 hx ≤ 35 cm、無支承淨距 ≤ 15 cm。</li>
+                <li>
+                  6. 鋼筋最小淨間距（規範 25.2.1～25.2.3，dagg = {getMaxAggSizeCm(params).toFixed(2)} cm）：梁同層水平淨間距 ≥ max(2.5 cm, db, 4/3 dagg)，排不下自動排第二排並直接對齊下層主筋、層間淨距 ≥ 2.5 cm；柱縱向主筋淨距 ≥ max(4.0 cm, 1.5 db, 4/3 dagg)，外排排不下自動排內排。
+                </li>
               </ul>
             </div>
           </div>
@@ -1729,6 +1751,9 @@ export const ColumnScheduleCadView: React.FC<{
                         fontFamily="'Times New Roman', JetBrains Mono, serif"
                       >
                         {design.b}x{design.h} · {design.totalBars}-{design.mainBar.metricName}
+                        {design.innerBarCount && design.innerBarCount > 0
+                          ? ` (${design.totalBars - design.innerBarCount}+${design.innerBarCount})`
+                          : ''}
                       </text>
                       <text
                         x={x0 + colW / 2}
