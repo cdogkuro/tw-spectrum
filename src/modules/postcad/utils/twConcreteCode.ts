@@ -690,7 +690,8 @@ export function pickAlignedLayer2Xs(layer1Xs: number[], layer2Count: number): nu
     return Array.from({ length: n2 }, (_, i) => xStart + ((xEnd - xStart) * i) / (n2 - 1));
   }
   if (n2 === 1) {
-    return [layer1Xs[Math.floor(n1 / 2)]];
+    // 單支第 2 排主筋實務上靠旁配置於外側角隅主筋正上／下方，便於綁紮於側邊箍筋
+    return [layer1Xs[0]];
   }
 
   const pickedIndices: number[] = [];
@@ -719,6 +720,95 @@ export function pickAlignedLayer2Xs(layer1Xs: number[], layer2Count: number): nu
   }
   pickedIndices.sort((a, b) => a - b);
   return pickedIndices.map((idx) => layer1Xs[idx]);
+}
+
+/**
+ * In a beam 2h confinement zone (§18.6.4.2), whenever one face's Layer-1 bars require more interior
+ * vertical crossties than the opposite face has interior Layer-1 bars to anchor onto (e.g., Top 6-D25
+ * vs Bottom 3-D25 where Bottom only has 1 interior bar while 6-D25 needs 2 crossties), shift the
+ * minimum number of excess bars from Layer 1 down to Layer 2 (靠旁, keeping Layer 2 <= Layer 1)
+ * so every required vertical crosstie cleanly engages real longitudinal bars at BOTH top and bottom.
+ */
+export function balanceBeamZoneLayersForCrosstieSupport(
+  zone: BeamZoneRebar,
+  b: number,
+  cover: number,
+  stirrupDb: number,
+  dOuter: number,
+  fc: number,
+  fy: number
+): BeamZoneRebar {
+  const shiftSideToMatchOpp = (
+    curLayers: [number, number],
+    curDb: number,
+    oppL1Count: number
+  ): [number, number] => {
+    const [curL1, curL2] = curLayers;
+    const oppInterior = Math.max(0, Math.round(oppL1Count) - 2);
+    const curEval = evaluateRowLateralSupport({
+      faceWidthCm: b,
+      coverCm: cover,
+      stirrupDbCm: stirrupDb,
+      mainDbCm: curDb,
+      barCount: curL1,
+    });
+    if (curEval.minRequiredInteriorTies <= oppInterior) {
+      return curLayers;
+    }
+
+    // Try shifting the minimum number of bars (1, 2, ...) from Layer 1 to Layer 2 (靠旁)
+    for (let shift = 1; shift <= curL1 - 2; shift++) {
+      const nextL1 = curL1 - shift;
+      const nextL2 = curL2 + shift;
+      if (nextL2 > nextL1) break; // keep §25.2.2 alignment (Layer 2 <= Layer 1)
+      const nextEval = evaluateRowLateralSupport({
+        faceWidthCm: b,
+        coverCm: cover,
+        stirrupDbCm: stirrupDb,
+        mainDbCm: curDb,
+        barCount: nextL1,
+      });
+      if (nextEval.minRequiredInteriorTies <= oppInterior) {
+        return [nextL1, nextL2];
+      }
+    }
+    return curLayers;
+  };
+
+  let nextTopLayers: [number, number] = [...zone.topLayers];
+  let nextBotLayers: [number, number] = [...zone.botLayers];
+
+  if (nextTopLayers[0] >= nextBotLayers[0]) {
+    nextTopLayers = shiftSideToMatchOpp(nextTopLayers, zone.topBar.db, nextBotLayers[0]);
+    nextBotLayers = shiftSideToMatchOpp(nextBotLayers, zone.botBar.db, nextTopLayers[0]);
+  } else {
+    nextBotLayers = shiftSideToMatchOpp(nextBotLayers, zone.botBar.db, nextTopLayers[0]);
+    nextTopLayers = shiftSideToMatchOpp(nextTopLayers, zone.topBar.db, nextBotLayers[0]);
+  }
+
+  if (
+    nextTopLayers[0] === zone.topLayers[0] &&
+    nextTopLayers[1] === zone.topLayers[1] &&
+    nextBotLayers[0] === zone.botLayers[0] &&
+    nextBotLayers[1] === zone.botLayers[1]
+  ) {
+    return zone;
+  }
+
+  const nextTopBar2 = nextTopLayers[1] > 0 ? zone.topBar2 || zone.topBar : zone.topBar2;
+  const nextBotBar2 = nextBotLayers[1] > 0 ? zone.botBar2 || zone.botBar : zone.botBar2;
+  const dEffTop = calcBeamCentroidEffectiveDepth(dOuter, nextTopLayers, zone.topBar, nextTopBar2);
+  const dEffBot = calcBeamCentroidEffectiveDepth(dOuter, nextBotLayers, zone.botBar, nextBotBar2);
+
+  return {
+    ...zone,
+    topLayers: nextTopLayers,
+    topBar2: nextTopBar2,
+    botLayers: nextBotLayers,
+    botBar2: nextBotBar2,
+    phiMnTopKnm: calcPhiMnKnm(zone.topProvided, b, dEffTop, fc, fy),
+    phiMnBotKnm: calcPhiMnKnm(zone.botProvided, b, dEffBot, fc, fy),
+  };
 }
 
 function calcBeamCentroidEffectiveDepth(
@@ -1028,9 +1118,46 @@ export function designConcreteBeam(
     };
   };
 
-  const left = buildZone('左端 (A-A)', leftNeg, leftPos, true);
-  const mid = buildZone('跨中 (B-B)', midNeg, midPos, false);
-  const right = buildZone('右端 (C-C)', rightNeg, rightPos, true);
+  // Plastic hinge confinement zone 2h strictly from column faces along column-to-column clear span Ln
+  const endZoneLengthCm = computeBeamStirrupEndZoneCm({ lengthCm, h }, params, 'girder');
+  const firstStirrupOffsetCm = 5;
+  const fullSpanConfined = 2 * h >= lengthCm / 2;
+
+  const rawLeft = buildZone('左端 (A-A)', leftNeg, leftPos, true);
+  const rawMid = buildZone('跨中 (B-B)', midNeg, midPos, false);
+  const rawRight = buildZone('右端 (C-C)', rightNeg, rightPos, true);
+
+  // If a confined face needs more vertical crossties than the opposite face has interior bars,
+  // shift the minimum excess bar(s) down to Layer 2 (靠旁) so every crosstie engages real bars.
+  const left = balanceBeamZoneLayersForCrosstieSupport(
+    rawLeft,
+    b,
+    params.cover,
+    stirrupBar.db,
+    d,
+    params.fc,
+    params.fy
+  );
+  const mid = fullSpanConfined
+    ? balanceBeamZoneLayersForCrosstieSupport(
+        rawMid,
+        b,
+        params.cover,
+        stirrupBar.db,
+        d,
+        params.fc,
+        params.fy
+      )
+    : rawMid;
+  const right = balanceBeamZoneLayersForCrosstieSupport(
+    rawRight,
+    b,
+    params.cover,
+    stirrupBar.db,
+    d,
+    params.fc,
+    params.fy
+  );
 
   // Shear & Confinement Stirrups (規範 18.6.4 & 18.6.5) based on column-to-column clear span Ln
   const vuMaxKn =
@@ -1043,11 +1170,6 @@ export function designConcreteBeam(
   const vcKgfFull = 0.53 * Math.sqrt(params.fc) * b * d;
   const vcEndKgf = params.seismicClass === 'SMRF' ? 0 : vcKgfFull;
   const vsReqKgf = Math.max(0, vuKgf / phiV - vcEndKgf);
-
-  // Plastic hinge confinement zone 2h strictly from column faces along column-to-column clear span Ln
-  const endZoneLengthCm = computeBeamStirrupEndZoneCm({ lengthCm, h }, params, 'girder');
-  const firstStirrupOffsetCm = 5;
-  const fullSpanConfined = 2 * h >= lengthCm / 2;
 
   // Compute exact 2h-zone lateral support legs per 規範 18.6.4.2 (every corner & alternate bar supported, <= 135°, clear <= 15 cm)
   const leftLatReq = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, left);
@@ -1956,19 +2078,49 @@ function buildBeamFromMidasRebar(
     };
   };
 
-  const left = buildZoneFromMidas('I 端 (A-A)', midas.iSection, mLeft, mLeft * 0.5);
-  const mid = buildZoneFromMidas('跨中 (B-B)', midas.mSection, mMid * 0.35, mMid);
-  const right = buildZoneFromMidas('J 端 (C-C)', midas.jSection, mRight, mRight * 0.5);
+  // Enforce 規範 18.6.4.2 lateral support within 2h beam end zones (every alternate bar supported, <= 135°, clear <= 15 cm)
+  const firstStirrupOffsetCm = 5;
+  const endZoneLengthCm = computeBeamStirrupEndZoneCm({ lengthCm, h }, params, 'girder');
+  const fullSpanConfined = 2 * h >= lengthCm / 2;
+
+  const rawLeft = buildZoneFromMidas('I 端 (A-A)', midas.iSection, mLeft, mLeft * 0.5);
+  const rawMid = buildZoneFromMidas('跨中 (B-B)', midas.mSection, mMid * 0.35, mMid);
+  const rawRight = buildZoneFromMidas('J 端 (C-C)', midas.jSection, mRight, mRight * 0.5);
+
+  const left = balanceBeamZoneLayersForCrosstieSupport(
+    rawLeft,
+    b,
+    params.cover,
+    stirrupBar.db,
+    d,
+    params.fc,
+    params.fy
+  );
+  const mid = fullSpanConfined
+    ? balanceBeamZoneLayersForCrosstieSupport(
+        rawMid,
+        b,
+        params.cover,
+        stirrupBar.db,
+        d,
+        params.fc,
+        params.fy
+      )
+    : rawMid;
+  const right = balanceBeamZoneLayersForCrosstieSupport(
+    rawRight,
+    b,
+    params.cover,
+    stirrupBar.db,
+    d,
+    params.fc,
+    params.fy
+  );
 
   const vuMaxKn = Math.abs(force?.maxV2 ?? 0);
   const phiV = 0.75;
   const vcKgfFull = 0.53 * Math.sqrt(params.fc) * b * d;
   const vcEndKgf = params.seismicClass === 'SMRF' ? 0 : vcKgfFull;
-
-  // Enforce 規範 18.6.4.2 lateral support within 2h beam end zones (every alternate bar supported, <= 135°, clear <= 15 cm)
-  const firstStirrupOffsetCm = 5;
-  const endZoneLengthCm = computeBeamStirrupEndZoneCm({ lengthCm, h }, params, 'girder');
-  const fullSpanConfined = 2 * h >= lengthCm / 2;
   const leftLatReq = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, left);
   const rightLatReq = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, right);
   const midLatReq = fullSpanConfined

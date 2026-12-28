@@ -183,7 +183,8 @@ function pickAlignedSubsetXs(layer1Xs: number[], layer2Count: number): number[] 
     return Array.from({ length: n2 }, (_, i) => xStart + ((xEnd - xStart) * i) / (n2 - 1));
   }
   if (n2 === 1) {
-    return [layer1Xs[Math.floor(n1 / 2)]];
+    // 單支第 2 排主筋實務上須靠旁綁紮固定於側邊箍筋（對齊外側角隅主筋）
+    return [layer1Xs[0]];
   }
   const picked: number[] = [];
   const pairs = Math.floor(n2 / 2);
@@ -534,10 +535,11 @@ export function buildHorizontalCrosstie(
 
 /**
  * Build a standard seismic vertical crosstie tying Bottom bar `(xM, yB)` and Top bar `(xM, yT)`:
- * - `hook135Side === 'top'`: shank runs along left (`xM - rTie`), top end wraps CW 135° down-right into core,
- *   bottom end wraps CCW 90° straight right along the outside of the bottom bar.
- * - `hook135Side === 'bottom'`: shank runs along right (`xM + rTie`), bottom end wraps CW 135° up-left into core,
- *   top end wraps CCW 90° straight left along the outside of the top bar.
+ * - `hook135Side === 'top'` (ALWAYS used for beams in field practice — 135° on top, 90° on bottom):
+ *   - `shankSide === 'left'` (default): shank along `xM - rTie`, top 135° kicks down-right into core, bottom 90° points right.
+ *   - `shankSide === 'right'`: horizontal mirror — shank along `xM + rTie`, top 135° kicks down-left into core, bottom 90° points left.
+ * - `hook135Side === 'bottom'` (used for alternating column vertical crossties):
+ *   shank runs along `xM + rTie`, bottom 135° kicks up-left into core, top 90° points left.
  */
 export function buildVerticalCrosstie(
   xM: number,
@@ -545,23 +547,38 @@ export function buildVerticalCrosstie(
   yT: number,
   rTie: number,
   hookLen: number,
-  hook135Side: 'top' | 'bottom'
+  hook135Side: 'top' | 'bottom',
+  shankSide: 'left' | 'right' = 'left'
 ): SectionPrimitive[] {
   if (yT <= yB || rTie <= 0) return [];
   const prims: SectionPrimitive[] = [];
 
   if (hook135Side === 'top') {
-    // Shank along left side of both bars
-    prims.push(makeLine(xM - rTie, yB, xM - rTie, yT));
-    // Top 135° seismic hook: CW 180° -> 45° (CCW 45° -> 180°), tail pointing (+1, -1)/sqrt(2) into core
-    prims.push(makeArcCCW(xM, yT, rTie, 45, 180));
-    const p135 = pointOnCircle(xM, yT, rTie, 45);
-    prims.push(
-      makeLine(p135.x, p135.y, p135.x + hookLen * INV_SQRT2, p135.y - hookLen * INV_SQRT2)
-    );
-    // Bottom 90° hook: CCW 180° -> 270°, tail pointing (+1, 0) straight right
-    prims.push(makeArcCCW(xM, yB, rTie, 180, 270));
-    prims.push(makeLine(xM, yB - rTie, xM + hookLen, yB - rTie));
+    if (shankSide === 'right') {
+      // Shank along right side of both bars (horizontal mirror — still 135° at top, 90° at bottom!)
+      prims.push(makeLine(xM + rTie, yB, xM + rTie, yT));
+      // Top 135° seismic hook: CCW 0° -> 135°, tail pointing (-1, -1)/sqrt(2) down-left into core
+      prims.push(makeArcCCW(xM, yT, rTie, 0, 135));
+      const p135 = pointOnCircle(xM, yT, rTie, 135);
+      prims.push(
+        makeLine(p135.x, p135.y, p135.x - hookLen * INV_SQRT2, p135.y - hookLen * INV_SQRT2)
+      );
+      // Bottom 90° hook: CW 0° -> 270° (CCW 270° -> 360°), tail pointing (-1, 0) straight left
+      prims.push(makeArcCCW(xM, yB, rTie, 270, 360));
+      prims.push(makeLine(xM, yB - rTie, xM - hookLen, yB - rTie));
+    } else {
+      // Shank along left side of both bars
+      prims.push(makeLine(xM - rTie, yB, xM - rTie, yT));
+      // Top 135° seismic hook: CW 180° -> 45° (CCW 45° -> 180°), tail pointing (+1, -1)/sqrt(2) down-right into core
+      prims.push(makeArcCCW(xM, yT, rTie, 45, 180));
+      const p135 = pointOnCircle(xM, yT, rTie, 45);
+      prims.push(
+        makeLine(p135.x, p135.y, p135.x + hookLen * INV_SQRT2, p135.y - hookLen * INV_SQRT2)
+      );
+      // Bottom 90° hook: CCW 180° -> 270°, tail pointing (+1, 0) straight right
+      prims.push(makeArcCCW(xM, yB, rTie, 180, 270));
+      prims.push(makeLine(xM, yB - rTie, xM + hookLen, yB - rTie));
+    }
   } else {
     // Shank along right side of both bars
     prims.push(makeLine(xM + rTie, yB, xM + rTie, yT));
@@ -772,9 +789,13 @@ export function buildBeamCrossSectionSteelGeometry(params: {
     const vertTieGap = Math.min(inset * 0.45, capGap + Math.max(0.38, stirrupDb * 0.32));
     const rVertTie = Math.max(rTopWrap, rBotWrap) + vertTieGap;
 
+    const totalVertTies = barLayout.tiedColumnXs.length;
     barLayout.tiedColumnXs.forEach((xM, idx) => {
-      const hook135Side: 'top' | 'bottom' = idx % 2 === 0 ? 'top' : 'bottom';
-      crossties.push(...buildVerticalCrosstie(xM, cyB, cyT, rVertTie, hookLen, hook135Side));
+      // 實務施工規範：梁垂直繫筋一律以上端 135° 彎勾勾上層筋、下端 90° 彎勾勾下層筋；
+      // 多支繫筋時左右對稱鏡像使 135° 彎勾皆向梁核心內折、90° 彎勾向內平貼下層筋。
+      const shankSide: 'left' | 'right' =
+        totalVertTies >= 2 && idx >= totalVertTies / 2 ? 'right' : 'left';
+      crossties.push(...buildVerticalCrosstie(xM, cyB, cyT, rVertTie, hookLen, 'top', shankSide));
     });
   }
 
