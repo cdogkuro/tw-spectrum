@@ -1256,16 +1256,16 @@ const ColumnCadSheet: React.FC<{
               fill="#0f172a"
               fillOpacity="0.7"
               stroke="#e2e8f0"
-              strokeWidth="1.6"
+              strokeWidth="0.85"
             />
           )}
 
           {layers.stirrup && (
             <g stroke="#22c55e" fill="none" strokeLinecap="round" strokeLinejoin="round">
               {/* Outer closed seismic hoop with dual 135° hooks */}
-              <path d={colOuterHoopPath} strokeWidth="1.45" />
+              <path d={colOuterHoopPath} strokeWidth="0.75" />
               {/* Interior alternating 135°/90° crossties engaging exact longitudinal bars */}
-              {colCrosstiesPath && <path d={colCrosstiesPath} strokeWidth="1.25" />}
+              {colCrosstiesPath && <path d={colCrosstiesPath} strokeWidth="0.65" />}
             </g>
           )}
 
@@ -1278,15 +1278,14 @@ const ColumnCadSheet: React.FC<{
                   cy={pad + (design.h - pt.y) * scale}
                   r={barR}
                   fill="#22d3ee"
-                  stroke="#083344"
-                  strokeWidth="1"
+                  stroke="none"
                 />
               ))}
             </g>
           )}
 
           {layers.dim && (
-            <g stroke="#facc15" strokeWidth="0.95">
+            <g stroke="#facc15" strokeWidth="0.6">
               <line x1={pad} y1={pad + drawH + 16} x2={pad + drawW} y2={pad + drawH + 16} />
               <line x1={pad} y1={pad + drawH + 4} x2={pad} y2={pad + drawH + 20} />
               <line x1={pad + drawW} y1={pad + drawH + 4} x2={pad + drawW} y2={pad + drawH + 20} />

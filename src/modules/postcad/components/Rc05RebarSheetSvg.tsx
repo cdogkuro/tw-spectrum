@@ -184,11 +184,12 @@ const BreakLineV: React.FC<{
   y1: number;
   y2: number;
   stroke: string;
-}> = ({ x, y1, y2, stroke }) => {
+  strokeWidth?: number;
+}> = ({ x, y1, y2, stroke, strokeWidth = 1.0 }) => {
   const mid = (y1 + y2) / 2;
   const z = 5.5;
   const d = `M ${x} ${y1 - 6} L ${x} ${mid - 7} L ${x - z} ${mid - 2.5} L ${x + z} ${mid + 2.5} L ${x} ${mid + 7} L ${x} ${y2 + 6}`;
-  return <path d={d} fill="none" stroke={stroke} strokeWidth="1.0" />;
+  return <path d={d} fill="none" stroke={stroke} strokeWidth={strokeWidth} />;
 };
 
 /** RC05 Horizontal Dimension Line with solid triangular arrowheads */
@@ -201,6 +202,7 @@ const DimH: React.FC<{
   subLabel?: string;
   labelAbove?: boolean;
   compact?: boolean;
+  strokeWidth?: number;
   pal: Palette;
   showDim: boolean;
   showText: boolean;
@@ -213,6 +215,7 @@ const DimH: React.FC<{
   subLabel,
   labelAbove = true,
   compact = false,
+  strokeWidth = 0.75,
   pal,
   showDim,
   showText,
@@ -229,7 +232,7 @@ const DimH: React.FC<{
   return (
     <g>
       {showDim && (
-        <g stroke={pal.dim} strokeWidth="0.75" fill={pal.dim}>
+        <g stroke={pal.dim} strokeWidth={strokeWidth} fill={pal.dim}>
           {/* Extension lines */}
           <line x1={x1} y1={yExtStart} x2={x1} y2={yDim + dir * 6} />
           <line x1={x2} y1={yExtStart} x2={x2} y2={yDim + dir * 6} />
@@ -273,6 +276,7 @@ const DimV: React.FC<{
   subLabel?: string;
   labelLeft?: boolean;
   compact?: boolean;
+  strokeWidth?: number;
   pal: Palette;
   showDim: boolean;
   showText: boolean;
@@ -285,6 +289,7 @@ const DimV: React.FC<{
   subLabel,
   labelLeft = true,
   compact = false,
+  strokeWidth = 0.75,
   pal,
   showDim,
   showText,
@@ -299,7 +304,7 @@ const DimV: React.FC<{
   return (
     <g>
       {showDim && (
-        <g stroke={pal.dim} strokeWidth="0.75" fill={pal.dim}>
+        <g stroke={pal.dim} strokeWidth={strokeWidth} fill={pal.dim}>
           <line x1={xExtStart} y1={y1} x2={xDim + dir * 6} y2={y1} />
           <line x1={xExtStart} y1={y2} x2={xDim + dir * 6} y2={y2} />
           <line x1={xDim} y1={y1} x2={xDim} y2={y2} />
@@ -3895,6 +3900,15 @@ const Rc05ColumnContent: React.FC<{
       : '';
   const barR = Math.max(1.5, (design.mainBar.db / 2) * secScale);
   const colCoverPx = Math.max(2, (params.cover + design.stirrupBar.db / 2) * elevScaleX);
+  const swScale = Math.max(0.14, Math.min(1.8, (pxPerCm / 0.8323) * 0.72));
+  const swElevConc = 0.9 * swScale;
+  const swElevStirrup = 0.62 * swScale;
+  const swElevRebar = 1.05 * swScale;
+  const swElevLap = 0.82 * swScale;
+  const swElevDim = 0.55 * swScale;
+  const swSecConc = Math.max(0.14, 0.5 * secScale);
+  const swSecHoop = Math.max(0.12, 0.42 * secScale);
+  const swSecTie = Math.max(0.11, 0.36 * secScale);
 
   return (
     <g>
@@ -3904,22 +3918,22 @@ const Rc05ColumnContent: React.FC<{
       {layers.conc && (
         <g>
           {/* Top & Bottom Beam-Column Joint stubs */}
-          <rect x={elevX - jointExt} y={elevY - jointH} width={elevW + jointExt * 2} height={jointH} fill={pal.concFill} stroke={pal.conc} strokeWidth="1.3" />
-          <BreakLineV x={elevX - jointExt} y1={elevY - jointH} y2={elevY} stroke={pal.conc} />
-          <BreakLineV x={elevX + elevW + jointExt} y1={elevY - jointH} y2={elevY} stroke={pal.conc} />
+          <rect x={elevX - jointExt} y={elevY - jointH} width={elevW + jointExt * 2} height={jointH} fill={pal.concFill} stroke={pal.conc} strokeWidth={swElevConc} />
+          <BreakLineV x={elevX - jointExt} y1={elevY - jointH} y2={elevY} stroke={pal.conc} strokeWidth={swElevConc * 0.85} />
+          <BreakLineV x={elevX + elevW + jointExt} y1={elevY - jointH} y2={elevY} stroke={pal.conc} strokeWidth={swElevConc * 0.85} />
 
-          <rect x={elevX - jointExt} y={elevY + elevH} width={elevW + jointExt * 2} height={jointH} fill={pal.concFill} stroke={pal.conc} strokeWidth="1.3" />
-          <BreakLineV x={elevX - jointExt} y1={elevY + elevH} y2={elevY + elevH + jointH} stroke={pal.conc} />
-          <BreakLineV x={elevX + elevW + jointExt} y1={elevY + elevH} y2={elevY + elevH + jointH} stroke={pal.conc} />
+          <rect x={elevX - jointExt} y={elevY + elevH} width={elevW + jointExt * 2} height={jointH} fill={pal.concFill} stroke={pal.conc} strokeWidth={swElevConc} />
+          <BreakLineV x={elevX - jointExt} y1={elevY + elevH} y2={elevY + elevH + jointH} stroke={pal.conc} strokeWidth={swElevConc * 0.85} />
+          <BreakLineV x={elevX + elevW + jointExt} y1={elevY + elevH} y2={elevY + elevH + jointH} stroke={pal.conc} strokeWidth={swElevConc * 0.85} />
 
           {/* Column Shaft */}
-          <rect x={elevX} y={elevY} width={elevW} height={elevH} fill={pal.concFill} stroke={pal.conc} strokeWidth="1.4" />
+          <rect x={elevX} y={elevY} width={elevW} height={elevH} fill={pal.concFill} stroke={pal.conc} strokeWidth={swElevConc} />
         </g>
       )}
 
       {/* Column Hoops */}
       {layers.stirrup && (
-        <g stroke={pal.stirrup} strokeWidth="0.85">
+        <g stroke={pal.stirrup} strokeWidth={swElevStirrup}>
           {hoopYs.map((hy, i) => (
             <line key={i} x1={elevX + colCoverPx} y1={elevY + hy} x2={elevX + elevW - colCoverPx} y2={elevY + hy} />
           ))}
@@ -3931,14 +3945,14 @@ const Rc05ColumnContent: React.FC<{
 
       {/* Vertical Main Bars + Mid-height Lap Splice */}
       {layers.rebar && (
-        <g stroke={pal.rebar} strokeWidth="1.65">
+        <g stroke={pal.rebar} strokeWidth={swElevRebar}>
           {uniqueXs.map((bx, i) => {
             const px = elevX + bx * elevScaleX;
             return (
               <g key={i}>
                 <line x1={px} y1={elevY - jointH * 0.9} x2={px} y2={elevY + elevH + jointH * 0.9} />
                 {/* Lap splice offset bar in middle 1/2 H */}
-                <line x1={px + Math.max(2.5, 2.8 * elevScaleX)} y1={lapTopY} x2={px + Math.max(2.5, 2.8 * elevScaleX)} y2={lapBotY} strokeWidth="1.15" />
+                <line x1={px + Math.max(2.5, 2.8 * elevScaleX)} y1={lapTopY} x2={px + Math.max(2.5, 2.8 * elevScaleX)} y2={lapBotY} strokeWidth={swElevLap} />
               </g>
             );
           })}
@@ -3954,6 +3968,7 @@ const Rc05ColumnContent: React.FC<{
         label={`圍束區 lo=${design.loCm}cm`}
         subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm`}
         labelLeft={false}
+        strokeWidth={swElevDim}
         pal={pal}
         showDim={layers.dim}
         showText={layers.text}
@@ -3966,6 +3981,7 @@ const Rc05ColumnContent: React.FC<{
         label={`中央非圍束區 (${design.stirrupBar.size}@${design.stirrupSpacingMidCm}cm)`}
         subLabel="主筋搭接範圍 (柱中央 1/2 淨高內)"
         labelLeft={false}
+        strokeWidth={swElevDim}
         pal={pal}
         showDim={layers.dim}
         showText={layers.text}
@@ -3978,6 +3994,7 @@ const Rc05ColumnContent: React.FC<{
         label={`圍束區 lo=${design.loCm}cm`}
         subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm`}
         labelLeft={false}
+        strokeWidth={swElevDim}
         pal={pal}
         showDim={layers.dim}
         showText={layers.text}
@@ -3989,6 +4006,7 @@ const Rc05ColumnContent: React.FC<{
         xExtStart={elevX - jointExt - 6}
         label={`柱淨高 H=${H}cm`}
         labelLeft={true}
+        strokeWidth={swElevDim}
         pal={pal}
         showDim={layers.dim}
         showText={layers.text}
@@ -3999,6 +4017,7 @@ const Rc05ColumnContent: React.FC<{
         yDim={elevY - jointH - 22}
         yExtStart={elevY - jointH - 4}
         label={`柱寬 b = ${design.b} cm`}
+        strokeWidth={swElevDim}
         pal={pal}
         showDim={layers.dim}
         showText={layers.text}
@@ -4012,11 +4031,11 @@ const Rc05ColumnContent: React.FC<{
             y1={elevY + loPx * 0.6}
             x2={elevX + elevW + 34}
             y2={elevY + loPx * 0.6}
-            strokeWidth="1.4"
+            strokeWidth={0.9 * swScale}
             strokeDasharray="6 3 2 3"
           />
-          <circle cx={elevX - 58} cy={elevY + loPx * 0.6} r={15} strokeWidth="1.5" fill={pal.bg} />
-          <line x1={elevX - 73} y1={elevY + loPx * 0.6} x2={elevX - 43} y2={elevY + loPx * 0.6} strokeWidth="1.15" />
+          <circle cx={elevX - 58} cy={elevY + loPx * 0.6} r={15} strokeWidth={0.95 * swScale} fill={pal.bg} />
+          <line x1={elevX - 73} y1={elevY + loPx * 0.6} x2={elevX - 43} y2={elevY + loPx * 0.6} strokeWidth={0.8 * swScale} />
           <text
             x={elevX - 58}
             y={elevY + loPx * 0.6 - 3.5}
@@ -4066,7 +4085,7 @@ const Rc05ColumnContent: React.FC<{
             height={drawH}
             fill={pal.concFill}
             stroke={pal.conc}
-            strokeWidth="1.35"
+            strokeWidth={swSecConc}
           />
         )}
         {layers.stirrup && (
@@ -4077,13 +4096,13 @@ const Rc05ColumnContent: React.FC<{
             strokeLinejoin="round"
           >
             {/* Outer closed seismic hoop with dual 135° hooks */}
-            <path d={colOuterHoopPath} strokeWidth="1.2" />
+            <path d={colOuterHoopPath} strokeWidth={swSecHoop} />
             {/* Interior alternating 135°/90° crossties engaging exact longitudinal bars */}
-            {colCrosstiesPath && <path d={colCrosstiesPath} strokeWidth="1.05" />}
+            {colCrosstiesPath && <path d={colCrosstiesPath} strokeWidth={swSecTie} />}
           </g>
         )}
         {layers.rebar && (
-          <g fill={pal.rebar} stroke={pal.bg} strokeWidth="0.85">
+          <g fill={pal.rebar} stroke="none">
             {design.barCoords.map((pt, i) => (
               <circle
                 key={i}
@@ -4101,6 +4120,7 @@ const Rc05ColumnContent: React.FC<{
           yExtStart={secOy + drawH + 4}
           label={`b = ${design.b} cm`}
           labelAbove={false}
+          strokeWidth={swElevDim}
           pal={pal}
           showDim={layers.dim}
           showText={layers.text}
@@ -4112,6 +4132,7 @@ const Rc05ColumnContent: React.FC<{
           xExtStart={secOx - 4}
           label={`h = ${design.h}`}
           labelLeft={true}
+          strokeWidth={swElevDim}
           pal={pal}
           showDim={layers.dim}
           showText={layers.text}
