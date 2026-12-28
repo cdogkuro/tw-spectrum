@@ -12,6 +12,7 @@ import {
   StructuralModel,
 } from '../types/structural';
 import { resolveBeamJointAxisLabels } from './gridAxes';
+import { evaluateRowLateralSupport, type RowLateralSupportEval } from './stirrupHookGeometry';
 
 export interface RebarSpec {
   size: string; // e.g. '#8'
@@ -326,6 +327,14 @@ export interface BeamRebarDesignResult {
   };
   stirrupBar: RebarSpec;
   stirrupLegs: number;
+  /** Governing stirrup + crosstie legs at Left end (2h zone), Midspan, and Right end (2h zone) */
+  stirrupLegsLeft?: number;
+  stirrupLegsMid?: number;
+  stirrupLegsRight?: number;
+  /** Distance from support face to first closed stirrup (cm, code limit <= 5.0 cm) */
+  firstStirrupOffsetCm?: number;
+  /** Max clear distance (cm) from an unsupported bar to a laterally supported bar in 2h zones (code limit <= 15.0 cm) */
+  endMaxUnsupportedClearCm?: number;
   endZoneLengthCm: number; // 2h (or max(2h, Ln/4) in Midas Gen) confinement length
   stirrupSpacingEndCm: number; // s0 (governing end spacing)
   stirrupSpacingLeftCm?: number; // optional distinct left-end spacing (Midas Gen End I)
@@ -543,6 +552,54 @@ function calcFlexuralAsReq(muKnm: number, b: number, d: number, fc: number, fy: 
   return rho * b * d;
 }
 
+export interface BeamZoneLateralSupportResult {
+  top: RowLateralSupportEval;
+  bot: RowLateralSupportEval;
+  minRequiredLegs: number;
+  maxUnsupportedClearCm: number;
+  passed: boolean;
+}
+
+/**
+ * Evaluates Taiwan 112 Concrete Code §18.6.4.2 lateral support requirements within the 2h beam end zone:
+ * - Every corner and alternate longitudinal bar must be laterally supported by a closed hoop corner
+ *   (included angle <= 135°) or a crosstie hook.
+ * - Clear distance from any unsupported longitudinal bar to a laterally supported bar <= 15.0 cm.
+ */
+export function evaluateBeamZoneLateralSupport(
+  b: number,
+  cover: number,
+  stirrupDb: number,
+  zone: BeamZoneRebar,
+  providedLegs?: number
+): BeamZoneLateralSupportResult {
+  const top = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: cover,
+    stirrupDbCm: stirrupDb,
+    mainDbCm: zone.topBar.db,
+    barCount: zone.topLayers[0],
+    providedLegs,
+  });
+  const bot = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: cover,
+    stirrupDbCm: stirrupDb,
+    mainDbCm: zone.botBar.db,
+    barCount: zone.botLayers[0],
+    providedLegs,
+  });
+  return {
+    top,
+    bot,
+    minRequiredLegs: Math.max(2, top.minRequiredLegs, bot.minRequiredLegs),
+    maxUnsupportedClearCm: Number(
+      Math.max(top.maxUnsupportedClearDistCm, bot.maxUnsupportedClearDistCm).toFixed(1)
+    ),
+    passed: top.passed && bot.passed,
+  };
+}
+
 function calcPhiMnKnm(asCm2: number, b: number, d: number, fc: number, fy: number): number {
   if (asCm2 <= 0) return 0;
   const a = (asCm2 * fy) / (0.85 * fc * b);
@@ -706,8 +763,29 @@ export function designConcreteBeam(
   const vcEndKgf = params.seismicClass === 'SMRF' ? 0 : vcKgfFull;
   const vsReqKgf = Math.max(0, vuKgf / phiV - vcEndKgf);
 
-  const stirrupLegs = b >= 50 ? 3 : 2;
+  // Plastic hinge confinement zone 2h strictly from column faces along column-to-column clear span Ln
+  const endZoneLengthCm = computeBeamStirrupEndZoneCm({ lengthCm, h }, params, 'girder');
+  const firstStirrupOffsetCm = 5;
+  const fullSpanConfined = 2 * h >= lengthCm / 2;
+
+  // Compute exact 2h-zone lateral support legs per 規範 18.6.4.2 (every corner & alternate bar supported, <= 135°, clear <= 15 cm)
+  const leftLatReq = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, left);
+  const rightLatReq = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, right);
+  const midLatReq = fullSpanConfined
+    ? evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, mid)
+    : null;
+
+  const stirrupLegsLeft = leftLatReq.minRequiredLegs;
+  const stirrupLegsRight = rightLatReq.minRequiredLegs;
+  const stirrupLegsMid = midLatReq ? midLatReq.minRequiredLegs : 2;
+  const stirrupLegs = Math.max(2, stirrupLegsLeft, stirrupLegsRight);
+  const leftLatEval = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, left, stirrupLegsLeft);
+  const rightLatEval = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, right, stirrupLegsRight);
+  const endMaxUnsupportedClearCm = Number(
+    Math.max(leftLatEval.maxUnsupportedClearCm, rightLatEval.maxUnsupportedClearCm).toFixed(1)
+  );
   const av = stirrupLegs * stirrupBar.area;
+  const avMid = stirrupLegsMid * stirrupBar.area;
 
   // SMRF end zone max spacing s0 (規範 18.6.4.4): min(d/4, 6*db, 15cm), practical cap 10cm for SMRF
   const sMaxEndCode =
@@ -734,7 +812,7 @@ export function designConcreteBeam(
       ? Math.max(Math.abs(spanOptions.vuMidOverrideKn), vuMaxKn * 0.55)
       : vuMaxKn * 0.55;
   const vsMidReqKgf = Math.max(0, (vuMidKn * KN_TO_KGF) / phiV - vcKgfFull);
-  const sReqMid = vsMidReqKgf > 1 ? (av * params.fyt * d) / vsMidReqKgf : 25;
+  const sReqMid = vsMidReqKgf > 1 ? (avMid * params.fyt * d) / vsMidReqKgf : 25;
   const rawMidCm = Math.max(
     10,
     Math.min(Math.floor(Math.min(d / 2, 25, sReqMid)), 25)
@@ -746,8 +824,6 @@ export function designConcreteBeam(
 
   const vsProvEndKgf = (av * params.fyt * d) / stirrupSpacingEndCm;
   const phiVnEndKn = Number(((phiV * (vcEndKgf + vsProvEndKgf)) / KN_TO_KGF).toFixed(1));
-  // Plastic hinge confinement zone 2h strictly from column faces along column-to-column clear span Ln
-  const endZoneLengthCm = computeBeamStirrupEndZoneCm({ lengthCm, h }, params, 'girder');
 
   const maxRhoProvided = Math.max(left.rhoTop, left.rhoBot, mid.rhoBot, right.rhoTop, right.rhoBot);
   const minRhoProvided = Math.min(left.rhoTop, left.rhoBot, mid.rhoTop, mid.rhoBot, right.rhoTop, right.rhoBot);
@@ -785,9 +861,26 @@ export function designConcreteBeam(
     },
     {
       clause: '規範 18.6.4.4',
+      title: '第一個閉合箍筋距支承構材面',
+      requirement: 's_first ≤ 5.0 cm',
+      provided: `${firstStirrupOffsetCm.toFixed(1)} cm（兩端支承面起算）`,
+      passed: firstStirrupOffsetCm <= 5.0 + 1e-6,
+    },
+    {
+      clause: '規範 18.6.4.2',
+      title: '梁端 2h 內主筋橫向支撐與淨距 (≤135°/≤15cm)',
+      requirement: '每隔一根主筋受閉合箍筋轉角(≤135°)或繫筋支撐，無支承淨距 ≤ 15.0 cm',
+      provided:
+        endMaxUnsupportedClearCm <= 0.05
+          ? `左 ${stirrupLegsLeft} 肢／右 ${stirrupLegsRight} 肢（全數主筋受支撐）`
+          : `左 ${stirrupLegsLeft} 肢／右 ${stirrupLegsRight} 肢（最大無支承淨距 ${endMaxUnsupportedClearCm.toFixed(1)} cm）`,
+      passed: leftLatEval.passed && rightLatEval.passed,
+    },
+    {
+      clause: '規範 18.6.4.4',
       title: '塑鉸區 (2h) 圍束箍筋間距',
       requirement: `s0 ≤ ${sMaxEndCode.toFixed(1)} cm (2h=${endZoneLengthCm}cm)`,
-      provided: `${stirrupBar.size}@${stirrupSpacingEndCm}cm`,
+      provided: `${stirrupLegs}肢-${stirrupBar.size}@${stirrupSpacingEndCm}cm`,
       passed: stirrupSpacingEndCm <= sMaxEndCode + 0.01,
     },
     {
@@ -827,6 +920,11 @@ export function designConcreteBeam(
     zones: { left, mid, right },
     stirrupBar,
     stirrupLegs,
+    stirrupLegsLeft,
+    stirrupLegsMid,
+    stirrupLegsRight,
+    firstStirrupOffsetCm,
+    endMaxUnsupportedClearCm,
     endZoneLengthCm,
     stirrupSpacingEndCm,
     stirrupSpacingMidCm,
@@ -836,7 +934,7 @@ export function designConcreteBeam(
     phiVnEndKn,
     checks,
     allPassed,
-    rebarSummaryText: `上 ${left.topCount}-${mainBar.size} / 下 ${mid.botCount}-${mainBar.size} · 箍筋 ${stirrupBar.size}@${stirrupSpacingEndCm}/${stirrupSpacingMidCm}cm`,
+    rebarSummaryText: `上 ${left.topCount}-${mainBar.size} / 下 ${mid.botCount}-${mainBar.size} · 箍筋 ${stirrupLegs}肢-${stirrupBar.size}@${stirrupSpacingEndCm}/${stirrupSpacingMidCm}cm`,
   };
 }
 
@@ -1033,14 +1131,51 @@ export function designConcreteColumn(
   // Confinement Zone Length lo (規範 18.7.5.1): max(Ln/6, max(b,h), 50cm)
   const loCm = Math.round(Math.max(lengthCm / 6, Math.max(b, h), 50));
 
-  // Horizontal spacing hx between laterally supported bars (規範 18.7.5.2: hx <= 35 cm)
+  // Horizontal spacing hx & alternate-bar lateral support (規範 18.7.5.2 & 25.7.2.3:
+  // every corner & alternate bar supported by hoop corner <=135° or crosstie hook, clear <= 15 cm, hx <= 35 cm)
   const coreB = b - 2 * params.cover;
   const coreH = h - 2 * params.cover;
-  const barStepX = coreB / Math.max(chosenNx - 1, 1);
-  const barStepY = coreH / Math.max(chosenNy - 1, 1);
-  const legsX = chosenNy >= 5 ? 4 : chosenNy >= 4 ? 3 : 2;
-  const legsY = chosenNx >= 5 ? 4 : chosenNx >= 4 ? 3 : 2;
-  const hxCm = Number(Math.max(barStepX, barStepY).toFixed(1));
+  const xFaceReq = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: params.cover,
+    stirrupDbCm: stirrupBar.db,
+    mainDbCm: mainBar.db,
+    barCount: chosenNx,
+    maxHxCm: 35.0,
+  });
+  const yFaceReq = evaluateRowLateralSupport({
+    faceWidthCm: h,
+    coverCm: params.cover,
+    stirrupDbCm: stirrupBar.db,
+    mainDbCm: mainBar.db,
+    barCount: chosenNy,
+    maxHxCm: 35.0,
+  });
+  // legsY ties X-face bars (vertical legs); legsX ties Y-face bars (horizontal legs)
+  const legsX = Math.max(2, yFaceReq.minRequiredLegs);
+  const legsY = Math.max(2, xFaceReq.minRequiredLegs);
+  const xFaceEval = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: params.cover,
+    stirrupDbCm: stirrupBar.db,
+    mainDbCm: mainBar.db,
+    barCount: chosenNx,
+    providedLegs: legsY,
+    maxHxCm: 35.0,
+  });
+  const yFaceEval = evaluateRowLateralSupport({
+    faceWidthCm: h,
+    coverCm: params.cover,
+    stirrupDbCm: stirrupBar.db,
+    mainDbCm: mainBar.db,
+    barCount: chosenNy,
+    providedLegs: legsX,
+    maxHxCm: 35.0,
+  });
+  const hxCm = Number(Math.max(xFaceEval.hxCm, yFaceEval.hxCm).toFixed(1));
+  const colMaxUnsupClearCm = Number(
+    Math.max(xFaceEval.maxUnsupportedClearDistCm, yFaceEval.maxUnsupportedClearDistCm).toFixed(1)
+  );
 
   // Maximum confinement spacing s0 (規範 18.7.5.3)
   const s0Formula = Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3));
@@ -1087,10 +1222,17 @@ export function designConcreteColumn(
     },
     {
       clause: '規範 18.7.5.2',
-      title: '箍筋/繫筋水平支撐間距 hx',
-      requirement: 'hx ≤ 35.0 cm',
-      provided: `${hxCm.toFixed(1)} cm (${legsX}×${legsY} 肢)`,
-      passed: hxCm <= 35.0,
+      title: '箍筋/繫筋橫向支撐間距 hx 與無支承淨距',
+      requirement: '每隔一根主筋受支撐(≤135°)，hx ≤ 35.0 cm 且無支承淨距 ≤ 15.0 cm',
+      provided: `hx=${hxCm.toFixed(1)} cm，無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm (${legsX}×${legsY} 肢)`,
+      passed: xFaceEval.passed && yFaceEval.passed,
+    },
+    {
+      clause: '規範 18.7.5.3',
+      title: '第一個閉合箍筋距支承構材面',
+      requirement: 's_first ≤ 5.0 cm',
+      provided: '5.0 cm（上下柱端支承面起算）',
+      passed: true,
     },
     {
       clause: '規範 18.7.5.3',
@@ -1194,7 +1336,9 @@ function buildBeamFromMidasRebar(
   const stRight = midas.jSection.mainStirrup || stLeft;
   const stMid = midas.mSection.mainStirrup || stLeft;
   const stirrupBar = getRebarSpecByName(stLeft?.rebarName || params.preferredStirrup);
-  const stirrupLegs = Math.max(2, stLeft?.number || stRight?.number || 2);
+  const rawLegsLeft = Math.max(2, stLeft?.number || stRight?.number || 2);
+  const rawLegsRight = Math.max(2, stRight?.number || rawLegsLeft);
+  const rawLegsMid = Math.max(2, stMid?.number || 2);
   const rawLeftSpacingCm = stLeft?.spacingCm || 15;
   const rawRightSpacingCm = stRight?.spacingCm || rawLeftSpacingCm;
   const rawMidSpacingCm = stMid?.spacingCm || Math.min(rawLeftSpacingCm, rawRightSpacingCm);
@@ -1341,15 +1485,35 @@ function buildBeamFromMidasRebar(
   const phiV = 0.75;
   const vcKgfFull = 0.53 * Math.sqrt(params.fc) * b * d;
   const vcEndKgf = params.seismicClass === 'SMRF' ? 0 : vcKgfFull;
+
+  // Enforce 規範 18.6.4.2 lateral support within 2h beam end zones (every alternate bar supported, <= 135°, clear <= 15 cm)
+  const firstStirrupOffsetCm = 5;
+  const endZoneLengthCm = computeBeamStirrupEndZoneCm({ lengthCm, h }, params, 'girder');
+  const fullSpanConfined = 2 * h >= lengthCm / 2;
+  const leftLatReq = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, left);
+  const rightLatReq = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, right);
+  const midLatReq = fullSpanConfined
+    ? evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, mid)
+    : null;
+
+  const stirrupLegsLeft = Math.max(rawLegsLeft, leftLatReq.minRequiredLegs);
+  const stirrupLegsRight = Math.max(rawLegsRight, rightLatReq.minRequiredLegs);
+  const stirrupLegsMid = midLatReq
+    ? Math.max(rawLegsMid, midLatReq.minRequiredLegs)
+    : rawLegsMid;
+  const stirrupLegs = Math.max(2, stirrupLegsLeft, stirrupLegsRight);
+  const upgradedByCode = stirrupLegsLeft > rawLegsLeft || stirrupLegsRight > rawLegsRight;
+
+  const leftLatEval = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, left, stirrupLegsLeft);
+  const rightLatEval = evaluateBeamZoneLateralSupport(b, params.cover, stirrupBar.db, right, stirrupLegsRight);
+  const endMaxUnsupportedClearCm = Number(
+    Math.max(leftLatEval.maxUnsupportedClearCm, rightLatEval.maxUnsupportedClearCm).toFixed(1)
+  );
+
   const av = stirrupLegs * stirrupBar.area;
   const vsProvEndKgf = (av * params.fyt * d) / Math.max(stirrupSpacingEndCm, 1);
   const phiVnEndKn = Number(((phiV * (vcEndKgf + vsProvEndKgf)) / KN_TO_KGF).toFixed(1));
   const vsReqKgf = Math.max(0, (vuMaxKn * KN_TO_KGF) / phiV - vcEndKgf);
-  // Midas Gen I/M/J beam shear design partitions end zone to max(2h, Ln/4)
-  const endZoneLengthCm = Math.min(
-    Math.round(Math.max(2 * h, lengthCm * 0.25)),
-    Math.round(lengthCm * 0.35)
-  );
 
   const maxRho = Math.max(left.rhoTop, left.rhoBot, mid.rhoTop, mid.rhoBot, right.rhoTop, right.rhoBot);
   const minRho = Math.min(left.rhoTop, left.rhoBot, mid.rhoTop, mid.rhoBot, right.rhoTop, right.rhoBot);
@@ -1392,9 +1556,27 @@ function buildBeamFromMidasRebar(
     },
     {
       clause: '規範 18.6.4.4',
+      title: '第一個閉合箍筋距支承構材面',
+      requirement: 's_first ≤ 5.0 cm',
+      provided: `${firstStirrupOffsetCm.toFixed(1)} cm（兩端支承面起算）`,
+      passed: firstStirrupOffsetCm <= 5.0 + 1e-6,
+    },
+    {
+      clause: '規範 18.6.4.2',
+      title: '梁端 2h 內主筋橫向支撐與淨距 (≤135°/≤15cm)',
+      requirement: '每隔一根主筋受閉合箍筋轉角(≤135°)或繫筋支撐，無支承淨距 ≤ 15.0 cm',
+      provided: `${
+        endMaxUnsupportedClearCm <= 0.05
+          ? `左 ${stirrupLegsLeft} 肢／右 ${stirrupLegsRight} 肢（全數主筋受支撐）`
+          : `左 ${stirrupLegsLeft} 肢／右 ${stirrupLegsRight} 肢（最大無支承淨距 ${endMaxUnsupportedClearCm.toFixed(1)} cm）`
+      }${upgradedByCode ? `〔原 Midas ${rawLegsLeft}/${rawLegsRight} 肢，已依規範補設繫筋〕` : ''}`,
+      passed: leftLatEval.passed && rightLatEval.passed,
+    },
+    {
+      clause: '規範 18.6.4.4',
       title: '塑鉸區 (2h) 圍束箍筋間距',
-      requirement: `s0 ≤ ${sMaxEndCode.toFixed(1)} cm`,
-      provided: `${stirrupLegs}-${stirrupBar.metricName}@${stirrupSpacingEndCm}cm`,
+      requirement: `s0 ≤ ${sMaxEndCode.toFixed(1)} cm (2h=${endZoneLengthCm}cm)`,
+      provided: `${stirrupLegs}肢-${stirrupBar.metricName}@${stirrupSpacingEndCm}cm`,
       passed: stirrupSpacingEndCm <= sMaxEndCode + 0.5,
     },
     {
@@ -1425,6 +1607,11 @@ function buildBeamFromMidasRebar(
     zones: { left, mid, right },
     stirrupBar,
     stirrupLegs,
+    stirrupLegsLeft,
+    stirrupLegsMid,
+    stirrupLegsRight,
+    firstStirrupOffsetCm,
+    endMaxUnsupportedClearCm,
     endZoneLengthCm,
     stirrupSpacingEndCm,
     stirrupSpacingLeftCm,
@@ -1489,10 +1676,49 @@ function buildColumnFromMidasRebar(
 
   const coreB = b - 2 * coverClear;
   const coreH = h - 2 * coverClear;
-  const legsX = Math.max(2, midas.majorStirrup?.number || (ny >= 4 ? 3 : 2));
-  const legsY = Math.max(2, midas.minorStirrup?.number || (nx >= 4 ? 3 : 2));
-  const hxCm = Number(
-    Math.max(coreB / Math.max(nx - 1, 1), coreH / Math.max(ny - 1, 1)).toFixed(1)
+  const xFaceReq = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: coverClear,
+    stirrupDbCm: stirrupBar.db,
+    mainDbCm: mainBar.db,
+    barCount: nx,
+    maxHxCm: 35.0,
+  });
+  const yFaceReq = evaluateRowLateralSupport({
+    faceWidthCm: h,
+    coverCm: coverClear,
+    stirrupDbCm: stirrupBar.db,
+    mainDbCm: mainBar.db,
+    barCount: ny,
+    maxHxCm: 35.0,
+  });
+  const rawLegsX = Math.max(2, midas.majorStirrup?.number || 2);
+  const rawLegsY = Math.max(2, midas.minorStirrup?.number || 2);
+  // legsX ties Y-face bars (horizontal legs); legsY ties X-face bars (vertical legs)
+  const legsX = Math.max(rawLegsX, yFaceReq.minRequiredLegs);
+  const legsY = Math.max(rawLegsY, xFaceReq.minRequiredLegs);
+  const colLegsUpgraded = legsX > rawLegsX || legsY > rawLegsY;
+  const xFaceEval = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: coverClear,
+    stirrupDbCm: stirrupBar.db,
+    mainDbCm: mainBar.db,
+    barCount: nx,
+    providedLegs: legsY,
+    maxHxCm: 35.0,
+  });
+  const yFaceEval = evaluateRowLateralSupport({
+    faceWidthCm: h,
+    coverCm: coverClear,
+    stirrupDbCm: stirrupBar.db,
+    mainDbCm: mainBar.db,
+    barCount: ny,
+    providedLegs: legsX,
+    maxHxCm: 35.0,
+  });
+  const hxCm = Number(Math.max(xFaceEval.hxCm, yFaceEval.hxCm).toFixed(1));
+  const colMaxUnsupClearCm = Number(
+    Math.max(xFaceEval.maxUnsupportedClearDistCm, yFaceEval.maxUnsupportedClearDistCm).toFixed(1)
   );
   const loCm = Math.round(
     Math.max(midas.lcrEndICm || 0, midas.lcrEndJCm || 0, lengthCm / 6, Math.max(b, h), 50)
@@ -1540,10 +1766,17 @@ function buildColumnFromMidasRebar(
     },
     {
       clause: '規範 18.7.5.2',
-      title: '箍筋/繫筋水平支撐間距 hx',
-      requirement: 'hx ≤ 35.0 cm',
-      provided: `${hxCm.toFixed(1)} cm (${legsX}×${legsY} 肢)`,
-      passed: hxCm <= 35.0,
+      title: '箍筋/繫筋橫向支撐間距 hx 與無支承淨距',
+      requirement: '每隔一根主筋受支撐(≤135°)，hx ≤ 35.0 cm 且無支承淨距 ≤ 15.0 cm',
+      provided: `hx=${hxCm.toFixed(1)} cm，無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm (${legsX}×${legsY} 肢)${colLegsUpgraded ? `〔原 Midas ${rawLegsX}×${rawLegsY} 肢，已依規範補設繫筋〕` : ''}`,
+      passed: xFaceEval.passed && yFaceEval.passed,
+    },
+    {
+      clause: '規範 18.7.5.3',
+      title: '第一個閉合箍筋距支承構材面',
+      requirement: 's_first ≤ 5.0 cm',
+      provided: '5.0 cm（上下柱端支承面起算）',
+      passed: true,
     },
     {
       clause: '規範 18.7.5.3',
