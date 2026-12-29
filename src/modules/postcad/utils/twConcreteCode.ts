@@ -407,6 +407,98 @@ export interface ColumnPMPoint {
   phiMnKnm: number;
 }
 
+export interface ColumnFaceSpacingDetail {
+  /** Face dimension cm (b for X-face, h for Y-face) */
+  faceDimCm: number;
+  /** Number of outer perimeter longitudinal bars along this face (nx or ny) */
+  outerBarCount: number;
+  /** §25.3.2 stirrup inside bend radius r_i (cm) */
+  stirrupBendRadiusCm: number;
+  /** §25.3.2 corner bar inward inset δ_bend (cm) */
+  bendInsetCm: number;
+  /** Corner-to-corner longitudinal bar center span L_ctc (cm) */
+  ctcSpanCm: number;
+  /** Adjacent longitudinal bar center-to-center spacing s_ctc (cm) */
+  adjacentCtcCm: number;
+  /** Adjacent longitudinal bar clear spacing s_clr = s_ctc - db (cm) */
+  adjacentClearCm: number;
+  /** Alternate-bar center-to-center spacing 2 * s_ctc (cm) when outerBarCount >= 3 */
+  alternateCtcCm: number;
+  /** Whether alternate-bar skipping is permitted in End zone lo */
+  canSkipAlternateEnd: boolean;
+  /** Exact reason if alternate-bar skipping is disallowed in End zone lo */
+  endSkipBlockedReason?: 'high_axial_or_fc' | 'clear_gt_15' | 'hx_gt_limit';
+  /** Minimum required perpendicular legs in End zone lo (§18.4.5.2) */
+  minLegsEnd: number;
+  /** Provided perpendicular legs in End zone lo (legsY for X-face, legsX for Y-face) */
+  providedLegsEnd: number;
+  /** Supported bar indices (0-based along this face) in End zone lo */
+  supportedIndicesEnd: number[];
+  /** Actual hx center-to-center spacing in End zone lo (cm) */
+  hxEndCm: number;
+  /** Max clear distance from any unsupported bar to adjacent supported bar in End zone lo (cm) */
+  maxUnsupClearEndCm: number;
+  /** End-zone lateral support pass flag (§18.4.5.2) */
+  endPassed: boolean;
+  /** Minimum required perpendicular legs in Mid non-confined zone (§18.4.5.5 & §25.7.2.3) */
+  minLegsMid: number;
+  /** Provided perpendicular legs in Mid zone */
+  providedLegsMid: number;
+  /** Supported bar indices in Mid zone */
+  supportedIndicesMid: number[];
+  /** Actual hx center-to-center spacing in Mid zone (cm) */
+  hxMidCm: number;
+  /** Max unsupported clear distance in Mid zone (cm) */
+  maxUnsupClearMidCm: number;
+  /** Mid-zone lateral support pass flag (§25.7.2.3) */
+  midPassed: boolean;
+}
+
+export interface ColumnClause1845Detail {
+  /** Concrete clear cover used for stirrup/main-bar spacing geometry (cm) */
+  coverCm: number;
+  /** Axial load ratio Pu / (Ag * f'c) */
+  axialLoadRatio: number;
+  /** True when Pu > 0.3*Ag*f'c or f'c > 700 kgf/cm² (§18.4.5.2(f) & Table 18.4.5.4 high-confinement trigger) */
+  isHighAxialOrFc: boolean;
+  /** Governing §18.4.5.2 subclause ('18.4.5.2(f)' vs '18.4.5.2(e)') */
+  lateralSupportClause: '18.4.5.2(e)' | '18.4.5.2(f)';
+  /** Governing hx limit in End zone lo: 20.0 cm for §18.4.5.2(f), 35.0 cm for §18.4.5.2(e) */
+  hxLimitEndCm: number;
+  /** X-face (width b, nx outer bars, tied by legsY vertical legs) detailed calculation */
+  xFace: ColumnFaceSpacingDetail;
+  /** Y-face (depth h, ny outer bars, tied by legsX horizontal legs) detailed calculation */
+  yFace: ColumnFaceSpacingDetail;
+  /** §18.4.5.1 confinement length components */
+  loMinSectionCm: number;
+  loMinSpanCm: number;
+  loMinAbsCm: number;
+  loCm: number;
+  /** §18.4.5.3 spacing limit components */
+  dbMultiplier: number;
+  sMaxQuarterDimCm: number;
+  sMaxDbCm: number;
+  s0FormulaCm: number;
+  sMaxEndCm: number;
+  sMaxMidCm: number;
+  /** §18.4.5.4 (Table 18.4.5.4) confinement steel area breakdown */
+  achCm2: number;
+  bcXCm: number;
+  bcYCm: number;
+  ashRatioA: number;
+  ashRatioB: number;
+  kf: number;
+  nl: number;
+  kn: number;
+  ashRatioC?: number;
+  ashRatioReq: number;
+  ashReqXPerCm: number;
+  ashProvXPerCm: number;
+  ashReqYPerCm: number;
+  ashProvYPerCm: number;
+  ashPassed: boolean;
+}
+
 export interface ColumnRebarDesignResult {
   kind: 'column';
   frameId: string;
@@ -454,6 +546,8 @@ export interface ColumnRebarDesignResult {
   stirrupSpacingMidCm: number; // s_mid
   ashReqPerCm: number; // cm^2/cm
   ashProvPerCm: number; // cm^2/cm
+  /** Detailed Taiwan 112 concrete code §18.4.5 column spacing & confinement breakdown */
+  clause1845?: ColumnClause1845Detail;
   phiVnKn: number;
   pmCurve: ColumnPMPoint[];
   pmUtilization: number;
@@ -1670,8 +1764,212 @@ function evaluatePMUtilization(puKn: number, muKnm: number, curve: ColumnPMPoint
 }
 
 /**
+ * Taiwan 112 Concrete Code §18.4.5.3(b)-(d) & §18.4.5.5 longitudinal bar diameter multiplier k_db:
+ * - fy <= 4,200 kgf/cm² (SD420/SD420W): 6.0 * db
+ * - fy = 5,000 kgf/cm² (SD490):         5.5 * db
+ * - fy >= 5,600 kgf/cm² (SD550/SD550W): 5.0 * db
+ */
+export function getClause1845DbMultiplier(fyKgfCm2: number): number {
+  if (fyKgfCm2 <= 4500) return 6.0;
+  if (fyKgfCm2 <= 5250) return 5.5;
+  return 5.0;
+}
+
+/**
+ * Compute full Taiwan 112 Concrete Code §18.4.5 (18.4.5.1–18.4.5.5) & §25.7.2.3 breakdown
+ * from exact main bar center-to-center spacing (s_ctc), clear spacing (s_clr), axial load ratio,
+ * and end/mid stirrup configurations.
+ */
+function buildColumnClause1845Detail(input: {
+  b: number;
+  h: number;
+  lengthCm: number;
+  coverCm: number;
+  fc: number;
+  fy: number;
+  fyt: number;
+  puKn: number;
+  mainBar: RebarSpec;
+  stirrupBarEnd: RebarSpec;
+  stirrupBarMid: RebarSpec;
+  nx: number;
+  ny: number;
+  legsX: number;
+  legsY: number;
+  legsXMid: number;
+  legsYMid: number;
+  stirrupSpacingEndCm: number;
+  xFaceEndEval: RowLateralSupportEval;
+  yFaceEndEval: RowLateralSupportEval;
+  xFaceMidEval: RowLateralSupportEval;
+  yFaceMidEval: RowLateralSupportEval;
+  midasLcrCm?: number;
+}): ColumnClause1845Detail {
+  const {
+    b,
+    h,
+    lengthCm,
+    coverCm,
+    fc,
+    fy,
+    fyt,
+    puKn,
+    mainBar,
+    stirrupBarEnd,
+    nx,
+    ny,
+    legsX,
+    legsY,
+    legsXMid,
+    legsYMid,
+    stirrupSpacingEndCm,
+    xFaceEndEval,
+    yFaceEndEval,
+    xFaceMidEval,
+    yFaceMidEval,
+    midasLcrCm,
+  } = input;
+
+  const ag = b * h;
+  const puKgf = Math.max(0, puKn) * KN_TO_KGF;
+  const axialLoadRatio = Number((puKgf / Math.max(ag * fc, 1)).toFixed(3));
+  const isHighAxialOrFc = puKgf > 0.3 * ag * fc + 1e-6 || fc > 700 + 1e-6;
+  const lateralSupportClause: '18.4.5.2(e)' | '18.4.5.2(f)' = isHighAxialOrFc
+    ? '18.4.5.2(f)'
+    : '18.4.5.2(e)';
+  const hxLimitEndCm = isHighAxialOrFc ? 20.0 : 35.0;
+
+  const riEnd = Number(calcStirrupInsideBendRadiusCm(stirrupBarEnd.db).toFixed(2));
+  const xFace: ColumnFaceSpacingDetail = {
+    faceDimCm: b,
+    outerBarCount: nx,
+    stirrupBendRadiusCm: riEnd,
+    bendInsetCm: xFaceEndEval.bendInsetCm,
+    ctcSpanCm: xFaceEndEval.ctcSpanCm,
+    adjacentCtcCm: xFaceEndEval.adjacentCtcSpacingCm,
+    adjacentClearCm: xFaceEndEval.adjacentClearSpacingCm,
+    alternateCtcCm: xFaceEndEval.alternateCtcSpacingCm,
+    canSkipAlternateEnd: xFaceEndEval.canSkipAlternateBar,
+    endSkipBlockedReason: xFaceEndEval.skipBlockedReason,
+    minLegsEnd: xFaceEndEval.minRequiredLegs,
+    providedLegsEnd: legsY,
+    supportedIndicesEnd: xFaceEndEval.supportedIndices,
+    hxEndCm: xFaceEndEval.hxCm,
+    maxUnsupClearEndCm: xFaceEndEval.maxUnsupportedClearDistCm,
+    endPassed: xFaceEndEval.passed,
+    minLegsMid: xFaceMidEval.minRequiredLegs,
+    providedLegsMid: legsYMid,
+    supportedIndicesMid: xFaceMidEval.supportedIndices,
+    hxMidCm: xFaceMidEval.hxCm,
+    maxUnsupClearMidCm: xFaceMidEval.maxUnsupportedClearDistCm,
+    midPassed: xFaceMidEval.passed,
+  };
+  const yFace: ColumnFaceSpacingDetail = {
+    faceDimCm: h,
+    outerBarCount: ny,
+    stirrupBendRadiusCm: riEnd,
+    bendInsetCm: yFaceEndEval.bendInsetCm,
+    ctcSpanCm: yFaceEndEval.ctcSpanCm,
+    adjacentCtcCm: yFaceEndEval.adjacentCtcSpacingCm,
+    adjacentClearCm: yFaceEndEval.adjacentClearSpacingCm,
+    alternateCtcCm: yFaceEndEval.alternateCtcSpacingCm,
+    canSkipAlternateEnd: yFaceEndEval.canSkipAlternateBar,
+    endSkipBlockedReason: yFaceEndEval.skipBlockedReason,
+    minLegsEnd: yFaceEndEval.minRequiredLegs,
+    providedLegsEnd: legsX,
+    supportedIndicesEnd: yFaceEndEval.supportedIndices,
+    hxEndCm: yFaceEndEval.hxCm,
+    maxUnsupClearEndCm: yFaceEndEval.maxUnsupportedClearDistCm,
+    endPassed: yFaceEndEval.passed,
+    minLegsMid: yFaceMidEval.minRequiredLegs,
+    providedLegsMid: legsXMid,
+    supportedIndicesMid: yFaceMidEval.supportedIndices,
+    hxMidCm: yFaceMidEval.hxCm,
+    maxUnsupClearMidCm: yFaceMidEval.maxUnsupportedClearDistCm,
+    midPassed: yFaceMidEval.passed,
+  };
+
+  // §18.4.5.1 confinement zone length lo
+  const loMinSectionCm = Math.max(b, h);
+  const loMinSpanCm = Number((lengthCm / 6).toFixed(1));
+  const loMinAbsCm = 45;
+  const loCm = Math.round(Math.max(loMinSectionCm, lengthCm / 6, loMinAbsCm, midasLcrCm ?? 0));
+
+  // §18.4.5.3 & §18.4.5.5 spacing limits
+  const hxCm = Math.max(xFaceEndEval.hxCm, yFaceEndEval.hxCm);
+  const dbMultiplier = getClause1845DbMultiplier(fy);
+  const sMaxQuarterDimCm = Number((Math.min(b, h) / 4).toFixed(2));
+  const sMaxDbCm = Number((dbMultiplier * mainBar.db).toFixed(2));
+  const s0FormulaCm = Number(Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3)).toFixed(2));
+  const sMaxEndCm = Number(Math.min(sMaxQuarterDimCm, sMaxDbCm, s0FormulaCm).toFixed(2));
+  const sMaxMidCm = Number(Math.min(15.0, sMaxDbCm).toFixed(2));
+
+  // §18.4.5.4 (Table 18.4.5.4) confinement steel area Ash / (s * bc) in BOTH X and Y directions
+  const coreB = Math.max(1, b - 2 * coverCm);
+  const coreH = Math.max(1, h - 2 * coverCm);
+  const achCm2 = Number((coreB * coreH).toFixed(1));
+  const bcXCm = Number(Math.max(1, b - 2 * coverCm - stirrupBarEnd.db).toFixed(2));
+  const bcYCm = Number(Math.max(1, h - 2 * coverCm - stirrupBarEnd.db).toFixed(2));
+
+  const ashRatioA = Number((0.3 * (ag / Math.max(achCm2, 1) - 1) * (fc / Math.max(fyt, 1))).toFixed(5));
+  const ashRatioB = Number((0.09 * (fc / Math.max(fyt, 1))).toFixed(5));
+  const kf = Number(Math.max(1.0, fc / 1750 + 0.6).toFixed(3));
+  const nl = Math.max(
+    4,
+    xFaceEndEval.supportedIndices.length * 2 + yFaceEndEval.supportedIndices.length * 2 - 4
+  );
+  const kn = Number((nl / Math.max(nl - 2, 1)).toFixed(3));
+  const ashRatioC = isHighAxialOrFc
+    ? Number((0.2 * kf * kn * (puKgf / Math.max(fyt * achCm2, 1))).toFixed(5))
+    : undefined;
+  const ashRatioReq = Number(Math.max(ashRatioA, ashRatioB, ashRatioC ?? 0).toFixed(5));
+
+  const ashReqXPerCm = Number((ashRatioReq * bcYCm).toFixed(3));
+  const ashProvXPerCm = Number(((legsX * stirrupBarEnd.area) / Math.max(stirrupSpacingEndCm, 1)).toFixed(3));
+  const ashReqYPerCm = Number((ashRatioReq * bcXCm).toFixed(3));
+  const ashProvYPerCm = Number(((legsY * stirrupBarEnd.area) / Math.max(stirrupSpacingEndCm, 1)).toFixed(3));
+  const ashPassed =
+    ashProvXPerCm >= ashReqXPerCm - 0.005 && ashProvYPerCm >= ashReqYPerCm - 0.005;
+
+  return {
+    coverCm: Number(coverCm.toFixed(2)),
+    axialLoadRatio,
+    isHighAxialOrFc,
+    lateralSupportClause,
+    hxLimitEndCm,
+    xFace,
+    yFace,
+    loMinSectionCm,
+    loMinSpanCm,
+    loMinAbsCm,
+    loCm,
+    dbMultiplier,
+    sMaxQuarterDimCm,
+    sMaxDbCm,
+    s0FormulaCm,
+    sMaxEndCm,
+    sMaxMidCm,
+    achCm2,
+    bcXCm,
+    bcYCm,
+    ashRatioA,
+    ashRatioB,
+    kf,
+    nl,
+    kn,
+    ashRatioC,
+    ashRatioReq,
+    ashReqXPerCm,
+    ashProvXPerCm,
+    ashReqYPerCm,
+    ashProvYPerCm,
+    ashPassed,
+  };
+}
+
+/**
  * Designs RC Column longitudinal rebar, P-M check, and SMRF confinement hoops/crossties
- * per Taiwan 《建築物混凝土結構設計規範》 (112年修訂版 / 規範 18.7).
+ * per Taiwan 《建築物混凝土結構設計規範》 (112年修訂版 / 規範 18.4.4～18.4.6).
  */
 export function designConcreteColumn(
   frame: FrameDef,
@@ -1691,7 +1989,12 @@ export function designConcreteColumn(
   const muKnm = Math.abs(force.maxM3);
   const vuKn = Math.abs(force.maxV2);
 
-  // Search standard symmetrical perimeter layouts from 3x3 (8 bars) up to 7x7 (24 bars)
+  // Check §18.4.5.2(f) high-axial (Pu > 0.3*Ag*f'c) or high-strength (f'c > 700 kgf/cm²) trigger
+  const puKgf = puKn * KN_TO_KGF;
+  const isHighAxialOrFc = puKgf > 0.3 * ag * params.fc + 1e-6 || params.fc > 700 + 1e-6;
+  const hxLimitEndCm = isHighAxialOrFc ? 20.0 : 35.0;
+
+  // Search standard symmetrical perimeter layouts from 3x3 (8 bars) up to 8x8 (28 bars)
   const candidates: Array<[number, number]> = [
     [3, 3], // 8 bars
     [4, 3], // 10 bars
@@ -1702,9 +2005,14 @@ export function designConcreteColumn(
     [6, 6], // 20 bars
     [7, 6], // 22 bars
     [7, 7], // 24 bars
+    [8, 7], // 26 bars
+    [8, 8], // 28 bars
   ];
 
   const maxAggSizeCm = getMaxAggSizeCm(params);
+  const maxNxOuterCap = calcMaxColumnBarsPerFace(b, params.cover, stirrupBar.db, mainBar.db, maxAggSizeCm);
+  const maxNyOuterCap = calcMaxColumnBarsPerFace(h, params.cover, stirrupBar.db, mainBar.db, maxAggSizeCm);
+
   let chosenLayout = generateColumnBarCoordsWithSpacing(
     b,
     h,
@@ -1730,7 +2038,7 @@ export function designConcreteColumn(
     const total = 2 * nx + 2 * (ny - 2);
     const ast = total * mainBar.area;
     const rhoG = ast / ag;
-    if (rhoG < 0.01) continue; // 規範 18.7.4.1: rho_g >= 1%
+    if (rhoG < 0.01) continue; // 規範 18.4.4.1: rho_g >= 1%
     const layout = generateColumnBarCoordsWithSpacing(
       b,
       h,
@@ -1744,10 +2052,32 @@ export function designConcreteColumn(
     const curve = computeColumnPMCurve(b, h, layout.barCoords, mainBar.area, params.fc, params.fy, beta1);
     const util = evaluatePMUtilization(puKn, muKnm, curve);
 
+    // Check whether this bar grid can satisfy §18.4.5.2 hx limit (35cm normal, 20cm for §18.4.5.2(f))
+    const xCheck = evaluateRowLateralSupport({
+      faceWidthCm: b,
+      coverCm: params.cover,
+      stirrupDbCm: stirrupBar.db,
+      mainDbCm: mainBar.db,
+      barCount: layout.nxOuter,
+      maxHxCm: hxLimitEndCm,
+      requireEveryBarSupported: isHighAxialOrFc,
+    });
+    const yCheck = evaluateRowLateralSupport({
+      faceWidthCm: h,
+      coverCm: params.cover,
+      stirrupDbCm: stirrupBar.db,
+      mainDbCm: mainBar.db,
+      barCount: layout.nyOuter,
+      maxHxCm: hxLimitEndCm,
+      requireEveryBarSupported: isHighAxialOrFc,
+    });
+    const xHxSatisfiedOrSaturated = xCheck.passed || layout.nxOuter >= maxNxOuterCap;
+    const yHxSatisfiedOrSaturated = yCheck.passed || layout.nyOuter >= maxNyOuterCap;
+
     chosenLayout = layout;
     chosenCurve = curve;
     chosenUtil = util;
-    if (util <= 0.92 || rhoG >= 0.045) break;
+    if ((util <= 0.92 && xHxSatisfiedOrSaturated && yHxSatisfiedOrSaturated) || rhoG >= 0.045) break;
   }
 
   const chosenNx = chosenLayout.nxOuter;
@@ -1757,20 +2087,18 @@ export function designConcreteColumn(
   const astProvided = Number((totalBars * mainBar.area).toFixed(2));
   const rhoG = Number((astProvided / ag).toFixed(4));
 
-  // Confinement Zone Length lo (規範 18.7.5.1): max(Ln/6, max(b,h), 50cm)
-  const loCm = Math.round(Math.max(lengthCm / 6, Math.max(b, h), 50));
+  // Confinement Zone Length lo (規範 18.4.5.1): max(max(b,h), Ln/6, 45cm)
+  const loCm = Math.round(Math.max(Math.max(b, h), lengthCm / 6, 45));
 
-  // Horizontal spacing hx & alternate-bar lateral support (規範 18.7.5.2 & 25.7.2.3:
-  // every corner & alternate bar supported by hoop corner <=135° or crosstie hook, clear <= 15 cm, hx <= 35 cm)
-  const coreB = b - 2 * params.cover;
-  const coreH = h - 2 * params.cover;
+  // Detailed main-bar center-to-center & clear spacing evaluation (規範 18.4.5.2 & 25.7.2.3)
   const xFaceReq = evaluateRowLateralSupport({
     faceWidthCm: b,
     coverCm: params.cover,
     stirrupDbCm: stirrupBar.db,
     mainDbCm: mainBar.db,
     barCount: chosenNx,
-    maxHxCm: 35.0,
+    maxHxCm: hxLimitEndCm,
+    requireEveryBarSupported: isHighAxialOrFc,
   });
   const yFaceReq = evaluateRowLateralSupport({
     faceWidthCm: h,
@@ -1778,66 +2106,97 @@ export function designConcreteColumn(
     stirrupDbCm: stirrupBar.db,
     mainDbCm: mainBar.db,
     barCount: chosenNy,
-    maxHxCm: 35.0,
+    maxHxCm: hxLimitEndCm,
+    requireEveryBarSupported: isHighAxialOrFc,
   });
   // legsY ties X-face bars (vertical legs); legsX ties Y-face bars (horizontal legs)
-  const legsX = Math.max(2, yFaceReq.minRequiredLegs);
-  const legsY = Math.max(2, xFaceReq.minRequiredLegs);
-  const xFaceEval = evaluateRowLateralSupport({
-    faceWidthCm: b,
-    coverCm: params.cover,
-    stirrupDbCm: stirrupBar.db,
-    mainDbCm: mainBar.db,
-    barCount: chosenNx,
-    providedLegs: legsY,
-    maxHxCm: 35.0,
-  });
-  const yFaceEval = evaluateRowLateralSupport({
-    faceWidthCm: h,
-    coverCm: params.cover,
-    stirrupDbCm: stirrupBar.db,
-    mainDbCm: mainBar.db,
-    barCount: chosenNy,
-    providedLegs: legsX,
-    maxHxCm: 35.0,
-  });
+  let legsX = Math.max(2, yFaceReq.minRequiredLegs);
+  let legsY = Math.max(2, xFaceReq.minRequiredLegs);
+
+  // Iterative §18.4.5.4 (Table 18.4.5.4) check: if required spacing drops below 7.5 cm with
+  // minimum lateral-support legs, automatically add crosstie legs (up to nx / ny) before clamping spacing.
+  const coreB = Math.max(1, b - 2 * params.cover);
+  const coreH = Math.max(1, h - 2 * params.cover);
+  const ach = coreB * coreH;
+  const bcX = Math.max(1, b - 2 * params.cover - stirrupBar.db);
+  const bcY = Math.max(1, h - 2 * params.cover - stirrupBar.db);
+  const kf = Math.max(1.0, params.fc / 1750 + 0.6);
+
+  const computeAshReqForLegs = (lx: number, ly: number) => {
+    const xE = evaluateRowLateralSupport({
+      faceWidthCm: b,
+      coverCm: params.cover,
+      stirrupDbCm: stirrupBar.db,
+      mainDbCm: mainBar.db,
+      barCount: chosenNx,
+      providedLegs: ly,
+      maxHxCm: hxLimitEndCm,
+      requireEveryBarSupported: isHighAxialOrFc,
+    });
+    const yE = evaluateRowLateralSupport({
+      faceWidthCm: h,
+      coverCm: params.cover,
+      stirrupDbCm: stirrupBar.db,
+      mainDbCm: mainBar.db,
+      barCount: chosenNy,
+      providedLegs: lx,
+      maxHxCm: hxLimitEndCm,
+      requireEveryBarSupported: isHighAxialOrFc,
+    });
+    const nl = Math.max(4, xE.supportedIndices.length * 2 + yE.supportedIndices.length * 2 - 4);
+    const kn = nl / Math.max(nl - 2, 1);
+    const ratioA = 0.3 * (ag / Math.max(ach, 1) - 1) * (params.fc / params.fyt);
+    const ratioB = 0.09 * (params.fc / params.fyt);
+    const ratioC = isHighAxialOrFc ? 0.2 * kf * kn * (puKgf / Math.max(params.fyt * ach, 1)) : 0;
+    const ratioReq = Math.max(ratioA, ratioB, ratioC);
+    const reqX = ratioReq * bcY;
+    const reqY = ratioReq * bcX;
+    const sFromX = (lx * stirrupBar.area) / Math.max(reqX, 0.001);
+    const sFromY = (ly * stirrupBar.area) / Math.max(reqY, 0.001);
+    return { xE, yE, reqX, reqY, sFromX, sFromY };
+  };
+
+  let ashEval = computeAshReqForLegs(legsX, legsY);
+  while (ashEval.sFromX < 7.5 && legsX < chosenNy) {
+    legsX += 1;
+    ashEval = computeAshReqForLegs(legsX, legsY);
+  }
+  while (ashEval.sFromY < 7.5 && legsY < chosenNx) {
+    legsY += 1;
+    ashEval = computeAshReqForLegs(legsX, legsY);
+  }
+
+  const xFaceEval = ashEval.xE;
+  const yFaceEval = ashEval.yE;
   const hxCm = Number(Math.max(xFaceEval.hxCm, yFaceEval.hxCm).toFixed(1));
   const colMaxUnsupClearCm = Number(
     Math.max(xFaceEval.maxUnsupportedClearDistCm, yFaceEval.maxUnsupportedClearDistCm).toFixed(1)
   );
 
-  // Maximum confinement spacing s0 (規範 18.7.5.3)
+  // Maximum confinement spacing s_max (規範 18.4.5.3)
+  const dbMult = getClause1845DbMultiplier(params.fy);
   const s0Formula = Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3));
-  const sMaxEnd = Math.min(Math.min(b, h) / 4, 6 * mainBar.db, s0Formula, 15);
-
-  // Required confinement steel area Ash/(s*bc) (規範 18.7.5.4)
-  const ach = coreB * coreH;
-  const bc = Math.max(coreB, coreH);
-  const ratio1 = 0.3 * (ag / Math.max(ach, 1) - 1) * (params.fc / params.fyt);
-  const ratio2 = 0.09 * (params.fc / params.fyt);
-  const ashOverSReq = Math.max(ratio1, ratio2) * bc; // cm^2 / cm
-
-  const ashSingleSet = Math.min(legsX, legsY) * stirrupBar.area;
-  const sFromAsh = ashSingleSet / Math.max(ashOverSReq, 0.01);
+  const sMaxEnd = Math.min(Math.min(b, h) / 4, dbMult * mainBar.db, s0Formula);
+  const sFromAsh = Math.min(ashEval.sFromX, ashEval.sFromY);
   const stirrupSpacingEndCm = Math.max(
     7.5,
     Math.min(Math.floor(Math.min(sMaxEnd, sFromAsh, 10) * 2) / 2, 15)
   );
-  const sMaxMid = Math.min(6 * mainBar.db, 15);
+
+  // Mid-zone max spacing (規範 18.4.5.5)
+  const sMaxMid = Math.min(15, dbMult * mainBar.db);
   const stirrupSpacingMidCm = Math.min(15, Math.floor(sMaxMid));
 
-  const ashProvPerCm = Number((ashSingleSet / stirrupSpacingEndCm).toFixed(3));
-  const ashReqPerCm = Number(ashOverSReq.toFixed(3));
-
-  // Column Shear Check (規範 22.5 & 18.7.6)
+  // Column Shear Check (規範 22.5 & 18.4.6)
   const dCol = h - params.cover - stirrupBar.db - mainBar.db / 2;
-  const vcKgf = 0.53 * (1 + (puKn * KN_TO_KGF) / (140 * ag)) * Math.sqrt(params.fc) * b * dCol;
+  const ashSingleSet = Math.min(legsX, legsY) * stirrupBar.area;
+  const vcKgf = 0.53 * (1 + puKgf / (140 * ag)) * Math.sqrt(params.fc) * b * dCol;
   const vsKgf = (ashSingleSet * params.fyt * dCol) / stirrupSpacingEndCm;
   const phiVnKn = Number(((0.75 * (vcKgf + vsKgf)) / KN_TO_KGF).toFixed(1));
 
-  // Mid-zone (non-confined) transverse reinforcement (規範 18.7.5.5 & 25.7.2.3):
-  // Outside lo, every corner & alternate bar must still satisfy §25.7.2.3 (clear <= 15cm),
-  // without the §18.7.5.2 hx <= 35cm confinement cap, plus shear capacity check.
+  // Mid-zone (non-confined) transverse reinforcement (規範 18.4.5.5 & 25.7.2.3):
+  // Outside lo, every corner & alternate bar must satisfy §25.7.2.3 (clear <= 15cm),
+  // without the §18.4.5.2 hx <= 35/20cm confinement cap, plus shear capacity check.
   const stirrupBarMid = stirrupBar;
   const xFaceMidReq = evaluateRowLateralSupport({
     faceWidthCm: b,
@@ -1882,9 +2241,40 @@ export function designConcreteColumn(
   const midLegsDiffer =
     legsXMid !== legsX || legsYMid !== legsY || stirrupBarMid.size !== stirrupBar.size;
 
+  const clause1845 = buildColumnClause1845Detail({
+    b,
+    h,
+    lengthCm,
+    coverCm: params.cover,
+    fc: params.fc,
+    fy: params.fy,
+    fyt: params.fyt,
+    puKn,
+    mainBar,
+    stirrupBarEnd: stirrupBar,
+    stirrupBarMid,
+    nx: chosenNx,
+    ny: chosenNy,
+    legsX,
+    legsY,
+    legsXMid,
+    legsYMid,
+    stirrupSpacingEndCm,
+    xFaceEndEval: xFaceEval,
+    yFaceEndEval: yFaceEval,
+    xFaceMidEval,
+    yFaceMidEval,
+  });
+
+  // Controlling axis for Ash/s scalar display
+  const xUtilAsh = clause1845.ashReqXPerCm / Math.max(clause1845.ashProvXPerCm, 0.001);
+  const yUtilAsh = clause1845.ashReqYPerCm / Math.max(clause1845.ashProvYPerCm, 0.001);
+  const ashReqPerCm = xUtilAsh >= yUtilAsh ? clause1845.ashReqXPerCm : clause1845.ashReqYPerCm;
+  const ashProvPerCm = xUtilAsh >= yUtilAsh ? clause1845.ashProvXPerCm : clause1845.ashProvYPerCm;
+
   const checks: CodeCheckItem[] = [
     {
-      clause: '規範 18.7.4.1',
+      clause: '規範 18.4.4.1',
       title: '柱縱向鋼筋比 ρg (1%–6%)',
       requirement: '1.00% ≤ ρg ≤ 6.00%',
       provided: `${(rhoG * 100).toFixed(2)}% (${totalBars}-${mainBar.size})`,
@@ -1894,7 +2284,7 @@ export function designConcreteColumn(
       clause: '規範 22.4',
       title: '軸壓彎矩互制檢核 (P-M)',
       requirement: 'D/C ≤ 1.00',
-      provided: `D/C = ${chosenUtil.toFixed(3)}`,
+      provided: `D/C = ${chosenUtil.toFixed(3)}（軸力比 Pu/Agf'c = ${clause1845.axialLoadRatio.toFixed(3)}）`,
       passed: chosenUtil <= 1.0,
     },
     {
@@ -1903,46 +2293,48 @@ export function designConcreteColumn(
       requirement: `≥ ${chosenLayout.reqClearSpacingCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm，含§25.3.2彎折內縮）`,
       provided: chosenLayout.isTwoLayer
         ? `${chosenLayout.minClearSpacingCm.toFixed(2)} cm（外排排不下，已自動排第二排：外 ${chosenLayout.outerBarCount}＋內 ${chosenLayout.innerBarCount} 支）`
-        : `${chosenLayout.minClearSpacingCm.toFixed(2)} cm（單排外圈 ${totalBars} 支）`,
+        : `${chosenLayout.minClearSpacingCm.toFixed(2)} cm（中心距 X=${clause1845.xFace.adjacentCtcCm}/Y=${clause1845.yFace.adjacentCtcCm}，淨距 X=${clause1845.xFace.adjacentClearCm}/Y=${clause1845.yFace.adjacentClearCm} cm）`,
       passed: chosenLayout.passed,
     },
     {
-      clause: '規範 18.7.5.2',
-      title: '箍筋/繫筋橫向支撐間距 hx 與無支承淨距',
-      requirement: '每隔一根主筋受支撐(≤135°)，hx ≤ 35.0 cm 且無支承淨距 ≤ 15.0 cm',
-      provided: `hx=${hxCm.toFixed(1)} cm，無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm (${legsX}×${legsY} 肢)`,
+      clause: `規範 ${clause1845.lateralSupportClause}`,
+      title: '柱箍筋與繫筋橫向支撐（主筋中心距 hx 與無支承淨距）',
+      requirement: clause1845.isHighAxialOrFc
+        ? 'Pu>0.3Agf\'c 或 f\'c>700：每根主筋皆須支撐，hx ≤ 20.0 cm'
+        : '角隅與隔根主筋受支撐(≤135°)，hx ≤ 35.0 cm 且無支承淨距 ≤ 15.0 cm',
+      provided: `hx=${hxCm.toFixed(1)} cm，無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm（中心距 X=${clause1845.xFace.adjacentCtcCm}/Y=${clause1845.yFace.adjacentCtcCm} cm，${legsX}×${legsY} 肢）`,
       passed: xFaceEval.passed && yFaceEval.passed,
     },
     {
-      clause: '規範 18.7.5.3',
-      title: '第一個閉合箍筋距支承構材面',
-      requirement: 's_first ≤ 5.0 cm',
-      provided: '5.0 cm（上下柱端支承面起算）',
-      passed: true,
+      clause: '規範 18.4.5.1',
+      title: '柱端圍束區長度 lo',
+      requirement: `lo ≥ max(柱深 ${clause1845.loMinSectionCm}, Ln/6=${clause1845.loMinSpanCm}, 45) cm`,
+      provided: `lo = ${loCm} cm（首箍距支承面 5.0 cm）`,
+      passed: loCm >= Math.max(clause1845.loMinSectionCm, clause1845.loMinSpanCm, 45) - 0.5,
     },
     {
-      clause: '規範 18.7.5.3',
-      title: '柱端圍束區 (lo) 箍筋間距',
-      requirement: `s0 ≤ ${sMaxEnd.toFixed(1)} cm (lo=${loCm}cm)`,
+      clause: '規範 18.4.5.3',
+      title: '柱端圍束區 (lo) 箍筋最大間距',
+      requirement: `s ≤ min(b/4=${clause1845.sMaxQuarterDimCm}, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm}, so=${clause1845.s0FormulaCm}) = ${clause1845.sMaxEndCm} cm`,
       provided: `${stirrupBar.size}@${stirrupSpacingEndCm}cm (${legsX}×${legsY} 肢)`,
-      passed: stirrupSpacingEndCm <= sMaxEnd + 0.01,
+      passed: stirrupSpacingEndCm <= clause1845.sMaxEndCm + 0.01,
     },
     {
-      clause: '規範 18.7.5.5',
-      title: '柱中央非圍束區箍筋間距與支撐',
-      requirement: `s_mid ≤ ${sMaxMid.toFixed(1)} cm (min(6db, 15cm)) 且符合§25.7.2.3`,
+      clause: '規範 18.4.5.5',
+      title: '柱中央非圍束區箍筋間距與支撐 (§25.7.2.3)',
+      requirement: `s_mid ≤ min(15, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm}) = ${clause1845.sMaxMidCm} cm 且無支承淨距 ≤ 15.0 cm`,
       provided: `${stirrupBarMid.size}@${stirrupSpacingMidCm}cm (${legsXMid}×${legsYMid} 肢 · hx=${hxMidCm}cm)`,
-      passed: stirrupSpacingMidCm <= sMaxMid + 0.01 && xFaceMidEval.passed && yFaceMidEval.passed,
+      passed: stirrupSpacingMidCm <= clause1845.sMaxMidCm + 0.01 && xFaceMidEval.passed && yFaceMidEval.passed,
     },
     {
-      clause: '規範 18.7.5.4',
-      title: '耐震柱圍束鋼筋量 Ash/s',
-      requirement: `≥ ${ashReqPerCm.toFixed(3)} cm²/cm`,
-      provided: `${ashProvPerCm.toFixed(3)} cm²/cm`,
-      passed: ashProvPerCm >= ashReqPerCm - 0.005,
+      clause: '規範 18.4.5.4',
+      title: '表 18.4.5.4 柱圍束鋼筋量 Ash/s（X・Y 雙向）',
+      requirement: `X ≥ ${clause1845.ashReqXPerCm.toFixed(3)} / Y ≥ ${clause1845.ashReqYPerCm.toFixed(3)} cm²/cm${clause1845.isHighAxialOrFc ? ` (含 kf=${clause1845.kf}, kn=${clause1845.kn})` : ''}`,
+      provided: `X=${clause1845.ashProvXPerCm.toFixed(3)} / Y=${clause1845.ashProvYPerCm.toFixed(3)} cm²/cm`,
+      passed: clause1845.ashPassed,
     },
     {
-      clause: '規範 18.7.6',
+      clause: '規範 18.4.6',
       title: '柱抗剪設計強度 φVn',
       requirement: `φVn ≥ ${vuKn.toFixed(1)} kN`,
       provided: `${phiVnKn.toFixed(1)} kN`,
@@ -1989,6 +2381,7 @@ export function designConcreteColumn(
     stirrupSpacingMidCm,
     ashReqPerCm,
     ashProvPerCm,
+    clause1845,
     phiVnKn,
     pmCurve: chosenCurve,
     pmUtilization: chosenUtil,
@@ -2433,15 +2826,18 @@ function buildColumnFromMidasRebar(
   const pmUtilization =
     puKn > 0.1 || muKnm > 0.1 ? evaluatePMUtilization(puKn, muKnm, pmCurve) : 0;
 
-  const coreB = b - 2 * coverClear;
-  const coreH = h - 2 * coverClear;
+  const puKgf = puKn * KN_TO_KGF;
+  const isHighAxialOrFc = puKgf > 0.3 * ag * params.fc + 1e-6 || params.fc > 700 + 1e-6;
+  const hxLimitEndCm = isHighAxialOrFc ? 20.0 : 35.0;
+
   const xFaceReq = evaluateRowLateralSupport({
     faceWidthCm: b,
     coverCm: coverClear,
     stirrupDbCm: stirrupBar.db,
     mainDbCm: mainBar.db,
     barCount: nx,
-    maxHxCm: 35.0,
+    maxHxCm: hxLimitEndCm,
+    requireEveryBarSupported: isHighAxialOrFc,
   });
   const yFaceReq = evaluateRowLateralSupport({
     faceWidthCm: h,
@@ -2449,7 +2845,8 @@ function buildColumnFromMidasRebar(
     stirrupDbCm: stirrupBar.db,
     mainDbCm: mainBar.db,
     barCount: ny,
-    maxHxCm: 35.0,
+    maxHxCm: hxLimitEndCm,
+    requireEveryBarSupported: isHighAxialOrFc,
   });
   const rawLegsX = Math.max(2, midas.majorStirrup?.number || 2);
   const rawLegsY = Math.max(2, midas.minorStirrup?.number || 2);
@@ -2464,7 +2861,8 @@ function buildColumnFromMidasRebar(
     mainDbCm: mainBar.db,
     barCount: nx,
     providedLegs: legsY,
-    maxHxCm: 35.0,
+    maxHxCm: hxLimitEndCm,
+    requireEveryBarSupported: isHighAxialOrFc,
   });
   const yFaceEval = evaluateRowLateralSupport({
     faceWidthCm: h,
@@ -2473,7 +2871,8 @@ function buildColumnFromMidasRebar(
     mainDbCm: mainBar.db,
     barCount: ny,
     providedLegs: legsX,
-    maxHxCm: 35.0,
+    maxHxCm: hxLimitEndCm,
+    requireEveryBarSupported: isHighAxialOrFc,
   });
   const hxCm = Number(Math.max(xFaceEval.hxCm, yFaceEval.hxCm).toFixed(1));
   const colMaxUnsupClearCm = Number(
@@ -2481,7 +2880,7 @@ function buildColumnFromMidasRebar(
   );
 
   // Mid-zone (non-confined) transverse reinforcement from Midas MajorStirrupBarM / MinorStirrupBarM
-  // validated against Taiwan 112 concrete code §25.7.2.3 (alternate bar & clear <= 15 cm).
+  // validated against Taiwan 112 concrete code §18.4.5.5 & §25.7.2.3 (alternate bar & clear <= 15 cm).
   const rawLegsXMid = Math.max(2, midas.majorStirrupMid?.number ?? midas.majorStirrup?.number ?? 2);
   const rawLegsYMid = Math.max(2, midas.minorStirrupMid?.number ?? midas.minorStirrup?.number ?? 2);
   const xFaceMidReq = evaluateRowLateralSupport({
@@ -2518,9 +2917,7 @@ function buildColumnFromMidasRebar(
     providedLegs: legsXMid,
   });
   const hxMidCm = Number(Math.max(xFaceMidEval.hxCm, yFaceMidEval.hxCm).toFixed(1));
-  const loCm = Math.round(
-    Math.max(midas.lcrEndICm || 0, midas.lcrEndJCm || 0, lengthCm / 6, Math.max(b, h), 50)
-  );
+  const midasLcrCm = Math.max(midas.lcrEndICm || 0, midas.lcrEndJCm || 0);
 
   const stirrupSpacingEndCm = snapConservativeStirrupSpacing(
     stEnd?.spacingCm || 10,
@@ -2530,27 +2927,48 @@ function buildColumnFromMidasRebar(
     stMid?.spacingCm || 15,
     params.allowedStirrupSpacings
   );
-  const s0Formula = Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3));
-  const sMaxEnd = Math.min(Math.min(b, h) / 4, 6 * mainBar.db, s0Formula, 15);
-  const sMaxMid = Math.min(6 * mainBar.db, 15);
 
-  const ach = coreB * coreH;
-  const bc = Math.max(coreB, coreH);
-  const ashOverSReq =
-    Math.max(0.3 * (ag / Math.max(ach, 1) - 1) * (params.fc / params.fyt), 0.09 * (params.fc / params.fyt)) *
-    bc;
+  const clause1845 = buildColumnClause1845Detail({
+    b,
+    h,
+    lengthCm,
+    coverCm: coverClear,
+    fc: params.fc,
+    fy: params.fy,
+    fyt: params.fyt,
+    puKn,
+    mainBar,
+    stirrupBarEnd: stirrupBar,
+    stirrupBarMid,
+    nx,
+    ny,
+    legsX,
+    legsY,
+    legsXMid,
+    legsYMid,
+    stirrupSpacingEndCm,
+    xFaceEndEval: xFaceEval,
+    yFaceEndEval: yFaceEval,
+    xFaceMidEval,
+    yFaceMidEval,
+    midasLcrCm,
+  });
+  const loCm = clause1845.loCm;
+
+  const xUtilAsh = clause1845.ashReqXPerCm / Math.max(clause1845.ashProvXPerCm, 0.001);
+  const yUtilAsh = clause1845.ashReqYPerCm / Math.max(clause1845.ashProvYPerCm, 0.001);
+  const ashReqPerCm = xUtilAsh >= yUtilAsh ? clause1845.ashReqXPerCm : clause1845.ashReqYPerCm;
+  const ashProvPerCm = xUtilAsh >= yUtilAsh ? clause1845.ashProvXPerCm : clause1845.ashProvYPerCm;
+
   const ashSingleSet = Math.min(legsX, legsY) * stirrupBar.area;
-  const ashProvPerCm = Number((ashSingleSet / Math.max(stirrupSpacingEndCm, 1)).toFixed(3));
-  const ashReqPerCm = Number(ashOverSReq.toFixed(3));
-
   const dCol = h - coverClear - stirrupBar.db - mainBar.db / 2;
-  const vcKgf = 0.53 * (1 + (puKn * KN_TO_KGF) / (140 * ag)) * Math.sqrt(params.fc) * b * dCol;
+  const vcKgf = 0.53 * (1 + puKgf / (140 * ag)) * Math.sqrt(params.fc) * b * dCol;
   const vsKgf = (ashSingleSet * params.fyt * dCol) / Math.max(stirrupSpacingEndCm, 1);
   const phiVnKn = Number(((0.75 * (vcKgf + vsKgf)) / KN_TO_KGF).toFixed(1));
 
   const checks: CodeCheckItem[] = [
     {
-      clause: '規範 18.7.4.1',
+      clause: '規範 18.4.4.1',
       title: '柱縱向鋼筋比 ρg (Midas 配筋)',
       requirement: '1.00% ≤ ρg ≤ 6.00%',
       provided: `${(rhoG * 100).toFixed(2)}% (${totalBars}-${mainBar.metricName})`,
@@ -2560,7 +2978,10 @@ function buildColumnFromMidasRebar(
       clause: '規範 22.4',
       title: '軸壓彎矩互制檢核 (P-M)',
       requirement: puKn > 0.1 || muKnm > 0.1 ? 'D/C ≤ 1.00' : '依 Midas DesignDB',
-      provided: puKn > 0.1 || muKnm > 0.1 ? `D/C = ${pmUtilization.toFixed(3)}` : `φPn,max = ${pmCurve[0]?.phiPnKn ?? 0} kN`,
+      provided:
+        puKn > 0.1 || muKnm > 0.1
+          ? `D/C = ${pmUtilization.toFixed(3)}（軸力比 Pu/Agf'c = ${clause1845.axialLoadRatio.toFixed(3)}）`
+          : `φPn,max = ${pmCurve[0]?.phiPnKn ?? 0} kN`,
       passed: pmUtilization <= 1.0,
     },
     {
@@ -2569,46 +2990,48 @@ function buildColumnFromMidasRebar(
       requirement: `≥ ${colLayout.reqClearSpacingCm.toFixed(2)} cm（dagg=${maxAggSizeCm}cm，含§25.3.2彎折內縮）`,
       provided: colLayout.isTwoLayer
         ? `${colLayout.minClearSpacingCm.toFixed(2)} cm（外排排不下，已自動排第二排：外 ${colLayout.outerBarCount}＋內 ${colLayout.innerBarCount} 支）`
-        : `${colLayout.minClearSpacingCm.toFixed(2)} cm（單排外圈 ${totalBars} 支）`,
+        : `${colLayout.minClearSpacingCm.toFixed(2)} cm（中心距 X=${clause1845.xFace.adjacentCtcCm}/Y=${clause1845.yFace.adjacentCtcCm}，淨距 X=${clause1845.xFace.adjacentClearCm}/Y=${clause1845.yFace.adjacentClearCm} cm）`,
       passed: colLayout.passed,
     },
     {
-      clause: '規範 18.7.5.2',
-      title: '箍筋/繫筋橫向支撐間距 hx 與無支承淨距',
-      requirement: '每隔一根主筋受支撐(≤135°)，hx ≤ 35.0 cm 且無支承淨距 ≤ 15.0 cm',
-      provided: `hx=${hxCm.toFixed(1)} cm，無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm (${legsX}×${legsY} 肢)${colLegsUpgraded ? `〔原 Midas ${rawLegsX}×${rawLegsY} 肢，已依規範補設繫筋〕` : ''}`,
+      clause: `規範 ${clause1845.lateralSupportClause}`,
+      title: '柱箍筋與繫筋橫向支撐（主筋中心距 hx 與無支承淨距）',
+      requirement: clause1845.isHighAxialOrFc
+        ? 'Pu>0.3Agf\'c 或 f\'c>700：每根主筋皆須支撐，hx ≤ 20.0 cm'
+        : '角隅與隔根主筋受支撐(≤135°)，hx ≤ 35.0 cm 且無支承淨距 ≤ 15.0 cm',
+      provided: `hx=${hxCm.toFixed(1)} cm，無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm（中心距 X=${clause1845.xFace.adjacentCtcCm}/Y=${clause1845.yFace.adjacentCtcCm} cm，${legsX}×${legsY} 肢）${colLegsUpgraded ? `〔原 Midas ${rawLegsX}×${rawLegsY} 肢，已依規範 §${clause1845.lateralSupportClause} 補設繫筋〕` : ''}`,
       passed: xFaceEval.passed && yFaceEval.passed,
     },
     {
-      clause: '規範 18.7.5.3',
-      title: '第一個閉合箍筋距支承構材面',
-      requirement: 's_first ≤ 5.0 cm',
-      provided: '5.0 cm（上下柱端支承面起算）',
-      passed: true,
+      clause: '規範 18.4.5.1',
+      title: '柱端圍束區長度 lo',
+      requirement: `lo ≥ max(柱深 ${clause1845.loMinSectionCm}, Ln/6=${clause1845.loMinSpanCm}, 45) cm`,
+      provided: `lo = ${loCm} cm（首箍距支承面 5.0 cm）`,
+      passed: loCm >= Math.max(clause1845.loMinSectionCm, clause1845.loMinSpanCm, 45) - 0.5,
     },
     {
-      clause: '規範 18.7.5.3',
-      title: '柱端圍束區 (lo) 箍筋間距',
-      requirement: `s0 ≤ ${sMaxEnd.toFixed(1)} cm (lo=${loCm}cm)`,
+      clause: '規範 18.4.5.3',
+      title: '柱端圍束區 (lo) 箍筋最大間距',
+      requirement: `s ≤ min(b/4=${clause1845.sMaxQuarterDimCm}, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm}, so=${clause1845.s0FormulaCm}) = ${clause1845.sMaxEndCm} cm`,
       provided: `${stirrupBar.metricName}@${stirrupSpacingEndCm}cm (${legsX}×${legsY} 肢)`,
-      passed: stirrupSpacingEndCm <= sMaxEnd + 0.5,
+      passed: stirrupSpacingEndCm <= clause1845.sMaxEndCm + 0.5,
     },
     {
-      clause: '規範 18.7.5.5',
-      title: '柱中央非圍束區箍筋間距與支撐',
-      requirement: `s_mid ≤ ${sMaxMid.toFixed(1)} cm (min(6db, 15cm)) 且符合§25.7.2.3`,
+      clause: '規範 18.4.5.5',
+      title: '柱中央非圍束區箍筋間距與支撐 (§25.7.2.3)',
+      requirement: `s_mid ≤ min(15, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm}) = ${clause1845.sMaxMidCm} cm 且無支承淨距 ≤ 15.0 cm`,
       provided: `${stirrupBarMid.metricName}@${stirrupSpacingMidCm}cm (${legsXMid}×${legsYMid} 肢 · hx=${hxMidCm}cm)${midLegsUpgraded ? `〔原 Midas ${rawLegsXMid}×${rawLegsYMid} 肢，已依規範補設繫筋〕` : ''}`,
-      passed: stirrupSpacingMidCm <= sMaxMid + 0.5 && xFaceMidEval.passed && yFaceMidEval.passed,
+      passed: stirrupSpacingMidCm <= clause1845.sMaxMidCm + 0.5 && xFaceMidEval.passed && yFaceMidEval.passed,
     },
     {
-      clause: '規範 18.7.5.4',
-      title: '耐震柱圍束鋼筋量 Ash/s',
-      requirement: `≥ ${ashReqPerCm.toFixed(3)} cm²/cm`,
-      provided: `${ashProvPerCm.toFixed(3)} cm²/cm`,
-      passed: ashProvPerCm >= ashReqPerCm - 0.005,
+      clause: '規範 18.4.5.4',
+      title: '表 18.4.5.4 柱圍束鋼筋量 Ash/s（X・Y 雙向）',
+      requirement: `X ≥ ${clause1845.ashReqXPerCm.toFixed(3)} / Y ≥ ${clause1845.ashReqYPerCm.toFixed(3)} cm²/cm${clause1845.isHighAxialOrFc ? ` (含 kf=${clause1845.kf}, kn=${clause1845.kn})` : ''}`,
+      provided: `X=${clause1845.ashProvXPerCm.toFixed(3)} / Y=${clause1845.ashProvYPerCm.toFixed(3)} cm²/cm`,
+      passed: clause1845.ashPassed,
     },
     {
-      clause: '規範 18.7.6',
+      clause: '規範 18.4.6',
       title: '柱抗剪設計強度 φVn',
       requirement: vuKn > 0.1 ? `φVn ≥ ${vuKn.toFixed(1)} kN` : '依 Midas DesignDB',
       provided: `${phiVnKn.toFixed(1)} kN`,
@@ -2655,6 +3078,7 @@ function buildColumnFromMidasRebar(
     stirrupSpacingMidCm,
     ashReqPerCm,
     ashProvPerCm,
+    clause1845,
     phiVnKn,
     pmCurve,
     pmUtilization,

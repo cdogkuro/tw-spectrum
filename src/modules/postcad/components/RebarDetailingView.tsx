@@ -1375,8 +1375,21 @@ const ColumnCadSheet: React.FC<{
             橫向支撐 hx：
             <span className="text-emerald-400">
               端 {design.hxCm}cm / 中 {midStirrup.hxCm}cm
+              {design.clause1845 ? ` (§${design.clause1845.lateralSupportClause})` : ''}
             </span>
           </div>
+          {design.clause1845 && (
+            <div className="col-span-2 text-slate-300">
+              外排主筋中心距 / 淨間距：
+              <span className="text-cyan-300">
+                X 向 {design.clause1845.xFace.adjacentCtcCm} / {design.clause1845.xFace.adjacentClearCm} cm
+              </span>
+              {' · '}
+              <span className="text-cyan-300">
+                Y 向 {design.clause1845.yFace.adjacentCtcCm} / {design.clause1845.yFace.adjacentClearCm} cm
+              </span>
+            </div>
+          )}
           <div>
             端區圍束：
             <span className="text-amber-300">
@@ -3048,6 +3061,225 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                     <ColumnCadSheet design={activeDesign} params={params} layers={layers} />
                   )}
                 </div>
+
+                {/* Detailed Taiwan 112 Code §18.4.5 Column Stirrup & Crosstie Calculation Breakdown */}
+                {activeDesign.kind === 'column' && activeDesign.clause1845 && (() => {
+                  const c18 = activeDesign.clause1845;
+                  const midSt = getColumnMidZoneStirrup(activeDesign);
+                  const fcVal = activeDesign.fc ?? params.fc;
+                  const fyVal = activeDesign.fy ?? params.fy;
+                  const fytVal = activeDesign.fyt ?? params.fyt;
+                  const explainSkip = (
+                    canSkip: boolean,
+                    reason?: 'high_axial_or_fc' | 'clear_gt_15' | 'hx_gt_limit'
+                  ): string => {
+                    if (canSkip) return '可隔根支撐（淨距 ≤ 15cm 且 2·s_ctc ≤ 35cm）';
+                    if (reason === 'high_axial_or_fc') return '須每根支撐（觸發 §18.4.5.2(f) 高軸力／高強度）';
+                    if (reason === 'clear_gt_15') return '須每根支撐（主筋淨間距 > 15.0 cm，§25.7.2.3）';
+                    return `須每根支撐（隔根中心距 2·s_ctc > ${c18.hxLimitEndCm} cm）`;
+                  };
+                  const faceRows = [
+                    { axisLabel: 'X 向面（柱寬 b → 決定 Y 向垂直肢）', face: c18.xFace, legDir: 'Y向肢' },
+                    { axisLabel: 'Y 向面（柱深 h → 決定 X 向水平肢）', face: c18.yFace, legDir: 'X向肢' },
+                  ];
+
+                  return (
+                    <div className="rounded-lg bg-[#111827] border border-slate-800/90 overflow-hidden">
+                      <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-sm font-semibold text-slate-100">
+                            規範 §18.4.5 柱箍筋與繫筋詳細配筋計算（主筋中心距・淨間距・圍束檢核）
+                          </h2>
+                          <span
+                            className={`text-[10.5px] font-mono px-2 py-0.5 rounded border ${
+                              c18.isHighAxialOrFc
+                                ? 'text-amber-300 border-amber-500/40 bg-amber-500/10'
+                                : 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10'
+                            }`}
+                          >
+                            {c18.isHighAxialOrFc
+                              ? `§18.4.5.2(f) 高軸力/高強度（每根支撐・hx ≤ 20 cm）`
+                              : `§18.4.5.2(e) 一般圍束（隔根支撐・淨距 ≤ 15 cm・hx ≤ 35 cm）`}
+                          </span>
+                        </div>
+                        <span className="text-xs font-mono text-slate-400">
+                          軸力比 Pu/(Ag·f&apos;c) = {c18.axialLoadRatio.toFixed(3)} · f&apos;c={fcVal} · fy={fyVal} · fyt={fytVal} kgf/cm²
+                        </span>
+                      </div>
+
+                      <div className="p-4 space-y-4 text-xs">
+                        {/* Step 1: Main Bar Center-to-Center & Clear Spacing */}
+                        <div className="rounded-md bg-[#0b101b] border border-slate-800/80 p-3.5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-cyan-300">
+                              步驟 1｜外排主筋中心距 (s_ctc) 與主筋淨間距 (s_clr) 詳細計算
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-400">
+                              c={c18.coverCm}cm · ds={activeDesign.stirrupBar.db}cm · db={activeDesign.mainBar.db}cm · r_i={c18.xFace.stirrupBendRadiusCm}cm · δ_bend={c18.xFace.bendInsetCm}cm (§25.3.2)
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400">
+                            L_ctc = B − 2·(c + ds + δ_bend + db/2) ， s_ctc = L_ctc / (n − 1) ， s_clr = s_ctc − db （§25.2.3 最小淨距限值 ≥ {activeDesign.reqBarClearSpacingCm?.toFixed(2) ?? '4.00'} cm）
+                          </div>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left border-collapse font-mono tabular-nums text-[11.5px]">
+                              <thead>
+                                <tr className="border-b border-slate-800 text-slate-400">
+                                  <th className="py-1.5 pr-3">斷面方向</th>
+                                  <th className="py-1.5 px-2 text-right">邊長 / 支數</th>
+                                  <th className="py-1.5 px-2 text-right">角筋中心距 L_ctc</th>
+                                  <th className="py-1.5 px-2 text-right text-cyan-300">主筋中心距 s_ctc</th>
+                                  <th className="py-1.5 px-2 text-right text-amber-300">主筋淨間距 s_clr</th>
+                                  <th className="py-1.5 pl-2 text-right">隔根中心距 2·s_ctc</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800/60 text-slate-200">
+                                {faceRows.map(({ axisLabel, face }) => (
+                                  <tr key={`s1-${axisLabel}`}>
+                                    <td className="py-1.5 pr-3 font-sans text-slate-300">{axisLabel}</td>
+                                    <td className="py-1.5 px-2 text-right">
+                                      {face.faceDimCm} cm / {face.outerBarCount} 支
+                                    </td>
+                                    <td className="py-1.5 px-2 text-right">{face.ctcSpanCm.toFixed(2)} cm</td>
+                                    <td className="py-1.5 px-2 text-right font-semibold text-cyan-300">
+                                      {face.adjacentCtcCm.toFixed(2)} cm
+                                    </td>
+                                    <td className="py-1.5 px-2 text-right font-semibold text-amber-300">
+                                      {face.adjacentClearCm.toFixed(2)} cm
+                                    </td>
+                                    <td className="py-1.5 pl-2 text-right">{face.alternateCtcCm.toFixed(2)} cm</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+
+                        {/* Step 2: §18.4.5.2 & §18.4.5.5 Crosstie Legs Decision */}
+                        <div className="rounded-md bg-[#0b101b] border border-slate-800/80 p-3.5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-emerald-300">
+                              步驟 2｜規範 §18.4.5.2（端部圍束區 lo）與 §18.4.5.5／§25.7.2.3（中央區）繫筋肢數判定
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-400">
+                              端部 hx 限值 ≤ {c18.hxLimitEndCm.toFixed(0)} cm · 無支承淨距限值 ≤ 15.0 cm
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left border-collapse font-mono tabular-nums text-[11.5px]">
+                              <thead>
+                                <tr className="border-b border-slate-800 text-slate-400">
+                                  <th className="py-1.5 pr-3">方向</th>
+                                  <th className="py-1.5 px-2">端部支撐判定 (§{c18.lateralSupportClause})</th>
+                                  <th className="py-1.5 px-2 text-right">端部需求/實配</th>
+                                  <th className="py-1.5 px-2 text-right">端部 hx / 淨距</th>
+                                  <th className="py-1.5 px-2 text-right">中央需求/實配</th>
+                                  <th className="py-1.5 pl-2 text-right">中央 hx / 淨距</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800/60 text-slate-200">
+                                {faceRows.map(({ axisLabel, face, legDir }) => (
+                                  <tr key={`s2-${axisLabel}`}>
+                                    <td className="py-1.5 pr-3 font-sans text-slate-300 whitespace-nowrap">
+                                      {legDir}
+                                    </td>
+                                    <td className="py-1.5 px-2 font-sans text-slate-300">
+                                      {explainSkip(face.canSkipAlternateEnd, face.endSkipBlockedReason)}
+                                      <span className="ml-1.5 font-mono text-[10.5px] text-slate-400">
+                                        [支撐索引: {face.supportedIndicesEnd.map((i) => i + 1).join(',')}]
+                                      </span>
+                                    </td>
+                                    <td className="py-1.5 px-2 text-right text-amber-300">
+                                      {face.minLegsEnd} / {face.providedLegsEnd} 肢
+                                    </td>
+                                    <td className="py-1.5 px-2 text-right">
+                                      <span className={face.endPassed ? 'text-emerald-400' : 'text-red-400'}>
+                                        {face.hxEndCm.toFixed(1)} / {face.maxUnsupClearEndCm.toFixed(1)} cm
+                                      </span>
+                                    </td>
+                                    <td className="py-1.5 px-2 text-right text-sky-300">
+                                      {face.minLegsMid} / {face.providedLegsMid} 肢
+                                    </td>
+                                    <td className="py-1.5 pl-2 text-right">
+                                      <span className={face.midPassed ? 'text-emerald-400' : 'text-red-400'}>
+                                        {face.hxMidCm.toFixed(1)} / {face.maxUnsupClearMidCm.toFixed(1)} cm
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+
+                        {/* Step 3 & Step 4 side-by-side */}
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                          <div className="rounded-md bg-[#0b101b] border border-slate-800/80 p-3.5 space-y-1.5 font-mono tabular-nums text-[11.5px]">
+                            <div className="font-sans font-semibold text-amber-300 mb-1">
+                              步驟 3｜§18.4.5.1 圍束長度 lo 與 §18.4.5.3 / §18.4.5.5 箍筋間距
+                            </div>
+                            <div className="text-slate-300">
+                              lo = max(柱深 {c18.loMinSectionCm}, Ln/6={c18.loMinSpanCm}, 45) →{' '}
+                              <span className="text-amber-300 font-semibold">{c18.loCm} cm</span>
+                            </div>
+                            <div className="text-slate-300">
+                              so = clamp(10 + (35 − {activeDesign.hxCm})/3, 10, 15) ={' '}
+                              <span className="text-slate-100">{c18.s0FormulaCm} cm</span>
+                            </div>
+                            <div className="text-slate-300">
+                              端區 s_max = min(min(b,h)/4={c18.sMaxQuarterDimCm}, {c18.dbMultiplier}db={c18.sMaxDbCm}, so={c18.s0FormulaCm}) ={' '}
+                              <span className="text-slate-100 font-semibold">{c18.sMaxEndCm} cm</span>
+                              {' → 實配 '}
+                              <span className="text-emerald-400 font-semibold">
+                                {activeDesign.stirrupBar.size}@{activeDesign.stirrupSpacingEndCm}cm
+                              </span>
+                            </div>
+                            <div className="text-slate-300">
+                              中央 s_mid,max = min(15, {c18.dbMultiplier}db={c18.sMaxDbCm}) ={' '}
+                              <span className="text-slate-100 font-semibold">{c18.sMaxMidCm} cm</span>
+                              {' → 實配 '}
+                              <span className="text-sky-300 font-semibold">
+                                {midSt.stirrupBar.size}@{midSt.spacingCm}cm
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="rounded-md bg-[#0b101b] border border-slate-800/80 p-3.5 space-y-1.5 font-mono tabular-nums text-[11.5px]">
+                            <div className="font-sans font-semibold text-purple-300 mb-1">
+                              步驟 4｜§18.4.5.4（表 18.4.5.4）圍束鋼筋量 Ash/(s·bc) 雙向檢核
+                            </div>
+                            <div className="text-slate-300">
+                              Ag={activeDesign.ag} cm² · Ach={c18.achCm2} cm² · bc,x={c18.bcXCm} cm · bc,y={c18.bcYCm} cm
+                            </div>
+                            <div className="text-slate-300">
+                              (a) 0.3(Ag/Ach−1)(f&apos;c/fyt)={c18.ashRatioA.toFixed(4)} · (b) 0.09(f&apos;c/fyt)={c18.ashRatioB.toFixed(4)}
+                            </div>
+                            {c18.ashRatioC !== undefined ? (
+                              <div className="text-amber-300">
+                                (c) 高軸力/高強度：kf={c18.kf} (式18.4.5.4a) · nl={c18.nl} → kn={c18.kn} (式18.4.5.4b) → 0.2·kf·kn·Pu/(fyt·Ach)={c18.ashRatioC.toFixed(4)}
+                              </div>
+                            ) : (
+                              <div className="text-slate-400">
+                                kf={c18.kf} · nl={c18.nl} 支受支撐主筋 → kn={c18.kn}（未達高軸力/高強度門檻，採 max(a, b)={c18.ashRatioReq.toFixed(4)}）
+                              </div>
+                            )}
+                            <div className="text-slate-200">
+                              X 向 ({activeDesign.legsX}肢)：實配{' '}
+                              <span className={c18.ashProvXPerCm >= c18.ashReqXPerCm - 0.005 ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                                {c18.ashProvXPerCm.toFixed(3)}
+                              </span>{' '}
+                              vs 需求 {c18.ashReqXPerCm.toFixed(3)} cm²/cm ｜ Y 向 ({activeDesign.legsY}肢)：實配{' '}
+                              <span className={c18.ashProvYPerCm >= c18.ashReqYPerCm - 0.005 ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                                {c18.ashProvYPerCm.toFixed(3)}
+                              </span>{' '}
+                              vs 需求 {c18.ashReqYPerCm.toFixed(3)} cm²/cm
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Taiwan Concrete Code Verification Calculation Table */}
                 <div className="rounded-lg bg-[#111827] border border-slate-800/90 overflow-hidden">

@@ -120,23 +120,35 @@ export function primitivesToSvgPath(
 
 export interface RowLateralSupportEval {
   barCount: number;
+  /** §25.3.2 corner bar inward inset δ_bend (cm) */
+  bendInsetCm: number;
+  /** Corner-to-corner center distance L_ctc along the face (cm) */
+  ctcSpanCm: number;
   /** Clear spacing between adjacent longitudinal bars along the face (cm) */
   adjacentClearSpacingCm: number;
   /** Center-to-center spacing between adjacent longitudinal bars along the face (cm) */
   adjacentCtcSpacingCm: number;
-  /** Minimum interior bars that must be tied to satisfy alternate-bar + <=15cm clear (+ optional maxHxCm) */
+  /** Center-to-center spacing when skipping one alternate bar (2 * adjacentCtc for n >= 3, else ctcSpan) (cm) */
+  alternateCtcSpacingCm: number;
+  /** True iff skipping alternate bars is permitted under the active code constraints */
+  canSkipAlternateBar: boolean;
+  /** Reason alternate-bar skipping is disallowed, when applicable */
+  skipBlockedReason?: 'high_axial_or_fc' | 'clear_gt_15' | 'hx_gt_limit';
+  /** Minimum interior bars that must be tied to satisfy active code rules */
   minRequiredInteriorTies: number;
   /** Minimum total legs (2 outer hoop legs + minRequiredInteriorTies) */
   minRequiredLegs: number;
   /** Optimal interior bar indices laterally supported for the provided leg count */
   supportedInteriorIndices: number[];
-  /** Maximum index gap between consecutive supported bars (<= 2 satisfies every-alternate-bar rule) */
+  /** Full sorted list of laterally supported bar indices along this face (including corners) */
+  supportedIndices: number[];
+  /** Maximum index gap between consecutive supported bars (<= 2 normal, === 1 when every bar required) */
   maxIndexGap: number;
   /** Maximum clear distance (cm) from any unsupported bar to its bounding supported bar along the tie */
   maxUnsupportedClearDistCm: number;
   /** Maximum center-to-center spacing hx (cm) between consecutive laterally supported bars */
   hxCm: number;
-  /** True iff every-alternate-bar (gap <= 2), unsupported clear distance <= 15 cm, and hx <= maxHxCm (if set) */
+  /** True iff index gap, unsupported clear distance <= 15 cm, and hx <= maxHxCm (if set) all pass */
   passed: boolean;
 }
 
@@ -385,12 +397,14 @@ export function calcStirrupCornerBarInsetCm(stirrupDbCm: number, mainDbCm: numbe
 
 /**
  * Evaluate lateral support compliance along a single perimeter face of a beam or column per
- * Taiwan 112 Concrete Code §18.6.4.2 / §18.7.5.2 / §25.7.2.3:
+ * Taiwan 112 Concrete Code §18.3.4 / §18.4.5.2 / §25.7.2.3:
  * - Corner bars (0 and n-1) are laterally supported by outer closed hoop corners (included angle <= 135°).
- * - Every alternate longitudinal bar must be laterally supported by a closed hoop corner (<= 135°)
- *   or crosstie hook (maxIndexGap <= 2).
- * - Clear distance from any unsupported longitudinal bar to a laterally supported bar <= 15.0 cm.
- * - Optional center-to-center spacing hx between laterally supported bars <= maxHxCm (e.g. 35.0 cm for columns).
+ * - Normal mode (§18.4.5.2(e) & §25.7.2.3): every alternate longitudinal bar must be laterally supported
+ *   (maxIndexGap <= 2), clear distance from any unsupported bar to supported bars <= 15.0 cm,
+ *   and center-to-center hx <= maxHxCm (e.g. 35.0 cm in column end confinement zone lo).
+ * - High-axial / high-strength mode (§18.4.5.2(f), Pu > 0.3*Ag*f'c or f'c > 700 kgf/cm²):
+ *   set `requireEveryBarSupported: true` & `maxHxCm: 20.0` so EVERY perimeter longitudinal bar
+ *   must be laterally supported (maxIndexGap === 1) and hx <= 20.0 cm.
  */
 export function evaluateRowLateralSupport(params: {
   faceWidthCm: number;
@@ -400,8 +414,18 @@ export function evaluateRowLateralSupport(params: {
   barCount: number;
   providedLegs?: number;
   maxHxCm?: number;
+  requireEveryBarSupported?: boolean;
 }): RowLateralSupportEval {
-  const { faceWidthCm, coverCm, stirrupDbCm, mainDbCm, barCount, providedLegs, maxHxCm } = params;
+  const {
+    faceWidthCm,
+    coverCm,
+    stirrupDbCm,
+    mainDbCm,
+    barCount,
+    providedLegs,
+    maxHxCm,
+    requireEveryBarSupported = false,
+  } = params;
   const n = Math.max(2, Math.round(barCount));
   const bendInset = calcStirrupCornerBarInsetCm(stirrupDbCm, mainDbCm);
   const ctcSpan = Math.max(
@@ -414,11 +438,23 @@ export function evaluateRowLateralSupport(params: {
     const hxCm = Number(ctcSpan.toFixed(2));
     return {
       barCount: n,
+      bendInsetCm: Number(bendInset.toFixed(2)),
+      ctcSpanCm: Number(ctcSpan.toFixed(2)),
       adjacentClearSpacingCm: Number(clearSpacing.toFixed(2)),
       adjacentCtcSpacingCm: Number(ctcSpan.toFixed(2)),
+      alternateCtcSpacingCm: Number(ctcSpan.toFixed(2)),
+      canSkipAlternateBar: !requireEveryBarSupported && clearSpacing <= 15.0 + 1e-6 && (maxHxCm === undefined || ctcSpan <= maxHxCm + 1e-6),
+      skipBlockedReason: requireEveryBarSupported
+        ? 'high_axial_or_fc'
+        : clearSpacing > 15.0 + 1e-6
+        ? 'clear_gt_15'
+        : maxHxCm !== undefined && ctcSpan > maxHxCm + 1e-6
+        ? 'hx_gt_limit'
+        : undefined,
       minRequiredInteriorTies: 0,
       minRequiredLegs: 2,
       supportedInteriorIndices: [],
+      supportedIndices: [0, 1],
       maxIndexGap: 1,
       maxUnsupportedClearDistCm: 0,
       hxCm,
@@ -428,12 +464,21 @@ export function evaluateRowLateralSupport(params: {
 
   const adjacentCtc = ctcSpan / (n - 1);
   const adjacentClear = Math.max(0, adjacentCtc - mainDbCm);
-  const canSkipAlternateBar =
-    adjacentClear <= 15.0 + 1e-6 &&
-    (maxHxCm === undefined || 2 * adjacentCtc <= maxHxCm + 1e-6);
+  const alternateCtc = 2 * adjacentCtc;
 
-  // If skipping a bar keeps unsupported clear distance <= 15 cm (and 2*step <= maxHxCm),
-  // we need floor((n-2)/2) interior ties so max gap <= 2; otherwise every interior bar must be tied.
+  let skipBlockedReason: 'high_axial_or_fc' | 'clear_gt_15' | 'hx_gt_limit' | undefined;
+  if (requireEveryBarSupported) {
+    skipBlockedReason = 'high_axial_or_fc';
+  } else if (adjacentClear > 15.0 + 1e-6) {
+    skipBlockedReason = 'clear_gt_15';
+  } else if (maxHxCm !== undefined && alternateCtc > maxHxCm + 1e-6) {
+    skipBlockedReason = 'hx_gt_limit';
+  }
+
+  const canSkipAlternateBar = skipBlockedReason === undefined;
+
+  // If skipping an alternate bar is allowed (<=15cm clear & 2*s_ctc <= maxHxCm & not §18.4.5.2(f)),
+  // we need floor((n-2)/2) interior ties so max gap <= 2; otherwise EVERY interior bar must be tied.
   const minRequiredInteriorTies = canSkipAlternateBar ? Math.floor((n - 2) / 2) : n - 2;
   const minRequiredLegs = 2 + minRequiredInteriorTies;
 
@@ -467,18 +512,25 @@ export function evaluateRowLateralSupport(params: {
 
   const hxCm = Number((maxIndexGap * adjacentCtc).toFixed(2));
   const maxUnsupportedClearDistCm = Number(maxUnsupportedClear.toFixed(2));
+  const allowedGap = requireEveryBarSupported ? 1 : 2;
   const passed =
-    maxIndexGap <= 2 &&
+    maxIndexGap <= allowedGap &&
     maxUnsupportedClearDistCm <= 15.0 + 1e-6 &&
     (maxHxCm === undefined || hxCm <= maxHxCm + 1e-6);
 
   return {
     barCount: n,
+    bendInsetCm: Number(bendInset.toFixed(2)),
+    ctcSpanCm: Number(ctcSpan.toFixed(2)),
     adjacentClearSpacingCm: Number(adjacentClear.toFixed(2)),
     adjacentCtcSpacingCm: Number(adjacentCtc.toFixed(2)),
+    alternateCtcSpacingCm: Number(alternateCtc.toFixed(2)),
+    canSkipAlternateBar,
+    skipBlockedReason,
     minRequiredInteriorTies,
     minRequiredLegs,
     supportedInteriorIndices,
+    supportedIndices: supported,
     maxIndexGap,
     maxUnsupportedClearDistCm,
     hxCm,
