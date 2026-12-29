@@ -1499,11 +1499,14 @@ function appendColumnDrawing(
   const colFc = design.fc ?? params.fc;
   const colFy = design.fy ?? params.fy;
   const colFys = design.fyt ?? params.fyt;
+  const spacingNote = design.clause1845
+    ? ` | Sctc/Sclr X=${design.clause1845.xFace.adjacentCtcCm}/${design.clause1845.xFace.adjacentClearCm} Y=${design.clause1845.yFace.adjacentCtcCm}/${design.clause1845.yFace.adjacentClearCm}cm hx=${design.hxCm}cm (Sec ${design.clause1845.lateralSupportClause})`
+    : '';
   dxf.text(
     originX - 28 * s,
     topInsideY - 40 * s,
-    5.8 * s,
-    `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${colFc} | fy=${colFy} | fys=${colFys} kgf/cm2 | ${design.rebarSummaryText}`,
+    5.6 * s,
+    `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${colFc} | fy=${colFy} | fys=${colFys} kgf/cm2 | ${design.rebarSummaryText}${spacingNote}`,
     'C-TEXT'
   );
 

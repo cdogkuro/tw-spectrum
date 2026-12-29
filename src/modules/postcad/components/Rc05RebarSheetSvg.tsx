@@ -3834,9 +3834,9 @@ function computeColumnTrueScaleLayout(
   const secCx = secOx + drawW / 2;
 
   // Stack End-zone (剖面 A 端部圍束區) above Mid-zone (剖面 B 中央非圍束區) cleanly inside the right panel
-  const secBlockGap = 172; // room for bottom dim + title bubble + 2 lines of rebar notes + visual gap
+  const secBlockGap = 188; // room for bottom dim + title bubble + 3 lines of rebar/spacing notes + visual gap
   const totalRightH = drawH * 2 + secBlockGap + 150;
-  const secEndOy = Math.max(68, Math.round(430 - totalRightH / 2));
+  const secEndOy = Math.max(64, Math.round(430 - totalRightH / 2));
   const secMidOy = secEndOy + drawH + secBlockGap;
 
   const minX = Math.min(elevX - jointExt - 110, secOx - 60);
@@ -4219,6 +4219,11 @@ const Rc05ColumnContent: React.FC<{
               <text x={secCx} y={secEndOy + drawH + 126} textAnchor="middle" fill={pal.textSub}>
                 端部圍束箍筋：{design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm ({design.legsX}×{design.legsY} 肢 · lo={design.loCm}cm)
               </text>
+              {design.clause1845 && (
+                <text x={secCx} y={secEndOy + drawH + 144} textAnchor="middle" fill={pal.textSub} fontSize="10">
+                  中心距/淨距 X:{design.clause1845.xFace.adjacentCtcCm}/{design.clause1845.xFace.adjacentClearCm} · Y:{design.clause1845.yFace.adjacentCtcCm}/{design.clause1845.yFace.adjacentClearCm}cm · hx={design.hxCm}cm (§{design.clause1845.lateralSupportClause})
+                </text>
+              )}
             </g>
           )}
         </g>
