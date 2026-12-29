@@ -51,6 +51,7 @@ import {
   designMemberRebar,
   findContinuousBeamChain,
   getBeamDetailingRatios,
+  getColumnMidZoneStirrup,
   getGoverningEnvelopeResults,
   isTopRoofStory,
   STIRRUP_SPACING_CANDIDATES_CM,
@@ -1184,15 +1185,17 @@ const ColumnCadSheet: React.FC<{
   params: ConcreteDesignParams;
   layers: CadLayerVisibility;
 }> = ({ design, params, layers }) => {
-  // 1. Cross-Section SVG geometry
+  // 1. Cross-Section SVG geometry (End-zone lo & Mid-zone non-confined)
+  const midStirrup = getColumnMidZoneStirrup(design);
   const maxDim = Math.max(design.b, design.h, 60);
-  const scale = 170 / maxDim;
+  const scale = 148 / maxDim;
   const drawW = design.b * scale;
   const drawH = design.h * scale;
-  const pad = 42;
+  const pad = 38;
   const svgW = drawW + pad * 2;
   const svgH = drawH + pad * 2;
-  const colSteel = buildColumnCrossSectionSteelGeometry({
+
+  const colSteelEnd = buildColumnCrossSectionSteelGeometry({
     b: design.b,
     h: design.h,
     cover: params.cover,
@@ -1204,12 +1207,44 @@ const ColumnCadSheet: React.FC<{
     legsY: design.legsY,
     barCoords: design.barCoords,
   });
-  const colOuterHoopPath = primitivesToSvgPath(colSteel.outerHoop, pad, pad, design.h, scale);
-  const colCrosstiesPath =
-    colSteel.crossties.length > 0
-      ? primitivesToSvgPath(colSteel.crossties, pad, pad, design.h, scale)
-      : '';
-  const barR = Math.max(3, (design.mainBar.db / 2) * scale);
+  const colSteelMid = buildColumnCrossSectionSteelGeometry({
+    b: design.b,
+    h: design.h,
+    cover: params.cover,
+    stirrupDb: midStirrup.stirrupBar.db,
+    mainDb: design.mainBar.db,
+    nx: design.nx,
+    ny: design.ny,
+    legsX: midStirrup.legsX,
+    legsY: midStirrup.legsY,
+    barCoords: design.barCoords,
+  });
+
+  const barR = Math.max(2.6, (design.mainBar.db / 2) * scale);
+  const sectionZones = [
+    {
+      key: 'end',
+      badge: '剖面 A-A · 端部 (圍束區)',
+      badgeClass: 'text-amber-300 border-amber-500/30 bg-amber-500/10',
+      topText: `lo=${design.loCm}cm · ${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm (${design.legsX}×${design.legsY}肢)`,
+      outerPath: primitivesToSvgPath(colSteelEnd.outerHoop, pad, pad, design.h, scale),
+      tiesPath:
+        colSteelEnd.crossties.length > 0
+          ? primitivesToSvgPath(colSteelEnd.crossties, pad, pad, design.h, scale)
+          : '',
+    },
+    {
+      key: 'mid',
+      badge: '剖面 B-B · 中央 (非圍束區)',
+      badgeClass: 'text-sky-300 border-sky-500/30 bg-sky-500/10',
+      topText: `中央區 · ${midStirrup.stirrupBar.size}@${midStirrup.spacingCm}cm (${midStirrup.legsX}×${midStirrup.legsY}肢)`,
+      outerPath: primitivesToSvgPath(colSteelMid.outerHoop, pad, pad, design.h, scale),
+      tiesPath:
+        colSteelMid.crossties.length > 0
+          ? primitivesToSvgPath(colSteelMid.crossties, pad, pad, design.h, scale)
+          : '',
+    },
+  ];
 
   // 2. P-M Interaction SVG geometry
   const pmW = 340;
@@ -1246,70 +1281,84 @@ const ColumnCadSheet: React.FC<{
           </span>
         </div>
 
-        <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full max-w-[265px] h-auto select-none">
-          {layers.conc && (
-            <rect
-              x={pad}
-              y={pad}
-              width={drawW}
-              height={drawH}
-              fill="#0f172a"
-              fillOpacity="0.7"
-              stroke="#e2e8f0"
-              strokeWidth="0.85"
-            />
-          )}
+        <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {sectionZones.map((zone) => (
+            <div
+              key={zone.key}
+              className="rounded border border-slate-800/80 bg-[#05080f] p-2.5 flex flex-col items-center"
+            >
+              <span
+                className={`text-[10.5px] font-semibold px-2 py-0.5 rounded border mb-1.5 ${zone.badgeClass}`}
+              >
+                {zone.badge}
+              </span>
+              <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full max-w-[210px] h-auto select-none">
+                {layers.conc && (
+                  <rect
+                    x={pad}
+                    y={pad}
+                    width={drawW}
+                    height={drawH}
+                    fill="#0f172a"
+                    fillOpacity="0.7"
+                    stroke="#e2e8f0"
+                    strokeWidth="0.85"
+                  />
+                )}
 
-          {layers.stirrup && (
-            <g stroke="#22c55e" fill="none" strokeLinecap="round" strokeLinejoin="round">
-              {/* Outer closed seismic hoop with dual 135° hooks */}
-              <path d={colOuterHoopPath} strokeWidth="0.75" />
-              {/* Interior alternating 135°/90° crossties engaging exact longitudinal bars */}
-              {colCrosstiesPath && <path d={colCrosstiesPath} strokeWidth="0.65" />}
-            </g>
-          )}
+                {layers.stirrup && (
+                  <g stroke="#22c55e" fill="none" strokeLinecap="round" strokeLinejoin="round">
+                    {/* Outer closed seismic hoop with dual 135° hooks */}
+                    <path d={zone.outerPath} strokeWidth="0.75" />
+                    {/* Interior alternating 135°/90° crossties engaging exact longitudinal bars */}
+                    {zone.tiesPath && <path d={zone.tiesPath} strokeWidth="0.65" />}
+                  </g>
+                )}
 
-          {layers.main && (
-            <g>
-              {design.barCoords.map((pt, idx) => (
-                <circle
-                  key={idx}
-                  cx={pad + pt.x * scale}
-                  cy={pad + (design.h - pt.y) * scale}
-                  r={barR}
-                  fill="#22d3ee"
-                  stroke="none"
-                />
-              ))}
-            </g>
-          )}
+                {layers.main && (
+                  <g>
+                    {design.barCoords.map((pt, idx) => (
+                      <circle
+                        key={idx}
+                        cx={pad + pt.x * scale}
+                        cy={pad + (design.h - pt.y) * scale}
+                        r={barR}
+                        fill="#22d3ee"
+                        stroke="none"
+                      />
+                    ))}
+                  </g>
+                )}
 
-          {layers.dim && (
-            <g stroke="#facc15" strokeWidth="0.6">
-              <line x1={pad} y1={pad + drawH + 16} x2={pad + drawW} y2={pad + drawH + 16} />
-              <line x1={pad} y1={pad + drawH + 4} x2={pad} y2={pad + drawH + 20} />
-              <line x1={pad + drawW} y1={pad + drawH + 4} x2={pad + drawW} y2={pad + drawH + 20} />
+                {layers.dim && (
+                  <g stroke="#facc15" strokeWidth="0.6">
+                    <line x1={pad} y1={pad + drawH + 14} x2={pad + drawW} y2={pad + drawH + 14} />
+                    <line x1={pad} y1={pad + drawH + 4} x2={pad} y2={pad + drawH + 18} />
+                    <line x1={pad + drawW} y1={pad + drawH + 4} x2={pad + drawW} y2={pad + drawH + 18} />
 
-              <line x1={pad - 16} y1={pad} x2={pad - 16} y2={pad + drawH} />
-              <line x1={pad - 20} y1={pad} x2={pad - 4} y2={pad} />
-              <line x1={pad - 20} y1={pad + drawH} x2={pad - 4} y2={pad + drawH} />
-            </g>
-          )}
+                    <line x1={pad - 14} y1={pad} x2={pad - 14} y2={pad + drawH} />
+                    <line x1={pad - 18} y1={pad} x2={pad - 4} y2={pad} />
+                    <line x1={pad - 18} y1={pad + drawH} x2={pad - 4} y2={pad + drawH} />
+                  </g>
+                )}
 
-          {layers.text && (
-            <g fontFamily="JetBrains Mono, monospace" fontSize="10">
-              <text x={pad + drawW / 2} y={pad + drawH + 31} textAnchor="middle" fill="#facc15">
-                b = {design.b} cm
-              </text>
-              <text x={pad - 20} y={pad + drawH / 2 + 3} textAnchor="end" fill="#facc15">
-                {design.h}
-              </text>
-              <text x={pad + drawW / 2} y={pad - 12} textAnchor="middle" fill="#22c55e">
-                圍束區 lo={design.loCm}cm · {design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm
-              </text>
-            </g>
-          )}
-        </svg>
+                {layers.text && (
+                  <g fontFamily="JetBrains Mono, monospace" fontSize="9.5">
+                    <text x={pad + drawW / 2} y={pad + drawH + 28} textAnchor="middle" fill="#facc15">
+                      b = {design.b} cm
+                    </text>
+                    <text x={pad - 18} y={pad + drawH / 2 + 3} textAnchor="end" fill="#facc15">
+                      {design.h}
+                    </text>
+                    <text x={pad + drawW / 2} y={pad - 10} textAnchor="middle" fill="#22c55e" fontSize="8.8">
+                      {zone.topText}
+                    </text>
+                  </g>
+                )}
+              </svg>
+            </div>
+          ))}
+        </div>
 
         <div className="w-full mt-2 pt-2 border-t border-slate-800/80 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums text-slate-400">
           <div>
@@ -1323,13 +1372,22 @@ const ColumnCadSheet: React.FC<{
             </span>
           </div>
           <div>
-            箍筋肢數：<span className="text-emerald-400">{design.legsX}×{design.legsY} 肢 (hx={design.hxCm}cm)</span>
+            橫向支撐 hx：
+            <span className="text-emerald-400">
+              端 {design.hxCm}cm / 中 {midStirrup.hxCm}cm
+            </span>
           </div>
           <div>
-            端區圍束：<span className="text-slate-100">{design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm (lo={design.loCm}cm)</span>
+            端區圍束：
+            <span className="text-amber-300">
+              {design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm ({design.legsX}×{design.legsY}肢 · lo={design.loCm}cm)
+            </span>
           </div>
           <div>
-            中央區間距：<span className="text-slate-100">{design.stirrupBar.size}@{design.stirrupSpacingMidCm}cm</span>
+            中央非圍束：
+            <span className="text-sky-300">
+              {midStirrup.stirrupBar.size}@{midStirrup.spacingCm}cm ({midStirrup.legsX}×{midStirrup.legsY}肢)
+            </span>
           </div>
         </div>
       </div>

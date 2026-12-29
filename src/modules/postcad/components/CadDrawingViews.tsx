@@ -22,6 +22,7 @@ import {
   deriveConcreteParamsFromModel,
   formatUniqueStrengthLabel,
   getActualMemberSectionCm,
+  getColumnMidZoneStirrup,
   getMaxAggSizeCm,
 } from '../utils/twConcreteCode';
 
@@ -1487,9 +1488,9 @@ export const ColumnScheduleCadView: React.FC<{
   const numCols = Math.max(sheet.stacks.length, 1);
   const numRows = Math.max(sheet.stories.length, 1);
   const storyColW = 92;
-  const colW = 200;
+  const colW = 248;
   const headerH = 54;
-  const rowH = 148;
+  const rowH = 172;
   const pad = 24;
   const svgW = pad * 2 + storyColW + numCols * colW;
   const svgH = pad * 2 + headerH + numRows * rowH + 56;
@@ -1516,7 +1517,7 @@ export const ColumnScheduleCadView: React.FC<{
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="text-sm font-semibold text-slate-100">{sheet.label}</span>
           <span className="text-xs font-mono text-slate-400">
-            柱編號 {sheet.rangeSummary} · 共 {sheet.stories.length} 層 · 點擊任一柱斷面檢視 P-M 曲線與規範檢核
+            柱編號 {sheet.rangeSummary} · 共 {sheet.stories.length} 層 · 含端部圍束區 / 中央非圍束區雙斷面 · 點擊任一柱斷面檢視 P-M 曲線與規範檢核
           </span>
         </div>
         <span className="text-[11px] font-mono text-emerald-400">
@@ -1662,14 +1663,22 @@ export const ColumnScheduleCadView: React.FC<{
 
                   const { frame, design } = cell;
                   const isSel = selectedFrameId === frame.id;
+                  const midStirrup = getColumnMidZoneStirrup(design);
                   const maxDim = Math.max(design.b, design.h, 60);
                   const secScale = 64 / maxDim;
                   const dw = design.b * secScale;
                   const dh = design.h * secScale;
-                  const sx = x0 + (colW - dw) / 2;
-                  const sy = y0 + 16 + (68 - dh) / 2;
+                  const cxEnd = x0 + colW * 0.26;
+                  const cxMid = x0 + colW * 0.74;
+                  const sxEnd = cxEnd - dw / 2;
+                  const sxMid = cxMid - dw / 2;
+                  const sy = y0 + 38 + (66 - dh) / 2;
                   const barR = Math.max(1.8, (design.mainBar.db / 2) * secScale);
-                  const colSteel = buildColumnCrossSectionSteelGeometry({
+                  const swConc = Math.max(0.35, 0.55 * secScale);
+                  const swHoop = Math.max(0.3, 0.45 * secScale);
+                  const swTie = Math.max(0.28, 0.4 * secScale);
+
+                  const colSteelEnd = buildColumnCrossSectionSteelGeometry({
                     b: design.b,
                     h: design.h,
                     cover: params.cover,
@@ -1681,17 +1690,66 @@ export const ColumnScheduleCadView: React.FC<{
                     legsY: design.legsY,
                     barCoords: design.barCoords,
                   });
-                  const outerHoopPath = primitivesToSvgPath(
-                    colSteel.outerHoop,
-                    sx,
+                  const outerHoopEndPath = primitivesToSvgPath(
+                    colSteelEnd.outerHoop,
+                    sxEnd,
                     sy,
                     design.h,
                     secScale
                   );
-                  const crosstiesPath =
-                    colSteel.crossties.length > 0
-                      ? primitivesToSvgPath(colSteel.crossties, sx, sy, design.h, secScale)
+                  const crosstiesEndPath =
+                    colSteelEnd.crossties.length > 0
+                      ? primitivesToSvgPath(colSteelEnd.crossties, sxEnd, sy, design.h, secScale)
                       : '';
+
+                  const colSteelMid = buildColumnCrossSectionSteelGeometry({
+                    b: design.b,
+                    h: design.h,
+                    cover: params.cover,
+                    stirrupDb: midStirrup.stirrupBar.db,
+                    mainDb: design.mainBar.db,
+                    nx: design.nx,
+                    ny: design.ny,
+                    legsX: midStirrup.legsX,
+                    legsY: midStirrup.legsY,
+                    barCoords: design.barCoords,
+                  });
+                  const outerHoopMidPath = primitivesToSvgPath(
+                    colSteelMid.outerHoop,
+                    sxMid,
+                    sy,
+                    design.h,
+                    secScale
+                  );
+                  const crosstiesMidPath =
+                    colSteelMid.crossties.length > 0
+                      ? primitivesToSvgPath(colSteelMid.crossties, sxMid, sy, design.h, secScale)
+                      : '';
+
+                  const zoneRenderList = [
+                    {
+                      key: 'end',
+                      cx: cxEnd,
+                      sx: sxEnd,
+                      zoneLabel: `端部 lo=${design.loCm}`,
+                      zoneColor: '#facc15',
+                      outerPath: outerHoopEndPath,
+                      tiesPath: crosstiesEndPath,
+                      stirrupText: `${design.stirrupBar.metricName}@${design.stirrupSpacingEndCm}`,
+                      legsText: `(${design.legsX}×${design.legsY}肢)`,
+                    },
+                    {
+                      key: 'mid',
+                      cx: cxMid,
+                      sx: sxMid,
+                      zoneLabel: '中央 非圍束',
+                      zoneColor: '#38bdf8',
+                      outerPath: outerHoopMidPath,
+                      tiesPath: crosstiesMidPath,
+                      stirrupText: `${midStirrup.stirrupBar.metricName}@${midStirrup.spacingCm}`,
+                      legsText: `(${midStirrup.legsX}×${midStirrup.legsY}肢)`,
+                    },
+                  ];
 
                   return (
                     <g
@@ -1709,70 +1767,109 @@ export const ColumnScheduleCadView: React.FC<{
                         stroke={isSel ? '#38bdf8' : 'none'}
                         strokeWidth={isSel ? 1.5 : 0}
                       />
-                      {/* Concrete outline (Yellow) */}
-                      <rect
-                        x={sx}
-                        y={sy}
-                        width={dw}
-                        height={dh}
-                        fill="none"
-                        stroke="#ffff00"
-                        strokeWidth={Math.max(0.35, 0.55 * secScale)}
-                      />
-                      {/* Seismic outer hoop (dual 135° hooks) + alternating 135°/90° crossties (Green) */}
-                      <g
-                        fill="none"
-                        stroke="#00ff00"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d={outerHoopPath} strokeWidth={Math.max(0.3, 0.45 * secScale)} />
-                        {crosstiesPath && (
-                          <path d={crosstiesPath} strokeWidth={Math.max(0.28, 0.4 * secScale)} />
-                        )}
-                      </g>
-                      {/* Main longitudinal bars (Red) */}
-                      {design.barCoords.map((pt, bi) => (
-                        <circle
-                          key={bi}
-                          cx={sx + pt.x * secScale}
-                          cy={sy + (design.h - pt.y) * secScale}
-                          r={barR}
-                          fill="#ff0000"
-                        />
-                      ))}
 
-                      {/* Metric CAD Callouts */}
+                      {/* Header: Section dimensions & Main longitudinal bars */}
                       <text
                         x={x0 + colW / 2}
-                        y={y0 + 102}
+                        y={y0 + 16}
                         textAnchor="middle"
                         fill="#00ffff"
-                        fontSize="11.5"
-                        fontWeight="600"
+                        fontSize="11"
+                        fontWeight="700"
                         fontFamily="'Times New Roman', JetBrains Mono, serif"
                       >
-                        {design.b}x{design.h} · {design.totalBars}-{design.mainBar.metricName}
+                        {design.b}×{design.h} · {design.totalBars}-{design.mainBar.metricName}
                         {design.innerBarCount && design.innerBarCount > 0
                           ? ` (${design.totalBars - design.innerBarCount}+${design.innerBarCount})`
                           : ''}
                       </text>
+
+                      {/* Center subtle dashed separator between End and Mid cross-sections */}
+                      <line
+                        x1={x0 + colW / 2}
+                        y1={y0 + 24}
+                        x2={x0 + colW / 2}
+                        y2={y0 + 142}
+                        stroke="#1e293b"
+                        strokeWidth="0.8"
+                        strokeDasharray="2 2"
+                      />
+
+                      {/* Dual Cross-Sections: End Zone (端部圍束區) & Mid Zone (中央非圍束區) */}
+                      {zoneRenderList.map((z) => (
+                        <g key={`${frame.id}-${z.key}`}>
+                          <text
+                            x={z.cx}
+                            y={y0 + 31}
+                            textAnchor="middle"
+                            fill={z.zoneColor}
+                            fontSize="9.5"
+                            fontWeight="700"
+                            fontFamily="'Noto Sans TC', JetBrains Mono, sans-serif"
+                          >
+                            {z.zoneLabel}
+                          </text>
+                          {/* Concrete outline (Yellow) */}
+                          <rect
+                            x={z.sx}
+                            y={sy}
+                            width={dw}
+                            height={dh}
+                            fill="none"
+                            stroke="#ffff00"
+                            strokeWidth={swConc}
+                          />
+                          {/* Seismic outer hoop (dual 135° hooks) + alternating 135°/90° crossties (Green) */}
+                          <g
+                            fill="none"
+                            stroke="#00ff00"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <path d={z.outerPath} strokeWidth={swHoop} />
+                            {z.tiesPath && <path d={z.tiesPath} strokeWidth={swTie} />}
+                          </g>
+                          {/* Main longitudinal bars (Red) */}
+                          {design.barCoords.map((pt, bi) => (
+                            <circle
+                              key={bi}
+                              cx={z.sx + pt.x * secScale}
+                              cy={sy + (design.h - pt.y) * secScale}
+                              r={barR}
+                              fill="#ff0000"
+                            />
+                          ))}
+                          {/* Zone stirrup callouts */}
+                          <text
+                            x={z.cx}
+                            y={y0 + 121}
+                            textAnchor="middle"
+                            fill="#00ff00"
+                            fontSize="10.2"
+                            fontFamily="'Times New Roman', JetBrains Mono, serif"
+                          >
+                            {z.stirrupText}
+                          </text>
+                          <text
+                            x={z.cx}
+                            y={y0 + 134}
+                            textAnchor="middle"
+                            fill="#4ade80"
+                            fontSize="9.2"
+                            fontFamily="'Times New Roman', JetBrains Mono, serif"
+                          >
+                            {z.legsText}
+                          </text>
+                        </g>
+                      ))}
+
+                      {/* Footer: Steel ratio & P-M D/C */}
                       <text
                         x={x0 + colW / 2}
-                        y={y0 + 119}
-                        textAnchor="middle"
-                        fill="#00ff00"
-                        fontSize="10.8"
-                        fontFamily="'Times New Roman', JetBrains Mono, serif"
-                      >
-                        箍筋 {design.stirrupBar.metricName}@{design.stirrupSpacingEndCm}/{design.stirrupSpacingMidCm} ({design.legsX}x{design.legsY}肢)
-                      </text>
-                      <text
-                        x={x0 + colW / 2}
-                        y={y0 + 135}
+                        y={y0 + 157}
                         textAnchor="middle"
                         fill={design.allPassed ? '#94a3b8' : '#ef4444'}
-                        fontSize="10"
+                        fontSize="9.8"
                         fontFamily="JetBrains Mono, monospace"
                       >
                         ρ={(design.rhoG * 100).toFixed(2)}% · D/C={design.pmUtilization.toFixed(2)}

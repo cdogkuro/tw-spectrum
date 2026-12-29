@@ -13,6 +13,7 @@ import {
   computeGirderCutoffPlan,
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
+  getColumnMidZoneStirrup,
   isTopRoofStory,
   RebarDesignResult,
 } from './twConcreteCode';
@@ -1463,6 +1464,12 @@ function appendBeamDrawing(
   return bounds.topY - bounds.bottomY + 40;
 }
 
+function calcColumnDxfSheetHeight(design: ColumnRebarDesignResult): number {
+  const s = Math.min(1.6, Math.max(1.0, design.lengthCm / 320));
+  const secGapY = Math.max(95, Math.round(85 * s));
+  return Math.max(design.lengthCm + 175 * s, design.h * 2 + secGapY + 210 * s);
+}
+
 function appendColumnDrawing(
   dxf: DxfBuilder,
   design: ColumnRebarDesignResult,
@@ -1471,9 +1478,11 @@ function appendColumnDrawing(
   originY: number
 ) {
   const { b, h, lengthCm, loCm, stirrupBar, mainBar, barCoords } = design;
+  const midStirrup = getColumnMidZoneStirrup(design);
   const s = Math.min(1.6, Math.max(1.0, lengthCm / 320));
+  const secGapY = Math.max(95, Math.round(85 * s));
   const sheetW = Math.max(b * 2 + 340 * s, 560);
-  const sheetH = Math.max(lengthCm + 175 * s, h + 280 * s);
+  const sheetH = calcColumnDxfSheetHeight(design);
 
   const frameInset = 6 * s;
   dxf.rect(originX - 55 * s, originY - 70 * s, sheetW, sheetH, 'STL');
@@ -1498,39 +1507,77 @@ function appendColumnDrawing(
     'C-TEXT'
   );
 
-  // 1. Column Cross-Section (Left side)
+  // 1. Column Cross-Sections (Left side): SECTION A-A (END lo) stacked above SECTION B-B (MID)
   const sx = originX + 24 * s;
-  const sy = originY + 80 * s;
-  dxf.rect(sx, sy, b, h, 'C-MAIN');
+  const secMidY = originY + 45 * s;
+  const secEndY = secMidY + h + secGapY;
 
-  const inset = params.cover + stirrupBar.db / 2;
+  const drawColumnCrossSectionAt = (
+    ox: number,
+    oy: number,
+    zoneTitle: string,
+    zoneStirrupBar: { size: string; db: number },
+    zoneSpacingCm: number,
+    zoneLegsX: number,
+    zoneLegsY: number
+  ) => {
+    dxf.rect(ox, oy, b, h, 'C-MAIN');
+    const colSteel = buildColumnCrossSectionSteelGeometry({
+      b,
+      h,
+      cover: params.cover,
+      stirrupDb: zoneStirrupBar.db,
+      mainDb: mainBar.db,
+      nx: design.nx,
+      ny: design.ny,
+      legsX: zoneLegsX,
+      legsY: zoneLegsY,
+      barCoords,
+    });
+    drawSectionPrimitivesToDxf(dxf, colSteel.outerHoop, ox, oy, 'C-6');
+    drawSectionPrimitivesToDxf(dxf, colSteel.crossties, ox, oy, 'C-6');
 
-  // Outer closed seismic hoop (dual 135° hooks) + alternating 135°/90° interior crossties aligned to barCoords
-  const colSteel = buildColumnCrossSectionSteelGeometry({
-    b,
-    h,
-    cover: params.cover,
-    stirrupDb: stirrupBar.db,
-    mainDb: mainBar.db,
-    nx: design.nx,
-    ny: design.ny,
-    legsX: design.legsX,
-    legsY: design.legsY,
-    barCoords,
-  });
-  drawSectionPrimitivesToDxf(dxf, colSteel.outerHoop, sx, sy, 'C-6');
-  drawSectionPrimitivesToDxf(dxf, colSteel.crossties, sx, sy, 'C-6');
+    for (const pt of barCoords) {
+      dxf.circle(ox + pt.x, oy + pt.y, mainBar.db / 2, 'C-6');
+    }
 
-  for (const pt of barCoords) {
-    dxf.circle(sx + pt.x, sy + pt.y, mainBar.db / 2, 'C-6');
-  }
+    dxf.dimensionHorizontal(ox, ox + b, oy, -18, `b=${b} cm`, 0.95);
+    dxf.dimensionVertical(oy, oy + h, ox, -18, `h=${h} cm`, 0.95);
+    dxf.text(ox + b / 2, oy + h + 14, 6.0, zoneTitle, 'TEXT', 'center');
+    dxf.text(
+      ox + b / 2,
+      oy - 38,
+      4.6,
+      `MAIN: ${design.totalBars}-${mainBar.size} | HOOP: ${zoneStirrupBar.size}@${zoneSpacingCm} (${zoneLegsX}x${zoneLegsY}L)`,
+      'C-TEXT',
+      'center'
+    );
+  };
 
-  dxf.dimensionHorizontal(sx, sx + b, sy, -18, `b=${b} cm`, 0.95);
-  dxf.dimensionVertical(sy, sy + h, sx, -18, `h=${h} cm`, 0.95);
-  dxf.text(sx + b / 2, sy + h + 14, 6.2, `COLUMN SECTION A-A (${design.totalBars}-${mainBar.size})`, 'TEXT', 'center');
-  dxf.text(sx + b / 2, sy - 38, 4.8, `HOOPS: ${stirrupBar.size}@${design.stirrupSpacingEndCm} (lo=${loCm}cm) / @${design.stirrupSpacingMidCm} (MID)`, 'C-TEXT', 'center');
+  // Upper left: SECTION A-A (End Confinement Zone lo)
+  drawColumnCrossSectionAt(
+    sx,
+    secEndY,
+    `COLUMN SECTION A-A (END lo=${loCm}cm)`,
+    stirrupBar,
+    design.stirrupSpacingEndCm,
+    design.legsX,
+    design.legsY
+  );
+
+  // Lower left: SECTION B-B (Mid Non-Confined Zone)
+  drawColumnCrossSectionAt(
+    sx,
+    secMidY,
+    'COLUMN SECTION B-B (MID NON-CONFINED)',
+    midStirrup.stirrupBar,
+    midStirrup.spacingCm,
+    midStirrup.legsX,
+    midStirrup.legsY
+  );
 
   // 2. Column Elevation (Right side)
+  const inset = params.cover + stirrupBar.db / 2;
   const ex = sx + b + 145 * s;
   const ey = originY + 20;
   dxf.rect(ex, ey, b, lengthCm, 'C-MAIN');
@@ -1541,7 +1588,7 @@ function appendColumnDrawing(
   }
 
   const sEnd = design.stirrupSpacingEndCm;
-  const sMid = design.stirrupSpacingMidCm;
+  const sMid = midStirrup.spacingCm;
   for (let y = 5; y <= loCm; y += sEnd) {
     dxf.line(ex + inset, ey + y, ex + b - inset, ey + y, 'C-6');
   }
@@ -1552,11 +1599,45 @@ function appendColumnDrawing(
     dxf.line(ex + inset, ey + y, ex + b - inset, ey + y, 'C-6');
   }
 
+  // Elevation section cut markers A-A (upper lo) & B-B (mid-height, offset from H= midpoint text)
   const elevDimScale = Math.min(1.25, s);
+  const midZoneClearOffset = Math.min(26 * elevDimScale, Math.max(0, lengthCm * 0.5 - loCm - 10));
+  const cutBY = ey + lengthCm * 0.5 - midZoneClearOffset;
+  const cutAY = Math.max(cutBY + 28, ey + lengthCm - Math.min(lengthCm * 0.42, loCm * 0.55));
+  for (const { tag, cy } of [
+    { tag: 'A', cy: cutAY },
+    { tag: 'B', cy: cutBY },
+  ]) {
+    dxf.line(ex - 42 * elevDimScale, cy, ex + b + 10, cy, 'C-4');
+    dxf.circle(ex - 52 * elevDimScale, cy, 8.5 * elevDimScale, 'C-4');
+    dxf.text(ex - 52 * elevDimScale, cy - 2.6 * elevDimScale, 5.6 * elevDimScale, tag, 'C-4', 'center');
+  }
+
   dxf.dimensionVertical(ey, ey + lengthCm, ex, -18 * elevDimScale, `H=${lengthCm} cm`, elevDimScale);
-  dxf.dimensionVertical(ey, ey + loCm, ex + b, 18 * elevDimScale, `lo=${loCm} (@${sEnd})`, elevDimScale);
-  dxf.dimensionVertical(ey + loCm, ey + lengthCm - loCm, ex + b, 18 * elevDimScale, `MID (@${sMid})`, elevDimScale);
-  dxf.dimensionVertical(ey + lengthCm - loCm, ey + lengthCm, ex + b, 18 * elevDimScale, `lo=${loCm} (@${sEnd})`, elevDimScale);
+  dxf.dimensionVertical(
+    ey,
+    ey + loCm,
+    ex + b,
+    18 * elevDimScale,
+    `lo=${loCm} (${stirrupBar.size}@${sEnd})`,
+    elevDimScale
+  );
+  dxf.dimensionVertical(
+    ey + loCm,
+    ey + lengthCm - loCm,
+    ex + b,
+    18 * elevDimScale,
+    `MID (${midStirrup.stirrupBar.size}@${sMid})`,
+    elevDimScale
+  );
+  dxf.dimensionVertical(
+    ey + lengthCm - loCm,
+    ey + lengthCm,
+    ex + b,
+    18 * elevDimScale,
+    `lo=${loCm} (${stirrupBar.size}@${sEnd})`,
+    elevDimScale
+  );
 }
 
 function appendContinuousBeamDrawing(
@@ -1978,7 +2059,7 @@ export function generateBatchRebarDxf(
   // 3. Columns (align top of each column sheet cleanly below cursorY so nothing overlaps)
   for (const design of colDesigns) {
     const s = Math.min(1.6, Math.max(1.0, design.lengthCm / 320));
-    const colSheetH = Math.max(design.lengthCm + 175 * s, design.h + 280 * s);
+    const colSheetH = calcColumnDxfSheetHeight(design);
     const colOriginY = cursorY - (colSheetH - 70 * s);
     appendColumnDrawing(dxf, design, params, 0, colOriginY);
     cursorY -= colSheetH + 85;
