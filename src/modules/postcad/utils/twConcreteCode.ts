@@ -438,9 +438,17 @@ export interface ColumnRebarDesignResult {
   rhoG: number; // longitudinal steel ratio
   barCoords: ColumnBarCoord[];
   stirrupBar: RebarSpec;
-  legsX: number; // total hoop+crosstie legs resisting X shear
-  legsY: number; // total hoop+crosstie legs resisting Y shear
-  hxCm: number; // max horizontal spacing between tied bars
+  /** Mid-zone (non-confined) stirrup bar spec; defaults to `stirrupBar` when omitted */
+  stirrupBarMid?: RebarSpec;
+  legsX: number; // total hoop+crosstie legs resisting X shear (End zone lo)
+  legsY: number; // total hoop+crosstie legs resisting Y shear (End zone lo)
+  /** Mid-zone total hoop+crosstie legs resisting X shear; defaults to `legsX` when omitted */
+  legsXMid?: number;
+  /** Mid-zone total hoop+crosstie legs resisting Y shear; defaults to `legsY` when omitted */
+  legsYMid?: number;
+  hxCm: number; // max horizontal spacing between tied bars (End zone lo)
+  /** Mid-zone max horizontal spacing between tied bars (cm) */
+  hxMidCm?: number;
   loCm: number; // plastic hinge confinement length
   stirrupSpacingEndCm: number; // s0
   stirrupSpacingMidCm: number; // s_mid
@@ -452,6 +460,23 @@ export interface ColumnRebarDesignResult {
   checks: CodeCheckItem[];
   allPassed: boolean;
   rebarSummaryText: string;
+}
+
+/** Resolve column mid-zone (non-confined) transverse reinforcement with safe fallback to end-zone specs */
+export function getColumnMidZoneStirrup(design: ColumnRebarDesignResult): {
+  stirrupBar: RebarSpec;
+  legsX: number;
+  legsY: number;
+  spacingCm: number;
+  hxCm: number;
+} {
+  return {
+    stirrupBar: design.stirrupBarMid ?? design.stirrupBar,
+    legsX: design.legsXMid ?? design.legsX,
+    legsY: design.legsYMid ?? design.legsY,
+    spacingCm: design.stirrupSpacingMidCm,
+    hxCm: design.hxMidCm ?? design.hxCm,
+  };
 }
 
 export type RebarDesignResult = BeamRebarDesignResult | ColumnRebarDesignResult;
@@ -1798,7 +1823,8 @@ export function designConcreteColumn(
     7.5,
     Math.min(Math.floor(Math.min(sMaxEnd, sFromAsh, 10) * 2) / 2, 15)
   );
-  const stirrupSpacingMidCm = Math.min(15, Math.floor(Math.min(6 * mainBar.db, 15)));
+  const sMaxMid = Math.min(6 * mainBar.db, 15);
+  const stirrupSpacingMidCm = Math.min(15, Math.floor(sMaxMid));
 
   const ashProvPerCm = Number((ashSingleSet / stirrupSpacingEndCm).toFixed(3));
   const ashReqPerCm = Number(ashOverSReq.toFixed(3));
@@ -1808,6 +1834,53 @@ export function designConcreteColumn(
   const vcKgf = 0.53 * (1 + (puKn * KN_TO_KGF) / (140 * ag)) * Math.sqrt(params.fc) * b * dCol;
   const vsKgf = (ashSingleSet * params.fyt * dCol) / stirrupSpacingEndCm;
   const phiVnKn = Number(((0.75 * (vcKgf + vsKgf)) / KN_TO_KGF).toFixed(1));
+
+  // Mid-zone (non-confined) transverse reinforcement (規範 18.7.5.5 & 25.7.2.3):
+  // Outside lo, every corner & alternate bar must still satisfy §25.7.2.3 (clear <= 15cm),
+  // without the §18.7.5.2 hx <= 35cm confinement cap, plus shear capacity check.
+  const stirrupBarMid = stirrupBar;
+  const xFaceMidReq = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: params.cover,
+    stirrupDbCm: stirrupBarMid.db,
+    mainDbCm: mainBar.db,
+    barCount: chosenNx,
+  });
+  const yFaceMidReq = evaluateRowLateralSupport({
+    faceWidthCm: h,
+    coverCm: params.cover,
+    stirrupDbCm: stirrupBarMid.db,
+    mainDbCm: mainBar.db,
+    barCount: chosenNy,
+  });
+  let legsXMid = Math.max(2, yFaceMidReq.minRequiredLegs);
+  let legsYMid = Math.max(2, xFaceMidReq.minRequiredLegs);
+  const ashSingleSetMidInit = Math.min(legsXMid, legsYMid) * stirrupBarMid.area;
+  const vsMidInitKgf = (ashSingleSetMidInit * params.fyt * dCol) / Math.max(stirrupSpacingMidCm, 1);
+  const phiVnMidInitKn = (0.75 * (vcKgf + vsMidInitKgf)) / KN_TO_KGF;
+  if (phiVnMidInitKn < vuKn) {
+    legsXMid = Math.max(legsXMid, legsX);
+    legsYMid = Math.max(legsYMid, legsY);
+  }
+  const xFaceMidEval = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: params.cover,
+    stirrupDbCm: stirrupBarMid.db,
+    mainDbCm: mainBar.db,
+    barCount: chosenNx,
+    providedLegs: legsYMid,
+  });
+  const yFaceMidEval = evaluateRowLateralSupport({
+    faceWidthCm: h,
+    coverCm: params.cover,
+    stirrupDbCm: stirrupBarMid.db,
+    mainDbCm: mainBar.db,
+    barCount: chosenNy,
+    providedLegs: legsXMid,
+  });
+  const hxMidCm = Number(Math.max(xFaceMidEval.hxCm, yFaceMidEval.hxCm).toFixed(1));
+  const midLegsDiffer =
+    legsXMid !== legsX || legsYMid !== legsY || stirrupBarMid.size !== stirrupBar.size;
 
   const checks: CodeCheckItem[] = [
     {
@@ -1851,8 +1924,15 @@ export function designConcreteColumn(
       clause: '規範 18.7.5.3',
       title: '柱端圍束區 (lo) 箍筋間距',
       requirement: `s0 ≤ ${sMaxEnd.toFixed(1)} cm (lo=${loCm}cm)`,
-      provided: `${stirrupBar.size}@${stirrupSpacingEndCm}cm`,
+      provided: `${stirrupBar.size}@${stirrupSpacingEndCm}cm (${legsX}×${legsY} 肢)`,
       passed: stirrupSpacingEndCm <= sMaxEnd + 0.01,
+    },
+    {
+      clause: '規範 18.7.5.5',
+      title: '柱中央非圍束區箍筋間距與支撐',
+      requirement: `s_mid ≤ ${sMaxMid.toFixed(1)} cm (min(6db, 15cm)) 且符合§25.7.2.3`,
+      provided: `${stirrupBarMid.size}@${stirrupSpacingMidCm}cm (${legsXMid}×${legsYMid} 肢 · hx=${hxMidCm}cm)`,
+      passed: stirrupSpacingMidCm <= sMaxMid + 0.01 && xFaceMidEval.passed && yFaceMidEval.passed,
     },
     {
       clause: '規範 18.7.5.4',
@@ -1897,9 +1977,13 @@ export function designConcreteColumn(
     rhoG,
     barCoords: chosenCoords,
     stirrupBar,
+    stirrupBarMid,
     legsX,
     legsY,
+    legsXMid,
+    legsYMid,
     hxCm,
+    hxMidCm,
     loCm,
     stirrupSpacingEndCm,
     stirrupSpacingMidCm,
@@ -1910,7 +1994,9 @@ export function designConcreteColumn(
     pmUtilization: chosenUtil,
     checks,
     allPassed: checks.every((c) => c.passed),
-    rebarSummaryText: `主筋 ${totalBars}-${mainBar.size} (ρ=${(rhoG * 100).toFixed(2)}%) · 箍筋 ${stirrupBar.size}@${stirrupSpacingEndCm}/${stirrupSpacingMidCm}cm`,
+    rebarSummaryText: midLegsDiffer
+      ? `主筋 ${totalBars}-${mainBar.size} (ρ=${(rhoG * 100).toFixed(2)}%) · 箍筋 端${stirrupBar.size}@${stirrupSpacingEndCm}(${legsX}×${legsY}肢)/中${stirrupBarMid.size}@${stirrupSpacingMidCm}(${legsXMid}×${legsYMid}肢)`
+      : `主筋 ${totalBars}-${mainBar.size} (ρ=${(rhoG * 100).toFixed(2)}%) · 箍筋 ${stirrupBar.size}@${stirrupSpacingEndCm}/${stirrupSpacingMidCm}cm (${legsX}×${legsY}肢)`,
   };
 }
 
@@ -2309,6 +2395,9 @@ function buildColumnFromMidasRebar(
   const stEnd = midas.majorStirrup || midas.minorStirrup;
   const stMid = midas.majorStirrupMid || midas.minorStirrupMid || stEnd;
   const stirrupBar = getRebarSpecByName(stEnd?.rebarName || params.preferredStirrup);
+  const stirrupBarMid = getRebarSpecByName(
+    stMid?.rebarName || stEnd?.rebarName || params.preferredStirrup
+  );
 
   // Convert Midas Corner + Major/Minor intermediate counts into perimeter nx × ny layout
   // 4 corner bars + 2 faces along X (midMajorAxisBar) + 2 faces along Y (midMinorAxisBar)
@@ -2390,6 +2479,45 @@ function buildColumnFromMidasRebar(
   const colMaxUnsupClearCm = Number(
     Math.max(xFaceEval.maxUnsupportedClearDistCm, yFaceEval.maxUnsupportedClearDistCm).toFixed(1)
   );
+
+  // Mid-zone (non-confined) transverse reinforcement from Midas MajorStirrupBarM / MinorStirrupBarM
+  // validated against Taiwan 112 concrete code §25.7.2.3 (alternate bar & clear <= 15 cm).
+  const rawLegsXMid = Math.max(2, midas.majorStirrupMid?.number ?? midas.majorStirrup?.number ?? 2);
+  const rawLegsYMid = Math.max(2, midas.minorStirrupMid?.number ?? midas.minorStirrup?.number ?? 2);
+  const xFaceMidReq = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: coverClear,
+    stirrupDbCm: stirrupBarMid.db,
+    mainDbCm: mainBar.db,
+    barCount: nx,
+  });
+  const yFaceMidReq = evaluateRowLateralSupport({
+    faceWidthCm: h,
+    coverCm: coverClear,
+    stirrupDbCm: stirrupBarMid.db,
+    mainDbCm: mainBar.db,
+    barCount: ny,
+  });
+  const legsXMid = Math.max(rawLegsXMid, yFaceMidReq.minRequiredLegs);
+  const legsYMid = Math.max(rawLegsYMid, xFaceMidReq.minRequiredLegs);
+  const midLegsUpgraded = legsXMid > rawLegsXMid || legsYMid > rawLegsYMid;
+  const xFaceMidEval = evaluateRowLateralSupport({
+    faceWidthCm: b,
+    coverCm: coverClear,
+    stirrupDbCm: stirrupBarMid.db,
+    mainDbCm: mainBar.db,
+    barCount: nx,
+    providedLegs: legsYMid,
+  });
+  const yFaceMidEval = evaluateRowLateralSupport({
+    faceWidthCm: h,
+    coverCm: coverClear,
+    stirrupDbCm: stirrupBarMid.db,
+    mainDbCm: mainBar.db,
+    barCount: ny,
+    providedLegs: legsXMid,
+  });
+  const hxMidCm = Number(Math.max(xFaceMidEval.hxCm, yFaceMidEval.hxCm).toFixed(1));
   const loCm = Math.round(
     Math.max(midas.lcrEndICm || 0, midas.lcrEndJCm || 0, lengthCm / 6, Math.max(b, h), 50)
   );
@@ -2404,6 +2532,7 @@ function buildColumnFromMidasRebar(
   );
   const s0Formula = Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3));
   const sMaxEnd = Math.min(Math.min(b, h) / 4, 6 * mainBar.db, s0Formula, 15);
+  const sMaxMid = Math.min(6 * mainBar.db, 15);
 
   const ach = coreB * coreH;
   const bc = Math.max(coreB, coreH);
@@ -2461,8 +2590,15 @@ function buildColumnFromMidasRebar(
       clause: '規範 18.7.5.3',
       title: '柱端圍束區 (lo) 箍筋間距',
       requirement: `s0 ≤ ${sMaxEnd.toFixed(1)} cm (lo=${loCm}cm)`,
-      provided: `${legsX}-${stirrupBar.metricName}@${stirrupSpacingEndCm}cm`,
+      provided: `${stirrupBar.metricName}@${stirrupSpacingEndCm}cm (${legsX}×${legsY} 肢)`,
       passed: stirrupSpacingEndCm <= sMaxEnd + 0.5,
+    },
+    {
+      clause: '規範 18.7.5.5',
+      title: '柱中央非圍束區箍筋間距與支撐',
+      requirement: `s_mid ≤ ${sMaxMid.toFixed(1)} cm (min(6db, 15cm)) 且符合§25.7.2.3`,
+      provided: `${stirrupBarMid.metricName}@${stirrupSpacingMidCm}cm (${legsXMid}×${legsYMid} 肢 · hx=${hxMidCm}cm)${midLegsUpgraded ? `〔原 Midas ${rawLegsXMid}×${rawLegsYMid} 肢，已依規範補設繫筋〕` : ''}`,
+      passed: stirrupSpacingMidCm <= sMaxMid + 0.5 && xFaceMidEval.passed && yFaceMidEval.passed,
     },
     {
       clause: '規範 18.7.5.4',
@@ -2507,9 +2643,13 @@ function buildColumnFromMidasRebar(
     rhoG,
     barCoords,
     stirrupBar,
+    stirrupBarMid,
     legsX,
     legsY,
+    legsXMid,
+    legsYMid,
     hxCm,
+    hxMidCm,
     loCm,
     stirrupSpacingEndCm,
     stirrupSpacingMidCm,

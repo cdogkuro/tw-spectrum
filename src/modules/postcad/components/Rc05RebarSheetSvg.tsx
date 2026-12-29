@@ -14,6 +14,7 @@ import {
   computeGirderCutoffPlan,
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
+  getColumnMidZoneStirrup,
   isTopRoofStory,
   RebarDesignResult,
 } from '../utils/twConcreteCode';
@@ -3802,7 +3803,8 @@ interface ComputedColumnTrueScaleLayout {
   drawW: number;
   drawH: number;
   secOx: number;
-  secOy: number;
+  secEndOy: number;
+  secMidOy: number;
   secCx: number;
   drawingBounds: { minX: number; minY: number; maxX: number; maxY: number };
 }
@@ -3830,12 +3832,17 @@ function computeColumnTrueScaleLayout(
   const defaultSecOx = Math.round(1205 - drawW / 2);
   const secOx = Math.max(defaultSecOx, Math.round(minRightSecOx));
   const secCx = secOx + drawW / 2;
-  const secOy = Math.max(82, Math.round(290 - drawH / 2));
+
+  // Stack End-zone (剖面 A 端部圍束區) above Mid-zone (剖面 B 中央非圍束區) cleanly inside the right panel
+  const secBlockGap = 172; // room for bottom dim + title bubble + 2 lines of rebar notes + visual gap
+  const totalRightH = drawH * 2 + secBlockGap + 150;
+  const secEndOy = Math.max(68, Math.round(430 - totalRightH / 2));
+  const secMidOy = secEndOy + drawH + secBlockGap;
 
   const minX = Math.min(elevX - jointExt - 110, secOx - 60);
-  const maxX = Math.max(secOx + drawW + 130, elevX + elevW + 250);
-  const minY = Math.min(elevY - jointH - 48, secOy - 28);
-  const maxY = Math.max(elevY + elevH + jointH + 56, secOy + drawH + 220);
+  const maxX = Math.max(secOx + drawW + 130, secCx + 150, elevX + elevW + 250);
+  const minY = Math.min(elevY - jointH - 48, secEndOy - 28);
+  const maxY = Math.max(elevY + elevH + jointH + 56, secMidOy + drawH + 170);
 
   return {
     elevScaleX,
@@ -3851,7 +3858,8 @@ function computeColumnTrueScaleLayout(
     drawW,
     drawH,
     secOx,
-    secOy,
+    secEndOy,
+    secMidOy,
     secCx,
     drawingBounds: { minX, minY, maxX, maxY },
   };
@@ -3867,21 +3875,40 @@ const Rc05ColumnContent: React.FC<{
 }> = ({ design, params, pal, layers, pxPerCm, scaleLabel }) => {
   const H = design.lengthCm;
   const col = computeColumnTrueScaleLayout(design, pxPerCm);
-  const { elevScaleX, elevScaleY, secScale, elevW, elevH, elevX, elevY, jointH, jointExt, loPx, drawW, drawH, secOx, secOy, secCx } = col;
+  const {
+    elevScaleX,
+    elevScaleY,
+    secScale,
+    elevW,
+    elevH,
+    elevX,
+    elevY,
+    jointH,
+    jointExt,
+    loPx,
+    drawW,
+    drawH,
+    secOx,
+    secEndOy,
+    secMidOy,
+    secCx,
+  } = col;
+  const midStirrup = getColumnMidZoneStirrup(design);
   const lapTopY = elevY + elevH * 0.38;
   const lapBotY = elevY + elevH * 0.62;
 
   const uniqueXs = Array.from(new Set(design.barCoords.map((c) => Number(c.x.toFixed(1)))));
   const firstHoopPx = Math.max(2, 5 * elevScaleY);
   const sEndPx = Math.max(2.5, design.stirrupSpacingEndCm * elevScaleY);
-  const sMidPx = Math.max(4, design.stirrupSpacingMidCm * elevScaleY);
+  const sMidPx = Math.max(4, midStirrup.spacingCm * elevScaleY);
 
   const hoopYs: number[] = [];
   for (let y = firstHoopPx; y <= loPx; y += sEndPx) hoopYs.push(y);
   for (let y = loPx + sMidPx; y < elevH - loPx; y += sMidPx) hoopYs.push(y);
   for (let y = elevH - firstHoopPx; y >= elevH - loPx; y -= sEndPx) hoopYs.push(y);
 
-  const colSteel = buildColumnCrossSectionSteelGeometry({
+  // End-zone (lo) cross-section steel geometry
+  const colSteelEnd = buildColumnCrossSectionSteelGeometry({
     b: design.b,
     h: design.h,
     cover: params.cover,
@@ -3893,11 +3920,31 @@ const Rc05ColumnContent: React.FC<{
     legsY: design.legsY,
     barCoords: design.barCoords,
   });
-  const colOuterHoopPath = primitivesToSvgPath(colSteel.outerHoop, secOx, secOy, design.h, secScale);
-  const colCrosstiesPath =
-    colSteel.crossties.length > 0
-      ? primitivesToSvgPath(colSteel.crossties, secOx, secOy, design.h, secScale)
+  const colEndOuterHoopPath = primitivesToSvgPath(colSteelEnd.outerHoop, secOx, secEndOy, design.h, secScale);
+  const colEndCrosstiesPath =
+    colSteelEnd.crossties.length > 0
+      ? primitivesToSvgPath(colSteelEnd.crossties, secOx, secEndOy, design.h, secScale)
       : '';
+
+  // Mid-zone (non-confined) cross-section steel geometry
+  const colSteelMid = buildColumnCrossSectionSteelGeometry({
+    b: design.b,
+    h: design.h,
+    cover: params.cover,
+    stirrupDb: midStirrup.stirrupBar.db,
+    mainDb: design.mainBar.db,
+    nx: design.nx,
+    ny: design.ny,
+    legsX: midStirrup.legsX,
+    legsY: midStirrup.legsY,
+    barCoords: design.barCoords,
+  });
+  const colMidOuterHoopPath = primitivesToSvgPath(colSteelMid.outerHoop, secOx, secMidOy, design.h, secScale);
+  const colMidCrosstiesPath =
+    colSteelMid.crossties.length > 0
+      ? primitivesToSvgPath(colSteelMid.crossties, secOx, secMidOy, design.h, secScale)
+      : '';
+
   const barR = Math.max(1.5, (design.mainBar.db / 2) * secScale);
   const colCoverPx = Math.max(2, (params.cover + design.stirrupBar.db / 2) * elevScaleX);
   const swScale = Math.max(0.14, Math.min(1.8, (pxPerCm / 0.8323) * 0.72));
@@ -3909,6 +3956,16 @@ const Rc05ColumnContent: React.FC<{
   const swSecConc = Math.max(0.14, 0.5 * secScale);
   const swSecHoop = Math.max(0.12, 0.42 * secScale);
   const swSecTie = Math.max(0.11, 0.36 * secScale);
+
+  const cutBY = elevY + elevH * 0.5;
+  const cutAY = Math.max(elevY + 6, Math.min(elevY + loPx * 0.6, cutBY - 34));
+  const cutR = Math.max(11, Math.min(15, elevH * 0.12));
+
+  const mainBarLabel = `${design.totalBars}-${design.mainBar.size}${
+    design.innerBarCount && design.innerBarCount > 0
+      ? `〔雙排 外${design.totalBars - design.innerBarCount}+內${design.innerBarCount}〕`
+      : ''
+  }`;
 
   return (
     <g>
@@ -3966,7 +4023,7 @@ const Rc05ColumnContent: React.FC<{
         xDim={elevX + elevW + 46}
         xExtStart={elevX + elevW + 4}
         label={`圍束區 lo=${design.loCm}cm`}
-        subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm`}
+        subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm (${design.legsX}×${design.legsY}肢)`}
         labelLeft={false}
         strokeWidth={swElevDim}
         pal={pal}
@@ -3978,7 +4035,7 @@ const Rc05ColumnContent: React.FC<{
         y2={elevY + elevH - loPx}
         xDim={elevX + elevW + 46}
         xExtStart={elevX + elevW + 4}
-        label={`中央非圍束區 (${design.stirrupBar.size}@${design.stirrupSpacingMidCm}cm)`}
+        label={`中央非圍束區 (${midStirrup.stirrupBar.size}@${midStirrup.spacingCm}cm · ${midStirrup.legsX}×${midStirrup.legsY}肢)`}
         subLabel="主筋搭接範圍 (柱中央 1/2 淨高內)"
         labelLeft={false}
         strokeWidth={swElevDim}
@@ -3992,7 +4049,7 @@ const Rc05ColumnContent: React.FC<{
         xDim={elevX + elevW + 46}
         xExtStart={elevX + elevW + 4}
         label={`圍束區 lo=${design.loCm}cm`}
-        subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm`}
+        subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm (${design.legsX}×${design.legsY}肢)`}
         labelLeft={false}
         strokeWidth={swElevDim}
         pal={pal}
@@ -4023,43 +4080,56 @@ const Rc05ColumnContent: React.FC<{
         showText={layers.text}
       />
 
-      {/* Section Cut Symbol A-A horizontally across column */}
+      {/* Section Cut Symbols A-A (End lo) & B-B (Mid non-confined) horizontally across column */}
       {layers.symbol && (
         <g stroke={pal.symbol} fill="none">
-          <line
-            x1={elevX - 40}
-            y1={elevY + loPx * 0.6}
-            x2={elevX + elevW + 34}
-            y2={elevY + loPx * 0.6}
-            strokeWidth={0.9 * swScale}
-            strokeDasharray="6 3 2 3"
-          />
-          <circle cx={elevX - 58} cy={elevY + loPx * 0.6} r={15} strokeWidth={0.95 * swScale} fill={pal.bg} />
-          <line x1={elevX - 73} y1={elevY + loPx * 0.6} x2={elevX - 43} y2={elevY + loPx * 0.6} strokeWidth={0.8 * swScale} />
-          <text
-            x={elevX - 58}
-            y={elevY + loPx * 0.6 - 3.5}
-            textAnchor="middle"
-            fill={pal.symbol}
-            stroke="none"
-            fontSize="12"
-            fontWeight="700"
-            fontFamily="JetBrains Mono, monospace"
-          >
-            A
-          </text>
-          <text
-            x={elevX - 58}
-            y={elevY + loPx * 0.6 + 10.5}
-            textAnchor="middle"
-            fill={pal.symbol}
-            stroke="none"
-            fontSize="8.5"
-            fontWeight="600"
-            fontFamily="JetBrains Mono, monospace"
-          >
-            SEC
-          </text>
+          {[
+            { tag: 'A', cy: cutAY },
+            { tag: 'B', cy: cutBY },
+          ].map(({ tag, cy }) => (
+            <g key={`cut-${tag}`}>
+              <line
+                x1={elevX - 40}
+                y1={cy}
+                x2={elevX + elevW + 34}
+                y2={cy}
+                strokeWidth={0.9 * swScale}
+                strokeDasharray="6 3 2 3"
+              />
+              <circle cx={elevX - 58} cy={cy} r={cutR} strokeWidth={0.95 * swScale} fill={pal.bg} />
+              <line
+                x1={elevX - 58 - cutR}
+                y1={cy}
+                x2={elevX - 58 + cutR}
+                y2={cy}
+                strokeWidth={0.8 * swScale}
+              />
+              <text
+                x={elevX - 58}
+                y={cy - 3}
+                textAnchor="middle"
+                fill={pal.symbol}
+                stroke="none"
+                fontSize={cutR >= 14 ? '12' : '10'}
+                fontWeight="700"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                {tag}
+              </text>
+              <text
+                x={elevX - 58}
+                y={cy + (cutR >= 14 ? 10 : 8.5)}
+                textAnchor="middle"
+                fill={pal.symbol}
+                stroke="none"
+                fontSize={cutR >= 14 ? '8.5' : '7.2'}
+                fontWeight="600"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                SEC
+              </text>
+            </g>
+          ))}
         </g>
       )}
 
@@ -4074,99 +4144,163 @@ const Rc05ColumnContent: React.FC<{
         </g>
       </g>
 
-      {/* === 2. RIGHT PANEL: LARGE COLUMN CROSS-SECTION 剖面 A (TRUE SCALE) === */}
+      {/* === 2. RIGHT PANEL: END-ZONE 剖面 A (柱端部圍束區 lo) & MID-ZONE 剖面 B (柱中央非圍束區) === */}
       <g>
+        {/* 2A. End-Zone Cross-Section (剖面 A · 端部圍束區 lo) */}
         <g>
-        {layers.conc && (
-          <rect
-            x={secOx}
-            y={secOy}
-            width={drawW}
-            height={drawH}
-            fill={pal.concFill}
-            stroke={pal.conc}
-            strokeWidth={swSecConc}
-          />
-        )}
-        {layers.stirrup && (
-          <g
-            stroke={pal.stirrup}
-            fill="none"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            {/* Outer closed seismic hoop with dual 135° hooks */}
-            <path d={colOuterHoopPath} strokeWidth={swSecHoop} />
-            {/* Interior alternating 135°/90° crossties engaging exact longitudinal bars */}
-            {colCrosstiesPath && <path d={colCrosstiesPath} strokeWidth={swSecTie} />}
-          </g>
-        )}
-        {layers.rebar && (
-          <g fill={pal.rebar} stroke="none">
-            {design.barCoords.map((pt, i) => (
-              <circle
-                key={i}
-                cx={secOx + pt.x * secScale}
-                cy={secOy + (design.h - pt.y) * secScale}
-                r={barR}
-              />
-            ))}
-          </g>
-        )}
-        <DimH
-          x1={secOx}
-          x2={secOx + drawW}
-          yDim={secOy + drawH + 24}
-          yExtStart={secOy + drawH + 4}
-          label={`b = ${design.b} cm`}
-          labelAbove={false}
-          strokeWidth={swElevDim}
-          pal={pal}
-          showDim={layers.dim}
-          showText={layers.text}
-        />
-        <DimV
-          y1={secOy}
-          y2={secOy + drawH}
-          xDim={secOx - 24}
-          xExtStart={secOx - 4}
-          label={`h = ${design.h}`}
-          labelLeft={true}
-          strokeWidth={swElevDim}
-          pal={pal}
-          showDim={layers.dim}
-          showText={layers.text}
-        />
-        {layers.symbol && (
-          <SectionTitleBubble
-            x={secCx - 91}
-            y={secOy + drawH + 80}
-            title="剖面 A (柱斷面)"
-            tag="A"
-            scaleText={scaleLabel}
+          {layers.conc && (
+            <rect
+              x={secOx}
+              y={secEndOy}
+              width={drawW}
+              height={drawH}
+              fill={pal.concFill}
+              stroke={pal.conc}
+              strokeWidth={swSecConc}
+            />
+          )}
+          {layers.stirrup && (
+            <g stroke={pal.stirrup} fill="none" strokeLinecap="round" strokeLinejoin="round">
+              <path d={colEndOuterHoopPath} strokeWidth={swSecHoop} />
+              {colEndCrosstiesPath && <path d={colEndCrosstiesPath} strokeWidth={swSecTie} />}
+            </g>
+          )}
+          {layers.rebar && (
+            <g fill={pal.rebar} stroke="none">
+              {design.barCoords.map((pt, i) => (
+                <circle
+                  key={`end-bar-${i}`}
+                  cx={secOx + pt.x * secScale}
+                  cy={secEndOy + (design.h - pt.y) * secScale}
+                  r={barR}
+                />
+              ))}
+            </g>
+          )}
+          <DimH
+            x1={secOx}
+            x2={secOx + drawW}
+            yDim={secEndOy + drawH + 22}
+            yExtStart={secEndOy + drawH + 4}
+            label={`b = ${design.b} cm`}
+            labelAbove={false}
+            strokeWidth={swElevDim}
             pal={pal}
+            showDim={layers.dim}
+            showText={layers.text}
           />
-        )}
-        {layers.text && (
-          <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" fontSize="12" fill={pal.text}>
-            <text x={secCx} y={secOy + drawH + 124} textAnchor="middle" fill={pal.rebar} fontSize="12.5" fontWeight="700">
-              主筋：{design.totalBars}-{design.mainBar.size}
-              {design.innerBarCount && design.innerBarCount > 0
-                ? `〔雙排 外${design.totalBars - design.innerBarCount}+內${design.innerBarCount}〕`
-                : ''}{' '}
-              (Ast = {design.astProvided} cm²)
-            </text>
-            <text x={secCx} y={secOy + drawH + 148} textAnchor="middle" fill={pal.textSub}>
-              圍束箍筋：{design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm ({design.legsX}×{design.legsY} 肢)
-            </text>
-            <text x={secCx} y={secOy + drawH + 172} textAnchor="middle" fill={pal.textSub}>
-              中央箍筋：{design.stirrupBar.size}@{design.stirrupSpacingMidCm}cm
-            </text>
-            <text x={secCx} y={secOy + drawH + 200} textAnchor="middle" fill={pal.text} fontWeight="600">
-              Pu = {design.puKn} kN · Mu = {design.muKnm} kN·m · Vu = {design.vuKn} kN
-            </text>
-          </g>
-        )}
+          <DimV
+            y1={secEndOy}
+            y2={secEndOy + drawH}
+            xDim={secOx - 24}
+            xExtStart={secOx - 4}
+            label={`h = ${design.h}`}
+            labelLeft={true}
+            strokeWidth={swElevDim}
+            pal={pal}
+            showDim={layers.dim}
+            showText={layers.text}
+          />
+          {layers.symbol && (
+            <SectionTitleBubble
+              x={secCx - 91}
+              y={secEndOy + drawH + 68}
+              title="剖面 A (柱端部)"
+              tag="A"
+              scaleText={scaleLabel}
+              pal={pal}
+            />
+          )}
+          {layers.text && (
+            <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" fontSize="11.5" fill={pal.text}>
+              <text x={secCx} y={secEndOy + drawH + 106} textAnchor="middle" fill={pal.rebar} fontSize="12" fontWeight="700">
+                主筋：{mainBarLabel} (Ast = {design.astProvided} cm²)
+              </text>
+              <text x={secCx} y={secEndOy + drawH + 126} textAnchor="middle" fill={pal.textSub}>
+                端部圍束箍筋：{design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm ({design.legsX}×{design.legsY} 肢 · lo={design.loCm}cm)
+              </text>
+            </g>
+          )}
+        </g>
+
+        {/* 2B. Mid-Zone Cross-Section (剖面 B · 中央非圍束區) */}
+        <g>
+          {layers.conc && (
+            <rect
+              x={secOx}
+              y={secMidOy}
+              width={drawW}
+              height={drawH}
+              fill={pal.concFill}
+              stroke={pal.conc}
+              strokeWidth={swSecConc}
+            />
+          )}
+          {layers.stirrup && (
+            <g stroke={pal.stirrup} fill="none" strokeLinecap="round" strokeLinejoin="round">
+              <path d={colMidOuterHoopPath} strokeWidth={swSecHoop} />
+              {colMidCrosstiesPath && <path d={colMidCrosstiesPath} strokeWidth={swSecTie} />}
+            </g>
+          )}
+          {layers.rebar && (
+            <g fill={pal.rebar} stroke="none">
+              {design.barCoords.map((pt, i) => (
+                <circle
+                  key={`mid-bar-${i}`}
+                  cx={secOx + pt.x * secScale}
+                  cy={secMidOy + (design.h - pt.y) * secScale}
+                  r={barR}
+                />
+              ))}
+            </g>
+          )}
+          <DimH
+            x1={secOx}
+            x2={secOx + drawW}
+            yDim={secMidOy + drawH + 22}
+            yExtStart={secMidOy + drawH + 4}
+            label={`b = ${design.b} cm`}
+            labelAbove={false}
+            strokeWidth={swElevDim}
+            pal={pal}
+            showDim={layers.dim}
+            showText={layers.text}
+          />
+          <DimV
+            y1={secMidOy}
+            y2={secMidOy + drawH}
+            xDim={secOx - 24}
+            xExtStart={secOx - 4}
+            label={`h = ${design.h}`}
+            labelLeft={true}
+            strokeWidth={swElevDim}
+            pal={pal}
+            showDim={layers.dim}
+            showText={layers.text}
+          />
+          {layers.symbol && (
+            <SectionTitleBubble
+              x={secCx - 91}
+              y={secMidOy + drawH + 68}
+              title="剖面 B (柱中央)"
+              tag="B"
+              scaleText={scaleLabel}
+              pal={pal}
+            />
+          )}
+          {layers.text && (
+            <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" fontSize="11.5" fill={pal.text}>
+              <text x={secCx} y={secMidOy + drawH + 106} textAnchor="middle" fill={pal.rebar} fontSize="12" fontWeight="700">
+                主筋：{mainBarLabel} (非圍束區 / 搭接區)
+              </text>
+              <text x={secCx} y={secMidOy + drawH + 126} textAnchor="middle" fill={pal.textSub}>
+                中央箍筋：{midStirrup.stirrupBar.size}@{midStirrup.spacingCm}cm ({midStirrup.legsX}×{midStirrup.legsY} 肢)
+              </text>
+              <text x={secCx} y={secMidOy + drawH + 150} textAnchor="middle" fill={pal.text} fontWeight="600">
+                Pu = {design.puKn} kN · Mu = {design.muKnm} kN·m · Vu = {design.vuKn} kN
+              </text>
+            </g>
+          )}
         </g>
       </g>
     </g>
@@ -4288,7 +4422,20 @@ export function getRc05SnapPoints(
     }
   } else {
     const col = computeColumnTrueScaleLayout(design, pxPerCm);
-    const { elevX, elevY, elevW, elevH, loPx, secOx, secOy, secCx, drawW, drawH, secScale } = col;
+    const {
+      elevX,
+      elevY,
+      elevW,
+      elevH,
+      loPx,
+      secOx,
+      secEndOy,
+      secMidOy,
+      secCx,
+      drawW,
+      drawH,
+      secScale,
+    } = col;
 
     pushRectSnaps(elevX, elevY, elevW, elevH);
     for (const iy of [elevY + loPx, elevY + elevH - loPx]) {
@@ -4296,15 +4443,17 @@ export function getRc05SnapPoints(
       pts.push({ x: elevX + elevW, y: iy, kind: 'INT', label: '交點 INT' });
     }
 
-    pushRectSnaps(secOx, secOy, drawW, drawH);
-    pts.push({ x: secCx, y: secOy + drawH / 2, kind: 'CEN', label: '中心 CEN' });
-    for (const bc of design.barCoords) {
-      pts.push({
-        x: secOx + bc.x * secScale,
-        y: secOy + (design.h - bc.y) * secScale,
-        kind: 'CEN',
-        label: '鋼筋圓心 CEN',
-      });
+    for (const sy of [secEndOy, secMidOy]) {
+      pushRectSnaps(secOx, sy, drawW, drawH);
+      pts.push({ x: secCx, y: sy + drawH / 2, kind: 'CEN', label: '中心 CEN' });
+      for (const bc of design.barCoords) {
+        pts.push({
+          x: secOx + bc.x * secScale,
+          y: sy + (design.h - bc.y) * secScale,
+          kind: 'CEN',
+          label: '鋼筋圓心 CEN',
+        });
+      }
     }
   }
 
