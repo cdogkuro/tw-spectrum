@@ -10,7 +10,7 @@ import {
   ColumnRebarDesignResult,
   compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
-  computeColumnElevationLapSplices,
+  computeColumnElevationLapSplicePlan,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
@@ -1586,29 +1586,27 @@ function appendColumnDrawing(
   const ey = originY + 20;
   dxf.rect(ex, ey, b, lengthCm, 'C-MAIN');
 
-  const lapBars = computeColumnElevationLapSplices(design);
-  for (const bar of lapBars) {
-    // Upper column bar coming down from top face, terminating cleanly at lap bottom
-    dxf.line(ex + bar.xCm, ey + lengthCm, ex + bar.xCm, ey + bar.lapBotYCm, 'C-6');
-    // Lower column bar rising from bottom face, 1:6 inward crank into lap zone, terminating at lap top
-    dxf.line(ex + bar.xCm, ey, ex + bar.xCm, ey + bar.crankStartYCm, 'C-6');
-    dxf.line(ex + bar.xCm, ey + bar.crankStartYCm, ex + bar.innerXCm, ey + bar.lapBotYCm, 'C-6');
-    dxf.line(ex + bar.innerXCm, ey + bar.lapBotYCm, ex + bar.innerXCm, ey + bar.lapTopYCm, 'C-6');
+  const lapPlan = computeColumnElevationLapSplicePlan(design, params);
+  for (const bar of lapPlan.bars) {
+    if (!bar.hasSplice) {
+      // Non-spliced bar on this story passes straight through (splices on adjacent story: 每2層搭接一次)
+      dxf.line(ex + bar.xCm, ey, ex + bar.xCm, ey + lengthCm, 'C-6');
+      continue;
+    }
+    // Lower column bar rising straight along outer track and terminating at lap top (centered at Hn/2)
+    dxf.line(ex + bar.xCm, ey, ex + bar.xCm, ey + bar.lapTopYCm, 'C-6');
+    // Upper column bar coming down, 1:6 inward crank at lap top, tight contact lap (0 TYP) to lap bottom
+    dxf.line(ex + bar.xCm, ey + lengthCm, ex + bar.xCm, ey + bar.crankTopYCm, 'C-6');
+    dxf.line(ex + bar.xCm, ey + bar.crankTopYCm, ex + bar.innerXCm, ey + bar.lapTopYCm, 'C-6');
+    dxf.line(ex + bar.innerXCm, ey + bar.lapTopYCm, ex + bar.innerXCm, ey + bar.lapBotYCm, 'C-6');
   }
 
   const sEnd = design.stirrupSpacingEndCm;
-  const sMid = midStirrup.spacingCm;
-  for (let y = 5; y <= loCm; y += sEnd) {
-    dxf.line(ex + inset, ey + y, ex + b - inset, ey + y, 'C-6');
-  }
-  for (let y = loCm + sMid; y < lengthCm - loCm; y += sMid) {
-    dxf.line(ex + inset, ey + y, ex + b - inset, ey + y, 'C-6');
-  }
-  for (let y = lengthCm - 5; y >= lengthCm - loCm; y -= sEnd) {
-    dxf.line(ex + inset, ey + y, ex + b - inset, ey + y, 'C-6');
+  for (const yCm of lapPlan.hoopYsCm) {
+    dxf.line(ex + inset, ey + yCm, ex + b - inset, ey + yCm, 'C-6');
   }
 
-  // Elevation section cut markers A-A (upper lo) & B-B (mid-height, offset from H= midpoint text)
+  // Elevation section cut markers A-A (upper lo) & B-B (mid-height, offset from Hn= midpoint text)
   const elevDimScale = Math.min(1.25, s);
   const midZoneClearOffset = Math.min(26 * elevDimScale, Math.max(0, lengthCm * 0.5 - loCm - 10));
   const cutBY = ey + lengthCm * 0.5 - midZoneClearOffset;
@@ -1622,7 +1620,7 @@ function appendColumnDrawing(
     dxf.text(ex - 52 * elevDimScale, cy - 2.6 * elevDimScale, 5.6 * elevDimScale, tag, 'C-4', 'center');
   }
 
-  dxf.dimensionVertical(ey, ey + lengthCm, ex, -18 * elevDimScale, `H=${lengthCm} cm`, elevDimScale);
+  dxf.dimensionVertical(ey, ey + lengthCm, ex, -18 * elevDimScale, `Hn=${lengthCm} cm`, elevDimScale);
   dxf.dimensionVertical(
     ey,
     ey + loCm,
@@ -1632,11 +1630,11 @@ function appendColumnDrawing(
     elevDimScale
   );
   dxf.dimensionVertical(
-    ey + loCm,
-    ey + lengthCm - loCm,
+    ey + lapPlan.lapBotYCm,
+    ey + lapPlan.lapTopYCm,
     ex + b,
     18 * elevDimScale,
-    `MID (${midStirrup.stirrupBar.size}@${sMid})`,
+    `LAP lst=${lapPlan.lapLenCodeCm} (Hn/2, 50% / 2F)`,
     elevDimScale
   );
   dxf.dimensionVertical(

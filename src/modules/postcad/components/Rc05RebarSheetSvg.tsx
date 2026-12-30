@@ -11,7 +11,7 @@ import {
   ColumnRebarDesignResult,
   compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
-  computeColumnElevationLapSplices,
+  computeColumnElevationLapSplicePlan,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
@@ -3844,8 +3844,9 @@ interface ComputedColumnTrueScaleLayout {
   cutLineLeftX: number;
   cutCircleCx: number;
   cutLineRightX: number;
-  leftDimExtStart: number;
-  leftDimX: number;
+  leftZoneDimExtStart: number;
+  leftZoneDimX: number;
+  leftTotalDimX: number;
   drawW: number;
   drawH: number;
   secOx: number;
@@ -3875,11 +3876,13 @@ function computeColumnTrueScaleLayout(
   const drawW = design.b * secScale;
   const drawH = design.h * secScale;
 
-  // Scale-proportional horizontal layout keeping elevation + right cross-sections balanced on the sheet
-  const cutR = 13 * annScale;
-  const cutLeftOffset = Math.max(jointExt * 0.55, 24 * annScale);
-  const leftMarginToElev = Math.max(jointExt, cutLeftOffset + cutR * 2) + 120 * annScale;
-  const elevToSecGap = Math.max(jointExt + 60 * annScale, 475 * annScale - drawW / 2);
+  // Scale-proportional horizontal layout keeping elevation + left Hn/4 & Hn chains + right cross-sections balanced
+  const cutR = 12 * annScale;
+  const cutLeftOffset = Math.max(jointExt * 0.45, 22 * annScale);
+  const leftAnchorEdge = Math.max(jointExt, cutLeftOffset + cutR * 2);
+  // Room on left for Hn/4 | 柱筋搭接範圍 (Hn/2) | Hn/4 chain + outer 柱淨高 Hn dimension
+  const leftMarginToElev = leftAnchorEdge + 205 * annScale;
+  const elevToSecGap = Math.max(jointExt + 60 * annScale, 515 * annScale - drawW / 2);
   const rightSecExtent = Math.max(drawW, 330 * annScale);
   const totalCompW = leftMarginToElev + elevW + elevToSecGap + rightSecExtent;
 
@@ -3889,8 +3892,9 @@ function computeColumnTrueScaleLayout(
   const cutLineLeftX = elevX - cutLeftOffset;
   const cutCircleCx = cutLineLeftX - cutR;
   const cutLineRightX = elevX + elevW + 24 * annScale;
-  const leftDimExtStart = Math.min(elevX - jointExt, cutCircleCx - cutR) - 6 * annScale;
-  const leftDimX = leftDimExtStart - 24 * annScale;
+  const leftZoneDimExtStart = Math.min(elevX - jointExt, cutCircleCx - cutR) - 6 * annScale;
+  const leftZoneDimX = leftZoneDimExtStart - 22 * annScale;
+  const leftTotalDimX = leftZoneDimX - 88 * annScale;
 
   const secOx = Math.round(elevX + elevW + elevToSecGap);
   const secCx = secOx + drawW / 2;
@@ -3901,8 +3905,8 @@ function computeColumnTrueScaleLayout(
   const secEndOy = Math.round(420 - totalRightH / 2);
   const secMidOy = secEndOy + drawH + secBlockGap;
 
-  const minX = Math.min(leftDimX - 115 * annScale, secOx - 60 * annScale);
-  const maxX = Math.max(secOx + drawW + 40 * annScale, secCx + 185 * annScale, elevX + elevW + 280 * annScale);
+  const minX = Math.min(leftTotalDimX - 105 * annScale, secOx - 60 * annScale);
+  const maxX = Math.max(secOx + drawW + 40 * annScale, secCx + 190 * annScale, elevX + elevW + 310 * annScale);
   const minY = Math.min(elevY - jointH - 46 * annScale, secEndOy - 20 * annScale);
   const maxY = Math.max(elevY + elevH + jointH + 54 * annScale, secMidOy + drawH + 155 * annScale);
 
@@ -3923,8 +3927,9 @@ function computeColumnTrueScaleLayout(
     cutLineLeftX,
     cutCircleCx,
     cutLineRightX,
-    leftDimExtStart,
-    leftDimX,
+    leftZoneDimExtStart,
+    leftZoneDimX,
+    leftTotalDimX,
     drawW,
     drawH,
     secOx,
@@ -3962,8 +3967,9 @@ const Rc05ColumnContent: React.FC<{
     cutLineLeftX,
     cutCircleCx,
     cutLineRightX,
-    leftDimExtStart,
-    leftDimX,
+    leftZoneDimExtStart,
+    leftZoneDimX,
+    leftTotalDimX,
     drawW,
     drawH,
     secOx,
@@ -3972,16 +3978,8 @@ const Rc05ColumnContent: React.FC<{
     secCx,
   } = col;
   const midStirrup = getColumnMidZoneStirrup(design);
-  const lapBars = computeColumnElevationLapSplices(design);
-
-  const firstHoopPx = Math.max(0.4, 5 * elevScaleY);
-  const sEndPx = Math.max(0.8, design.stirrupSpacingEndCm * elevScaleY);
-  const sMidPx = Math.max(1.2, midStirrup.spacingCm * elevScaleY);
-
-  const hoopYs: number[] = [];
-  for (let y = firstHoopPx; y <= loPx; y += sEndPx) hoopYs.push(y);
-  for (let y = loPx + sMidPx; y < elevH - loPx; y += sMidPx) hoopYs.push(y);
-  for (let y = elevH - firstHoopPx; y >= elevH - loPx; y -= sEndPx) hoopYs.push(y);
+  const lapPlan = computeColumnElevationLapSplicePlan(design, params);
+  const lapBars = lapPlan.bars;
 
   // End-zone (lo) cross-section steel geometry
   const colSteelEnd = buildColumnCrossSectionSteelGeometry({
@@ -4046,6 +4044,10 @@ const Rc05ColumnContent: React.FC<{
   const yBarTop = elevY - jointH * 0.9;
   const yBarBot = elevY + elevH + jointH * 0.9;
   const toSvgY = (yCmFromBot: number) => elevY + (H - yCmFromBot) * elevScaleY;
+  const lapTopSvgY = toSvgY(lapPlan.lapTopYCm);
+  const lapBotSvgY = toSvgY(lapPlan.lapBotYCm);
+  const spliceZoneTopSvgY = toSvgY(lapPlan.spliceZoneTopYCm);
+  const spliceZoneBotSvgY = toSvgY(lapPlan.spliceZoneBotYCm);
   const subtitleY = elevY + elevH + jointH + 36 * annScale;
 
   const mainBarLabel = `${design.totalBars}-${design.mainBar.size}${
@@ -4075,11 +4077,11 @@ const Rc05ColumnContent: React.FC<{
         </g>
       )}
 
-      {/* Column Hoops */}
+      {/* Column Hoops (dense in top/bottom lo confinement zones AND across the central Hn/2 lap splice length) */}
       {layers.stirrup && (
         <g stroke={pal.stirrup} strokeWidth={swElevStirrup}>
-          {hoopYs.map((hy, i) => (
-            <line key={i} x1={elevX + colCoverPx} y1={elevY + hy} x2={elevX + elevW - colCoverPx} y2={elevY + hy} />
+          {lapPlan.hoopYsCm.map((yCm, i) => (
+            <line key={i} x1={elevX + colCoverPx} y1={toSvgY(yCm)} x2={elevX + elevW - colCoverPx} y2={toSvgY(yCm)} />
           ))}
           {/* Joint hoops */}
           <line x1={elevX + colCoverPx} y1={elevY - jointH * 0.35} x2={elevX + elevW - colCoverPx} y2={elevY - jointH * 0.35} />
@@ -4087,22 +4089,25 @@ const Rc05ColumnContent: React.FC<{
         </g>
       )}
 
-      {/* Vertical Main Bars with Staggered (交錯) Mid-Height 1:6 Inward-Cranked Lap Splices */}
+      {/* Vertical Main Bars: 50% spliced at Hn/2 (每2層搭接一次, 1:6 inward crank 0 TYP) + 50% continuous pass-through */}
       {layers.rebar && (
         <g stroke={pal.rebar} strokeWidth={swElevRebar} fill="none" strokeLinejoin="round" strokeLinecap="butt">
           {lapBars.map((bar) => {
             const px = elevX + bar.xCm * elevScaleX;
+            if (!bar.hasSplice) {
+              return <line key={`col-cont-${bar.index}`} x1={px} y1={yBarTop} x2={px} y2={yBarBot} />;
+            }
             const pxInner = elevX + bar.innerXCm * elevScaleX;
-            const lapTopSvgY = toSvgY(bar.lapTopYCm);
-            const lapBotSvgY = toSvgY(bar.lapBotYCm);
-            const crankStartSvgY = toSvgY(bar.crankStartYCm);
+            const barLapTopSvgY = toSvgY(bar.lapTopYCm);
+            const barLapBotSvgY = toSvgY(bar.lapBotYCm);
+            const barCrankTopSvgY = toSvgY(bar.crankTopYCm);
             return (
               <g key={`col-lap-${bar.index}`}>
-                {/* Upper column bar coming down from top joint, terminating cleanly at lap bottom */}
-                <line x1={px} y1={yBarTop} x2={px} y2={lapBotSvgY} />
-                {/* Lower column bar rising from bottom joint, 1:6 inward crank into lap zone, terminating at lap top */}
+                {/* Lower column bar rising straight along outer track and terminating at lap top */}
+                <line x1={px} y1={yBarBot} x2={px} y2={barLapTopSvgY} />
+                {/* Upper column bar coming down, 1:6 inward crank at lap top, tight contact lap (0 TYP) to lap bottom */}
                 <path
-                  d={`M ${px} ${yBarBot} L ${px} ${crankStartSvgY} L ${pxInner} ${lapBotSvgY} L ${pxInner} ${lapTopSvgY}`}
+                  d={`M ${px} ${yBarTop} L ${px} ${barCrankTopSvgY} L ${pxInner} ${barLapTopSvgY} L ${pxInner} ${barLapBotSvgY}`}
                 />
               </g>
             );
@@ -4110,7 +4115,7 @@ const Rc05ColumnContent: React.FC<{
         </g>
       )}
 
-      {/* Elevation Dimensions */}
+      {/* Right-Side Elevation Dimensions: Top lo, Central 搭接長度 (at Hn/2), Bottom lo */}
       <DimV
         y1={elevY}
         y2={elevY + loPx}
@@ -4126,12 +4131,12 @@ const Rc05ColumnContent: React.FC<{
         showText={layers.text}
       />
       <DimV
-        y1={elevY + loPx}
-        y2={elevY + elevH - loPx}
+        y1={lapTopSvgY}
+        y2={lapBotSvgY}
         xDim={elevX + elevW + 42 * annScale}
         xExtStart={elevX + elevW + 4 * annScale}
-        label={`中央非圍束區 (${midStirrup.stirrupBar.size}@${midStirrup.spacingCm}cm · ${midStirrup.legsX}×${midStirrup.legsY}肢)`}
-        subLabel="主筋交錯搭接範圍 (柱中央非圍束區內)"
+        label={`搭接長度 lst=${lapPlan.lapLenCodeCm}cm (柱中 Hn/2)`}
+        subLabel={`本層搭接 ${lapPlan.splicedBarCount}-${design.mainBar.size} (50%主筋 · 每2層交錯 · 搭接區@${lapPlan.lapHoopSpacingCm}cm)`}
         labelLeft={false}
         strokeWidth={swElevDim}
         scale={annScale}
@@ -4153,12 +4158,57 @@ const Rc05ColumnContent: React.FC<{
         showDim={layers.dim}
         showText={layers.text}
       />
+
+      {/* Left-Side Elevation Dimensions: Inner Hn/4 | 柱筋搭接範圍 (Hn/2) | Hn/4 + Outer 柱淨高 Hn */}
+      <DimV
+        y1={elevY}
+        y2={spliceZoneTopSvgY}
+        xDim={leftZoneDimX}
+        xExtStart={leftZoneDimExtStart}
+        label="Hn/4"
+        labelLeft={true}
+        compact={true}
+        strokeWidth={swElevDim}
+        scale={annScale}
+        pal={pal}
+        showDim={layers.dim}
+        showText={layers.text}
+      />
+      <DimV
+        y1={spliceZoneTopSvgY}
+        y2={spliceZoneBotSvgY}
+        xDim={leftZoneDimX}
+        xExtStart={leftZoneDimExtStart}
+        label="柱筋搭接範圍"
+        subLabel="(Hn/2)"
+        labelLeft={true}
+        compact={true}
+        strokeWidth={swElevDim}
+        scale={annScale}
+        pal={pal}
+        showDim={layers.dim}
+        showText={layers.text}
+      />
+      <DimV
+        y1={spliceZoneBotSvgY}
+        y2={elevY + elevH}
+        xDim={leftZoneDimX}
+        xExtStart={leftZoneDimExtStart}
+        label="Hn/4"
+        labelLeft={true}
+        compact={true}
+        strokeWidth={swElevDim}
+        scale={annScale}
+        pal={pal}
+        showDim={layers.dim}
+        showText={layers.text}
+      />
       <DimV
         y1={elevY}
         y2={elevY + elevH}
-        xDim={leftDimX}
-        xExtStart={leftDimExtStart}
-        label={`柱淨高 H=${H}cm`}
+        xDim={leftTotalDimX}
+        xExtStart={leftZoneDimExtStart}
+        label={`柱淨高 Hn=${H}cm`}
         labelLeft={true}
         strokeWidth={swElevDim}
         scale={annScale}
@@ -4403,10 +4453,10 @@ const Rc05ColumnContent: React.FC<{
           {layers.text && (
             <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" fontSize={10.8 * annScale} fill={pal.text}>
               <text x={secCx} y={secMidOy + drawH + 100 * annScale} textAnchor="middle" fill={pal.rebar} fontSize={11.5 * annScale} fontWeight="700">
-                主筋：{mainBarLabel} (非圍束區 / 交錯搭接區)
+                主筋：{mainBarLabel} (本層搭接 {lapPlan.splicedBarCount}-{design.mainBar.size} · 50%每2層交錯)
               </text>
               <text x={secCx} y={secMidOy + drawH + 118 * annScale} textAnchor="middle" fill={pal.textSub}>
-                中央箍筋：{midStirrup.stirrupBar.size}@{midStirrup.spacingCm}cm ({midStirrup.legsX}×{midStirrup.legsY} 肢)
+                中央箍筋：{midStirrup.stirrupBar.size}@{midStirrup.spacingCm}cm ({midStirrup.legsX}×{midStirrup.legsY} 肢) · 搭接區 @{lapPlan.lapHoopSpacingCm}cm
               </text>
               <text x={secCx} y={secMidOy + drawH + 138 * annScale} textAnchor="middle" fill={pal.text} fontSize={10.5 * annScale} fontWeight="600">
                 Pu = {design.puKn} kN · Mu = {design.muKnm} kN·m · Vu = {design.vuKn} kN
