@@ -79,7 +79,6 @@ interface RebarDetailingViewProps {
   selectedFrameId: string | null;
   onSelectFrame: (frameId: string) => void;
   onLocateIn3D: (frameId: string) => void;
-  onSwitchToRcDemo?: () => void;
   concreteParams: ConcreteDesignParams;
   onChangeConcreteParams: React.Dispatch<React.SetStateAction<ConcreteDesignParams>>;
   rebarSourceMode: 'midas' | 'recalc';
@@ -1513,7 +1512,6 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   selectedFrameId,
   onSelectFrame,
   onLocateIn3D,
-  onSwitchToRcDemo,
   concreteParams: params,
   onChangeConcreteParams: setParams,
   rebarSourceMode,
@@ -1961,13 +1959,6 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
       : `${activeDesign.frameId}:${activeDesign.kind === 'beam' ? beamViewMode : 'col'}`
     : '';
 
-  const isSteelModel =
-    model.metadata.source !== 'midas' &&
-    !model.metadata.designCode.includes('ACI') &&
-    !model.metadata.designCode.includes('TWN-USD') &&
-    !model.metadata.designCode.includes('混凝土') &&
-    !model.metadata.name.includes('RC');
-
   const handleExportSingleDxf = () => {
     if (!activeDesign) return;
     const dxfContent = generateSingleMemberDxf(
@@ -2188,16 +2179,6 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                   依內力規範重算
                 </button>
               </div>
-            )}
-
-            {isSteelModel && onSwitchToRcDemo && (
-              <button
-                type="button"
-                onClick={onSwitchToRcDemo}
-                className="px-3 py-1.5 text-xs font-medium rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 transition-colors whitespace-nowrap shrink-0"
-              >
-                切換至 8F RC 範例大樓
-              </button>
             )}
 
             <button

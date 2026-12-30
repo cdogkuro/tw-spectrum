@@ -16,7 +16,6 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { BUILTIN_DEMO_MODELS } from '../data/demoModels';
 import { LocalSnapshot, MidasRebarSortMode, StructuralModel } from '../types/structural';
 import {
   AccdbInspection,
@@ -66,7 +65,7 @@ interface StagedMidas {
 interface EtabsBridgeModalProps {
   isOpen: boolean;
   onClose: () => void;
-  currentModel: StructuralModel;
+  currentModel: StructuralModel | null;
   onLoadModel: (
     model: StructuralModel,
     toastMessage: string,
@@ -133,9 +132,10 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
 
   const midasCliCmd = 'pip install requests && python midas_force_extractor.py --key YOUR_MAPI_KEY';
 
-  const handleDownloadSampleJson = () => {
+  const handleExportCurrentModelJson = () => {
+    if (!currentModel) return;
     downloadTextFile(
-      `${currentModel.metadata.id}_template.json`,
+      `${currentModel.metadata.id}_model.json`,
       JSON.stringify(currentModel, null, 2),
       'application/json;charset=utf-8'
     );
@@ -232,6 +232,10 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
     try {
       const buffer = await file.arrayBuffer();
       if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')) {
+        if (!currentModel) {
+          setImportError('請先匯入 ETABS (.accdb / .mdb) 或 Midas Gen (.mgn / .mgt) 結構模型後，再疊加內力 Excel 報表。');
+          return;
+        }
         const { text } = extractTextFromMidasExcel(buffer);
         const res = applyMidasResultCsvToModel(text, currentModel, file.name, midasForceUnit);
         const detail =
@@ -247,6 +251,10 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
 
       const { text } = decodeMidasText(buffer);
       if (lowerName.endsWith('.csv') || lowerName.endsWith('.txt')) {
+        if (!currentModel) {
+          setImportError('請先匯入 ETABS (.accdb / .mdb) 或 Midas Gen (.mgn / .mgt) 結構模型後，再疊加內力或層間位移 CSV。');
+          return;
+        }
         const midasKind = detectMidasResultCsvKind(text);
         if (midasKind !== 'unknown') {
           const res = applyMidasResultCsvToModel(text, currentModel, file.name, midasForceUnit);
@@ -266,6 +274,10 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
       } else {
         const parsed = JSON.parse(text);
         if (isMidasApiTableJson(parsed)) {
+          if (!currentModel) {
+            setImportError('請先匯入 Midas Gen (.mgn / .mgt) 結構模型後，再疊加 Midas API 內力 JSON。');
+            return;
+          }
           const res = applyMidasApiTableJsonToModel(parsed, currentModel, file.name, midasForceUnit);
           onLoadModel(
             res.model,
@@ -325,6 +337,10 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
 
   const handleApplyPastedMidasForce = () => {
     setMidasForceError(null);
+    if (!currentModel) {
+      setMidasForceError('請先於「匯入模型檔案」分頁匯入 Midas Gen (.mgn / .mgt) 結構模型，再貼上梁柱內力。');
+      return;
+    }
     if (!pastedForceText.trim()) {
       setMidasForceError('請先從 Midas Gen 內力表 (Results → Result Tables → Beam → Force) 複製資料並貼上至上方欄位。');
       return;
@@ -362,6 +378,10 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
     e.target.value = '';
     if (!file) return;
     setMidasForceError(null);
+    if (!currentModel) {
+      setMidasForceError('請先於「匯入模型檔案」分頁匯入 Midas Gen (.mgn / .mgt) 結構模型，再匯入梁柱內力檔案。');
+      return;
+    }
     try {
       const buf = await file.arrayBuffer();
       const lower = file.name.toLowerCase();
@@ -398,6 +418,10 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
   };
 
   const handleFetchMidasApiForces = async () => {
+    if (!currentModel) {
+      setMidasForceError('請先匯入 Midas Gen (.mgn / .mgt) 結構模型，再連線擷取梁柱內力。');
+      return;
+    }
     setFetchingMidasApi(true);
     setMidasForceError(null);
     try {
@@ -424,6 +448,7 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
   };
 
   const handleDownloadMidasForceTemplate = () => {
+    if (!currentModel) return;
     const csv = generateMidasForceTemplateCsv(currentModel);
     downloadTextFile(
       `${currentModel.metadata.id}_midas_beam_column_forces.csv`,
@@ -591,6 +616,7 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
   };
 
   const handleSaveSnapshot = () => {
+    if (!currentModel) return;
     const next = saveLocalSnapshot(currentModel);
     setSnapshots(next);
   };
@@ -633,7 +659,7 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
             [
               ['import', '匯入模型檔案', FileUp],
               ['midasForce', 'Midas 梁柱內力', ClipboardPaste],
-              ['models', '範例與快照', Database],
+              ['models', '本機快照', Database],
             ] as Array<[BridgeModalTab, string, React.ComponentType<{ className?: string }>]>
           ).map(([id, label, Icon]) => (
             <button
@@ -669,9 +695,17 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
                   <span className="font-mono text-slate-200">Axial (P), Shear-y/z (V), Moment-y/z (M)</span>。
                 </p>
                 <div className="text-[11px] font-mono text-slate-400 pt-0.5">
-                  目前目標模型：{currentModel.metadata.name}（
-                  {currentModel.frames.filter((f) => f.type === 'beam').length} 梁 ·{' '}
-                  {currentModel.frames.filter((f) => f.type === 'column').length} 柱）
+                  {currentModel ? (
+                    <>
+                      目前目標模型：{currentModel.metadata.name}（
+                      {currentModel.frames.filter((f) => f.type === 'beam').length} 梁 ·{' '}
+                      {currentModel.frames.filter((f) => f.type === 'column').length} 柱）
+                    </>
+                  ) : (
+                    <span className="text-amber-300">
+                      尚未載入目標模型：請先於「匯入模型檔案」分頁匯入 Midas Gen (.mgn / .mgt) 結構模型後再疊加內力。
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -697,12 +731,17 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
                     </button>
                     <button
                       type="button"
+                      disabled={!currentModel}
                       onClick={handleDownloadMidasForceTemplate}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-slate-800/80 text-slate-300 hover:bg-slate-700 transition-colors whitespace-nowrap"
-                      title="產生符合目前模型元素編號的內力 CSV 範例"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-slate-800/80 text-slate-300 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                      title={
+                        currentModel
+                          ? '產生符合目前模型元素編號的內力 CSV 格式檔'
+                          : '請先匯入結構模型後再下載內力格式檔'
+                      }
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>範例 CSV</span>
+                      <span>內力 CSV 格式</span>
                     </button>
                     <input
                       ref={midasForceFileInputRef}
@@ -914,13 +953,15 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
                           >
                             取得 / 貼上 Midas 梁柱內力
                           </button>
-                          <button
-                            type="button"
-                            onClick={handleDownloadSampleJson}
-                            className="px-3.5 py-2 text-xs font-medium rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors"
-                          >
-                            下載 JSON 範本
-                          </button>
+                          {currentModel && (
+                            <button
+                              type="button"
+                              onClick={handleExportCurrentModelJson}
+                              className="px-3.5 py-2 text-xs font-medium rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors"
+                            >
+                              匯出目前模型 JSON
+                            </button>
+                          )}
                         </div>
                       </>
                     )}
@@ -1472,62 +1513,17 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
 
           {activeTab === 'models' && (
             <div className="space-y-5">
-              {/* Built-in Demo Models */}
-              <div className="space-y-2.5">
-                <h3 className="text-xs font-semibold text-slate-200">內建結構工程範例模型</h3>
-                <div className="grid grid-cols-1 gap-2.5">
-                  {BUILTIN_DEMO_MODELS.map((demo) => {
-                    const isActive = currentModel.metadata.id === demo.metadata.id;
-                    return (
-                      <div
-                        key={demo.metadata.id}
-                        className={`rounded-lg border p-3.5 flex items-center justify-between gap-4 ${
-                          isActive
-                            ? 'bg-sky-500/10 border-sky-500/50'
-                            : 'bg-[#090d16] border-slate-800'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-100">
-                            {demo.metadata.name}
-                          </div>
-                          <p className="text-[11px] text-slate-400 mt-0.5">
-                            {demo.metadata.description}
-                          </p>
-                          <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-1">
-                            {demo.stories.length} 層 · {demo.frames.length} 桿件 · {demo.metadata.designCode}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onLoadModel(demo, `已切換範例模型「${demo.metadata.name}」`);
-                            onClose();
-                          }}
-                          className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors ${
-                            isActive
-                              ? 'bg-sky-500/20 text-sky-300'
-                              : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-                          }`}
-                        >
-                          {isActive ? '目前載入中' : '載入模型'}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
               {/* Local Browser Snapshots */}
-              <div className="space-y-2.5 pt-3 border-t border-slate-800">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-semibold text-slate-200">
                     瀏覽器本機暫存快照 (LocalStorage)
                   </h3>
                   <button
                     type="button"
+                    disabled={!currentModel}
                     onClick={handleSaveSnapshot}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-slate-800 text-sky-300 hover:bg-slate-700 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-slate-800 text-sky-300 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                   >
                     <Save className="w-3.5 h-3.5" />
                     <span>儲存目前模型快照</span>

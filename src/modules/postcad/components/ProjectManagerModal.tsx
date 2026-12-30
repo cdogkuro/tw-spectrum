@@ -28,7 +28,7 @@ interface ProjectManagerModalProps {
   currentProjectNotes: string;
   hasUnsavedChanges: boolean;
   lastSavedAt: string | null;
-  currentModel: StructuralModel;
+  currentModel: StructuralModel | null;
   onSaveCurrent: (name: string, notes: string) => Promise<void>;
   onSaveAsNew: (name: string, notes: string) => Promise<void>;
   onOpenProject: (id: string) => Promise<void>;
@@ -45,7 +45,7 @@ const SOURCE_LABELS: Record<StructuralModel['metadata']['source'], string> = {
   bridge: 'ETABS OAPI',
   json: 'JSON 專案',
   csv: 'CSV 匯入',
-  demo: '內建示範',
+  demo: '歷史專案',
 };
 
 export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
@@ -201,7 +201,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
             <div>
               <h2 className="text-base font-semibold text-slate-100">工程專案存檔管理</h2>
               <p className="text-xs text-slate-400">
-                儲存完整 ETABS / Midas Gen 模型與配筋設計參數於本機資料庫，重開程式自動恢復
+                儲存完整 ETABS / Midas Gen 模型與配筋設計參數於本機資料庫，可隨時重新載入
               </p>
             </div>
           </div>
@@ -226,105 +226,132 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
             </div>
           )}
 
-          {/* Current Project Save Card */}
-          <section className="rounded-lg border border-slate-800 bg-[#111827] p-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-sky-400">
-                  目前工作專案
-                </span>
-                <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
-                  {SOURCE_LABELS[currentModel.metadata.source]}
-                </span>
-                {currentProjectId ? (
-                  hasUnsavedChanges ? (
-                    <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                      有未儲存變更
-                    </span>
-                  ) : (
-                    <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                      已存檔
-                    </span>
-                  )
-                ) : (
-                  <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-700/60 text-slate-300">
-                    尚未存檔
+          {/* Current Project Save Card (or .fsp.json import prompt when no model loaded) */}
+          {currentModel ? (
+            <section className="rounded-lg border border-slate-800 bg-[#111827] p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-sky-400">
+                    目前工作專案
                   </span>
-                )}
+                  <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
+                    {SOURCE_LABELS[currentModel.metadata.source] || '結構模型'}
+                  </span>
+                  {currentProjectId ? (
+                    hasUnsavedChanges ? (
+                      <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                        有未儲存變更
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        已存檔
+                      </span>
+                    )
+                  ) : (
+                    <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-700/60 text-slate-300">
+                      尚未存檔
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-400 font-mono">
+                  {currentModel.stories.length} 層 · {currentModel.frames.length} 構件
+                  {lastSavedAt ? ` · 上次存檔 ${formatProjectTimestamp(lastSavedAt)}` : ''}
+                </div>
               </div>
-              <div className="text-[11px] text-slate-400 font-mono">
-                {currentModel.stories.length} 層 · {currentModel.frames.length} 構件
-                {lastSavedAt ? ` · 上次存檔 ${formatProjectTimestamp(lastSavedAt)}` : ''}
-              </div>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                  專案名稱
-                </label>
-                <input
-                  type="text"
-                  value={nameInput}
-                  onChange={(e) => setNameInput(e.target.value)}
-                  placeholder="例如：台北信義辦公大樓 RC 配筋"
-                  className="w-full px-3 py-2 text-xs rounded-md bg-[#090d16] border border-slate-700 text-slate-100 focus:outline-none focus:border-sky-400"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                    專案名稱
+                  </label>
+                  <input
+                    type="text"
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    placeholder="例如：台北信義辦公大樓 RC 配筋"
+                    className="w-full px-3 py-2 text-xs rounded-md bg-[#090d16] border border-slate-700 text-slate-100 focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                    工程備註（選填）
+                  </label>
+                  <input
+                    type="text"
+                    value={notesInput}
+                    onChange={(e) => setNotesInput(e.target.value)}
+                    placeholder="例如：Rev.2 地震力檢核版 / f'c=350"
+                    className="w-full px-3 py-2 text-xs rounded-md bg-[#090d16] border border-slate-700 text-slate-100 focus:outline-none focus:border-sky-400"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                  工程備註（選填）
-                </label>
-                <input
-                  type="text"
-                  value={notesInput}
-                  onChange={(e) => setNotesInput(e.target.value)}
-                  placeholder="例如：Rev.2 地震力檢核版 / f'c=350"
-                  className="w-full px-3 py-2 text-xs rounded-md bg-[#090d16] border border-slate-700 text-slate-100 focus:outline-none focus:border-sky-400"
-                />
-              </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={handleSave}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-50 transition-colors"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>{currentProjectId ? '儲存專案' : '存檔為工程專案'}</span>
-              </button>
-
-              {currentProjectId && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
                   disabled={busyAction !== null}
-                  onClick={handleSaveAs}
+                  onClick={handleSave}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-50 transition-colors"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{currentProjectId ? '儲存專案' : '存檔為工程專案'}</span>
+                </button>
+
+                {currentProjectId && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={handleSaveAs}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700 disabled:opacity-50 transition-colors"
+                  >
+                    <CopyPlus className="w-3.5 h-3.5" />
+                    <span>另存新專案</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() =>
+                    onExportCurrentFile(nameInput.trim() || currentProjectName, notesInput.trim())
+                  }
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700 disabled:opacity-50 transition-colors"
                 >
-                  <CopyPlus className="w-3.5 h-3.5" />
-                  <span>另存新專案</span>
+                  <Download className="w-3.5 h-3.5" />
+                  <span>匯出 .fsp.json 檔</span>
                 </button>
-              )}
 
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() =>
-                  onExportCurrentFile(nameInput.trim() || currentProjectName, notesInput.trim())
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700 disabled:opacity-50 transition-colors"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>匯出 .fsp.json 檔</span>
-              </button>
-
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-800 text-sky-300 hover:bg-slate-700 border border-sky-500/30 disabled:opacity-50 transition-colors ml-auto"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>從電腦開啟 .fsp.json</span>
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,.fsp.json"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+              </div>
+            </section>
+          ) : (
+            <section className="rounded-lg border border-slate-800 bg-[#111827] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-slate-200">尚未載入工作模型</div>
+                <p className="text-[11px] text-slate-400">
+                  請從下方開啟先前儲存的工程專案，或從電腦載入 .fsp.json 專案檔。
+                </p>
+              </div>
               <button
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-800 text-sky-300 hover:bg-slate-700 border border-sky-500/30 disabled:opacity-50 transition-colors ml-auto"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-slate-800 text-sky-300 hover:bg-slate-700 border border-sky-500/30 disabled:opacity-50 transition-colors shrink-0"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>從電腦開啟 .fsp.json</span>
@@ -336,8 +363,8 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                 onChange={handleFileChange}
                 className="hidden"
               />
-            </div>
-          </section>
+            </section>
+          )}
 
           {/* Saved Projects List */}
           <section className="space-y-3">
