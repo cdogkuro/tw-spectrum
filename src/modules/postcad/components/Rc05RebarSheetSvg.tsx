@@ -11,6 +11,7 @@ import {
   ColumnRebarDesignResult,
   compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
+  computeColumnElevationLapSplices,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
@@ -186,14 +187,19 @@ const BreakLineV: React.FC<{
   y2: number;
   stroke: string;
   strokeWidth?: number;
-}> = ({ x, y1, y2, stroke, strokeWidth = 1.0 }) => {
+  scale?: number;
+}> = ({ x, y1, y2, stroke, strokeWidth = 1.0, scale = 1 }) => {
   const mid = (y1 + y2) / 2;
-  const z = 5.5;
-  const d = `M ${x} ${y1 - 6} L ${x} ${mid - 7} L ${x - z} ${mid - 2.5} L ${x + z} ${mid + 2.5} L ${x} ${mid + 7} L ${x} ${y2 + 6}`;
+  const span = Math.abs(y2 - y1);
+  const z = Math.min(span * 0.22, 5.5 * scale);
+  const halfZig = Math.min(span * 0.26, 7 * scale);
+  const innerZig = halfZig * (2.5 / 7);
+  const ext = Math.min(span * 0.22, 6 * scale);
+  const d = `M ${x} ${y1 - ext} L ${x} ${mid - halfZig} L ${x - z} ${mid - innerZig} L ${x + z} ${mid + innerZig} L ${x} ${mid + halfZig} L ${x} ${y2 + ext}`;
   return <path d={d} fill="none" stroke={stroke} strokeWidth={strokeWidth} />;
 };
 
-/** RC05 Horizontal Dimension Line with solid triangular arrowheads */
+/** RC05 Horizontal Dimension Line with scale-proportional 45° architectural slash ticks */
 const DimH: React.FC<{
   x1: number;
   x2: number;
@@ -204,6 +210,7 @@ const DimH: React.FC<{
   labelAbove?: boolean;
   compact?: boolean;
   strokeWidth?: number;
+  scale?: number;
   pal: Palette;
   showDim: boolean;
   showText: boolean;
@@ -217,32 +224,45 @@ const DimH: React.FC<{
   labelAbove = true,
   compact = false,
   strokeWidth = 0.75,
+  scale = 1,
   pal,
   showDim,
   showText,
 }) => {
-  const a = compact ? 5.0 : 6.2;
-  const h = compact ? 1.75 : 2.15;
+  const s = scale;
+  const tick = (compact ? 2.8 : 3.4) * s;
+  const extOver = 4.5 * s;
   const dir = yDim < yExtStart ? -1 : 1;
   const midX = (x1 + x2) / 2;
-  const mainFontSize = compact ? 10.5 : 12.5;
-  const subFontSize = compact ? 9.5 : 11;
-  const textY = labelAbove ? yDim - 6 : yDim + (compact ? 13 : 15);
-  const subStep = compact ? 12.5 : 14.5;
+  const mainFontSize = (compact ? 9.8 : 11.5) * s;
+  const subFontSize = (compact ? 8.6 : 9.8) * s;
+  const textY = labelAbove ? yDim - 5 * s : yDim + mainFontSize + 3.5 * s;
+  const subStep = (compact ? 11.5 : 13.5) * s;
 
   return (
     <g>
       {showDim && (
-        <g stroke={pal.dim} strokeWidth={strokeWidth} fill={pal.dim}>
+        <g stroke={pal.dim} strokeWidth={strokeWidth} fill="none">
           {/* Extension lines */}
-          <line x1={x1} y1={yExtStart} x2={x1} y2={yDim + dir * 6} />
-          <line x1={x2} y1={yExtStart} x2={x2} y2={yDim + dir * 6} />
+          <line x1={x1} y1={yExtStart} x2={x1} y2={yDim + dir * extOver} />
+          <line x1={x2} y1={yExtStart} x2={x2} y2={yDim + dir * extOver} />
           {/* Main dimension line */}
-          <line x1={x1} y1={yDim} x2={x2} y2={yDim} />
-          {/* Left arrowhead */}
-          <polygon points={`${x1},${yDim} ${x1 + a},${yDim - h} ${x1 + a},${yDim + h}`} />
-          {/* Right arrowhead */}
-          <polygon points={`${x2},${yDim} ${x2 - a},${yDim - h} ${x2 - a},${yDim + h}`} />
+          <line x1={x1 - extOver * 0.5} y1={yDim} x2={x2 + extOver * 0.5} y2={yDim} />
+          {/* 45° architectural diagonal slash ticks */}
+          <line
+            x1={x1 - tick}
+            y1={yDim + tick}
+            x2={x1 + tick}
+            y2={yDim - tick}
+            strokeWidth={strokeWidth * 1.3}
+          />
+          <line
+            x1={x2 - tick}
+            y1={yDim + tick}
+            x2={x2 + tick}
+            y2={yDim - tick}
+            strokeWidth={strokeWidth * 1.3}
+          />
         </g>
       )}
       {showText && (
@@ -267,7 +287,7 @@ const DimH: React.FC<{
   );
 };
 
-/** RC05 Vertical Dimension Line with solid triangular arrowheads */
+/** RC05 Vertical Dimension Line with scale-proportional 45° architectural slash ticks */
 const DimV: React.FC<{
   y1: number;
   y2: number;
@@ -278,6 +298,7 @@ const DimV: React.FC<{
   labelLeft?: boolean;
   compact?: boolean;
   strokeWidth?: number;
+  scale?: number;
   pal: Palette;
   showDim: boolean;
   showText: boolean;
@@ -291,26 +312,43 @@ const DimV: React.FC<{
   labelLeft = true,
   compact = false,
   strokeWidth = 0.75,
+  scale = 1,
   pal,
   showDim,
   showText,
 }) => {
-  const a = compact ? 5.0 : 6.2;
-  const h = compact ? 1.75 : 2.15;
+  const s = scale;
+  const tick = (compact ? 2.8 : 3.4) * s;
+  const extOver = 4.5 * s;
   const dir = xDim < xExtStart ? -1 : 1;
   const midY = (y1 + y2) / 2;
-  const mainFontSize = compact ? 10.5 : 12.5;
-  const subFontSize = compact ? 9.5 : 11;
+  const mainFontSize = (compact ? 9.8 : 11.5) * s;
+  const subFontSize = (compact ? 8.6 : 9.8) * s;
+  const textGap = 6.5 * s;
+  const subStep = (compact ? 11.5 : 13.0) * s;
+  const mainY = subLabel ? midY - subStep * 0.2 : midY + mainFontSize * 0.35;
 
   return (
     <g>
       {showDim && (
-        <g stroke={pal.dim} strokeWidth={strokeWidth} fill={pal.dim}>
-          <line x1={xExtStart} y1={y1} x2={xDim + dir * 6} y2={y1} />
-          <line x1={xExtStart} y1={y2} x2={xDim + dir * 6} y2={y2} />
-          <line x1={xDim} y1={y1} x2={xDim} y2={y2} />
-          <polygon points={`${xDim},${y1} ${xDim - h},${y1 + a} ${xDim + h},${y1 + a}`} />
-          <polygon points={`${xDim},${y2} ${xDim - h},${y2 - a} ${xDim + h},${y2 - a}`} />
+        <g stroke={pal.dim} strokeWidth={strokeWidth} fill="none">
+          <line x1={xExtStart} y1={y1} x2={xDim + dir * extOver} y2={y1} />
+          <line x1={xExtStart} y1={y2} x2={xDim + dir * extOver} y2={y2} />
+          <line x1={xDim} y1={y1 - extOver * 0.5} x2={xDim} y2={y2 + extOver * 0.5} />
+          <line
+            x1={xDim - tick}
+            y1={y1 + tick}
+            x2={xDim + tick}
+            y2={y1 - tick}
+            strokeWidth={strokeWidth * 1.3}
+          />
+          <line
+            x1={xDim - tick}
+            y1={y2 + tick}
+            x2={xDim + tick}
+            y2={y2 - tick}
+            strokeWidth={strokeWidth * 1.3}
+          />
         </g>
       )}
       {showText && (
@@ -319,8 +357,8 @@ const DimV: React.FC<{
           textAnchor={labelLeft ? 'end' : 'start'}
         >
           <text
-            x={labelLeft ? xDim - 7 : xDim + 7}
-            y={midY + 4}
+            x={labelLeft ? xDim - textGap : xDim + textGap}
+            y={mainY}
             fill={pal.text}
             fontSize={mainFontSize}
             fontWeight="600"
@@ -329,8 +367,8 @@ const DimV: React.FC<{
           </text>
           {subLabel && (
             <text
-              x={labelLeft ? xDim - 7 : xDim + 7}
-              y={midY + 18}
+              x={labelLeft ? xDim - textGap : xDim + textGap}
+              y={mainY + subStep}
               fill={pal.textSub}
               fontSize={subFontSize}
               fontWeight="500"
@@ -344,39 +382,43 @@ const DimV: React.FC<{
   );
 };
 
-/** RC05 Section Detail Title Symbol (剖面名稱 + 青色底線 + 圓形標號) */
+/** RC05 Section Detail Title Symbol (剖面名稱 + 青色底線 + 圓形標號), scale-proportional */
 const SectionTitleBubble: React.FC<{
   x: number;
   y: number;
   title: string;
   tag: string;
   scaleText: string;
+  scale?: number;
+  strokeWidth?: number;
   pal: Palette;
-}> = ({ x, y, title, tag, scaleText, pal }) => {
-  const r = 15.5;
-  const cx = x + 158;
+}> = ({ x, y, title, tag, scaleText, scale = 1, strokeWidth, pal }) => {
+  const s = scale;
+  const r = 14.5 * s;
+  const cx = x + 154 * s;
+  const sw = strokeWidth ?? 0.9 * s;
   return (
     <g>
       <text
-        x={x + 68}
-        y={y - 6}
+        x={x + 66 * s}
+        y={y - 5.5 * s}
         textAnchor="middle"
         fill={pal.text}
-        fontSize="13"
+        fontSize={12.5 * s}
         fontWeight="700"
         fontFamily="'Microsoft JhengHei', 'Noto Sans TC', sans-serif"
       >
         {title}
       </text>
-      <line x1={x} y1={y} x2={cx - r} y2={y} stroke={pal.symbol} strokeWidth="1.15" />
-      <circle cx={cx} cy={y} r={r} stroke={pal.symbol} strokeWidth="1.15" fill={pal.bg} />
-      <line x1={cx - r} y1={y} x2={cx + r} y2={y} stroke={pal.symbol} strokeWidth="0.9" />
+      <line x1={x} y1={y} x2={cx - r} y2={y} stroke={pal.symbol} strokeWidth={sw} />
+      <circle cx={cx} cy={y} r={r} stroke={pal.symbol} strokeWidth={sw} fill={pal.bg} />
+      <line x1={cx - r} y1={y} x2={cx + r} y2={y} stroke={pal.symbol} strokeWidth={sw * 0.8} />
       <text
         x={cx}
-        y={y - 3.5}
+        y={y - 3.2 * s}
         textAnchor="middle"
         fill={pal.symbol}
-        fontSize="11.5"
+        fontSize={11 * s}
         fontWeight="700"
         fontFamily="JetBrains Mono, monospace"
       >
@@ -384,10 +426,10 @@ const SectionTitleBubble: React.FC<{
       </text>
       <text
         x={cx}
-        y={y + 10.5}
+        y={y + 9.2 * s}
         textAnchor="middle"
         fill={pal.symbol}
-        fontSize="8.8"
+        fontSize={7.4 * s}
         fontWeight="600"
         fontFamily="JetBrains Mono, monospace"
       >
@@ -1376,10 +1418,6 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
                 </text>
               ))}
             </g>
-          )}
-          {/* Right-side sections divider (Column sheet only; Beam elevation & sections are separate full-width sheets) */}
-          {design.kind === 'column' && (
-            <line x1="1015" y1={innerInset} x2="1015" y2="852" stroke={pal.borderInner} strokeWidth="0.95" />
           )}
           {/* Bottom title block top line */}
           <line x1={innerInset} y1="852" x2={1400 - innerInset} y2="852" stroke={pal.borderOuter} strokeWidth="1.4" />
@@ -3793,6 +3831,8 @@ interface ComputedColumnTrueScaleLayout {
   elevScaleX: number;
   elevScaleY: number;
   secScale: number;
+  rawScale: number;
+  annScale: number;
   elevW: number;
   elevH: number;
   elevX: number;
@@ -3800,6 +3840,12 @@ interface ComputedColumnTrueScaleLayout {
   jointH: number;
   jointExt: number;
   loPx: number;
+  cutR: number;
+  cutLineLeftX: number;
+  cutCircleCx: number;
+  cutLineRightX: number;
+  leftDimExtStart: number;
+  leftDimX: number;
   drawW: number;
   drawH: number;
   secOx: number;
@@ -3817,37 +3863,55 @@ function computeColumnTrueScaleLayout(
   const elevScaleX = pxPerCm;
   const elevScaleY = pxPerCm;
   const secScale = pxPerCm;
+  const rawScale = pxPerCm / 0.8323;
+  const annScale = Math.max(0.20, Math.min(2.2, rawScale));
 
   const elevW = design.b * elevScaleX;
   const elevH = design.lengthCm * elevScaleY;
-  const elevX = Math.round(450 - elevW / 2);
-  const elevY = Math.round(420 - elevH / 2);
-  const jointH = Math.max(12, 50 * elevScaleY);
-  const jointExt = Math.max(18, 60 * elevScaleX);
+  const jointH = Math.max(4, 50 * elevScaleY);
+  const jointExt = Math.max(6, 60 * elevScaleX);
   const loPx = Math.min(elevH * 0.45, design.loCm * elevScaleY);
 
   const drawW = design.b * secScale;
   const drawH = design.h * secScale;
-  const minRightSecOx = elevX + elevW + jointExt + 240;
-  const defaultSecOx = Math.round(1205 - drawW / 2);
-  const secOx = Math.max(defaultSecOx, Math.round(minRightSecOx));
+
+  // Scale-proportional horizontal layout keeping elevation + right cross-sections balanced on the sheet
+  const cutR = 13 * annScale;
+  const cutLeftOffset = Math.max(jointExt * 0.55, 24 * annScale);
+  const leftMarginToElev = Math.max(jointExt, cutLeftOffset + cutR * 2) + 120 * annScale;
+  const elevToSecGap = Math.max(jointExt + 60 * annScale, 475 * annScale - drawW / 2);
+  const rightSecExtent = Math.max(drawW, 330 * annScale);
+  const totalCompW = leftMarginToElev + elevW + elevToSecGap + rightSecExtent;
+
+  const elevX = Math.round(700 - totalCompW / 2 + leftMarginToElev);
+  const elevY = Math.round(420 - elevH / 2);
+
+  const cutLineLeftX = elevX - cutLeftOffset;
+  const cutCircleCx = cutLineLeftX - cutR;
+  const cutLineRightX = elevX + elevW + 24 * annScale;
+  const leftDimExtStart = Math.min(elevX - jointExt, cutCircleCx - cutR) - 6 * annScale;
+  const leftDimX = leftDimExtStart - 24 * annScale;
+
+  const secOx = Math.round(elevX + elevW + elevToSecGap);
   const secCx = secOx + drawW / 2;
 
-  // Stack End-zone (剖面 A 端部圍束區) above Mid-zone (剖面 B 中央非圍束區) cleanly inside the right panel
-  const secBlockGap = 188; // room for bottom dim + title bubble + 3 lines of rebar/spacing notes + visual gap
-  const totalRightH = drawH * 2 + secBlockGap + 150;
-  const secEndOy = Math.max(64, Math.round(430 - totalRightH / 2));
+  // Stack End-zone (剖面 A 端部圍束區) above Mid-zone (剖面 B 中央非圍束區) proportionally
+  const secBlockGap = 178 * annScale;
+  const totalRightH = drawH * 2 + secBlockGap + 150 * annScale;
+  const secEndOy = Math.round(420 - totalRightH / 2);
   const secMidOy = secEndOy + drawH + secBlockGap;
 
-  const minX = Math.min(elevX - jointExt - 110, secOx - 60);
-  const maxX = Math.max(secOx + drawW + 130, secCx + 150, elevX + elevW + 250);
-  const minY = Math.min(elevY - jointH - 48, secEndOy - 28);
-  const maxY = Math.max(elevY + elevH + jointH + 56, secMidOy + drawH + 170);
+  const minX = Math.min(leftDimX - 115 * annScale, secOx - 60 * annScale);
+  const maxX = Math.max(secOx + drawW + 40 * annScale, secCx + 185 * annScale, elevX + elevW + 280 * annScale);
+  const minY = Math.min(elevY - jointH - 46 * annScale, secEndOy - 20 * annScale);
+  const maxY = Math.max(elevY + elevH + jointH + 54 * annScale, secMidOy + drawH + 155 * annScale);
 
   return {
     elevScaleX,
     elevScaleY,
     secScale,
+    rawScale,
+    annScale,
     elevW,
     elevH,
     elevX,
@@ -3855,6 +3919,12 @@ function computeColumnTrueScaleLayout(
     jointH,
     jointExt,
     loPx,
+    cutR,
+    cutLineLeftX,
+    cutCircleCx,
+    cutLineRightX,
+    leftDimExtStart,
+    leftDimX,
     drawW,
     drawH,
     secOx,
@@ -3879,6 +3949,8 @@ const Rc05ColumnContent: React.FC<{
     elevScaleX,
     elevScaleY,
     secScale,
+    rawScale,
+    annScale,
     elevW,
     elevH,
     elevX,
@@ -3886,6 +3958,12 @@ const Rc05ColumnContent: React.FC<{
     jointH,
     jointExt,
     loPx,
+    cutR,
+    cutLineLeftX,
+    cutCircleCx,
+    cutLineRightX,
+    leftDimExtStart,
+    leftDimX,
     drawW,
     drawH,
     secOx,
@@ -3894,13 +3972,11 @@ const Rc05ColumnContent: React.FC<{
     secCx,
   } = col;
   const midStirrup = getColumnMidZoneStirrup(design);
-  const lapTopY = elevY + elevH * 0.38;
-  const lapBotY = elevY + elevH * 0.62;
+  const lapBars = computeColumnElevationLapSplices(design);
 
-  const uniqueXs = Array.from(new Set(design.barCoords.map((c) => Number(c.x.toFixed(1)))));
-  const firstHoopPx = Math.max(2, 5 * elevScaleY);
-  const sEndPx = Math.max(2.5, design.stirrupSpacingEndCm * elevScaleY);
-  const sMidPx = Math.max(4, midStirrup.spacingCm * elevScaleY);
+  const firstHoopPx = Math.max(0.4, 5 * elevScaleY);
+  const sEndPx = Math.max(0.8, design.stirrupSpacingEndCm * elevScaleY);
+  const sMidPx = Math.max(1.2, midStirrup.spacingCm * elevScaleY);
 
   const hoopYs: number[] = [];
   for (let y = firstHoopPx; y <= loPx; y += sEndPx) hoopYs.push(y);
@@ -3945,21 +4021,32 @@ const Rc05ColumnContent: React.FC<{
       ? primitivesToSvgPath(colSteelMid.crossties, secOx, secMidOy, design.h, secScale)
       : '';
 
-  const barR = Math.max(1.5, (design.mainBar.db / 2) * secScale);
-  const colCoverPx = Math.max(2, (params.cover + design.stirrupBar.db / 2) * elevScaleX);
-  const swScale = Math.max(0.14, Math.min(1.8, (pxPerCm / 0.8323) * 0.72));
-  const swElevConc = 0.9 * swScale;
-  const swElevStirrup = 0.62 * swScale;
-  const swElevRebar = 1.05 * swScale;
-  const swElevLap = 0.82 * swScale;
-  const swElevDim = 0.55 * swScale;
-  const swSecConc = Math.max(0.14, 0.5 * secScale);
-  const swSecHoop = Math.max(0.12, 0.42 * secScale);
-  const swSecTie = Math.max(0.11, 0.36 * secScale);
+  // Scale-proportional bar diameters, covers, and line weights across 1:10 .. 1:100
+  const barR = Math.max(0.28, (design.mainBar.db / 2) * secScale);
+  const colCoverPx = Math.max(0.5, (params.cover + design.stirrupBar.db / 2) * elevScaleX);
+  const swBase = Math.max(0.12, Math.min(2.4, rawScale));
+  const swElevConc = 0.65 * swBase;
+  const swElevStirrup = 0.42 * swBase;
+  let minBarGapPx = elevW;
+  for (let i = 1; i < lapBars.length; i++) {
+    const gapPx = (lapBars[i].xCm - lapBars[i - 1].xCm) * elevScaleX;
+    if (gapPx > 0.2 && gapPx < minBarGapPx) minBarGapPx = gapPx;
+  }
+  const swElevRebar = Math.max(
+    0.14,
+    Math.min(design.mainBar.db * elevScaleX * 0.42, 0.92 * swBase, Math.max(0.18, minBarGapPx * 0.14))
+  );
+  const swElevDim = 0.40 * swBase;
+  const swSecConc = Math.max(0.12, 0.50 * secScale);
+  const swSecHoop = Math.max(0.10, 0.40 * secScale);
+  const swSecTie = Math.max(0.09, 0.34 * secScale);
 
   const cutBY = elevY + elevH * 0.5;
-  const cutAY = Math.max(elevY + 6, Math.min(elevY + loPx * 0.6, cutBY - 34));
-  const cutR = Math.max(11, Math.min(15, elevH * 0.12));
+  const cutAY = Math.max(elevY + 4 * annScale, Math.min(elevY + loPx * 0.55, cutBY - cutR * 2.5));
+  const yBarTop = elevY - jointH * 0.9;
+  const yBarBot = elevY + elevH + jointH * 0.9;
+  const toSvgY = (yCmFromBot: number) => elevY + (H - yCmFromBot) * elevScaleY;
+  const subtitleY = elevY + elevH + jointH + 36 * annScale;
 
   const mainBarLabel = `${design.totalBars}-${design.mainBar.size}${
     design.innerBarCount && design.innerBarCount > 0
@@ -3976,12 +4063,12 @@ const Rc05ColumnContent: React.FC<{
         <g>
           {/* Top & Bottom Beam-Column Joint stubs */}
           <rect x={elevX - jointExt} y={elevY - jointH} width={elevW + jointExt * 2} height={jointH} fill={pal.concFill} stroke={pal.conc} strokeWidth={swElevConc} />
-          <BreakLineV x={elevX - jointExt} y1={elevY - jointH} y2={elevY} stroke={pal.conc} strokeWidth={swElevConc * 0.85} />
-          <BreakLineV x={elevX + elevW + jointExt} y1={elevY - jointH} y2={elevY} stroke={pal.conc} strokeWidth={swElevConc * 0.85} />
+          <BreakLineV x={elevX - jointExt} y1={elevY - jointH} y2={elevY} stroke={pal.conc} strokeWidth={swElevConc * 0.85} scale={annScale} />
+          <BreakLineV x={elevX + elevW + jointExt} y1={elevY - jointH} y2={elevY} stroke={pal.conc} strokeWidth={swElevConc * 0.85} scale={annScale} />
 
           <rect x={elevX - jointExt} y={elevY + elevH} width={elevW + jointExt * 2} height={jointH} fill={pal.concFill} stroke={pal.conc} strokeWidth={swElevConc} />
-          <BreakLineV x={elevX - jointExt} y1={elevY + elevH} y2={elevY + elevH + jointH} stroke={pal.conc} strokeWidth={swElevConc * 0.85} />
-          <BreakLineV x={elevX + elevW + jointExt} y1={elevY + elevH} y2={elevY + elevH + jointH} stroke={pal.conc} strokeWidth={swElevConc * 0.85} />
+          <BreakLineV x={elevX - jointExt} y1={elevY + elevH} y2={elevY + elevH + jointH} stroke={pal.conc} strokeWidth={swElevConc * 0.85} scale={annScale} />
+          <BreakLineV x={elevX + elevW + jointExt} y1={elevY + elevH} y2={elevY + elevH + jointH} stroke={pal.conc} strokeWidth={swElevConc * 0.85} scale={annScale} />
 
           {/* Column Shaft */}
           <rect x={elevX} y={elevY} width={elevW} height={elevH} fill={pal.concFill} stroke={pal.conc} strokeWidth={swElevConc} />
@@ -4000,16 +4087,23 @@ const Rc05ColumnContent: React.FC<{
         </g>
       )}
 
-      {/* Vertical Main Bars + Mid-height Lap Splice */}
+      {/* Vertical Main Bars with Staggered (交錯) Mid-Height 1:6 Inward-Cranked Lap Splices */}
       {layers.rebar && (
-        <g stroke={pal.rebar} strokeWidth={swElevRebar}>
-          {uniqueXs.map((bx, i) => {
-            const px = elevX + bx * elevScaleX;
+        <g stroke={pal.rebar} strokeWidth={swElevRebar} fill="none" strokeLinejoin="round" strokeLinecap="butt">
+          {lapBars.map((bar) => {
+            const px = elevX + bar.xCm * elevScaleX;
+            const pxInner = elevX + bar.innerXCm * elevScaleX;
+            const lapTopSvgY = toSvgY(bar.lapTopYCm);
+            const lapBotSvgY = toSvgY(bar.lapBotYCm);
+            const crankStartSvgY = toSvgY(bar.crankStartYCm);
             return (
-              <g key={i}>
-                <line x1={px} y1={elevY - jointH * 0.9} x2={px} y2={elevY + elevH + jointH * 0.9} />
-                {/* Lap splice offset bar in middle 1/2 H */}
-                <line x1={px + Math.max(2.5, 2.8 * elevScaleX)} y1={lapTopY} x2={px + Math.max(2.5, 2.8 * elevScaleX)} y2={lapBotY} strokeWidth={swElevLap} />
+              <g key={`col-lap-${bar.index}`}>
+                {/* Upper column bar coming down from top joint, terminating cleanly at lap bottom */}
+                <line x1={px} y1={yBarTop} x2={px} y2={lapBotSvgY} />
+                {/* Lower column bar rising from bottom joint, 1:6 inward crank into lap zone, terminating at lap top */}
+                <path
+                  d={`M ${px} ${yBarBot} L ${px} ${crankStartSvgY} L ${pxInner} ${lapBotSvgY} L ${pxInner} ${lapTopSvgY}`}
+                />
               </g>
             );
           })}
@@ -4020,12 +4114,13 @@ const Rc05ColumnContent: React.FC<{
       <DimV
         y1={elevY}
         y2={elevY + loPx}
-        xDim={elevX + elevW + 46}
-        xExtStart={elevX + elevW + 4}
+        xDim={elevX + elevW + 42 * annScale}
+        xExtStart={elevX + elevW + 4 * annScale}
         label={`圍束區 lo=${design.loCm}cm`}
         subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm (${design.legsX}×${design.legsY}肢)`}
         labelLeft={false}
         strokeWidth={swElevDim}
+        scale={annScale}
         pal={pal}
         showDim={layers.dim}
         showText={layers.text}
@@ -4033,12 +4128,13 @@ const Rc05ColumnContent: React.FC<{
       <DimV
         y1={elevY + loPx}
         y2={elevY + elevH - loPx}
-        xDim={elevX + elevW + 46}
-        xExtStart={elevX + elevW + 4}
+        xDim={elevX + elevW + 42 * annScale}
+        xExtStart={elevX + elevW + 4 * annScale}
         label={`中央非圍束區 (${midStirrup.stirrupBar.size}@${midStirrup.spacingCm}cm · ${midStirrup.legsX}×${midStirrup.legsY}肢)`}
-        subLabel="主筋搭接範圍 (柱中央 1/2 淨高內)"
+        subLabel="主筋交錯搭接範圍 (柱中央非圍束區內)"
         labelLeft={false}
         strokeWidth={swElevDim}
+        scale={annScale}
         pal={pal}
         showDim={layers.dim}
         showText={layers.text}
@@ -4046,12 +4142,13 @@ const Rc05ColumnContent: React.FC<{
       <DimV
         y1={elevY + elevH - loPx}
         y2={elevY + elevH}
-        xDim={elevX + elevW + 46}
-        xExtStart={elevX + elevW + 4}
+        xDim={elevX + elevW + 42 * annScale}
+        xExtStart={elevX + elevW + 4 * annScale}
         label={`圍束區 lo=${design.loCm}cm`}
         subLabel={`${design.stirrupBar.size}@${design.stirrupSpacingEndCm}cm (${design.legsX}×${design.legsY}肢)`}
         labelLeft={false}
         strokeWidth={swElevDim}
+        scale={annScale}
         pal={pal}
         showDim={layers.dim}
         showText={layers.text}
@@ -4059,11 +4156,12 @@ const Rc05ColumnContent: React.FC<{
       <DimV
         y1={elevY}
         y2={elevY + elevH}
-        xDim={elevX - jointExt - 36}
-        xExtStart={elevX - jointExt - 6}
+        xDim={leftDimX}
+        xExtStart={leftDimExtStart}
         label={`柱淨高 H=${H}cm`}
         labelLeft={true}
         strokeWidth={swElevDim}
+        scale={annScale}
         pal={pal}
         showDim={layers.dim}
         showText={layers.text}
@@ -4071,10 +4169,11 @@ const Rc05ColumnContent: React.FC<{
       <DimH
         x1={elevX}
         x2={elevX + elevW}
-        yDim={elevY - jointH - 22}
-        yExtStart={elevY - jointH - 4}
+        yDim={elevY - jointH - 22 * annScale}
+        yExtStart={elevY - jointH - 4 * annScale}
         label={`柱寬 b = ${design.b} cm`}
         strokeWidth={swElevDim}
+        scale={annScale}
         pal={pal}
         showDim={layers.dim}
         showText={layers.text}
@@ -4089,40 +4188,40 @@ const Rc05ColumnContent: React.FC<{
           ].map(({ tag, cy }) => (
             <g key={`cut-${tag}`}>
               <line
-                x1={elevX - 40}
+                x1={cutLineLeftX}
                 y1={cy}
-                x2={elevX + elevW + 34}
+                x2={cutLineRightX}
                 y2={cy}
-                strokeWidth={0.9 * swScale}
-                strokeDasharray="6 3 2 3"
+                strokeWidth={0.65 * swBase}
+                strokeDasharray={`${6 * annScale} ${3 * annScale} ${2 * annScale} ${3 * annScale}`}
               />
-              <circle cx={elevX - 58} cy={cy} r={cutR} strokeWidth={0.95 * swScale} fill={pal.bg} />
+              <circle cx={cutCircleCx} cy={cy} r={cutR} strokeWidth={0.75 * swBase} fill={pal.bg} />
               <line
-                x1={elevX - 58 - cutR}
+                x1={cutCircleCx - cutR}
                 y1={cy}
-                x2={elevX - 58 + cutR}
+                x2={cutCircleCx + cutR}
                 y2={cy}
-                strokeWidth={0.8 * swScale}
+                strokeWidth={0.6 * swBase}
               />
               <text
-                x={elevX - 58}
-                y={cy - 3}
+                x={cutCircleCx}
+                y={cy - 2.6 * annScale}
                 textAnchor="middle"
                 fill={pal.symbol}
                 stroke="none"
-                fontSize={cutR >= 14 ? '12' : '10'}
+                fontSize={10.5 * annScale}
                 fontWeight="700"
                 fontFamily="JetBrains Mono, monospace"
               >
                 {tag}
               </text>
               <text
-                x={elevX - 58}
-                y={cy + (cutR >= 14 ? 10 : 8.5)}
+                x={cutCircleCx}
+                y={cy + 8.8 * annScale}
                 textAnchor="middle"
                 fill={pal.symbol}
                 stroke="none"
-                fontSize={cutR >= 14 ? '8.5' : '7.2'}
+                fontSize={7.4 * annScale}
                 fontWeight="600"
                 fontFamily="JetBrains Mono, monospace"
               >
@@ -4136,7 +4235,7 @@ const Rc05ColumnContent: React.FC<{
       {/* Column Panel Subtitle */}
       {layers.text && (
         <g fontFamily="'Microsoft JhengHei', 'Noto Sans TC', sans-serif">
-          <text x={elevX + elevW / 2} y={Math.max(812, elevY + elevH + jointH + 38)} textAnchor="middle" fill={pal.textSub} fontSize="15" fontWeight="700">
+          <text x={elevX + elevW / 2} y={subtitleY} textAnchor="middle" fill={pal.textSub} fontSize={14 * annScale} fontWeight="700">
             柱鋼筋配置詳圖 · {design.label} ({design.sectionLabel} · {scaleLabel})
           </text>
         </g>
@@ -4180,11 +4279,12 @@ const Rc05ColumnContent: React.FC<{
           <DimH
             x1={secOx}
             x2={secOx + drawW}
-            yDim={secEndOy + drawH + 22}
-            yExtStart={secEndOy + drawH + 4}
+            yDim={secEndOy + drawH + 22 * annScale}
+            yExtStart={secEndOy + drawH + 4 * annScale}
             label={`b = ${design.b} cm`}
             labelAbove={false}
             strokeWidth={swElevDim}
+            scale={annScale}
             pal={pal}
             showDim={layers.dim}
             showText={layers.text}
@@ -4192,35 +4292,38 @@ const Rc05ColumnContent: React.FC<{
           <DimV
             y1={secEndOy}
             y2={secEndOy + drawH}
-            xDim={secOx - 24}
-            xExtStart={secOx - 4}
+            xDim={secOx - 22 * annScale}
+            xExtStart={secOx - 4 * annScale}
             label={`h = ${design.h}`}
             labelLeft={true}
             strokeWidth={swElevDim}
+            scale={annScale}
             pal={pal}
             showDim={layers.dim}
             showText={layers.text}
           />
           {layers.symbol && (
             <SectionTitleBubble
-              x={secCx - 91}
-              y={secEndOy + drawH + 68}
+              x={secCx - 84 * annScale}
+              y={secEndOy + drawH + 64 * annScale}
               title="剖面 A (柱端部)"
               tag="A"
               scaleText={scaleLabel}
+              scale={annScale}
+              strokeWidth={0.75 * swBase}
               pal={pal}
             />
           )}
           {layers.text && (
-            <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" fontSize="11.5" fill={pal.text}>
-              <text x={secCx} y={secEndOy + drawH + 106} textAnchor="middle" fill={pal.rebar} fontSize="12" fontWeight="700">
+            <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" fontSize={10.8 * annScale} fill={pal.text}>
+              <text x={secCx} y={secEndOy + drawH + 100 * annScale} textAnchor="middle" fill={pal.rebar} fontSize={11.5 * annScale} fontWeight="700">
                 主筋：{mainBarLabel} (Ast = {design.astProvided} cm²)
               </text>
-              <text x={secCx} y={secEndOy + drawH + 126} textAnchor="middle" fill={pal.textSub}>
+              <text x={secCx} y={secEndOy + drawH + 118 * annScale} textAnchor="middle" fill={pal.textSub}>
                 端部圍束箍筋：{design.stirrupBar.size}@{design.stirrupSpacingEndCm}cm ({design.legsX}×{design.legsY} 肢 · lo={design.loCm}cm)
               </text>
               {design.clause1845 && (
-                <text x={secCx} y={secEndOy + drawH + 144} textAnchor="middle" fill={pal.textSub} fontSize="10">
+                <text x={secCx} y={secEndOy + drawH + 135 * annScale} textAnchor="middle" fill={pal.textSub} fontSize={9.6 * annScale}>
                   中心距/淨距 X:{design.clause1845.xFace.adjacentCtcCm}/{design.clause1845.xFace.adjacentClearCm} · Y:{design.clause1845.yFace.adjacentCtcCm}/{design.clause1845.yFace.adjacentClearCm}cm · hx={design.hxCm}cm (§{design.clause1845.lateralSupportClause})
                 </text>
               )}
@@ -4262,11 +4365,12 @@ const Rc05ColumnContent: React.FC<{
           <DimH
             x1={secOx}
             x2={secOx + drawW}
-            yDim={secMidOy + drawH + 22}
-            yExtStart={secMidOy + drawH + 4}
+            yDim={secMidOy + drawH + 22 * annScale}
+            yExtStart={secMidOy + drawH + 4 * annScale}
             label={`b = ${design.b} cm`}
             labelAbove={false}
             strokeWidth={swElevDim}
+            scale={annScale}
             pal={pal}
             showDim={layers.dim}
             showText={layers.text}
@@ -4274,34 +4378,37 @@ const Rc05ColumnContent: React.FC<{
           <DimV
             y1={secMidOy}
             y2={secMidOy + drawH}
-            xDim={secOx - 24}
-            xExtStart={secOx - 4}
+            xDim={secOx - 22 * annScale}
+            xExtStart={secOx - 4 * annScale}
             label={`h = ${design.h}`}
             labelLeft={true}
             strokeWidth={swElevDim}
+            scale={annScale}
             pal={pal}
             showDim={layers.dim}
             showText={layers.text}
           />
           {layers.symbol && (
             <SectionTitleBubble
-              x={secCx - 91}
-              y={secMidOy + drawH + 68}
+              x={secCx - 84 * annScale}
+              y={secMidOy + drawH + 64 * annScale}
               title="剖面 B (柱中央)"
               tag="B"
               scaleText={scaleLabel}
+              scale={annScale}
+              strokeWidth={0.75 * swBase}
               pal={pal}
             />
           )}
           {layers.text && (
-            <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" fontSize="11.5" fill={pal.text}>
-              <text x={secCx} y={secMidOy + drawH + 106} textAnchor="middle" fill={pal.rebar} fontSize="12" fontWeight="700">
-                主筋：{mainBarLabel} (非圍束區 / 搭接區)
+            <g fontFamily="JetBrains Mono, 'Microsoft JhengHei', monospace" fontSize={10.8 * annScale} fill={pal.text}>
+              <text x={secCx} y={secMidOy + drawH + 100 * annScale} textAnchor="middle" fill={pal.rebar} fontSize={11.5 * annScale} fontWeight="700">
+                主筋：{mainBarLabel} (非圍束區 / 交錯搭接區)
               </text>
-              <text x={secCx} y={secMidOy + drawH + 126} textAnchor="middle" fill={pal.textSub}>
+              <text x={secCx} y={secMidOy + drawH + 118 * annScale} textAnchor="middle" fill={pal.textSub}>
                 中央箍筋：{midStirrup.stirrupBar.size}@{midStirrup.spacingCm}cm ({midStirrup.legsX}×{midStirrup.legsY} 肢)
               </text>
-              <text x={secCx} y={secMidOy + drawH + 150} textAnchor="middle" fill={pal.text} fontWeight="600">
+              <text x={secCx} y={secMidOy + drawH + 138 * annScale} textAnchor="middle" fill={pal.text} fontSize={10.5 * annScale} fontWeight="600">
                 Pu = {design.puKn} kN · Mu = {design.muKnm} kN·m · Vu = {design.vuKn} kN
               </text>
             </g>

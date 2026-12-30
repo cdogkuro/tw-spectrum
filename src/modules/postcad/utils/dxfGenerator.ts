@@ -10,6 +10,7 @@ import {
   ColumnRebarDesignResult,
   compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
+  computeColumnElevationLapSplices,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
@@ -1585,9 +1586,14 @@ function appendColumnDrawing(
   const ey = originY + 20;
   dxf.rect(ex, ey, b, lengthCm, 'C-MAIN');
 
-  const uniqueXs = Array.from(new Set(barCoords.map((c) => Number(c.x.toFixed(1)))));
-  for (const bx of uniqueXs) {
-    dxf.line(ex + bx, ey, ex + bx, ey + lengthCm, 'C-6');
+  const lapBars = computeColumnElevationLapSplices(design);
+  for (const bar of lapBars) {
+    // Upper column bar coming down from top face, terminating cleanly at lap bottom
+    dxf.line(ex + bar.xCm, ey + lengthCm, ex + bar.xCm, ey + bar.lapBotYCm, 'C-6');
+    // Lower column bar rising from bottom face, 1:6 inward crank into lap zone, terminating at lap top
+    dxf.line(ex + bar.xCm, ey, ex + bar.xCm, ey + bar.crankStartYCm, 'C-6');
+    dxf.line(ex + bar.xCm, ey + bar.crankStartYCm, ex + bar.innerXCm, ey + bar.lapBotYCm, 'C-6');
+    dxf.line(ex + bar.innerXCm, ey + bar.lapBotYCm, ex + bar.innerXCm, ey + bar.lapTopYCm, 'C-6');
   }
 
   const sEnd = design.stirrupSpacingEndCm;
