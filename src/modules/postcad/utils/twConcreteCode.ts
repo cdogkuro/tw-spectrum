@@ -573,6 +573,112 @@ export function getColumnMidZoneStirrup(design: ColumnRebarDesignResult): {
   };
 }
 
+export interface ColumnElevationLapSpliceBar {
+  index: number;
+  /** Nominal longitudinal bar X from left concrete face (cm) */
+  xCm: number;
+  /** Inward-cranked lapped lower-bar X from left concrete face (cm) */
+  innerXCm: number;
+  /** Inward offset direction toward column centerline (+1 = right, -1 = left) */
+  inwardDir: 1 | -1;
+  /** Alternating stagger band inside central non-confined zone (true = upper-mid, false = lower-mid) */
+  isUpperBand: boolean;
+  /** Start of 1:6 inward crank along lower bar (cm measured UP from column bottom face y = 0) */
+  crankStartYCm: number;
+  /** Bottom of lap overlap / end of 1:6 crank / termination of upper bar (cm UP from y = 0) */
+  lapBotYCm: number;
+  /** Top of lap overlap / termination of lower cranked bar (cm UP from y = 0) */
+  lapTopYCm: number;
+}
+
+/**
+ * Compute staggered (交錯) mid-height cranked lap splice geometry for column vertical main bars
+ * in real physical coordinates (cm, Y measured upward from column bottom face y = 0 to top y = H).
+ *
+ * Follows Taiwan 112 concrete code §18.4.4.3 (lap splice strictly inside the central non-confined zone
+ * between lo and H - lo), §25.5.2 (50% alternating staggered splices), and §25.5.4 (1:6 inward crank
+ * toward column centerline so outer bars never encroach into concrete cover).
+ */
+export function computeColumnElevationLapSplices(
+  design: ColumnRebarDesignResult
+): ColumnElevationLapSpliceBar[] {
+  const H = Math.max(40, design.lengthCm);
+  const lo = Math.max(0, Math.min(H * 0.42, design.loCm));
+  const db = design.mainBar.db;
+  const uniqueXs = Array.from(
+    new Set(design.barCoords.map((c) => Number(c.x.toFixed(1))))
+  ).sort((a, b) => a - b);
+
+  if (uniqueXs.length === 0) return [];
+
+  let minGapCm = design.b;
+  for (let i = 1; i < uniqueXs.length; i++) {
+    const gap = uniqueXs[i] - uniqueXs[i - 1];
+    if (gap > 0.2 && gap < minGapCm) minGapCm = gap;
+  }
+
+  // Keep lapped lower bar strictly inside the stirrup cage & clear of adjacent bar columns
+  const lapOffsetCm = Math.max(0.8, Math.min(minGapCm * 0.24, Math.max(1.35 * db, 2.8)));
+
+  // Central non-confined splice envelope [midZoneBotCm .. midZoneTopCm] strictly within [lo .. H - lo]
+  const clearMidHalfCm = Math.max(H * 0.16, Math.min(H * 0.30, H * 0.5 - lo - 4));
+  const midZoneBotCm = Math.max(4, H * 0.5 - clearMidHalfCm);
+  const midZoneTopCm = Math.min(H - 4, H * 0.5 + clearMidHalfCm);
+  const availMidCm = Math.max(20, midZoneTopCm - midZoneBotCm);
+
+  // 1:6 offset bent bar transition (§25.5.4) and staggered lap length (~38 db clamped to clean 2-band window)
+  const crankHCm = Math.min(availMidCm * 0.15, Math.max(6 * lapOffsetCm, 12));
+  const lapLenCm = Math.min(
+    Math.max(12, availMidCm * 0.42),
+    Math.max(availMidCm * 0.30, 38 * db)
+  );
+
+  const colCenterX = design.b / 2;
+
+  return uniqueXs.map((xCm, index) => {
+    const inwardDir: 1 | -1 =
+      xCm < colCenterX - 0.1
+        ? 1
+        : xCm > colCenterX + 0.1
+        ? -1
+        : index % 2 === 0
+        ? 1
+        : -1;
+    const innerXCm = xCm + inwardDir * lapOffsetCm;
+    const isUpperBand = index % 2 === 0;
+
+    if (isUpperBand) {
+      const lapTopYCm = midZoneTopCm;
+      const lapBotYCm = Math.max(midZoneBotCm + crankHCm, lapTopYCm - lapLenCm);
+      const crankStartYCm = Math.max(midZoneBotCm, lapBotYCm - crankHCm);
+      return {
+        index,
+        xCm,
+        innerXCm,
+        inwardDir,
+        isUpperBand,
+        crankStartYCm,
+        lapBotYCm,
+        lapTopYCm,
+      };
+    } else {
+      const crankStartYCm = midZoneBotCm;
+      const lapBotYCm = Math.min(midZoneTopCm - 8, crankStartYCm + crankHCm);
+      const lapTopYCm = Math.min(midZoneTopCm, lapBotYCm + lapLenCm);
+      return {
+        index,
+        xCm,
+        innerXCm,
+        inwardDir,
+        isUpperBand,
+        crankStartYCm,
+        lapBotYCm,
+        lapTopYCm,
+      };
+    }
+  });
+}
+
 export type RebarDesignResult = BeamRebarDesignResult | ColumnRebarDesignResult;
 
 const KN_TO_KGF = 101.97162;
