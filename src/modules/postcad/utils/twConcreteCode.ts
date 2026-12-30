@@ -577,39 +577,89 @@ export interface ColumnElevationLapSpliceBar {
   index: number;
   /** Nominal longitudinal bar X from left concrete face (cm) */
   xCm: number;
-  /** Inward-cranked lapped lower-bar X from left concrete face (cm) */
+  /** Whether this bar splices on the current story (50% alternating per floor: 每2層搭接一次) */
+  hasSplice: boolean;
+  /** Inward-cranked lapped upper-bar X from left concrete face (cm) */
   innerXCm: number;
   /** Inward offset direction toward column centerline (+1 = right, -1 = left) */
   inwardDir: 1 | -1;
-  /** Alternating stagger band inside central non-confined zone (true = upper-mid, false = lower-mid) */
-  isUpperBand: boolean;
-  /** Start of 1:6 inward crank along lower bar (cm measured UP from column bottom face y = 0) */
-  crankStartYCm: number;
-  /** Bottom of lap overlap / end of 1:6 crank / termination of upper bar (cm UP from y = 0) */
-  lapBotYCm: number;
-  /** Top of lap overlap / termination of lower cranked bar (cm UP from y = 0) */
+  /** Top of 1:6 inward crank along upper bar (cm measured UP from column bottom face y = 0) */
+  crankTopYCm: number;
+  /** Top of lap overlap / termination of lower bar (cm UP from y = 0) */
   lapTopYCm: number;
+  /** Bottom of lap overlap / termination of upper cranked bar (cm UP from y = 0) */
+  lapBotYCm: number;
+}
+
+export interface ColumnElevationLapSplicePlan {
+  /** Story parity (0 = odd floors 1F/3F/5F..., 1 = even floors 2F/4F/6F...) for every-2-story alternating splices */
+  storyParity: 0 | 1;
+  /** Code Class B tension lap splice length lst = 1.3 * ld rounded up to 5 cm (cm) */
+  lapLenCodeCm: number;
+  /** Drawn lap splice length centered at Hn/2, clamped within the central Hn/2 splice zone (cm) */
+  lapLenDrawCm: number;
+  /** Central splice zone bounds [Hn/4 .. 3*Hn/4] (cm UP from column bottom) */
+  spliceZoneBotYCm: number;
+  spliceZoneTopYCm: number;
+  /** Lap overlap bounds centered at Hn/2 (cm UP from column bottom) */
+  lapBotYCm: number;
+  lapTopYCm: number;
+  /** Number of bars spliced on this story (50% of design.totalBars) */
+  splicedBarCount: number;
+  /** Confined transverse hoop spacing across the lap splice length per §18.4.4.3 (cm) */
+  lapHoopSpacingCm: number;
+  /** Longitudinal bar elevation geometry (50% spliced at Hn/2 + 50% continuous pass-through) */
+  bars: ColumnElevationLapSpliceBar[];
+  /** Column shaft hoop Y positions (cm UP from bottom): dense in lo & lap zone, sMid in between */
+  hoopYsCm: number[];
 }
 
 /**
- * Compute staggered (交錯) mid-height cranked lap splice geometry for column vertical main bars
- * in real physical coordinates (cm, Y measured upward from column bottom face y = 0 to top y = H).
- *
- * Follows Taiwan 112 concrete code §18.4.4.3 (lap splice strictly inside the central non-confined zone
- * between lo and H - lo), §25.5.2 (50% alternating staggered splices), and §25.5.4 (1:6 inward crank
- * toward column centerline so outer bars never encroach into concrete cover).
+ * Resolve 2-story alternating splice parity from a Taiwan story label:
+ * - Odd stories (1F, 3F, 5F, ..., B2F, B4F, R1F) -> parity 0 (bars 0, 2, 4... splice at Hn/2)
+ * - Even stories (2F, 4F, 6F, ..., B1F, B3F, R2F) -> parity 1 (bars 1, 3, 5... splice at Hn/2)
+ * Thus each bar splices once every 2 stories (每2層搭接一次), and each story splices 50% of main bars.
  */
-export function computeColumnElevationLapSplices(
-  design: ColumnRebarDesignResult
-): ColumnElevationLapSpliceBar[] {
-  const H = Math.max(40, design.lengthCm);
-  const lo = Math.max(0, Math.min(H * 0.42, design.loCm));
+export function getColumnStorySpliceParity(story: string): 0 | 1 {
+  const s = (story || '').trim().toUpperCase();
+  const baseMatch = s.match(/^B(\d+)/);
+  if (baseMatch) {
+    // B1F is directly below 1F -> index 0 (even parity = 1); B2F -> index -1 (odd parity = 0)
+    const bNum = parseInt(baseMatch[1], 10);
+    return bNum % 2 === 1 ? 1 : 0;
+  }
+  const numMatch = s.match(/(\d+)/);
+  if (numMatch) {
+    const floorNum = parseInt(numMatch[1], 10);
+    return floorNum % 2 === 1 ? 0 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Compute Taiwan RC standard column elevation lap splice geometry & 5-zone hoop distribution
+ * in real physical coordinates (cm, Y measured UPWARD from column bottom face y = 0 to top y = Hn).
+ *
+ * Rules (Taiwan 112 Concrete Code §18.4.4.3 / §25.5.2 / §25.5.4 & RC standard details):
+ * - Lap splice zone (`柱筋搭接範圍`): central `Hn/2` (`[Hn/4 .. 3*Hn/4]`), with `搭接長度` centered at `Hn/2`.
+ * - Every 2 stories per bar (`每2層搭接一次`): on each floor, 50% of bars (alternating by floor parity)
+ *   splice at `Hn/2` with a 1:6 inward crank (`0 TYP` contact lap), while the other 50% pass straight through.
+ * - Transverse hoops are dense (`s_end`) in both end confinement zones (`lo`) AND across the lap splice length.
+ */
+export function computeColumnElevationLapSplicePlan(
+  design: ColumnRebarDesignResult,
+  params?: Pick<ConcreteDesignParams, 'fc' | 'fy'>
+): ColumnElevationLapSplicePlan {
+  const Hn = Math.max(40, design.lengthCm);
+  const lo = Math.max(0, Math.min(Hn * 0.42, design.loCm));
   const db = design.mainBar.db;
+  const fc = design.fc ?? params?.fc ?? 350;
+  const fy = design.fy ?? params?.fy ?? 4200;
+  const midStirrup = getColumnMidZoneStirrup(design);
+
   const uniqueXs = Array.from(
     new Set(design.barCoords.map((c) => Number(c.x.toFixed(1))))
   ).sort((a, b) => a - b);
-
-  if (uniqueXs.length === 0) return [];
 
   let minGapCm = design.b;
   for (let i = 1; i < uniqueXs.length; i++) {
@@ -617,25 +667,31 @@ export function computeColumnElevationLapSplices(
     if (gap > 0.2 && gap < minGapCm) minGapCm = gap;
   }
 
-  // Keep lapped lower bar strictly inside the stirrup cage & clear of adjacent bar columns
-  const lapOffsetCm = Math.max(0.8, Math.min(minGapCm * 0.24, Math.max(1.35 * db, 2.8)));
+  // Tight contact lap (`0 TYP`) offset inward toward column center, never colliding with adjacent bar
+  const lapOffsetCm = Math.max(0.8, Math.min(minGapCm * 0.22, Math.max(1.15 * db, 2.4)));
+  const crankHCm = Math.min(Hn * 0.08, Math.max(6 * lapOffsetCm, 10));
 
-  // Central non-confined splice envelope [midZoneBotCm .. midZoneTopCm] strictly within [lo .. H - lo]
-  const clearMidHalfCm = Math.max(H * 0.16, Math.min(H * 0.30, H * 0.5 - lo - 4));
-  const midZoneBotCm = Math.max(4, H * 0.5 - clearMidHalfCm);
-  const midZoneTopCm = Math.min(H - 4, H * 0.5 + clearMidHalfCm);
-  const availMidCm = Math.max(20, midZoneTopCm - midZoneBotCm);
+  // Central Hn/2 splice range: [Hn/4 .. 3*Hn/4]
+  const spliceZoneBotYCm = Hn * 0.25;
+  const spliceZoneTopYCm = Hn * 0.75;
 
-  // 1:6 offset bent bar transition (§25.5.4) and staggered lap length (~38 db clamped to clean 2-band window)
-  const crankHCm = Math.min(availMidCm * 0.15, Math.max(6 * lapOffsetCm, 12));
-  const lapLenCm = Math.min(
-    Math.max(12, availMidCm * 0.42),
-    Math.max(availMidCm * 0.30, 38 * db)
-  );
+  // Code Class B tension lap splice length (1.3 * ld, rounded up to 5 cm)
+  const ldCm = calcTensionDevLengthCm(db, fc, fy, false);
+  const lapLenCodeCm = Math.ceil((1.3 * ldCm) / 5) * 5;
 
+  // Center lap strictly at Hn/2, keeping lap + top 1:6 crank cleanly inside [Hn/4 .. 3*Hn/4]
+  const maxHalfLapInZone = Math.max(10, Hn * 0.25 - crankHCm - 3);
+  const lapLenDrawCm = Math.min(lapLenCodeCm, maxHalfLapInZone * 2);
+  const lapBotYCm = Hn * 0.5 - lapLenDrawCm * 0.5;
+  const lapTopYCm = Hn * 0.5 + lapLenDrawCm * 0.5;
+  const crankTopYCm = Math.min(Hn - 4, lapTopYCm + crankHCm);
+
+  const storyParity = getColumnStorySpliceParity(design.story);
+  const splicedBarCount = Math.max(1, Math.round(design.totalBars / 2));
+  const lapHoopSpacingCm = Math.max(5, Math.min(design.stirrupSpacingEndCm, 10));
   const colCenterX = design.b / 2;
 
-  return uniqueXs.map((xCm, index) => {
+  const bars: ColumnElevationLapSpliceBar[] = uniqueXs.map((xCm, index) => {
     const inwardDir: 1 | -1 =
       xCm < colCenterX - 0.1
         ? 1
@@ -645,38 +701,63 @@ export function computeColumnElevationLapSplices(
         ? 1
         : -1;
     const innerXCm = xCm + inwardDir * lapOffsetCm;
-    const isUpperBand = index % 2 === 0;
-
-    if (isUpperBand) {
-      const lapTopYCm = midZoneTopCm;
-      const lapBotYCm = Math.max(midZoneBotCm + crankHCm, lapTopYCm - lapLenCm);
-      const crankStartYCm = Math.max(midZoneBotCm, lapBotYCm - crankHCm);
-      return {
-        index,
-        xCm,
-        innerXCm,
-        inwardDir,
-        isUpperBand,
-        crankStartYCm,
-        lapBotYCm,
-        lapTopYCm,
-      };
-    } else {
-      const crankStartYCm = midZoneBotCm;
-      const lapBotYCm = Math.min(midZoneTopCm - 8, crankStartYCm + crankHCm);
-      const lapTopYCm = Math.min(midZoneTopCm, lapBotYCm + lapLenCm);
-      return {
-        index,
-        xCm,
-        innerXCm,
-        inwardDir,
-        isUpperBand,
-        crankStartYCm,
-        lapBotYCm,
-        lapTopYCm,
-      };
-    }
+    const hasSplice = uniqueXs.length <= 1 ? true : index % 2 === storyParity;
+    return {
+      index,
+      xCm,
+      hasSplice,
+      innerXCm,
+      inwardDir,
+      crankTopYCm,
+      lapTopYCm,
+      lapBotYCm,
+    };
   });
+
+  // 5-zone hoops (cm UP from column bottom face y = 0):
+  // 1) Bottom lo dense (sEnd, starting 5 cm from slab face)
+  // 2) Lower transition (sMid)
+  // 3) Central lap splice zone [lapBotYCm .. lapTopYCm] dense (lapHoopSpacingCm)
+  // 4) Upper transition (sMid)
+  // 5) Top lo dense (sEnd, ending 5 cm below beam soffit)
+  const sEnd = Math.max(4, design.stirrupSpacingEndCm);
+  const sMid = Math.max(sEnd, midStirrup.spacingCm);
+  const sLap = Math.max(4, lapHoopSpacingCm);
+  const rawHoops: number[] = [];
+
+  for (let y = 5; y <= lo + 1e-3; y += sEnd) rawHoops.push(y);
+  for (let y = lo + sMid; y < lapBotYCm - sLap * 0.45; y += sMid) rawHoops.push(y);
+  for (let y = lapBotYCm; y <= lapTopYCm + 1e-3; y += sLap) {
+    if (y > lo + sEnd * 0.35 && y < Hn - lo - sEnd * 0.35) {
+      rawHoops.push(y);
+    }
+  }
+  for (let y = lapTopYCm + sMid; y < Hn - lo - sEnd * 0.45; y += sMid) rawHoops.push(y);
+  for (let y = Hn - 5; y >= Hn - lo - 1e-3; y -= sEnd) rawHoops.push(y);
+
+  rawHoops.sort((a, b) => a - b);
+  const minHoopGap = Math.min(sEnd, sLap) * 0.4;
+  const hoopYsCm: number[] = [];
+  for (const y of rawHoops) {
+    if (y < 2 || y > Hn - 2) continue;
+    if (hoopYsCm.length === 0 || y - hoopYsCm[hoopYsCm.length - 1] >= minHoopGap) {
+      hoopYsCm.push(Number(y.toFixed(2)));
+    }
+  }
+
+  return {
+    storyParity,
+    lapLenCodeCm,
+    lapLenDrawCm,
+    spliceZoneBotYCm,
+    spliceZoneTopYCm,
+    lapBotYCm,
+    lapTopYCm,
+    splicedBarCount,
+    lapHoopSpacingCm,
+    bars,
+    hoopYsCm,
+  };
 }
 
 export type RebarDesignResult = BeamRebarDesignResult | ColumnRebarDesignResult;
