@@ -1578,8 +1578,13 @@ export const ColumnScheduleCadView: React.FC<{
           {/* Column stack headers */}
           {sheet.stacks.map((stack, ci) => {
             const x0 = pad + storyColW + ci * colW;
+            const fullGridTitle =
+              stack.gridTags && stack.gridTags.length > 1
+                ? `${stack.stackId} 柱線位置（共 ${stack.gridTags.length} 處）：${stack.gridTags.join(', ')}`
+                : `${stack.stackId} 柱線 ${stack.gridTag}`;
             return (
-              <g key={`ch-${stack.stackId}`}>
+              <g key={`ch-${stack.stackId}-${stack.gridTag}-${ci}`}>
+                <title>{fullGridTitle}</title>
                 {ci > 0 && (
                   <line
                     x1={x0}
@@ -1606,8 +1611,8 @@ export const ColumnScheduleCadView: React.FC<{
                   y={pad + 42}
                   textAnchor="middle"
                   fill="#ffff00"
-                  fontSize="11"
-                  fontFamily="JetBrains Mono, monospace"
+                  fontSize="10.5"
+                  fontFamily="JetBrains Mono, 'Noto Sans TC', monospace"
                 >
                   柱線 {stack.gridTag}
                 </text>
@@ -1661,8 +1666,10 @@ export const ColumnScheduleCadView: React.FC<{
                     );
                   }
 
-                  const { frame, design } = cell;
-                  const isSel = selectedFrameId === frame.id;
+                  const { frame, design, memberIds } = cell;
+                  const isSel =
+                    selectedFrameId === frame.id ||
+                    Boolean(selectedFrameId && memberIds?.includes(selectedFrameId));
                   const midStirrup = getColumnMidZoneStirrup(design);
                   const maxDim = Math.max(design.b, design.h, 60);
                   const secScale = 64 / maxDim;

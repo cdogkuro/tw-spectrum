@@ -81,12 +81,21 @@ export interface BeamScheduleSheetItem {
   primaryFrameId: string | null;
 }
 
+export interface ColumnStackStoryCell {
+  frame: FrameDef;
+  design: ColumnRebarDesignResult;
+  /** All column frame IDs merged into this schedule cell (e.g., all C1 columns on 4F in Sorted by Property mode) */
+  memberIds?: string[];
+}
+
 export interface ColumnStackEntry {
-  stackId: string; // e.g. 'C1'
-  gridTag: string; // e.g. 'X1-Y1'
+  stackId: string; // Real column designation from model/section, e.g. 'C1', 'C2', 'C3'
+  gridTag: string; // e.g. 'X3-Y3' or 'X1-Y1, X3-Y1 等 12 處'
+  /** Full list of grid positions sharing this merged column designation */
+  gridTags?: string[];
   x: number;
   y: number;
-  byStory: Record<string, { frame: FrameDef; design: ColumnRebarDesignResult }>;
+  byStory: Record<string, ColumnStackStoryCell>;
 }
 
 export interface ColumnScheduleSheetItem {
@@ -132,7 +141,9 @@ export function findDrawingSheetForFrame(
   if (frame.type === 'column') {
     const colSheet = catalog.columnSheets.find((cs) =>
       cs.stacks.some((st) =>
-        Object.values(st.byStory).some((entry) => entry.frame.id === frame.id)
+        Object.values(st.byStory).some(
+          (entry) => entry.frame.id === frame.id || Boolean(entry.memberIds?.includes(frame.id))
+        )
       )
     );
     if (colSheet) {
@@ -598,13 +609,48 @@ export function buildDrawingCatalog(
     found.frames.push(cf);
   }
 
-  // Sort column stacks neatly by Y ascending then X ascending
+  // Extract real column designation (e.g. 'C1', 'C2', 'C3', 'PC1') from Midas/ETABS section or label
+  const extractColumnBaseName = (fr: FrameDef): string | null => {
+    const rawSect = (fr.section || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+    const isDimOnlySect = /^(?:C|COL|RC)?\d{2,3}\s*[xX×]\s*\d{2,3}$/i.test(rawSect);
+    if (rawSect && !isDimOnlySect && !/^RC$/i.test(rawSect)) {
+      return rawSect;
+    }
+    let lbl = (fr.label || '').trim();
+    if (fr.story) {
+      const storyPrefix = `${fr.story}-`;
+      if (lbl.toUpperCase().startsWith(storyPrefix.toUpperCase())) {
+        lbl = lbl.slice(storyPrefix.length).trim();
+      }
+    }
+    // Strip Midas element-ID suffix like "C1-143" -> "C1"
+    const dashIdMatch = lbl.match(/^([A-Za-z0-9_]+?)-\d+$/);
+    if (dashIdMatch && /[A-Za-z]/.test(dashIdMatch[1])) {
+      return dashIdMatch[1];
+    }
+    if (lbl && !/^\d+$/.test(lbl)) {
+      return lbl;
+    }
+    return rawSect || null;
+  };
+
+  const formatGridTagList = (tags: string[]): string => {
+    const uniq = Array.from(new Set(tags));
+    if (uniq.length === 0) return '';
+    if (uniq.length <= 2) return uniq.join(', ');
+    return `${uniq[0]}, ${uniq[1]} 等 ${uniq.length} 處`;
+  };
+
+  const colDesignSignature = (d: ColumnRebarDesignResult): string =>
+    `${d.b}x${d.h}|${d.totalBars}-${d.mainBar.size}|${d.stirrupBar.size}@${d.stirrupSpacingEndCm}/${d.stirrupSpacingMidCm}|${d.legsX}x${d.legsY}|${d.legsXMid ?? d.legsX}x${d.legsYMid ?? d.legsY}`;
+
+  // Sort physical column clusters neatly by Y ascending then X ascending
   colClusters.sort((a, b) => {
     if (Math.abs(a.y - b.y) > GRID_TOL_M) return a.y - b.y;
     return a.x - b.x;
   });
 
-  const allStacks: ColumnStackEntry[] = colClusters
+  const physicalStacks: Array<ColumnStackEntry & { hasRealName: boolean }> = colClusters
     .map((cl, idx) => {
       const axX = findNearestAxisForPoint(cl.x, cl.y, xAxes);
       const axY = findNearestAxisForPoint(cl.x, cl.y, yAxes);
@@ -616,7 +662,8 @@ export function buildDrawingCatalog(
             : axY
               ? `(${cl.x.toFixed(1)})-${axY.id}`
               : `(${cl.x.toFixed(1)},${cl.y.toFixed(1)})`;
-      const byStory: Record<string, { frame: FrameDef; design: ColumnRebarDesignResult }> = {};
+      const byStory: Record<string, ColumnStackStoryCell> = {};
+      const nameVotes = new Map<string, number>();
 
       for (const fr of cl.frames) {
         const force = activeResults?.frameForces[fr.id] || null;
@@ -630,19 +677,125 @@ export function buildDrawingCatalog(
           if (built.kind === 'column') design = built;
         }
         if (design) {
-          byStory[fr.story] = { frame: fr, design };
+          byStory[fr.story] = { frame: fr, design, memberIds: [fr.id] };
+          const baseName = extractColumnBaseName(fr);
+          if (baseName) {
+            nameVotes.set(baseName, (nameVotes.get(baseName) || 0) + 1);
+          }
+        }
+      }
+
+      let realName: string | null = null;
+      let bestVotes = 0;
+      for (const [nm, cnt] of nameVotes.entries()) {
+        if (cnt > bestVotes) {
+          bestVotes = cnt;
+          realName = nm;
         }
       }
 
       return {
-        stackId: `C${idx + 1}`,
+        stackId: realName || `C${idx + 1}`,
+        hasRealName: Boolean(realName),
         gridTag,
+        gridTags: [gridTag],
         x: cl.x,
         y: cl.y,
         byStory,
       };
     })
     .filter((st) => Object.keys(st.byStory).length > 0);
+
+  // In Midas "Sorted by Property" mode, merge physical column stacks that share the exact same
+  // column designation (e.g. C1, C2, C3) and identical story-by-story reinforcement into one schedule column,
+  // matching MIDAS DShop / Taiwan column schedule convention (no fabricated C4/C5/...).
+  let allStacks: ColumnStackEntry[];
+  const shouldMergeBySectionName = rebarSourceMode === 'midas' && midasSortMode === 'property';
+
+  if (shouldMergeBySectionName) {
+    const merged: ColumnStackEntry[] = [];
+    for (const st of physicalStacks) {
+      if (!st.hasRealName) {
+        merged.push(st);
+        continue;
+      }
+      const compatible = merged.find((target) => {
+        if (target.stackId !== st.stackId) return false;
+        for (const [storyName, cell] of Object.entries(st.byStory)) {
+          const existing = target.byStory[storyName];
+          if (
+            existing &&
+            colDesignSignature(existing.design) !== colDesignSignature(cell.design)
+          ) {
+            return false;
+          }
+        }
+        return true;
+      });
+      if (compatible) {
+        const nextTags = [...(compatible.gridTags ?? [compatible.gridTag]), st.gridTag];
+        compatible.gridTags = Array.from(new Set(nextTags));
+        compatible.gridTag = formatGridTagList(compatible.gridTags);
+        for (const [storyName, cell] of Object.entries(st.byStory)) {
+          const existing = compatible.byStory[storyName];
+          if (existing) {
+            const ids = new Set([
+              ...(existing.memberIds ?? [existing.frame.id]),
+              ...(cell.memberIds ?? [cell.frame.id]),
+            ]);
+            existing.memberIds = Array.from(ids);
+          } else {
+            compatible.byStory[storyName] = {
+              frame: cell.frame,
+              design: cell.design,
+              memberIds: [...(cell.memberIds ?? [cell.frame.id])],
+            };
+          }
+        }
+      } else {
+        merged.push({
+          stackId: st.stackId,
+          gridTag: st.gridTag,
+          gridTags: [...(st.gridTags ?? [st.gridTag])],
+          x: st.x,
+          y: st.y,
+          byStory: Object.fromEntries(
+            Object.entries(st.byStory).map(([k, v]) => [
+              k,
+              { frame: v.frame, design: v.design, memberIds: [...(v.memberIds ?? [v.frame.id])] },
+            ])
+          ),
+        });
+      }
+    }
+    allStacks = merged;
+  } else {
+    allStacks = physicalStacks.map(({ hasRealName: _ignored, ...rest }) => rest);
+  }
+
+  // Sort stacks naturally by real column designation (C1 -> C2 -> C3 -> ...), then by grid coordinates
+  allStacks.sort((a, b) => {
+    const nameCmp = a.stackId.localeCompare(b.stackId, undefined, { numeric: true });
+    if (nameCmp !== 0) return nameCmp;
+    if (Math.abs(a.y - b.y) > GRID_TOL_M) return a.y - b.y;
+    return a.x - b.x;
+  });
+
+  const formatColumnSheetRange = (slice: ColumnStackEntry[]): string => {
+    const uniqIds = Array.from(new Set(slice.map((s) => s.stackId)));
+    if (slice.length === 1) {
+      return slice[0].gridTags && slice[0].gridTags.length > 1
+        ? slice[0].stackId
+        : `${slice[0].stackId} (${slice[0].gridTag})`;
+    }
+    if (uniqIds.length === slice.length) {
+      return `${uniqIds[0]} ~ ${uniqIds[uniqIds.length - 1]}`;
+    }
+    if (uniqIds.length === 1) {
+      return `${uniqIds[0]} (${slice.length} 處)`;
+    }
+    return `${uniqIds.join('・')} (${slice.length} 處)`;
+  };
 
   const COLS_PER_SHEET = 5;
   const columnStories = storiesTopDown
@@ -653,7 +806,6 @@ export function buildDrawingCatalog(
   for (let i = 0, page = 1; i < allStacks.length; i += COLS_PER_SHEET, page++) {
     const slice = allStacks.slice(i, i + COLS_PER_SHEET);
     const firstStack = slice[0];
-    const lastStack = slice[slice.length - 1];
     let primaryFrameId: string | null = null;
     for (const stName of columnStories) {
       if (firstStack?.byStory[stName]) {
@@ -665,10 +817,7 @@ export function buildDrawingCatalog(
       id: `col-sheet:${page}`,
       pageNumber: page,
       label: `柱斷面表 (${page})`,
-      rangeSummary:
-        slice.length === 1
-          ? firstStack.stackId
-          : `${firstStack.stackId} ~ ${lastStack.stackId}`,
+      rangeSummary: formatColumnSheetRange(slice),
       stacks: slice,
       stories: columnStories,
       primaryFrameId,

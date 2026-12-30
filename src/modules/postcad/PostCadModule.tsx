@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, FolderOpen, Save } from 'lucide-react';
+import { ArrowLeft, FileUp, FolderOpen, HardDrive, Layers, Save } from 'lucide-react';
 import type { ContentAdminTab } from '../../components/ContentAdminModal';
 import type { VersionInfoContent } from '../../config/version';
 import { logUsageEvent } from '../../utils/usageLogger';
@@ -7,7 +7,6 @@ import { BridgeModalTab, EtabsBridgeModal } from './components/EtabsBridgeModal'
 import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { RebarDetailingView } from './components/RebarDetailingView';
 import { StructuralViewport3D } from './components/StructuralViewport3D';
-import { DEMO_RC_OFFICE } from './data/demoModels';
 import {
   listPostCadRecords,
   type SavedPostCadRecord,
@@ -22,7 +21,7 @@ import {
   createProjectId,
   deleteProjectFromDb,
   exportProjectToFile,
-  getLastActiveProjectId,
+  formatProjectTimestamp,
   getSavedProject,
   listSavedProjects,
   type ProjectSummary,
@@ -75,7 +74,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
   showToast,
   onRecordsChanged,
 }) => {
-  const [model, setModel] = useState<StructuralModel>(DEMO_RC_OFFICE);
+  const [model, setModel] = useState<StructuralModel | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('rebarCad');
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
   const [focusRequestCounter, setFocusRequestCounter] = useState<number>(0);
@@ -86,22 +85,27 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
   const [rebarSourceMode, setRebarSourceMode] = useState<RebarSourceMode>('recalc');
   const [midasRebarSortMode, setMidasRebarSortMode] = useState<MidasRebarSortMode>('property');
 
-  const activeResults = useMemo(() => getGoverningEnvelopeResults(model), [model]);
+  const activeResults = useMemo(
+    () => (model ? getGoverningEnvelopeResults(model) : null),
+    [model]
+  );
   const drawingCatalog = useMemo(
     () =>
-      buildDrawingCatalog(
-        model,
-        activeResults,
-        rebarSourceMode,
-        concreteParams,
-        midasRebarSortMode
-      ),
+      model
+        ? buildDrawingCatalog(
+            model,
+            activeResults,
+            rebarSourceMode,
+            concreteParams,
+            midasRebarSortMode
+          )
+        : null,
     [model, activeResults, rebarSourceMode, concreteParams, midasRebarSortMode]
   );
 
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
-  const [currentProjectName, setCurrentProjectName] = useState<string>(DEMO_RC_OFFICE.metadata.name);
+  const [currentProjectName, setCurrentProjectName] = useState<string>('');
   const [currentProjectNotes, setCurrentProjectNotes] = useState<string>('');
   const [currentProjectCreatedAt, setCurrentProjectCreatedAt] = useState<string>(
     new Date().toISOString()
@@ -151,7 +155,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
     setHasUnsavedChanges(false);
   }, []);
 
-  // Auto-restore requested record or last active project on module mount
+  // Load saved project index on mount; only load a project when explicitly requested from Portal Home
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -160,20 +164,14 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
         if (cancelled) return;
         setProjects(list);
 
-        const targetId = initialRecordId || (await getLastActiveProjectId());
-        if (cancelled) return;
-        if (targetId) {
-          const restored = await getSavedProject(targetId);
+        if (initialRecordId) {
+          const restored = await getSavedProject(initialRecordId);
           if (!cancelled && restored) {
             applySavedProjectToState(restored);
-            if (initialRecordId) {
-              await setLastActiveProjectId(restored.id);
-              showToast(`已載入專案「${restored.name}」`);
-              onConsumeInitialRecord();
-            } else {
-              showToast(`已自動載入上次專案「${restored.name}」`);
-            }
-          } else if (initialRecordId) {
+            await setLastActiveProjectId(restored.id);
+            showToast(`已載入專案「${restored.name}」`);
+          }
+          if (!cancelled) {
             onConsumeInitialRecord();
           }
         }
@@ -192,7 +190,8 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
   }, [applySavedProjectToState, initialRecordId, onConsumeInitialRecord, showToast]);
 
   const buildCurrentProjectPayload = useCallback(
-    (id: string, name: string, notes: string, createdAt: string): SavedProject => {
+    (id: string, name: string, notes: string, createdAt: string): SavedProject | null => {
+      if (!model) return null;
       const now = new Date().toISOString();
       return {
         id,
@@ -216,6 +215,10 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
 
   const handleSaveCurrentProject = useCallback(
     async (nameOverride?: string, notesOverride?: string) => {
+      if (!model) {
+        showToast('請先匯入 ETABS / Midas Gen 模型或開啟已儲存專案');
+        return;
+      }
       const now = new Date().toISOString();
       const targetId = currentProjectId || createProjectId();
       const targetName = (nameOverride ?? currentProjectName).trim() || model.metadata.name;
@@ -223,6 +226,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
       const createdAt = currentProjectId ? currentProjectCreatedAt : now;
 
       const payload = buildCurrentProjectPayload(targetId, targetName, targetNotes, createdAt);
+      if (!payload) return;
       await saveProjectToDb(payload);
       await setLastActiveProjectId(payload.id);
 
@@ -241,11 +245,11 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
       showToast(`已存檔工程專案「${payload.name}」`);
     },
     [
+      model,
       currentProjectId,
       currentProjectName,
       currentProjectNotes,
       currentProjectCreatedAt,
-      model.metadata.name,
       buildCurrentProjectPayload,
       refreshProjectList,
       showToast,
@@ -254,9 +258,11 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
 
   const handleSaveAsNewProject = useCallback(
     async (name: string, notes: string) => {
+      if (!model) return;
       const now = new Date().toISOString();
       const newId = createProjectId();
       const payload = buildCurrentProjectPayload(newId, name, notes, now);
+      if (!payload) return;
       await saveProjectToDb(payload);
       await setLastActiveProjectId(payload.id);
 
@@ -274,7 +280,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
       });
       showToast(`已另存新專案「${payload.name}」`);
     },
-    [buildCurrentProjectPayload, refreshProjectList, showToast]
+    [model, buildCurrentProjectPayload, refreshProjectList, showToast]
   );
 
   // Ctrl+S / Cmd+S shortcut to save current project
@@ -282,6 +288,10 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
+        if (!model) {
+          showToast('目前尚未載入任何分析模型');
+          return;
+        }
         if (currentProjectId) {
           void handleSaveCurrentProject();
         } else {
@@ -291,7 +301,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentProjectId, handleSaveCurrentProject]);
+  }, [model, currentProjectId, handleSaveCurrentProject, showToast]);
 
   const handleLoadModel = (
     nextModel: StructuralModel,
@@ -325,20 +335,10 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
     setRebarSourceMode(nextRebarSourceMode);
     setMidasRebarSortMode(nextMidasSortMode);
 
-    if (nextModel.metadata.source === 'demo') {
-      setCurrentProjectId(null);
-      setCurrentProjectName(nextModel.metadata.name);
-      setCurrentProjectNotes('');
-      setLastSavedAt(null);
-      setHasUnsavedChanges(false);
-      showToast(finalToast);
-      return;
-    }
-
     // Automatically persist imported ETABS / Midas Gen models to IndexedDB
     const now = new Date().toISOString();
     const isSameModelUpdate = Boolean(
-      currentProjectId && nextModel.metadata.id === model.metadata.id
+      currentProjectId && model && nextModel.metadata.id === model.metadata.id
     );
     const projectId =
       isSameModelUpdate && currentProjectId ? currentProjectId : createProjectId();
@@ -417,8 +417,10 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
   };
 
   const handleExportCurrentFile = (name: string, notes: string) => {
+    if (!model) return;
     const id = currentProjectId || createProjectId();
     const payload = buildCurrentProjectPayload(id, name, notes, currentProjectCreatedAt);
+    if (!payload) return;
     exportProjectToFile(payload);
     showToast(`已匯出專案檔「${payload.name}.fsp.json」`);
   };
@@ -452,7 +454,7 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
 
   const handleChangeMidasRebarSortMode = (sortMode: MidasRebarSortMode) => {
     setMidasRebarSortMode(sortMode);
-    if (hasMidasRebarData(model) && rebarSourceMode !== 'midas') {
+    if (model && hasMidasRebarData(model) && rebarSourceMode !== 'midas') {
       setRebarSourceMode('midas');
     }
     if (!isRestoringRef.current) setHasUnsavedChanges(true);
@@ -468,10 +470,6 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
     setSelectedFrameId(frameId);
     setActiveTab('rebarCad');
     setJumpRequestCounter((c) => c + 1);
-  };
-
-  const handleSwitchToRcDemo = () => {
-    handleLoadModel(DEMO_RC_OFFICE, `已切換至「${DEMO_RC_OFFICE.metadata.name}」進行 RC 配筋設計`);
   };
 
   return (
@@ -513,8 +511,10 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
               title="點擊管理或切換工程專案"
               className="hidden lg:inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs text-slate-300 hover:text-slate-100 hover:bg-slate-800/80 transition-colors max-w-[200px]"
             >
-              <span className="truncate font-medium">{currentProjectName}</span>
-              {hasUnsavedChanges && (
+              <span className="truncate font-medium">
+                {model ? currentProjectName || model.metadata.name : '尚未載入模型'}
+              </span>
+              {model && hasUnsavedChanges && (
                 <span
                   className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
                   title="有未儲存變更"
@@ -526,13 +526,14 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
           {/* Zone 2: Clean Single-Line Navigation Links */}
           <nav className="flex items-center gap-5 overflow-x-auto h-full" aria-label="主視圖切換">
             {NAV_TABS.map((tab) => {
-              const isActive = activeTab === tab.id;
+              const isActive = Boolean(model) && activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
+                  disabled={!model}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`h-full inline-flex items-center text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  className={`h-full inline-flex items-center text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
                     isActive
                       ? 'border-sky-400 text-slate-100'
                       : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -548,16 +549,24 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={!model}
               onClick={() => {
+                if (!model) return;
                 if (currentProjectId) {
                   void handleSaveCurrentProject();
                 } else {
                   setIsProjectModalOpen(true);
                 }
               }}
-              title={currentProjectId ? '儲存目前專案 (Ctrl+S)' : '存檔為工程專案 (Ctrl+S)'}
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
-                hasUnsavedChanges
+              title={
+                !model
+                  ? '請先匯入模型或開啟專案'
+                  : currentProjectId
+                    ? '儲存目前專案 (Ctrl+S)'
+                    : '存檔為工程專案 (Ctrl+S)'
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                model && hasUnsavedChanges
                   ? 'bg-amber-500/15 border-amber-500/40 text-amber-200 hover:bg-amber-500/25'
                   : 'bg-slate-800/80 border-slate-700 text-slate-200 hover:bg-slate-700'
               }`}
@@ -594,32 +603,145 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
 
       {/* Main Workspace Viewport */}
       <main className="flex-1 min-h-0 relative overflow-hidden">
-        {activeTab === 'rebarCad' && (
-          <RebarDetailingView
-            model={model}
-            selectedFrameId={selectedFrameId}
-            onSelectFrame={setSelectedFrameId}
-            onLocateIn3D={handleLocateMemberIn3D}
-            onSwitchToRcDemo={handleSwitchToRcDemo}
-            concreteParams={concreteParams}
-            onChangeConcreteParams={handleChangeConcreteParams}
-            rebarSourceMode={rebarSourceMode}
-            onChangeRebarSourceMode={handleChangeRebarSourceMode}
-            midasRebarSortMode={midasRebarSortMode}
-            onChangeMidasRebarSortMode={handleChangeMidasRebarSortMode}
-            drawingCatalog={drawingCatalog}
-            jumpRequestCounter={jumpRequestCounter}
-          />
-        )}
-        {activeTab === 'viewport3d' && (
-          <StructuralViewport3D
-            model={model}
-            selectedFrameId={selectedFrameId}
-            onSelectFrame={setSelectedFrameId}
-            onOpenRebar={handleOpenRebar}
-            focusRequestCounter={focusRequestCounter}
-            drawingCatalog={drawingCatalog}
-          />
+        {!model ? (
+          <div className="h-full overflow-y-auto flex items-center justify-center p-6">
+            <div className="w-full max-w-3xl space-y-6">
+              <div className="text-center space-y-2">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/10 border border-sky-500/30 text-sky-300 text-xs font-mono">
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>模組 09 · POST-CAD 結構配筋後處理</span>
+                </div>
+                <h1 className="text-xl sm:text-2xl font-bold text-slate-100">
+                  請匯入結構分析資料或開啟既有專案
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-400 max-w-xl mx-auto leading-relaxed">
+                  本模組用於 ETABS 與 Midas Gen 結構分析後處理與台灣混凝土規範配筋繪圖，不預設載入範例資料。請選擇下方方式開始作業。
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalInitialTab('import');
+                    setIsBridgeModalOpen(true);
+                  }}
+                  className="group text-left rounded-xl bg-[#111827] border border-sky-500/35 hover:border-sky-400 p-5 space-y-3 transition-colors"
+                >
+                  <div className="w-10 h-10 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 group-hover:bg-sky-500/25 transition-colors">
+                    <FileUp className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-sm font-semibold text-slate-100 group-hover:text-sky-300 transition-colors">
+                      匯入 ETABS / Midas Gen 模型
+                    </div>
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      支援 Midas Gen（<span className="font-mono text-slate-300">.mgn / .mgt / 內力表</span>）與 ETABS（<span className="font-mono text-slate-300">.accdb / .mdb / .json</span>）直接於本機解析並產生配筋圖與 DXF。
+                    </p>
+                  </div>
+                  <div className="pt-1 text-xs font-semibold text-sky-400">
+                    開啟匯入視窗 →
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsProjectModalOpen(true)}
+                  className="group text-left rounded-xl bg-[#111827] border border-slate-700/90 hover:border-slate-500 p-5 space-y-3 transition-colors"
+                >
+                  <div className="w-10 h-10 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-amber-300 group-hover:bg-slate-700/80 transition-colors">
+                    <HardDrive className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-100 group-hover:text-amber-300 transition-colors">
+                        載入先前儲存的專案
+                      </span>
+                      {projects.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-sky-300">
+                          {projects.length} 筆
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      從本機瀏覽器專案資料庫開啟既有案件，或從電腦匯入先前匯出的{' '}
+                      <span className="font-mono text-slate-300">.fsp.json</span> 工程專案檔。
+                    </p>
+                  </div>
+                  <div className="pt-1 text-xs font-semibold text-amber-300">
+                    開啟專案管理 →
+                  </div>
+                </button>
+              </div>
+
+              {projects.length > 0 && (
+                <div className="rounded-xl bg-[#111827] border border-slate-800 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                      最近儲存的工程專案
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setIsProjectModalOpen(true)}
+                      className="text-[11px] text-sky-400 hover:text-sky-300"
+                    >
+                      管理全部 ({projects.length})
+                    </button>
+                  </div>
+                  <div className="divide-y divide-slate-800/80">
+                    {projects.slice(0, 6).map((proj) => (
+                      <button
+                        key={proj.id}
+                        type="button"
+                        onClick={() => void handleOpenSavedProject(proj.id)}
+                        className="w-full py-2.5 px-2 -mx-2 rounded-md hover:bg-slate-800/60 flex items-center justify-between gap-3 text-left transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-100 truncate">
+                            {proj.name}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                            {proj.storyCount} 層 · {proj.frameCount} 構件 · 更新於{' '}
+                            {formatProjectTimestamp(proj.updatedAt)}
+                          </div>
+                        </div>
+                        <span className="text-xs font-medium text-sky-400 shrink-0">開啟</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            {activeTab === 'rebarCad' && (
+              <RebarDetailingView
+                model={model}
+                selectedFrameId={selectedFrameId}
+                onSelectFrame={setSelectedFrameId}
+                onLocateIn3D={handleLocateMemberIn3D}
+                concreteParams={concreteParams}
+                onChangeConcreteParams={handleChangeConcreteParams}
+                rebarSourceMode={rebarSourceMode}
+                onChangeRebarSourceMode={handleChangeRebarSourceMode}
+                midasRebarSortMode={midasRebarSortMode}
+                onChangeMidasRebarSortMode={handleChangeMidasRebarSortMode}
+                drawingCatalog={drawingCatalog ?? undefined}
+                jumpRequestCounter={jumpRequestCounter}
+              />
+            )}
+            {activeTab === 'viewport3d' && (
+              <StructuralViewport3D
+                model={model}
+                selectedFrameId={selectedFrameId}
+                onSelectFrame={setSelectedFrameId}
+                onOpenRebar={handleOpenRebar}
+                focusRequestCounter={focusRequestCounter}
+                drawingCatalog={drawingCatalog ?? undefined}
+              />
+            )}
+          </>
         )}
       </main>
 
