@@ -127,6 +127,37 @@ export interface FrameDrawingMatch {
 }
 
 /**
+ * Resolve columns that physically appear on a floor framing plan at `planElevation`:
+ * - Prefer columns whose TOP node supports this floor slab framing elevation (standard structural plan).
+ * - For the bottom-most floor plan (e.g. 1F at EL. 0.0m) with no columns below, show columns rising from this floor.
+ */
+export function getColumnsForPlanStory(
+  model: StructuralModel,
+  planStory: string,
+  planElevation: number
+): FrameDef[] {
+  const nodeMap = new Map(model.nodes.map((n) => [n.id, n]));
+  const allCols = model.frames.filter((f) => f.type === 'column');
+  const supportingBelow = allCols.filter((cf) => {
+    const nI = nodeMap.get(cf.nodeI);
+    const nJ = nodeMap.get(cf.nodeJ);
+    if (!nI || !nJ) return false;
+    return Math.abs(Math.max(nI.z, nJ.z) - planElevation) <= 0.25;
+  });
+  if (supportingBelow.length > 0) return supportingBelow;
+
+  const risingAbove = allCols.filter((cf) => {
+    const nI = nodeMap.get(cf.nodeI);
+    const nJ = nodeMap.get(cf.nodeJ);
+    if (!nI || !nJ) return false;
+    return Math.abs(Math.min(nI.z, nJ.z) - planElevation) <= 0.25;
+  });
+  if (risingAbove.length > 0) return risingAbove;
+
+  return allCols.filter((f) => f.story === planStory);
+}
+
+/**
  * Resolve the exact CAD drawing sheet in DrawingCatalog that contains a given 3D frame member:
  * - Beams  -> 大梁縱向配筋表 / 小梁縱向配筋表 (matching frameId or mergedFrameIds)
  * - Columns -> 柱斷面表 (matching any story stack cell)
@@ -281,7 +312,7 @@ export function buildDrawingCatalog(
   // 1. Structural Plans (平面圖)
   const plans: PlanSheetItem[] = storiesTopDown.map((st) => {
     const beamCount = model.frames.filter((f) => f.type === 'beam' && f.story === st.name).length;
-    const columnCount = model.frames.filter((f) => f.type === 'column' && f.story === st.name).length;
+    const columnCount = getColumnsForPlanStory(model, st.name, st.elevation).length;
     return {
       id: `plan:${st.name}`,
       story: st.name,
@@ -798,9 +829,17 @@ export function buildDrawingCatalog(
   };
 
   const COLS_PER_SHEET = 5;
-  const columnStories = storiesTopDown
+  const knownColStories = storiesTopDown
     .map((s) => s.name)
     .filter((sName) => allStacks.some((st) => Boolean(st.byStory[sName])));
+  const extraColStories = Array.from(
+    new Set(
+      allStacks.flatMap((st) =>
+        Object.keys(st.byStory).filter((sName) => !knownColStories.includes(sName))
+      )
+    )
+  );
+  const columnStories = [...knownColStories, ...extraColStories];
 
   const columnSheets: ColumnScheduleSheetItem[] = [];
   for (let i = 0, page = 1; i < allStacks.length; i += COLS_PER_SHEET, page++) {
