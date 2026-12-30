@@ -32,6 +32,7 @@ import {
   setLastActiveProjectId,
 } from './utils/projectStorage';
 import { buildDrawingCatalog } from './utils/drawingCatalog';
+import { normalizeModelColumnStories } from './utils/storyConvention';
 import {
   type ConcreteDesignParams,
   DEFAULT_CONCRETE_PARAMS,
@@ -131,16 +132,17 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
   }, [onRecordsChanged]);
 
   const applySavedProjectToState = useCallback((proj: SavedProject) => {
-    setModel(proj.model);
+    const normalizedModel = normalizeModelColumnStories(proj.model);
+    setModel(normalizedModel);
     setActiveTab(proj.workspace.activeTab === 'viewport3d' ? 'viewport3d' : 'rebarCad');
     setSelectedFrameId(proj.workspace.selectedFrameId ?? null);
-    const derivedBase = deriveInitialConcreteParams(proj.model, DEFAULT_CONCRETE_PARAMS);
+    const derivedBase = deriveInitialConcreteParams(normalizedModel, DEFAULT_CONCRETE_PARAMS);
     setConcreteParams({
       ...derivedBase,
       ...(proj.workspace.concreteParams || {}),
     });
     setRebarSourceMode(
-      proj.workspace.rebarSourceMode === 'midas' && hasMidasRebarData(proj.model)
+      proj.workspace.rebarSourceMode === 'midas' && hasMidasRebarData(normalizedModel)
         ? 'midas'
         : 'recalc'
     );
@@ -304,10 +306,11 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
   }, [model, currentProjectId, handleSaveCurrentProject, showToast]);
 
   const handleLoadModel = (
-    nextModel: StructuralModel,
+    rawNextModel: StructuralModel,
     toastMsg: string,
     options?: { midasRebarSortMode?: MidasRebarSortMode }
   ) => {
+    const nextModel = normalizeModelColumnStories(rawNextModel);
     const nextConcreteParams = deriveInitialConcreteParams(nextModel, concreteParams);
     const hasMidas = hasMidasRebarData(nextModel);
     const nextRebarSourceMode: RebarSourceMode = hasMidas ? 'midas' : 'recalc';

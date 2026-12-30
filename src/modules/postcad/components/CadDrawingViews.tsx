@@ -5,6 +5,7 @@ import {
   ColumnScheduleSheetItem,
   DrawingCatalog,
   ElevationSheetItem,
+  getColumnsForPlanStory,
   GRID_TOL_M,
   intersectGridAxes,
   PlanSheetItem,
@@ -414,8 +415,8 @@ export const StructuralPlanCadView: React.FC<{
     [model.frames, plan.story]
   );
   const storyCols = useMemo(
-    () => model.frames.filter((f) => f.type === 'column' && f.story === plan.story),
-    [model.frames, plan.story]
+    () => getColumnsForPlanStory(model, plan.story, plan.elevation),
+    [model, plan.story, plan.elevation]
   );
 
   const pickedFrame = useMemo(

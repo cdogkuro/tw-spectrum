@@ -22,6 +22,7 @@ import {
 } from '../types/structural';
 import * as XLSX from 'xlsx';
 import { ETABS_UNIT_SYSTEMS, EtabsUnitSystem } from './etabsAccdbParser';
+import { inferColumnStoryName } from './storyConvention';
 
 // ---------------------------------------------------------------------------
 // Public Inspection & Diagnostic Types
@@ -1274,8 +1275,12 @@ export function parseMidasFileToModel(
       }
     }
 
+    const botZ = Math.min(nI.z, nJ.z);
     const topZ = Math.max(nI.z, nJ.z);
-    const story = inferStoryNameForZ(topZ, stories);
+    const story =
+      mType === 'column' || mType === 'brace'
+        ? inferColumnStoryName(botZ, topZ, stories)
+        : inferStoryNameForZ(topZ, stories);
     const prefix = mType === 'column' ? 'C' : mType === 'brace' ? 'BR' : 'B';
     const frameId = String(elemId);
     const memberIdNum = memberInfo?.memberId ?? elemId;
@@ -1686,11 +1691,16 @@ function parseMgtTextToModel(
         : Math.abs(dz) / length > 0.25 && dxy > 0.1
           ? 'brace'
           : 'beam';
+    const botZ = Math.min(nI.z, nJ.z);
+    const topZ = Math.max(nI.z, nJ.z);
     frames.push({
       id: eid,
       label: sect?.name ? `${sect.name}-${eid}` : `${mType === 'column' ? 'C' : 'B'}${eid}`,
       type: mType,
-      story: inferStoryNameForZ(Math.max(nI.z, nJ.z), stories),
+      story:
+        mType === 'column' || mType === 'brace'
+          ? inferColumnStoryName(botZ, topZ, stories)
+          : inferStoryNameForZ(topZ, stories),
       nodeI: nI.id,
       nodeJ: nJ.id,
       section: sect?.name || 'RC',
