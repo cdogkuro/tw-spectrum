@@ -40,6 +40,7 @@ import {
   saveDynamicsDraft,
   saveDynamicsRecord,
 } from './storage/dynamicsStorage';
+import { resolveDynamicsProjectName } from './utils/dynamicsCalcBook';
 import type { SavedDynamicsRecord, ShearBuildingModel } from './types/dynamics';
 
 type DynamicsActiveTab = 'animation' | 'matrices' | 'spectrum' | 'saved';
@@ -145,8 +146,25 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
     }
   }, [result, activeModeIndex]);
 
+  const resolvedProjectName = useMemo(
+    () => resolveDynamicsProjectName(model, result, activeRecordName),
+    [model, result, activeRecordName]
+  );
+
   const handleModelChange = (updater: (prev: ShearBuildingModel) => ShearBuildingModel) => {
     setModel((prev) => updater(prev));
+  };
+
+  const handleChangeProjectName = (nextName: string) => {
+    setModel((prev) => ({ ...prev, title: nextName }));
+    if (activeRecordName) {
+      setActiveRecordName(nextName);
+    }
+  };
+
+  const handleClearActiveRecord = () => {
+    setActiveRecordId(null);
+    setActiveRecordName('');
   };
 
   const handleLoadPreset = (presetModel: ShearBuildingModel, presetName: string) => {
@@ -167,17 +185,18 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
 
   const openSaveModal = () => {
     const existing = savedRecords.find((r) => r.id === activeRecordId);
-    setDraftName(activeRecordName || model.title || '剪力屋架動力分析');
+    setDraftName(resolvedProjectName || '剪力屋架動力分析');
     setDraftNotes(existing?.notes ?? model.description ?? '');
     setSaveModalOpen(true);
   };
 
   const handleConfirmSave = async (asNew: boolean) => {
-    const name = draftName.trim() || model.title || '剪力屋架動力分析';
+    const name = draftName.trim() || resolvedProjectName || '剪力屋架動力分析';
     const now = Date.now();
     const existing =
       !asNew && activeRecordId ? savedRecords.find((r) => r.id === activeRecordId) : undefined;
     const id = existing ? existing.id : createDynamicsRecordId();
+    const syncedModel: ShearBuildingModel = { ...model, title: name };
 
     const record: SavedDynamicsRecord = {
       id,
@@ -185,15 +204,15 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
       notes: draftNotes.trim() || undefined,
       createdAt: existing ? existing.createdAt : now,
       updatedAt: now,
-      model,
+      model: syncedModel,
       summary: {
-        storyCount: model.stories.length,
+        storyCount: syncedModel.stories.length,
         t1Sec: result?.modes[0]?.periodSec ?? 0,
         vCqcKN: result?.spectrum.VdynScaledCqcKN ?? 0,
         locationLabel:
           result?.spectrum.locationLabel ||
-          `${model.spectrumConfig.city}${model.spectrumConfig.district}`,
-        unitSystem: model.unitSystem,
+          `${syncedModel.spectrumConfig.city}${syncedModel.spectrumConfig.district}`,
+        unitSystem: syncedModel.unitSystem,
       },
     };
 
@@ -201,6 +220,7 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
     const updated = await listDynamicsRecords();
     setSavedRecords(updated);
     onRecordsChanged?.(updated);
+    setModel(syncedModel);
     setActiveRecordId(id);
     setActiveRecordName(name);
     setSaveModalOpen(false);
@@ -328,7 +348,7 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
         <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span className="font-medium text-slate-800 dark:text-slate-200">
-              {activeRecordName || model.title}
+              {resolvedProjectName}
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
@@ -546,9 +566,12 @@ export const DynamicsModule: React.FC<DynamicsModuleProps> = ({
             <aside className="no-print">
               <DynamicsParameterPanel
                 model={model}
+                projectName={resolvedProjectName}
                 totalModes={model.stories.length}
                 cumMassPctIncluded={result?.cumMassPctIncluded ?? 0}
                 onChangeModel={handleModelChange}
+                onChangeProjectName={handleChangeProjectName}
+                onClearActiveRecord={handleClearActiveRecord}
                 onLoadPreset={handleLoadPreset}
                 onToast={showToast}
               />

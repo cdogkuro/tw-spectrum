@@ -4,14 +4,16 @@ import {
   calculateFu,
   calculateSaWithDamping,
   calculateSpectrum,
+  modifyRatio,
 } from '../../seismic/engine/spectrumEngine';
-import type { SpectrumInput } from '../../seismic/types/spectrum';
+import type { PeriodSource, SpectrumInput } from '../../seismic/types/spectrum';
 import { computeColumnStoryStiffnessKNm } from '../data/dynamicsPresets';
 import type {
   DynamicsAnalysisResult,
   DynamicsModeResult,
   DynamicsSpectrumCurvePoint,
   DynamicsStoryCombinedRow,
+  DynamicT1PeriodBasis,
   ShearBuildingModel,
   StaticPeriodMode,
 } from '../types/dynamics';
@@ -223,6 +225,19 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const TaEmpirical = calculateEmpiricalPeriod(totalHeightM, cfg.periodMethod);
   const TstaticDynamic = Math.min(T1Preliminary, 1.4 * TaEmpirical);
 
+  const maxAllowedEmpirical = Number((TaEmpirical * 1.4).toFixed(3));
+  const parsedCfgCustomT = (cfg.customPeriod ?? '').trim() ? Number(cfg.customPeriod) : NaN;
+  const legacyLooksLikeMax14 =
+    cfg.mod01PeriodSource === undefined &&
+    staticPeriodMode === 'module01' &&
+    Number.isFinite(parsedCfgCustomT) &&
+    Math.abs(parsedCfgCustomT - maxAllowedEmpirical) < 0.0015;
+
+  const resolvedMod01PeriodSource: PeriodSource | undefined =
+    staticPeriodMode === 'module01'
+      ? (cfg.mod01PeriodSource ?? (legacyLooksLikeMax14 ? 'max_14' : undefined))
+      : 'dynamic';
+
   const baseMod01Input: SpectrumInput = {
     ...DEFAULT_SPECTRUM_INPUT,
     city: cfg.city,
@@ -241,6 +256,7 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
     alphaY: cfg.alphaY,
     dampingRatio: cfg.dampingPct || 5,
     periodMethod: cfg.periodMethod,
+    periodSource: resolvedMod01PeriodSource,
     buildingHeight: totalHeightM,
     storyCount: n,
     customStories: [],
@@ -272,82 +288,36 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const alphaY = mod01StaticResult.alphaY;
   const controllingStaticKey = mod01StaticResult.controllingKey;
 
-  // 依 01 號模組三水準（設計地震 V / 中小度地震 V* / 最大考量地震 VM）之主控結果，
-  // 採用規範定義之彈性反應譜曲線與對應調整係數（皆不另做 (Sa/Fu)m 修正）：
-  // - 設計地震 V 主控（公式 2-1）：採用設計地震譜 (DBE) SaD(T)，折減係數 Fu(Ra, T0)，調整係數 I / (1.4 * αy * Fu)
-  // - 中小度地震 V* 主控（規範 §2.10.1，公式 2-16a/2-16b）：台灣規範無獨立中小度反應譜，直接採用設計地震譜 (DBE) SaD(T)
-  //   （近斷層區域不計 NA、NV 放大，取 NA=NV=1.0），不另做 (Sa/Fu)m 修正時 Fu 消去，調整係數為一般/近斷層 I / (4.2 * αy)、臺北盆地 I / (3.5 * αy)
-  // - 最大考量地震 VM 主控（規範 §2.10.2，公式 2-16c）：採用最大考量地震譜 (MCE) SaM(T)，折減係數 FuM(R, T0M)，調整係數 I / (1.4 * αy * FuM)
-  const moderateDivisor = mod01StaticResult.moderateDivisor; // 3.5 (臺北盆地) or 4.2 (一般/近斷層)
-  const baseSdsForModerate =
-    nearFaultActive && !isTaipei && mod01StaticResult.baseSds !== null
-      ? mod01StaticResult.baseSds
-      : Sds;
-  const baseSd1ForModerate =
-    nearFaultActive && !isTaipei && mod01StaticResult.baseSd1 !== null
-      ? mod01StaticResult.baseSd1
-      : Sd1;
-  const baseT0OrigForModerate =
-    nearFaultActive && !isTaipei && mod01StaticResult.baseT0 !== null
-      ? mod01StaticResult.baseT0
-      : mod01StaticResult.T0;
+  // 忠實依台灣建築物耐震設計規範 §3.2（動力分析之加速度反應譜係數與調整係數）計算：
+  // 1. 動力分析採用之加速度反應譜係數為週期 T 之函數（定義與第二章相同），
+  //    而動力分析之調整係數為「單一常數」，統一以 01 號模組所採用之
+  //    「經驗基本週期 T」（Ta）或「規範上限 1.4T」（1.4Ta）計算，
+  //    不隨各高階振態週期 T_n 而改變，且皆依公式 (2-2) 進行 (Sa/Fu)m 修正：
+  // 2. 非由最大考量地震 V_M 主控時，反應譜採用設計地震譜 SaD(T)：
+  //    - 設計地震基本調整係數：k_D = [I / (1.4 · αy · SaD(T₁))] · (SaD(T₁) / Fu(T₁))_m
+  //    - 避免中小度地震過早降伏下限：
+  //      一般工址與近斷層區域：k_min = [I · Fu(T₁) / (4.2 · αy · SaD(T₁))] · (SaD(T₁) / Fu(T₁))_m
+  //      臺北盆地：            k_min = [I · Fu(T₁) / (3.5 · αy · SaD(T₁))] · (SaD(T₁) / Fu(T₁))_m
+  //    - 單一調整係數：k_adj = max(k_D, k_min)
+  // 3. 如設計地震力由 (2-13c / 2-16c) 式之 V_M 所控制時，反應譜採用最大考量地震譜 SaM(T)：
+  //    - 單一調整係數：k_adj = k_M = [I / (1.4 · αy · SaM(T₁))] · (SaM(T₁) / FuM(T₁))_m
+  const moderateDivisor = mod01StaticResult.moderateDivisor; // 3.5 (臺北盆地) or 4.2 (一般工址與近斷層區域)
+  const isMceDynamic = controllingStaticKey === 'Vm';
+  const dynamicT1Basis: DynamicT1PeriodBasis =
+    cfg.dynamicT1Basis ??
+    (cfg.mod01PeriodSource === 'max_14' || legacyLooksLikeMax14 ? 'max_14' : 'empirical');
+  const dynamicT1Sec =
+    dynamicT1Basis === 'max_14'
+      ? mod01StaticResult.maxAllowedPeriod
+      : mod01StaticResult.empiricalPeriod;
+  const dynamicT1PlainSymbol = dynamicT1Basis === 'max_14' ? '1.4Ta' : 'Ta';
+  const dynamicT1SourceLabel =
+    dynamicT1Basis === 'max_14' ? '規範上限 1.4T' : '經驗基本週期 T';
 
-  const activeSpectrumSymbol: 'SaD' | 'SaM' =
-    controllingStaticKey === 'Vm' ? 'SaM' : 'SaD';
-  const activeFuSymbol: 'Fu' | '1.0' | 'FuM' =
-    controllingStaticKey === 'V_star' ? '1.0' : controllingStaticKey === 'Vm' ? 'FuM' : 'Fu';
-  const activeSpectrumShortLabel =
-    controllingStaticKey === 'V_star'
-      ? `設計地震譜 SaD(T)${nearFaultActive && !isTaipei ? '（不含近斷層）' : ''}`
-      : controllingStaticKey === 'Vm'
-        ? '最大考量地震譜 SaM(T)'
-        : '設計地震譜 SaD(T)';
-  const activeAdjustmentFormulaLabel =
-    controllingStaticKey === 'V_star'
-      ? `I / (${moderateDivisor} αy)`
-      : controllingStaticKey === 'Vm'
-        ? 'I / (1.4 αy FuM(T))'
-        : 'I / (1.4 αy Fu(T))';
-  const activeSshort =
-    controllingStaticKey === 'V_star'
-      ? baseSdsForModerate
-      : controllingStaticKey === 'Vm'
-        ? Sms
-        : Sds;
-  const activeS1 =
-    controllingStaticKey === 'V_star'
-      ? baseSd1ForModerate
-      : controllingStaticKey === 'Vm'
-        ? Sm1
-        : Sd1;
-  const activeT0 =
-    controllingStaticKey === 'V_star'
-      ? nearFaultActive && !isTaipei && mod01StaticResult.baseT0Damped !== null
-        ? mod01StaticResult.baseT0Damped
-        : T0
-      : controllingStaticKey === 'Vm'
-        ? T0Mce
-        : T0;
-
-  const evalSpectrumAtT = (T: number) => {
+  const evalElasticSaAtT = (T: number): number => {
     const safeT = Math.max(0, T);
-    if (controllingStaticKey === 'V_star') {
-      const SaElasticG = calculateSaWithDamping(
-        safeT,
-        baseSdsForModerate,
-        baseSd1ForModerate,
-        baseT0OrigForModerate,
-        mod01StaticResult.bs,
-        mod01StaticResult.b1,
-        isTaipei
-      );
-      const Fu = 1.0;
-      const adjustmentFactor = I / (moderateDivisor * alphaY);
-      const SaDesignG = adjustmentFactor * SaElasticG;
-      return { SaElasticG, Fu, adjustmentFactor, SaDesignG };
-    }
-    if (controllingStaticKey === 'Vm') {
-      const SaElasticG = calculateSaWithDamping(
+    if (isMceDynamic) {
+      return calculateSaWithDamping(
         safeT,
         Sms,
         Sm1,
@@ -356,12 +326,8 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
         mod01StaticResult.b1,
         isTaipei
       );
-      const Fu = calculateFu(safeT, T0Mce, R);
-      const adjustmentFactor = Fu > 1e-9 ? I / (1.4 * alphaY * Fu) : I / (1.4 * alphaY);
-      const SaDesignG = adjustmentFactor * SaElasticG;
-      return { SaElasticG, Fu, adjustmentFactor, SaDesignG };
     }
-    const SaElasticG = calculateSaWithDamping(
+    return calculateSaWithDamping(
       safeT,
       Sds,
       Sd1,
@@ -370,8 +336,56 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
       mod01StaticResult.b1,
       isTaipei
     );
-    const Fu = calculateFu(safeT, T0, Ra);
-    const adjustmentFactor = Fu > 1e-9 ? I / (1.4 * alphaY * Fu) : I / (1.4 * alphaY);
+  };
+
+  const dynamicSaAtT1 = evalElasticSaAtT(dynamicT1Sec);
+  const dynamicFuAtT1 = isMceDynamic
+    ? calculateFu(dynamicT1Sec, T0Mce, R)
+    : calculateFu(dynamicT1Sec, T0, Ra);
+  const dynamicSaFuRatioT1 =
+    dynamicFuAtT1 > 1e-9 ? dynamicSaAtT1 / dynamicFuAtT1 : dynamicSaAtT1;
+  const dynamicSaFuModifiedT1 = modifyRatio(dynamicSaFuRatioT1);
+
+  const dynamicAdjBase =
+    dynamicSaAtT1 > 1e-9
+      ? (I / (1.4 * alphaY * dynamicSaAtT1)) * dynamicSaFuModifiedT1
+      : 0;
+  const dynamicAdjModerateMin = isMceDynamic
+    ? null
+    : dynamicSaAtT1 > 1e-9
+      ? ((I * dynamicFuAtT1) / (moderateDivisor * alphaY * dynamicSaAtT1)) *
+        dynamicSaFuModifiedT1
+      : 0;
+
+  const dynamicAdjControlKind: 'design' | 'moderate_min' | 'mce' = isMceDynamic
+    ? 'mce'
+    : dynamicAdjModerateMin !== null && dynamicAdjModerateMin > dynamicAdjBase + 1e-12
+      ? 'moderate_min'
+      : 'design';
+  const dynamicAdjustmentFactor =
+    dynamicAdjControlKind === 'moderate_min' && dynamicAdjModerateMin !== null
+      ? dynamicAdjModerateMin
+      : dynamicAdjBase;
+
+  const activeSpectrumSymbol: 'SaD' | 'SaM' = isMceDynamic ? 'SaM' : 'SaD';
+  const activeFuSymbol: 'Fu' | 'FuM' = isMceDynamic ? 'FuM' : 'Fu';
+  const activeSpectrumShortLabel = isMceDynamic
+    ? '最大考量地震譜 SaM(T)'
+    : '設計地震譜 SaD(T)';
+  const activeAdjustmentFormulaLabel =
+    dynamicAdjControlKind === 'mce'
+      ? 'I / [1.4 αy SaM(T₁)] · (SaM(T₁)/FuM(T₁))m'
+      : dynamicAdjControlKind === 'moderate_min'
+        ? `[I · Fu(T₁)] / [${moderateDivisor} αy SaD(T₁)] · (SaD(T₁)/Fu(T₁))m`
+        : 'I / [1.4 αy SaD(T₁)] · (SaD(T₁)/Fu(T₁))m';
+  const activeSshort = isMceDynamic ? Sms : Sds;
+  const activeS1 = isMceDynamic ? Sm1 : Sd1;
+  const activeT0 = isMceDynamic ? T0Mce : T0;
+
+  const evalSpectrumAtT = (T: number) => {
+    const SaElasticG = evalElasticSaAtT(T);
+    const Fu = dynamicFuAtT1;
+    const adjustmentFactor = dynamicAdjustmentFactor;
     const SaDesignG = adjustmentFactor * SaElasticG;
     return { SaElasticG, Fu, adjustmentFactor, SaDesignG };
   };
@@ -540,9 +554,11 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   const Tstatic = mod01StaticResult.usedPeriod;
   const staticPeriodSourceLabel =
     staticPeriodMode === 'module01'
-      ? mod01StaticResult.isCustomPeriod
-        ? '01 自訂週期 T'
-        : '01 經驗週期 Ta'
+      ? mod01StaticResult.periodSource === 'max_14'
+        ? '01 規範上限 1.4Ta'
+        : mod01StaticResult.periodSource === 'dynamic' && mod01StaticResult.rawDynamicPeriod !== null
+          ? '01 動力週期 T'
+          : '01 經驗週期 Ta'
       : '§3.3 min(T1, 1.4Ta)';
 
   const VdesignKN = mod01StaticResult.V * G_ACCEL;
@@ -562,7 +578,9 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
   // §2.15 層間變位角檢核基準：以結構實際基本週期 T1 計算，不受 1.4Ta 上限與最大考量地震 VM 限制，但不得小於中小度地震 V*
   const driftStaticAtT1 = calculateSpectrum({
     ...baseMod01Input,
+    periodSource: 'dynamic',
     customPeriod: String(T1),
+    bypassPeriodCap: true,
   });
   const VdriftRefKN = Math.max(driftStaticAtT1.V, driftStaticAtT1.VStar) * G_ACCEL;
 
@@ -613,9 +631,13 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
       `依台灣耐震規範 §3.3，未標定 CQC 動力基底剪力小於 ${(minDynamicRatio * 100).toFixed(0)}% 靜力控制總橫力 V_d（由${controllingStaticLabel}控制），系統已自動套用內力放大標定係數 ${scaleFactorCqc.toFixed(3)}×。`
     );
   }
-  if (controllingStaticKey !== 'V') {
+  if (dynamicAdjControlKind === 'mce') {
     warnings.push(
-      `依規範 §2.10 三水準靜力總橫力檢核，本案由「${controllingStaticLabel}」主控，動力反應譜分析已同步採用「${activeSpectrumShortLabel}」及對應調整係數 ${activeAdjustmentFormulaLabel}。`
+      `依規範 §2.10 及 §3.2，本案設計地震力由「${controllingStaticLabel}」控制，動力分析採用最大考量地震譜 SaM(T)，並以 01 號模組${dynamicT1SourceLabel} T₁ = ${dynamicT1PlainSymbol} = ${dynamicT1Sec.toFixed(4)} s 計算單一調整係數 k_adj = ${dynamicAdjustmentFactor.toFixed(4)}。`
+    );
+  } else if (dynamicAdjControlKind === 'moderate_min') {
+    warnings.push(
+      `依規範 §3.2，於 01 號模組${dynamicT1SourceLabel} T₁ = ${dynamicT1PlainSymbol} = ${dynamicT1Sec.toFixed(4)} s 處，避免中小度地震過早降伏之下限調整係數（${isTaipei ? '臺北盆地 3.5' : '一般/近斷層 4.2'}）k_min = ${(dynamicAdjModerateMin ?? 0).toFixed(4)} 大於設計地震基本調整係數 k_D = ${dynamicAdjBase.toFixed(4)}，動力分析統一採用單一調整係數 k_adj = ${dynamicAdjustmentFactor.toFixed(4)}。`
     );
   }
 
@@ -715,6 +737,7 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
     activeT0,
     1.5 * activeT0,
     2.5 * activeT0,
+    dynamicT1Sec,
     Tstatic,
     ...modes.map((m) => m.periodSec),
   ]);
@@ -781,6 +804,18 @@ export function runDynamicsAnalysis(model: ShearBuildingModel): {
         activeSpectrumSymbol,
         activeFuSymbol,
         activeAdjustmentFormulaLabel,
+        dynamicT1Basis,
+        dynamicT1PlainSymbol,
+        dynamicT1SourceLabel,
+        dynamicT1Sec,
+        dynamicSaAtT1,
+        dynamicFuAtT1,
+        dynamicSaFuRatioT1,
+        dynamicSaFuModifiedT1,
+        dynamicAdjBase,
+        dynamicAdjModerateMin,
+        dynamicAdjustmentFactor,
+        dynamicAdjControlKind,
         activeSshort,
         activeS1,
         activeT0,

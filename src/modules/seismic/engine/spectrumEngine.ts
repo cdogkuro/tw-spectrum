@@ -4,6 +4,7 @@ import type {
   BuildingClass,
   FaultSpectrumDetail,
   PeriodMethod,
+  PeriodSource,
   SoilLayerInput,
   SoilLayerResult,
   SpectrumInput,
@@ -370,7 +371,8 @@ export function interpolateFaultCoefficient(
   return linearInterpolate(distanceKm, distances, values);
 }
 
-function modifyRatio(ratio: number): number {
+/** 規範公式 (2-2)：修正 (Sa/Fu)m 折減後譜加速度比值 */
+export function modifyRatio(ratio: number): number {
   if (ratio <= 0.3) return ratio;
   if (ratio < 0.8) return 0.52 * ratio + 0.144;
   return 0.7 * ratio;
@@ -651,14 +653,44 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
     baseT0MceDamped = baseSms * b1 > 0 ? (baseSm1 * bs) / (baseSms * b1) : baseT0Mce;
   }
 
-  // Structural parameters & period validation
+  // Structural parameters & period validation (§2.5: max static design period = 1.4 * empiricalPeriod)
   const buildingHeight = Math.max(1, Math.min(1000, input.buildingHeight || 30));
   const empiricalPeriod = calculateEmpiricalPeriod(buildingHeight, input.periodMethod);
   const maxAllowedPeriod = Number((empiricalPeriod * 1.4).toFixed(3));
   const parsedCustomT = input.customPeriod.trim() ? Number(input.customPeriod) : NaN;
-  const isCustomPeriod = Number.isFinite(parsedCustomT) && parsedCustomT > 0;
-  const customPeriodExceedsLimit = isCustomPeriod && parsedCustomT > maxAllowedPeriod + 1e-9;
-  const usedPeriod = isCustomPeriod ? Math.min(10, Math.max(0.01, parsedCustomT)) : empiricalPeriod;
+  const hasValidDynamicT = Number.isFinite(parsedCustomT) && parsedCustomT > 0;
+  const rawDynamicPeriod = hasValidDynamicT ? parsedCustomT : null;
+  const periodSource: PeriodSource =
+    input.periodSource ?? (hasValidDynamicT ? 'dynamic' : 'empirical');
+  const customPeriodExceedsLimit =
+    hasValidDynamicT && parsedCustomT > maxAllowedPeriod + 1e-9;
+
+  let usedPeriod = empiricalPeriod;
+  let periodSourceLabel = '經驗基本週期 T';
+
+  if (periodSource === 'max_14') {
+    usedPeriod = maxAllowedPeriod;
+    periodSourceLabel = '規範上限 1.4T';
+  } else if (periodSource === 'dynamic') {
+    if (hasValidDynamicT) {
+      if (input.bypassPeriodCap) {
+        usedPeriod = Math.min(10, Math.max(0.01, parsedCustomT));
+        periodSourceLabel = '動力週期（不受 1.4T 上限限制）';
+      } else if (customPeriodExceedsLimit) {
+        usedPeriod = maxAllowedPeriod;
+        periodSourceLabel = `動力週期（輸入 ${parsedCustomT.toFixed(3)}s 超過 1.4T，依規範採 1.4T）`;
+      } else {
+        usedPeriod = Math.max(0.01, parsedCustomT);
+        periodSourceLabel = '動力週期';
+      }
+    } else {
+      usedPeriod = empiricalPeriod;
+      periodSourceLabel = '經驗基本週期 T（未輸入動力週期）';
+    }
+  }
+
+  const isCustomPeriod =
+    periodSource === 'max_14' || (periodSource === 'dynamic' && hasValidDynamicT);
 
   const importanceFactor = getImportanceFactor(input.buildingClass);
   const alphaY = Math.max(0.5, Math.min(3.0, input.alphaY || 1.0));
@@ -1028,7 +1060,10 @@ export function calculateSpectrum(input: SpectrumInput): SpectrumResult {
     moderateDivisor,
     buildingHeight,
     periodMethod: input.periodMethod,
+    periodSource,
+    periodSourceLabel,
     empiricalPeriod,
+    rawDynamicPeriod,
     usedPeriod,
     isCustomPeriod,
     customPeriodExceedsLimit,

@@ -46,20 +46,22 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
                   01 號模組台灣耐震反應譜與各階模態週期 T_n 對應圖
                 </h3>
                 <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300">
-                  主控：{spec.controllingStaticLabel} · 採 {spec.activeSpectrumShortLabel} · 調整係數 {spec.activeAdjustmentFormulaLabel}
+                  §3.2 單一調整係數 k_adj(T₁) = {spec.dynamicAdjustmentFactor.toFixed(4)}（
+                  {spec.dynamicAdjControlKind === 'mce'
+                    ? 'VM 主控 · 採 SaM'
+                    : spec.dynamicAdjControlKind === 'moderate_min'
+                      ? `中小度下限控制 · ${spec.isTaipei ? '3.5' : '4.2'}`
+                      : '設計地震基本式'}
+                  ）
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {spec.locationLabel} · {spec.soilLabel} ·{' '}
-                {spec.controllingStaticKey === 'Vm'
+                {spec.dynamicAdjControlKind === 'mce'
                   ? `S_MS=${spec.activeSshort.toFixed(3)} · S_M1=${spec.activeS1.toFixed(3)} · T0M=${spec.activeT0.toFixed(3)}s`
                   : `S_DS=${spec.activeSshort.toFixed(3)} · S_D1=${spec.activeS1.toFixed(3)} · T0=${spec.activeT0.toFixed(3)}s`}{' '}
-                · ξ={spec.dampingPct}%
-                {spec.nearFaultActive
-                  ? spec.controllingStaticKey === 'V_star'
-                    ? ' · §2.10.1 中小度不計近斷層放大'
-                    : ` · 近斷層：${spec.nearFaultSummary}`
-                  : ''}
+                · ξ={spec.dampingPct}% · T₁={spec.dynamicT1PlainSymbol}={spec.dynamicT1Sec.toFixed(3)}s · {spec.activeFuSymbol}(T₁)={spec.dynamicFuAtT1.toFixed(3)} · ({spec.activeSpectrumSymbol}/{spec.activeFuSymbol})m={spec.dynamicSaFuModifiedT1.toFixed(4)}
+                {spec.nearFaultActive ? ` · 近斷層：${spec.nearFaultSummary}` : ''}
               </p>
             </div>
             <span className="font-mono text-[11px] text-slate-400">
@@ -182,7 +184,7 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
                 <th className="px-2 py-2.5 text-right font-semibold">有效質量 (%)</th>
                 <th className="px-2 py-2.5 text-right font-semibold">累計 (%)</th>
                 <th className="px-2 py-2.5 text-right font-semibold">{spec.activeSpectrumSymbol} (g)</th>
-                <th className="px-2 py-2.5 text-right font-semibold">調整係數</th>
+                <th className="px-2 py-2.5 text-right font-semibold">調整係數 k_adj(T₁)</th>
                 <th className="px-2 py-2.5 text-right font-semibold">Sa_設計 (g)</th>
                 <th className="px-2 py-2.5 text-right font-semibold">Sd (mm)</th>
                 <th className="px-2 py-2.5 text-right font-semibold">Vb_n ({fUnit})</th>
@@ -221,7 +223,7 @@ export const DynamicsSpectrumRsaView: React.FC<DynamicsSpectrumRsaViewProps> = (
                     <td className="px-2 py-2 text-right">{m.cumEffectiveMassPct.toFixed(1)}%</td>
                     <td className="px-2 py-2 text-right">{m.SaElasticG.toFixed(3)}</td>
                     <td className="px-2 py-2 text-right text-slate-500 dark:text-slate-400">
-                      {m.adjustmentFactor.toFixed(3)}
+                      {m.adjustmentFactor.toFixed(4)}
                     </td>
                     <td className="px-2 py-2 text-right font-semibold">{m.SaDesignG.toFixed(3)}</td>
                     <td className="px-2 py-2 text-right">{m.SdMm.toFixed(2)}</td>

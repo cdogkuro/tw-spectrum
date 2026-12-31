@@ -1,4 +1,10 @@
-import type { BuildingClass, FaultSelection, PeriodMethod, SpectrumResult } from '../../seismic/types/spectrum';
+import type {
+  BuildingClass,
+  FaultSelection,
+  PeriodMethod,
+  PeriodSource,
+  SpectrumResult,
+} from '../../seismic/types/spectrum';
 
 export type DynamicsUnitSystem = 'kN-m' | 'tf-m';
 export type StiffnessInputMode = 'direct' | 'column';
@@ -6,6 +12,7 @@ export type ModeNormalization = 'top_one' | 'unit_mass';
 export type ModalComboMethod5 = 'CQC' | 'SRSS';
 export type ColumnEndCondition = 'fixed-fixed' | 'fixed-pinned';
 export type StaticPeriodMode = 'dynamic_t1' | 'module01';
+export type DynamicT1PeriodBasis = 'empirical' | 'max_14';
 
 export interface StoryDynamicsInput {
   id: string;
@@ -40,9 +47,13 @@ export interface DynamicsSpectrumConfig {
   alphaY: number;
   dampingPct: number;
   periodMethod: PeriodMethod;
-  /** 01 號模組自訂結構基本週期 T (s)，空白代表採用經驗週期 Ta */
+  /** 01 號模組擬靜力採計週期來源（經驗基本週期 T / 規範上限 1.4T / 動力週期） */
+  mod01PeriodSource?: PeriodSource;
+  /** 規範 §3.2 動力分析調整係數 T₁ 採計來源：01 號模組「經驗基本週期 T」或「規範上限 1.4T」 */
+  dynamicT1Basis?: DynamicT1PeriodBasis;
+  /** 01 號模組動力週期 T (s)，空白代表未輸入動力週期 */
   customPeriod?: string;
-  /** 靜力基底剪力 V_d 採計週期來源：'module01' 完全沿用 01 號模組週期（Ta 或自訂 T），'dynamic_t1' 依 §3.3 採用 min(T1, 1.4Ta) */
+  /** 靜力基底剪力 V_d 採計週期來源：'module01' 完全沿用 01 號模組週期（Ta / 1.4Ta / 動力週期），'dynamic_t1' 依 §3.3 採用 min(T1, 1.4Ta) */
   staticPeriodMode?: StaticPeriodMode;
   isRegularBuilding: boolean;
   includeModesCount: number;
@@ -89,13 +100,13 @@ export interface DynamicsModeResult {
   effectiveMassPct: number;
   /** 累計有效質量比 (%) */
   cumEffectiveMassPct: number;
-  /** 依 01 號模組主控水準採計之彈性譜加速度（僅 DBE SaD 或 MCE SaM，含阻尼修正, g） */
+  /** 依 01 號模組主控水準採計之彈性譜加速度（DBE SaD(T_n) 或 MCE SaM(T_n)，含阻尼修正, g） */
   SaElasticG: number;
-  /** 結構系統地震力折減係數（設計地震 Fu(Ra)、中小度地震 §2.10.1 消去計 1.0、最大考量地震 FuM(R)） */
+  /** 第一振態結構系統折減係數 Fu(T₁) 或 FuM(T₁)（規範 §3.2 統一以第一振態週期 T₁ 計算） */
   Fu: number;
-  /** 對應主控水準之調整係數（設計地震 I/(1.4αyFu)、中小度地震 §2.10.1 I/(4.2αy) 或臺北盆地 I/(3.5αy)、最大考量地震 I/(1.4αyFuM)） */
+  /** 規範 §3.2 動力分析單一調整係數 k_adj（由第一振態 T₁ 決定，各振態皆同） */
   adjustmentFactor: number;
-  /** 設計譜加速度 Sa_design(T_n) = adjustmentFactor × SaElasticG (g) */
+  /** 設計譜加速度 Sa_design(T_n) = k_adj × SaElasticG (g) */
   SaDesignG: number;
   /** 譜位移 Sd(T_n) = Sa_design * g / omega^2 (mm) */
   SdMm: number;
@@ -212,11 +223,35 @@ export interface DynamicsAnalysisResult {
     VmceKN: number;
     controllingStaticKey: 'V' | 'V_star' | 'Vm';
     controllingStaticLabel: string;
-    /** 依 01 號模組主控地震水準採計之彈性反應譜名稱與參數（僅 DBE SaD 或 MCE SaM；V* 依 §2.10.1 採 DBE 譜） */
+    /** 依規範 §3.2 採計之彈性反應譜名稱與參數（設計地震譜 SaD(T) 或最大考量地震譜 SaM(T)） */
     activeSpectrumShortLabel: string;
     activeSpectrumSymbol: 'SaD' | 'SaM';
-    activeFuSymbol: 'Fu' | '1.0' | 'FuM';
+    activeFuSymbol: 'Fu' | 'FuM';
     activeAdjustmentFormulaLabel: string;
+    /** 規範 §3.2 動力分析調整係數採計之基本振動週期來源：'empirical' (T) 或 'max_14' (1.4T) */
+    dynamicT1Basis: DynamicT1PeriodBasis;
+    /** 規範 §3.2 基本週期符號（'Ta' 或 '1.4Ta'） */
+    dynamicT1PlainSymbol: string;
+    /** 規範 §3.2 基本週期來源中文標籤（'經驗基本週期 T' 或 '規範上限 1.4T'） */
+    dynamicT1SourceLabel: string;
+    /** 規範 §3.2 動力分析調整係數採計之基本振動週期 T₁（採 01 號模組經驗基本週期 T 或規範上限 1.4T, s） */
+    dynamicT1Sec: number;
+    /** 第一振態彈性譜加速度 SaD(T₁) 或 SaM(T₁) (g) */
+    dynamicSaAtT1: number;
+    /** 第一振態結構系統折減係數 Fu(T₁) 或 FuM(T₁) */
+    dynamicFuAtT1: number;
+    /** 第一振態未修正比值 Sa(T₁) / Fu(T₁) */
+    dynamicSaFuRatioT1: number;
+    /** 第一振態修正後比值 (Sa(T₁) / Fu(T₁))m（公式 2-2） */
+    dynamicSaFuModifiedT1: number;
+    /** 設計地震調整係數基本式 k_D（或 VM 主控時之 k_M） */
+    dynamicAdjBase: number;
+    /** 避免中小度地震過早降伏之調整係數下限 k_min（VM 主控時為 null） */
+    dynamicAdjModerateMin: number | null;
+    /** 動力分析採用之單一調整係數 k_adj（全振態固定採第一振態 T₁ 計算值） */
+    dynamicAdjustmentFactor: number;
+    /** 調整係數主控來源：'design' | 'moderate_min' | 'mce' */
+    dynamicAdjControlKind: 'design' | 'moderate_min' | 'mce';
     activeSshort: number;
     activeS1: number;
     activeT0: number;

@@ -26,7 +26,8 @@ function fmt(val: number, digits = 2): string {
  */
 function buildModeShapesSvg(
   model: ShearBuildingModel,
-  result: DynamicsAnalysisResult
+  result: DynamicsAnalysisResult,
+  projectName?: string
 ): string {
   const modesToShow = result.modes.slice(0, Math.min(4, result.modes.length));
   const count = Math.max(1, modesToShow.length);
@@ -127,7 +128,7 @@ function buildModeShapesSvg(
 <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
   <rect width="${width}" height="${height}" fill="#FFFFFF"/>
   <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" fill="none" stroke="#CBD5E1" stroke-width="1"/>
-  <text x="20" y="22" font-size="13.5" font-weight="700" fill="#0F172A">結構模態振形與動態特徵圖（${escapeXml(model.title)} · 共 ${result.storyCount} 層）</text>
+  <text x="20" y="22" font-size="13.5" font-weight="700" fill="#0F172A">結構模態振形與動態特徵圖（${escapeXml(projectName?.trim() || model.title)} · 共 ${result.storyCount} 層）</text>
   <text x="${width - 20}" y="22" text-anchor="end" font-size="10.5" fill="#475569">累計有效質量比（前 ${result.includedModesCount} 階）：${fmt(result.cumMassPctIncluded, 1)}%（${result.passes90PctRule ? '符合 ≥90%' : '未達 90%'}）</text>
   ${elevLines.join('\n')}
   ${modePanels.join('\n')}
@@ -217,7 +218,7 @@ function buildResponseSpectrumSvg(result: DynamicsAnalysisResult): string {
   <rect width="${width}" height="${height}" fill="#FFFFFF"/>
   <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" fill="none" stroke="#CBD5E1" stroke-width="1"/>
   <text x="20" y="23" font-size="13.5" font-weight="700" fill="#0F172A">台灣耐震設計反應譜與結構振態週期落點圖</text>
-  <text x="20" y="40" font-size="10.5" fill="#475569">${escapeXml(result.spectrum.locationLabel)} · ${escapeXml(result.spectrum.soilLabel)} · 主控：${escapeXml(result.spectrum.controllingStaticLabel)} · ξ=${fmt(result.spectrum.dampingPct, 1)}%</text>
+  <text x="20" y="40" font-size="10.5" fill="#475569">${escapeXml(result.spectrum.locationLabel)} · ${escapeXml(result.spectrum.soilLabel)} · §3.2 k_adj(T₁=${escapeXml(result.spectrum.dynamicT1PlainSymbol)}=${fmt(result.spectrum.dynamicT1Sec, 3)}s)=${fmt(result.spectrum.dynamicAdjustmentFactor, 4)} · ξ=${fmt(result.spectrum.dampingPct, 1)}%</text>
   <!-- Legend -->
   <g transform="translate(${width - 280}, 16)">
     <line x1="0" y1="6" x2="22" y2="6" stroke="#64748B" stroke-width="2" stroke-dasharray="5 3"/>
@@ -343,10 +344,11 @@ function buildStoryShearDriftSvg(
 
 export async function buildDynamicsReportCharts(
   model: ShearBuildingModel,
-  result: DynamicsAnalysisResult
+  result: DynamicsAnalysisResult,
+  projectName?: string
 ): Promise<DynamicsReportCharts> {
   const [modeShapes, responseSpectrum, storyShearDrift] = await Promise.all([
-    svgStringToHiResPng(buildModeShapesSvg(model, result), {
+    svgStringToHiResPng(buildModeShapesSvg(model, result, projectName), {
       title: '結構模態振形特徵圖',
       logicalWidth: 860,
       logicalHeight: 400,

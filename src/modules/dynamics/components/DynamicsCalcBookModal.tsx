@@ -197,7 +197,7 @@ export const DynamicsCalcBookModal: React.FC<DynamicsCalcBookModalProps> = ({
   const handleDownloadWord = async () => {
     try {
       setExportingWord(true);
-      const charts = await buildDynamicsReportCharts(model, result);
+      const charts = await buildDynamicsReportCharts(model, result, book.projectName);
       await exportDynamicsCalcBookToWord(book, charts);
       void logUsageEvent({
         action: 'export_word',
@@ -215,7 +215,7 @@ export const DynamicsCalcBookModal: React.FC<DynamicsCalcBookModalProps> = ({
   const handleDownloadPdf = async () => {
     try {
       setExportingPdf(true);
-      const charts = await buildDynamicsReportCharts(model, result);
+      const charts = await buildDynamicsReportCharts(model, result, book.projectName);
       await exportDynamicsCalcBookToPdf(book, charts);
       void logUsageEvent({
         action: 'export_pdf',

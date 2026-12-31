@@ -63,6 +63,7 @@ export type DynamicsCalcBookBlock =
     };
 
 export interface DynamicsCalcBookDocument {
+  projectName: string;
   title: string;
   subtitle: string;
   generatedAtText: string;
@@ -218,6 +219,86 @@ function describeFuBranch(
   };
 }
 
+function describeModifiedRatioBranch(
+  ratio: number,
+  modified: number,
+  symTex: string,
+  symPlain: string
+): { branchLabel: string; tex: string; plain: string } {
+  if (ratio <= 0.3) {
+    return {
+      branchLabel: `${symPlain} = ${fmt(ratio, 4)} ≤ 0.30（不修正）`,
+      tex: `\\left(${symTex}\\right)_m = ${fmt(ratio, 4)} = ${fmt(modified, 4)}\\quad\\left(\\le 0.30\\right)`,
+      plain: `(${symPlain})_m = ${fmt(ratio, 4)} = ${fmt(modified, 4)}（≤ 0.30，不修正）`,
+    };
+  }
+  if (ratio < 0.8) {
+    return {
+      branchLabel: `0.30 < ${symPlain} = ${fmt(ratio, 4)} < 0.80（線性修正 0.52r + 0.144）`,
+      tex: `\\left(${symTex}\\right)_m = 0.52\\times ${fmt(ratio, 4)} + 0.144 = ${fmt(modified, 4)}\\quad\\left(0.30 < ${fmt(ratio, 4)} < 0.80\\right)`,
+      plain: `(${symPlain})_m = 0.52 × ${fmt(ratio, 4)} + 0.144 = ${fmt(modified, 4)}（0.30 < ${fmt(ratio, 4)} < 0.80）`,
+    };
+  }
+  return {
+    branchLabel: `${symPlain} = ${fmt(ratio, 4)} ≥ 0.80（折減 0.70r）`,
+    tex: `\\left(${symTex}\\right)_m = 0.70\\times ${fmt(ratio, 4)} = ${fmt(modified, 4)}\\quad\\left(\\ge 0.80\\right)`,
+    plain: `(${symPlain})_m = 0.70 × ${fmt(ratio, 4)} = ${fmt(modified, 4)}（≥ 0.80）`,
+  };
+}
+
+const PRESET_TITLE_SIGNATURES: Record<
+  string,
+  { storyCount: number; cityKeyword: string; districtKeyword: string }
+> = {
+  '經典 3F 均勻剪力屋架（台中西屯）': { storyCount: 3, cityKeyword: '臺中', districtKeyword: '西屯' },
+  '5F 軟弱底層 RC 建築（台北信義）': { storyCount: 5, cityKeyword: '臺北', districtKeyword: '信義' },
+  '8F 鋼構辦公大樓（高雄鼓山）': { storyCount: 8, cityKeyword: '高雄', districtKeyword: '鼓山' },
+  '2F 主結構＋輕質屋頂突出物（頻率耦合）': { storyCount: 3, cityKeyword: '花蓮', districtKeyword: '花蓮' },
+};
+
+/**
+ * 解析結構動力學模組實際顯示與計算書採計之工程名稱：
+ * 1. 若已載入／儲存具名專案（activeRecordName），優先採用；
+ * 2. 若 model.title 仍停留在內建範例名稱，但已由 01/03 模組同步，或樓層數／工址已修改，
+ *    則自動採用來源專案名稱或依實際樓層數與工址組合成正確工程名稱，避免誤印舊範例名稱。
+ */
+export function resolveDynamicsProjectName(
+  model: ShearBuildingModel,
+  result?: Pick<DynamicsAnalysisResult, 'storyCount' | 'spectrum'> | null,
+  activeRecordName?: string
+): string {
+  const savedName = activeRecordName?.trim();
+  if (savedName) return savedName;
+
+  const rawTitle = model.title?.trim() ?? '';
+  const presetSig = PRESET_TITLE_SIGNATURES[rawTitle];
+  const n = result?.storyCount ?? model.stories.length;
+  const loc =
+    result?.spectrum.locationLabel?.trim() ||
+    `${model.spectrumConfig.city}${model.spectrumConfig.district}`.trim();
+
+  if (presetSig) {
+    if (model.sourceLink && model.sourceLink.fromModule !== 'preset') {
+      const src = model.sourceLink.sourceName?.trim();
+      if (src && src !== '01 號模組目前設定' && src !== '03 號模組目前剛架') {
+        return src;
+      }
+      return loc ? `${n}F ${loc} 剪力屋架動力分析` : `${n}F 剪力屋架動力分析`;
+    }
+    const locNorm = loc.replace(/台/g, '臺');
+    const matchesPreset =
+      n === presetSig.storyCount &&
+      locNorm.includes(presetSig.cityKeyword) &&
+      locNorm.includes(presetSig.districtKeyword);
+    if (!matchesPreset) {
+      return loc ? `${n}F ${loc} 剪力屋架動力分析` : `${n}F 剪力屋架動力分析`;
+    }
+  }
+
+  if (rawTitle) return rawTitle;
+  return loc ? `${n}F ${loc} 剪力屋架動力分析` : '多層剪力屋架動力反應譜分析';
+}
+
 export function buildDynamicsCalcBook(
   model: ShearBuildingModel,
   result: DynamicsAnalysisResult,
@@ -235,7 +316,7 @@ export function buildDynamicsCalcBook(
   const driftM01 = spec.driftMod01Detail;
   const n = result.storyCount;
   const activeModes = result.modes.slice(0, result.includedModesCount);
-  const projectName = activeRecordName?.trim() || model.title || '多層剪力屋架動力反應譜分析';
+  const projectName = resolveDynamicsProjectName(model, result, activeRecordName);
   const now = new Date();
   const generatedAtText = now.toLocaleString('zh-TW', {
     year: 'numeric',
@@ -755,70 +836,14 @@ export function buildDynamicsCalcBook(
     });
   }
 
-  const isModerateCtrl = spec.controllingStaticKey === 'V_star';
-  const isMceCtrl = spec.controllingStaticKey === 'Vm';
+  const isMceCtrl = spec.dynamicAdjControlKind === 'mce';
+  const isModerateMinCtrl = spec.dynamicAdjControlKind === 'moderate_min';
   const modDiv = m01.moderateDivisor;
 
   const activeSaTex = isMceCtrl ? 'S_{aM}' : 'S_{aD}';
   const activeSaPlain = spec.activeSpectrumSymbol;
-  const activeAdjTex = isModerateCtrl
-    ? `\\frac{I}{${modDiv}\\,\\alpha_y}`
-    : isMceCtrl
-      ? '\\frac{I}{1.4\\,\\alpha_y\\,F_{uM}(T)}'
-      : '\\frac{I}{1.4\\,\\alpha_y\\,F_u(T)}';
-
-  if (isModerateCtrl) {
-    blocks.push({
-      kind: 'formula',
-      label: `主控水準：中小度地震 V*（規範 §2.10.1，公式 ${m01.isTaipei ? '2-16b' : '2-16a'}）— 採用設計地震譜 (DBE) SaD(T) 與調整係數 I / (${modDiv} αy)`,
-      tex: `S_{a,\\text{design}}(T) = \\frac{I\\,F_u}{${modDiv}\\,\\alpha_y}\\cdot\\frac{S_{aD${m01.nearFaultActive && !m01.isTaipei ? ',\\text{base}' : ''}}(T)}{F_u} = \\frac{I}{${modDiv}\\,\\alpha_y}\\,S_{aD${m01.nearFaultActive && !m01.isTaipei ? ',\\text{base}' : ''}}(T)`,
-      plain: `本案由 01 號模組「${spec.controllingStaticLabel}」主控：依規範 §2.10.1，台灣規範無獨立中小度反應譜，直接採用設計地震譜 (DBE) SaD(T)${m01.nearFaultActive && !m01.isTaipei ? '（近斷層區域不計 NA、NV 放大，取 NA=NV=1.0）' : ''}，${m01.isTaipei ? '臺北盆地' : '一般與近斷層區域工址'}調整係數 = I / (${modDiv} × αy)（不另做 (Sa/Fu)m 修正時 Fu 消去），Sa_design(T) = [I / (${modDiv} × αy)] × SaD(T)`,
-    });
-  } else if (isMceCtrl) {
-    blocks.push({
-      kind: 'formula',
-      label: '主控水準：最大考量地震 VM（規範 §2.10.2）— 採用最大考量反應譜 SaM(T) 與調整係數 I / (1.4 αy FuM)',
-      tex: `R = ${fmt(spec.R, 2)},\\qquad S_{a,\\text{design}}(T) = \\frac{I}{1.4\\,\\alpha_y\\,F_{uM}(T)}\\,S_{aM}(T)`,
-      plain: `本案由 01 號模組「${spec.controllingStaticLabel}」主控：採最大考量地震反應譜 SaM(T) 與韌性容量 R = ${fmt(spec.R, 2)}（FuM）；Sa_design(T) = [I / (1.4 × αy × FuM(T))] × SaM(T)（不另做 (SaM/FuM)m 修正）`,
-    });
-  } else {
-    blocks.push({
-      kind: 'formula',
-      label: '主控水準：設計地震 V（公式 2-1）— 容許韌性容量 Ra 與調整係數 I / (1.4 αy Fu)',
-      tex: `R_a = 1 + \\frac{R - 1}{${m01.isTaipei ? '2.0' : '1.5'}} = 1 + \\frac{${fmt(spec.R, 2)} - 1}{${m01.isTaipei ? '2.0' : '1.5'}} = ${fmt(spec.Ra, 4)},\\qquad S_{a,\\text{design}}(T) = \\frac{I}{1.4\\,\\alpha_y\\,F_u(T)}\\,S_{aD}(T)`,
-      plain: `本案由 01 號模組「${spec.controllingStaticLabel}」主控：Ra = 1 + (${fmt(spec.R, 2)} - 1) / ${m01.isTaipei ? '2.0' : '1.5'} = ${fmt(spec.Ra, 4)}；Sa_design(T) = [I / (1.4 × αy × Fu(T))] × SaD(T)（直接輸入彈性譜 SaD，不另做 (Sa/Fu)m 修正）`,
-    });
-  }
-
-  const activeT0Label = isMceCtrl ? 'T₀M' : 'T₀';
-  const activePlatformLabel = isMceCtrl ? 'S_MS / B_s' : 'S_DS / B_s';
-  const activePlatformVal = isMceCtrl ? m01.SmsDamped : spec.activeSshort / m01.bs;
-
-  blocks.push({
-    kind: 'paragraph',
-    text: `採計反應譜（${spec.activeSpectrumShortLabel}）關鍵分界週期：0.2 ${activeT0Label} = ${fmt(0.2 * spec.activeT0, 4)} s、0.6 ${activeT0Label} = ${fmt(0.6 * spec.activeT0, 4)} s、${activeT0Label} = ${fmt(spec.activeT0, 4)} s、2.5 ${activeT0Label} = ${fmt(2.5 * spec.activeT0, 4)} s；短週期平台彈性譜值 ${activePlatformLabel} = ${fmt(activePlatformVal, 4)} g。`,
-  });
-
-  // =========================================================================
-  // 第六章：逐階單一振態反應譜內力、位移與層剪力詳細計算
-  // =========================================================================
-  blocks.push({
-    kind: 'h1',
-    id: 'ch-6',
-    text: '第六章　逐階單一振態反應譜地震力、位移與層剪力詳解',
-  });
-  blocks.push({
-    kind: 'paragraph',
-    text: `本章針對納入模態組合之前 ${result.includedModesCount} 階振態，依 01 號模組主控地震水準（${spec.controllingStaticLabel}），逐一詳列：(1) 週期 Tₙ 所屬反應譜區段與彈性譜 ${activeSaPlain}(Tₙ)${isModerateCtrl ? '（依 §2.10.1 採用 DBE 譜，不另做 (Sa/Fu)m 修正時 Fu 消去）' : `及折減係數 ${spec.activeFuSymbol}(Tₙ)`} 計算；(2) 以對應調整係數 ${spec.activeAdjustmentFormulaLabel} 乘以彈性譜 ${activeSaPlain}(Tₙ) 求得設計譜加速度 S_{a,design}(Tₙ)（不再進行 (Sa/Fu)m 修正）與譜位移 S_d(Tₙ)；(3) 每一樓層的單振態等值靜力水平地震力 f_{i,n} 代入式；(4) 各樓層尖峰位移 u_{i,n}、層間變位角 θ_{i,n}、累加層剪力 V_{j,n} 與傾倒力矩 M_{j,n}；以及 (5) 單振態基底剪力守恆雙重驗算 Σf_{i,n} = W_n^eff · S_{a,design}(Tₙ)。`,
-  });
-
-  blocks.push({
-    kind: 'formula',
-    label: '第 n 階單一振態反應譜內力與位移核心公式',
-    tex: `S_{a,\\text{design}}(T_n) = ${activeAdjTex}\\,${activeSaTex}(T_n),\\quad S_d(T_n) = \\frac{S_{a,\\text{design}}(T_n)\\,g}{\\omega_n^2},\\quad u_{i,n} = \\Gamma_n\\,\\phi_{i,n}\\,S_d(T_n),\\quad f_{i,n} = \\Gamma_n\\,m_i\\,\\phi_{i,n}\\,S_{a,\\text{design}}(T_n)\\,g`,
-    plain: `Sa_design(T_n) = [${spec.activeAdjustmentFormulaLabel}] × ${activeSaPlain}(T_n)；Sd(T_n) = Sa_design(T_n) × g / ω_n²；u_{i,n} = Γ_n × φ_{i,n} × Sd(T_n)；f_{i,n} = Γ_n × m_i × φ_{i,n} × Sa_design(T_n) × g`,
-  });
-
+  const activeFuTex = isMceCtrl ? 'F_{uM}' : 'F_u';
+  const activeFuPlain = spec.activeFuSymbol;
   const activeSaSym = isMceCtrl
     ? {
         saTex: 'S_{aM}',
@@ -838,15 +863,92 @@ export function buildDynamicsCalcBook(
         s1Plain: 'SD1',
         t0Plain: 'T₀',
       };
-  const activeSshortForDesc = spec.activeSshort;
-  const activeS1ForDesc = spec.activeS1;
-  const activeT0OrigForDesc = isModerateCtrl
-    ? m01.nearFaultActive && !m01.isTaipei && m01.baseT0 !== null
-      ? m01.baseT0
-      : m01.T0
-    : isMceCtrl
-      ? m01.T0Mce
-      : m01.T0;
+  const activeT0OrigForDesc = isMceCtrl ? m01.T0Mce : m01.T0;
+  const activeT0Label = isMceCtrl ? 'T₀M' : 'T₀';
+  const activePlatformLabel = isMceCtrl ? 'S_MS / B_s' : 'S_DS / B_s';
+  const activePlatformVal = isMceCtrl ? m01.SmsDamped : spec.activeSshort / m01.bs;
+
+  blocks.push({
+    kind: 'paragraph',
+    text: `採計彈性反應譜（${spec.activeSpectrumShortLabel}）關鍵分界週期：0.2 ${activeT0Label} = ${fmt(0.2 * spec.activeT0, 4)} s、0.6 ${activeT0Label} = ${fmt(0.6 * spec.activeT0, 4)} s、${activeT0Label} = ${fmt(spec.activeT0, 4)} s、2.5 ${activeT0Label} = ${fmt(2.5 * spec.activeT0, 4)} s；短週期平台彈性譜值 ${activePlatformLabel} = ${fmt(activePlatformVal, 4)} g。`,
+  });
+
+  blocks.push({
+    kind: 'h2',
+    id: 'ch-5-2',
+    text: `5.2 動力分析單一調整係數 k_adj 推導（規範 §3.2，採 01 號模組${spec.dynamicT1SourceLabel} T₁ = ${spec.dynamicT1PlainSymbol}）`,
+  });
+  blocks.push({
+    kind: 'paragraph',
+    text: `依台灣建築物耐震設計規範 §3.2，動力分析採用之加速度反應譜係數 ${activeSaPlain}(T) 為週期之函數（定義與第二章相同），而動力分析之調整係數 k_adj 應為「單一常數」，統一以 01 號模組所採用之「${spec.dynamicT1SourceLabel}」T₁ = ${spec.dynamicT1PlainSymbol} = ${fmt(spec.dynamicT1Sec, 4)} s（${PERIOD_METHOD_LABELS[m01.periodMethod]}，經驗基本週期 Ta = ${fmt(spec.Ta, 3)} s，規範上限 1.4Ta = ${fmt(m01.maxAllowedPeriod, 3)} s）計算，並依公式 (2-2) 進行 (${activeSaPlain}/${activeFuPlain})_m 修正，不隨各高階振態週期 Tₙ 而改變。`,
+  });
+
+  const saT1Info = describeSaBranch(
+    spec.dynamicT1Sec,
+    spec.activeSshort,
+    spec.activeS1,
+    activeT0OrigForDesc,
+    spec.activeT0,
+    m01.bs,
+    m01.b1,
+    m01.isTaipei,
+    spec.dynamicSaAtT1,
+    activeSaSym
+  );
+  const fuT1Info = isMceCtrl
+    ? describeFuBranch(spec.dynamicT1Sec, m01.T0MceDamped, spec.R, 'R', spec.dynamicFuAtT1)
+    : describeFuBranch(spec.dynamicT1Sec, m01.T0Damped, spec.Ra, 'R_a', spec.dynamicFuAtT1);
+  const ratioT1Info = describeModifiedRatioBranch(
+    spec.dynamicSaFuRatioT1,
+    spec.dynamicSaFuModifiedT1,
+    `\\frac{${activeSaTex}(T_1)}{${activeFuTex}(T_1)}`,
+    `${activeSaPlain}(T₁)/${activeFuPlain}(T₁)`
+  );
+
+  blocks.push({
+    kind: 'formula',
+    label: `01 號模組${spec.dynamicT1SourceLabel} T₁ = ${spec.dynamicT1PlainSymbol} = ${fmt(spec.dynamicT1Sec, 4)} s（${PERIOD_METHOD_LABELS[m01.periodMethod]}）之彈性譜 ${activeSaPlain}(T₁)、折減係數 ${activeFuPlain}(T₁) 與修正比值 (${activeSaPlain}(T₁)/${activeFuPlain}(T₁))_m`,
+    tex: `\\begin{aligned} &${saT1Info.tex} \\\\ &${isMceCtrl ? `R = ${fmt(spec.R, 2)},\\quad ${fuT1Info.tex.replace(/^F_u/, 'F_{uM}')}` : `R_a = 1 + \\frac{${fmt(spec.R, 2)} - 1}{${m01.isTaipei ? '2.0' : '1.5'}} = ${fmt(spec.Ra, 4)},\\quad ${fuT1Info.tex}`} \\\\ &\\frac{${activeSaTex}(T_1)}{${activeFuTex}(T_1)} = \\frac{${fmt(spec.dynamicSaAtT1, 4)}}{${fmt(spec.dynamicFuAtT1, 4)}} = ${fmt(spec.dynamicSaFuRatioT1, 4)} \\\\ &${ratioT1Info.tex} \\end{aligned}`,
+    plain: `${saT1Info.plain}\n${isMceCtrl ? `R = ${fmt(spec.R, 2)}；${fuT1Info.plain.replace(/^Fu/, 'FuM')}` : `Ra = ${fmt(spec.Ra, 4)}；${fuT1Info.plain}`}\n${activeSaPlain}(T₁) / ${activeFuPlain}(T₁) = ${fmt(spec.dynamicSaAtT1, 4)} / ${fmt(spec.dynamicFuAtT1, 4)} = ${fmt(spec.dynamicSaFuRatioT1, 4)}\n${ratioT1Info.plain}`,
+  });
+
+  if (isMceCtrl) {
+    blocks.push({
+      kind: 'formula',
+      label: '規範 §3.2 動力分析調整係數（本案由最大考量地震 V_M 控制，反應譜採用 S_aM）',
+      tex: `k_{\\text{adj}} = \\frac{I}{1.4\\,\\alpha_y\\,S_{aM}(T_1)}\\left(\\frac{S_{aM}(T_1)}{F_{uM}(T_1)}\\right)_m = \\frac{${fmt(spec.I, 2)}}{1.4 \\times ${fmt(spec.alphaY, 2)} \\times ${fmt(spec.dynamicSaAtT1, 4)}} \\times ${fmt(spec.dynamicSaFuModifiedT1, 4)} = ${fmt(spec.dynamicAdjustmentFactor, 4)}`,
+      plain: `設計地震力由 (2-13c / 2-16c) 式之 V_M 控制，動力分析採用最大考量地震譜 SaM(T)，單一調整係數：\nk_adj = [I / (1.4 × αy × SaM(T₁))] × (SaM(T₁)/FuM(T₁))_m = [${fmt(spec.I, 2)} / (1.4 × ${fmt(spec.alphaY, 2)} × ${fmt(spec.dynamicSaAtT1, 4)})] × ${fmt(spec.dynamicSaFuModifiedT1, 4)} = ${fmt(spec.dynamicAdjustmentFactor, 4)}`,
+    });
+  } else {
+    const kMinVal = spec.dynamicAdjModerateMin ?? 0;
+    const siteMinDesc = m01.isTaipei ? '臺北盆地 3.5' : '一般工址與近斷層區域 4.2';
+    blocks.push({
+      kind: 'formula',
+      label: `規範 §3.2 動力分析單一調整係數與中小度地震下限檢核（${siteMinDesc}）`,
+      tex: `\\begin{aligned} k_D &= \\frac{I}{1.4\\,\\alpha_y\\,S_{aD}(T_1)}\\left(\\frac{S_{aD}(T_1)}{F_u(T_1)}\\right)_m = \\frac{${fmt(spec.I, 2)}}{1.4 \\times ${fmt(spec.alphaY, 2)} \\times ${fmt(spec.dynamicSaAtT1, 4)}} \\times ${fmt(spec.dynamicSaFuModifiedT1, 4)} = ${fmt(spec.dynamicAdjBase, 4)} \\\\ k_{\\min} &= \\frac{I\\,F_u(T_1)}{${modDiv}\\,\\alpha_y\\,S_{aD}(T_1)}\\left(\\frac{S_{aD}(T_1)}{F_u(T_1)}\\right)_m = \\frac{${fmt(spec.I, 2)} \\times ${fmt(spec.dynamicFuAtT1, 4)}}{${modDiv} \\times ${fmt(spec.alphaY, 2)} \\times ${fmt(spec.dynamicSaAtT1, 4)}} \\times ${fmt(spec.dynamicSaFuModifiedT1, 4)} = ${fmt(kMinVal, 4)} \\\\ \\therefore\\; k_{\\text{adj}} &= \\max\\!\\left(k_D,\\; k_{\\min}\\right) = \\max\\!\\left(${fmt(spec.dynamicAdjBase, 4)},\\; ${fmt(kMinVal, 4)}\\right) = ${fmt(spec.dynamicAdjustmentFactor, 4)}\\quad\\left(\\text{${isModerateMinCtrl ? '由中小度下限控制' : '由設計地震基本式控制'}}\\right) \\end{aligned}`,
+      plain: `設計地震基本調整係數 k_D = [I / (1.4 × αy × SaD(T₁))] × (SaD(T₁)/Fu(T₁))_m = [${fmt(spec.I, 2)} / (1.4 × ${fmt(spec.alphaY, 2)} × ${fmt(spec.dynamicSaAtT1, 4)})] × ${fmt(spec.dynamicSaFuModifiedT1, 4)} = ${fmt(spec.dynamicAdjBase, 4)}\n避免中小度地震過早降伏下限（${siteMinDesc}）k_min = [(I × Fu(T₁)) / (${modDiv} × αy × SaD(T₁))] × (SaD(T₁)/Fu(T₁))_m = [(${fmt(spec.I, 2)} × ${fmt(spec.dynamicFuAtT1, 4)}) / (${modDiv} × ${fmt(spec.alphaY, 2)} × ${fmt(spec.dynamicSaAtT1, 4)})] × ${fmt(spec.dynamicSaFuModifiedT1, 4)} = ${fmt(kMinVal, 4)}\n=> 動力分析全振態單一調整係數 k_adj = max(k_D, k_min) = ${fmt(spec.dynamicAdjustmentFactor, 4)}（${isModerateMinCtrl ? '由中小度下限控制' : '由設計地震基本式控制'}）`,
+    });
+  }
+
+  // =========================================================================
+  // 第六章：逐階單一振態反應譜內力、位移與層剪力詳細計算
+  // =========================================================================
+  blocks.push({
+    kind: 'h1',
+    id: 'ch-6',
+    text: '第六章　逐階單一振態反應譜地震力、位移與層剪力詳解',
+  });
+  blocks.push({
+    kind: 'paragraph',
+    text: `本章針對納入模態組合之前 ${result.includedModesCount} 階振態，依規範 §3.2 統一採用第 5.2 節由 01 號模組${spec.dynamicT1SourceLabel} T₁ = ${spec.dynamicT1PlainSymbol} = ${fmt(spec.dynamicT1Sec, 4)} s 推導之單一調整係數 k_adj = ${fmt(spec.dynamicAdjustmentFactor, 4)}，逐一詳列：(1) 各階振態週期 Tₙ 所屬彈性反應譜 ${activeSaPlain}(Tₙ) 區段計算；(2) 以單一調整係數 k_adj 乘以 ${activeSaPlain}(Tₙ) 求得設計譜加速度 S_{a,design}(Tₙ) 與譜位移 S_d(Tₙ)；(3) 每一樓層的單振態等值靜力水平地震力 f_{i,n} 代入式；(4) 各樓層尖峰位移 u_{i,n}、層間變位角 θ_{i,n}、累加層剪力 V_{j,n} 與傾倒力矩 M_{j,n}；以及 (5) 單振態基底剪力守恆雙重驗算 Σf_{i,n} = W_n^eff · S_{a,design}(Tₙ)。`,
+  });
+
+  blocks.push({
+    kind: 'formula',
+    label: `第 n 階單一振態反應譜內力與位移核心公式（全振態固定 k_adj = ${fmt(spec.dynamicAdjustmentFactor, 4)}）`,
+    tex: `S_{a,\\text{design}}(T_n) = k_{\\text{adj}}\\,${activeSaTex}(T_n),\\quad S_d(T_n) = \\frac{S_{a,\\text{design}}(T_n)\\,g}{\\omega_n^2},\\quad u_{i,n} = \\Gamma_n\\,\\phi_{i,n}\\,S_d(T_n),\\quad f_{i,n} = \\Gamma_n\\,m_i\\,\\phi_{i,n}\\,S_{a,\\text{design}}(T_n)\\,g`,
+    plain: `Sa_design(T_n) = k_adj × ${activeSaPlain}(T_n) = ${fmt(spec.dynamicAdjustmentFactor, 4)} × ${activeSaPlain}(T_n)；Sd(T_n) = Sa_design(T_n) × g / ω_n²；u_{i,n} = Γ_n × φ_{i,n} × Sd(T_n)；f_{i,n} = Γ_n × m_i × φ_{i,n} × Sa_design(T_n) × g`,
+  });
 
   for (const m of activeModes) {
     blocks.push({
@@ -857,8 +959,8 @@ export function buildDynamicsCalcBook(
 
     const saInfo = describeSaBranch(
       m.periodSec,
-      activeSshortForDesc,
-      activeS1ForDesc,
+      spec.activeSshort,
+      spec.activeS1,
       activeT0OrigForDesc,
       spec.activeT0,
       m01.bs,
@@ -867,53 +969,26 @@ export function buildDynamicsCalcBook(
       m.SaElasticG,
       activeSaSym
     );
-    const modFactor = m.adjustmentFactor;
+    const modFactor = spec.dynamicAdjustmentFactor;
 
-    if (isModerateCtrl) {
-      blocks.push({
-        kind: 'paragraph',
-        text: `(1) 設計地震 (DBE) 彈性譜加速度區段判定${m01.nearFaultActive && !m01.isTaipei ? '（依 §2.10.1 不計近斷層放大）' : ''}：${saInfo.branchLabel}；(2) 依規範 §2.10.1 公式 (${m01.isTaipei ? '2-16b' : '2-16a'}) 避免中小度地震降伏，不另做 (Sa/Fu)m 修正時 Fu 消去，${m01.isTaipei ? '臺北盆地' : '一般與近斷層區域工址'}調整係數採 I / (${modDiv}·αy) 直接乘以設計地震彈性譜 SaD。`,
-      });
+    blocks.push({
+      kind: 'paragraph',
+      text: `(1) 彈性譜加速度區段判定：${saInfo.branchLabel}；(2) 依規範 §3.2 統一套用 01 號模組${spec.dynamicT1SourceLabel}（T₁ = ${spec.dynamicT1PlainSymbol} = ${fmt(spec.dynamicT1Sec, 4)} s）推導之單一調整係數 k_adj = ${fmt(modFactor, 4)} 乘以彈性譜 ${activeSaPlain}(T${m.modeNumber}) 求得設計譜加速度與譜位移。`,
+    });
 
-      blocks.push({
-        kind: 'formula',
-        label: `步驟 1：Mode ${m.modeNumber} 設計地震 (DBE) 彈性譜加速度 SaD${m01.nearFaultActive && !m01.isTaipei ? '（不含近斷層）' : ''}`,
-        tex: saInfo.tex,
-        plain: saInfo.plain,
-      });
+    blocks.push({
+      kind: 'formula',
+      label: `步驟 1：Mode ${m.modeNumber} 彈性譜加速度 ${activeSaPlain}(T${m.modeNumber})`,
+      tex: saInfo.tex,
+      plain: saInfo.plain,
+    });
 
-      blocks.push({
-        kind: 'formula',
-        label: `步驟 2：Mode ${m.modeNumber} 調整係數 I/(${modDiv}αy)、設計譜加速度 Sa_design 與譜位移 Sd`,
-        tex: `\\begin{aligned} \\frac{I}{${modDiv}\\,\\alpha_y} &= \\frac{${fmt(spec.I, 2)}}{${modDiv} \\times ${fmt(spec.alphaY, 2)}} = ${fmt(modFactor, 4)} \\\\ S_{a,\\text{design}}(T_{${m.modeNumber}}) &= \\frac{I}{${modDiv}\\,\\alpha_y}\\,S_{aD}(T_{${m.modeNumber}}) = ${fmt(modFactor, 4)} \\times ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)}\\,g = ${fmt(m.SaDesignG * G_ACCEL, 4)}\\,\\text{m/s}^2 \\\\ S_d(T_{${m.modeNumber}}) &= \\frac{${fmt(m.SaDesignG * G_ACCEL, 4)}}{(${fmt(m.omega, 4)})^2} = ${fmt(m.SdMm / 1000, 5)}\\,\\text{m} = ${fmt(m.SdMm, 3)}\\,\\text{mm} \\end{aligned}`,
-        plain: `調整係數 I / (${modDiv} × αy) = ${fmt(spec.I, 2)} / (${modDiv} × ${fmt(spec.alphaY, 2)}) = ${fmt(modFactor, 4)}\nSa_design(T_${m.modeNumber}) = ${fmt(modFactor, 4)} × ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)} g = ${fmt(m.SaDesignG * G_ACCEL, 4)} m/s²\nSd(T_${m.modeNumber}) = ${fmt(m.SaDesignG * G_ACCEL, 4)} / ${fmt(m.omegaSq, 3)} = ${fmt(m.SdMm, 3)} mm`,
-      });
-    } else {
-      const fuInfo = isMceCtrl
-        ? describeFuBranch(m.periodSec, m01.T0MceDamped, spec.R, 'R', m.Fu)
-        : describeFuBranch(m.periodSec, m01.T0Damped, spec.Ra, 'R_a', m.Fu);
-      const fuTexSym = isMceCtrl ? 'F_{uM}' : 'F_u';
-      const fuPlainSym = isMceCtrl ? 'FuM' : 'Fu';
-
-      blocks.push({
-        kind: 'paragraph',
-        text: `(1) 彈性譜加速度區段判定：${saInfo.branchLabel}；(2) 折減係數區段判定：${fuInfo.branchLabel}；(3) 調整係數採 I / (1.4·αy·${fuPlainSym}) 直接乘以彈性譜 ${activeSaPlain}（不再做 (Sa/Fu)m 修正）。`,
-      });
-
-      blocks.push({
-        kind: 'formula',
-        label: `步驟 1：Mode ${m.modeNumber} 彈性譜加速度 ${activeSaPlain} 與折減係數 ${fuPlainSym}`,
-        tex: `\\begin{aligned} &${saInfo.tex} \\\\ &${isMceCtrl ? fuInfo.tex.replace(/^F_u/, 'F_{uM}') : fuInfo.tex} \\end{aligned}`,
-        plain: `${saInfo.plain}\n${isMceCtrl ? fuInfo.plain.replace(/^Fu/, 'FuM') : fuInfo.plain}`,
-      });
-
-      blocks.push({
-        kind: 'formula',
-        label: `步驟 2：Mode ${m.modeNumber} 調整係數 I/(1.4αy${fuPlainSym})、設計譜加速度 Sa_design 與譜位移 Sd`,
-        tex: `\\begin{aligned} \\frac{I}{1.4\\,\\alpha_y\\,${fuTexSym}(T_{${m.modeNumber}})} &= \\frac{${fmt(spec.I, 2)}}{1.4 \\times ${fmt(spec.alphaY, 2)} \\times ${fmt(m.Fu, 4)}} = ${fmt(modFactor, 4)} \\\\ S_{a,\\text{design}}(T_{${m.modeNumber}}) &= \\frac{I}{1.4\\,\\alpha_y\\,${fuTexSym}(T_{${m.modeNumber}})}\\,${activeSaTex}(T_{${m.modeNumber}}) = ${fmt(modFactor, 4)} \\times ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)}\\,g = ${fmt(m.SaDesignG * G_ACCEL, 4)}\\,\\text{m/s}^2 \\\\ S_d(T_{${m.modeNumber}}) &= \\frac{${fmt(m.SaDesignG * G_ACCEL, 4)}}{(${fmt(m.omega, 4)})^2} = ${fmt(m.SdMm / 1000, 5)}\\,\\text{m} = ${fmt(m.SdMm, 3)}\\,\\text{mm} \\end{aligned}`,
-        plain: `調整係數 I / (1.4 × αy × ${fuPlainSym}) = ${fmt(spec.I, 2)} / (1.4 × ${fmt(spec.alphaY, 2)} × ${fmt(m.Fu, 4)}) = ${fmt(modFactor, 4)}\nSa_design(T_${m.modeNumber}) = ${fmt(modFactor, 4)} × ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)} g = ${fmt(m.SaDesignG * G_ACCEL, 4)} m/s²\nSd(T_${m.modeNumber}) = ${fmt(m.SaDesignG * G_ACCEL, 4)} / ${fmt(m.omegaSq, 3)} = ${fmt(m.SdMm, 3)} mm`,
-      });
-    }
+    blocks.push({
+      kind: 'formula',
+      label: `步驟 2：套用單一調整係數 k_adj(T₁) = ${fmt(modFactor, 4)} 求設計譜加速度 Sa_design 與譜位移 Sd`,
+      tex: `\\begin{aligned} S_{a,\\text{design}}(T_{${m.modeNumber}}) &= k_{\\text{adj}}\\,${activeSaTex}(T_{${m.modeNumber}}) = ${fmt(modFactor, 4)} \\times ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)}\\,g = ${fmt(m.SaDesignG * G_ACCEL, 4)}\\,\\text{m/s}^2 \\\\ S_d(T_{${m.modeNumber}}) &= \\frac{${fmt(m.SaDesignG * G_ACCEL, 4)}}{(${fmt(m.omega, 4)})^2} = ${fmt(m.SdMm / 1000, 5)}\\,\\text{m} = ${fmt(m.SdMm, 3)}\\,\\text{mm} \\end{aligned}`,
+      plain: `Sa_design(T_${m.modeNumber}) = k_adj × ${activeSaPlain}(T_${m.modeNumber}) = ${fmt(modFactor, 4)} × ${fmt(m.SaElasticG, 4)} = ${fmt(m.SaDesignG, 4)} g = ${fmt(m.SaDesignG * G_ACCEL, 4)} m/s²\nSd(T_${m.modeNumber}) = ${fmt(m.SaDesignG * G_ACCEL, 4)} / ${fmt(m.omegaSq, 3)} = ${fmt(m.SdMm, 3)} mm`,
+    });
 
     // Per-floor force substitution equations
     const floorEqTexLines: string[] = [];
@@ -1337,6 +1412,7 @@ export function buildDynamicsCalcBook(
   const safeTitle = projectName.replace(/[\\/:*?"<>|]/g, '_').slice(0, 48);
 
   return {
+    projectName,
     title: `${projectName} — 結構動力學與振態反應譜完整計算書`,
     subtitle: `${n} 層剪力屋架 · ${spec.locationLabel} · ${model.unitSystem} · ${APP_VERSION}`,
     generatedAtText,

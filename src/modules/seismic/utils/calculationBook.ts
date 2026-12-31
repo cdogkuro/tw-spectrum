@@ -258,7 +258,7 @@ export function buildPlainTextCalculationBook(
   lines.push(`  5.1 建築物高度 hn = ${res.buildingHeight.toFixed(2)} m`);
   lines.push(`  5.2 基本週期經驗公式：${PERIOD_METHOD_LABELS[res.periodMethod]}`);
   lines.push(`  5.3 經驗基本週期 T = ${res.empiricalPeriod.toFixed(3)} sec（上限 1.4T = ${res.maxAllowedPeriod.toFixed(3)} sec）`);
-  lines.push(`  5.4 採用分析週期 T_struct = ${res.usedPeriod.toFixed(3)} sec${res.isCustomPeriod ? '（自訂週期）' : '（經驗公式）'}`);
+  lines.push(`  5.4 採用分析週期 T_struct = ${res.usedPeriod.toFixed(3)} sec（${res.periodSourceLabel}）`);
   lines.push(`  5.5 建築物用途類別：${res.buildingClass}（用途係數 I = ${res.importanceFactor.toFixed(2)}）`);
   lines.push(`  5.6 起始降伏地震力放大倍數 αy = ${res.alphaY.toFixed(2)}`);
   lines.push(`  5.7 結構系統：${res.structuralSystemLabel}`);
@@ -775,7 +775,7 @@ export async function exportDocxCalculationBook(
       [
         ['建築物高度 hn', `${res.buildingHeight.toFixed(2)} m`, res.heightLimit === null ? '無高度限制' : `結構系統限高 ${res.heightLimit} m${res.heightExceedsLimit ? '（超出限制！）' : ''}`],
         ['基本振動週期經驗公式', `${res.empiricalPeriod.toFixed(3)} sec`, PERIOD_METHOD_LABELS[res.periodMethod]],
-        ['採用分析週期 T_struct', `${res.usedPeriod.toFixed(3)} sec`, `${res.isCustomPeriod ? '自訂週期' : '經驗公式'}（上限 1.4T = ${res.maxAllowedPeriod.toFixed(3)}s）`],
+        ['採用分析週期 T_struct', `${res.usedPeriod.toFixed(3)} sec`, `${res.periodSourceLabel}（上限 1.4T = ${res.maxAllowedPeriod.toFixed(3)}s）`],
         ['建築物用途類別 / 用途係數 I', `${res.buildingClass} / I = ${res.importanceFactor.toFixed(2)}`, '規範 2.8 節'],
         ['起始降伏地震力放大倍數 αy', `${res.alphaY.toFixed(2)}`, '規範 2.2 節'],
         ['結構系統', res.structuralSystemLabel, '規範表 1-3'],

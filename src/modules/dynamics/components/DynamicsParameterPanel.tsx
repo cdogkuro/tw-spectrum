@@ -5,6 +5,7 @@ import {
   PERIOD_METHOD_LABELS,
   SOIL_TYPES,
   STRUCTURAL_SYSTEMS,
+  calculateEmpiricalPeriod,
   getAvailableFaultsForDistrict,
   getCities,
   getDistricts,
@@ -18,6 +19,7 @@ import type {
   BuildingClass,
   FaultSelection,
   PeriodMethod,
+  PeriodSource,
   SavedSpectrumRecord,
 } from '../../seismic/types/spectrum';
 import { listFrameRecords, loadFrameDraft } from '../../frame/storage/frameStorage';
@@ -44,9 +46,12 @@ import type {
 
 interface DynamicsParameterPanelProps {
   model: ShearBuildingModel;
+  projectName: string;
   totalModes: number;
   cumMassPctIncluded: number;
   onChangeModel: (updater: (prev: ShearBuildingModel) => ShearBuildingModel) => void;
+  onChangeProjectName: (nextName: string) => void;
+  onClearActiveRecord: () => void;
   onLoadPreset: (presetModel: ShearBuildingModel, presetName: string) => void;
   onToast: (msg: string) => void;
 }
@@ -137,9 +142,12 @@ const ClearableNumberInput: React.FC<ClearableNumberInputProps> = ({
 
 export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
   model,
+  projectName,
   totalModes,
   cumMassPctIncluded,
   onChangeModel,
+  onChangeProjectName,
+  onClearActiveRecord,
   onLoadPreset,
   onToast,
 }) => {
@@ -152,6 +160,14 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
   const [selectedMod01Id, setSelectedMod01Id] = useState<string>('__draft__');
   const [selectedMod03Id, setSelectedMod03Id] = useState<string>('__draft__');
   const [syncStoriesFrom01, setSyncStoriesFrom01] = useState<boolean>(true);
+  const [projectNameDraft, setProjectNameDraft] = useState<string>(projectName);
+  const [projectNameFocused, setProjectNameFocused] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!projectNameFocused) {
+      setProjectNameDraft(projectName);
+    }
+  }, [projectName, projectNameFocused]);
 
   useEffect(() => {
     listSpectrumRecords().then(setMod01Records).catch(() => {});
@@ -184,6 +200,47 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
   const fUnit = isTf ? 'tf' : 'kN';
   const kUnit = isTf ? 'tf/m' : 'kN/m';
   const fScale = isTf ? 1 / G_ACCEL : 1;
+
+  const totalHeightM = useMemo(
+    () => model.stories.reduce((acc, s) => acc + (Number(s.heightM) || 0), 0),
+    [model.stories]
+  );
+  const empiricalTaSec = useMemo(
+    () => calculateEmpiricalPeriod(Math.max(1, totalHeightM), model.spectrumConfig.periodMethod),
+    [totalHeightM, model.spectrumConfig.periodMethod]
+  );
+  const max14TaSec = useMemo(() => Number((empiricalTaSec * 1.4).toFixed(3)), [empiricalTaSec]);
+  const activeDynamicT1Basis: 'empirical' | 'max_14' = useMemo(() => {
+    if (model.spectrumConfig.dynamicT1Basis) return model.spectrumConfig.dynamicT1Basis;
+    if (model.spectrumConfig.mod01PeriodSource === 'max_14') return 'max_14';
+    const rawCustom = (model.spectrumConfig.customPeriod ?? '').trim();
+    const parsed = rawCustom ? Number(rawCustom) : NaN;
+    if (
+      model.spectrumConfig.mod01PeriodSource === undefined &&
+      model.spectrumConfig.staticPeriodMode === 'module01' &&
+      Number.isFinite(parsed) &&
+      Math.abs(parsed - max14TaSec) < 0.0015
+    ) {
+      return 'max_14';
+    }
+    return 'empirical';
+  }, [
+    model.spectrumConfig.dynamicT1Basis,
+    model.spectrumConfig.mod01PeriodSource,
+    model.spectrumConfig.staticPeriodMode,
+    model.spectrumConfig.customPeriod,
+    max14TaSec,
+  ]);
+  const activeMod01PeriodSource: PeriodSource = useMemo(() => {
+    if (model.spectrumConfig.mod01PeriodSource) return model.spectrumConfig.mod01PeriodSource;
+    const rawCustom = (model.spectrumConfig.customPeriod ?? '').trim();
+    const parsed = rawCustom ? Number(rawCustom) : NaN;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      if (Math.abs(parsed - max14TaSec) < 0.0015) return 'max_14';
+      return 'dynamic';
+    }
+    return 'empirical';
+  }, [model.spectrumConfig.mod01PeriodSource, model.spectrumConfig.customPeriod, max14TaSec]);
 
   const updateSpectrum = (patch: Partial<DynamicsSpectrumConfig>) => {
     onChangeModel((prev) => ({
@@ -277,6 +334,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
           syncStoriesFrom01
         )
       );
+      onClearActiveRecord();
       onToast(
         `已同步 01 號模組反應譜（${draft.input.city}${draft.input.district}）${
           syncStoriesFrom01 ? '、樓層高重與靜力基準（已切為 tf-m）' : '（已切為 tf-m）'
@@ -292,6 +350,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
     onChangeModel((prev) =>
       syncSpectrumFromModule01(prev, target.input, target.name, syncStoriesFrom01)
     );
+    onClearActiveRecord();
     onToast(
       `已從 01 號模組專案「${target.name}」同步參數${
         syncStoriesFrom01 ? '、樓層高重與靜力基準（已切為 tf-m）' : '（已切為 tf-m）'
@@ -316,6 +375,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
         return;
       }
       onChangeModel(() => res.model!);
+      onClearActiveRecord();
       onToast(res.message);
       return;
     }
@@ -330,6 +390,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
       return;
     }
     onChangeModel(() => res.model!);
+    onClearActiveRecord();
     onToast(res.message);
   };
 
@@ -363,6 +424,39 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
       <div className="p-4 space-y-4 max-h-[calc(100vh-190px)] overflow-y-auto">
         {subTab === 'building' && (
           <>
+            {/* Project Name */}
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                工程／專案名稱（計算書標題）
+              </span>
+              <input
+                type="text"
+                value={projectNameFocused ? projectNameDraft : projectName}
+                onFocus={() => {
+                  setProjectNameDraft(projectName);
+                  setProjectNameFocused(true);
+                }}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setProjectNameDraft(val);
+                  if (val.trim()) {
+                    onChangeProjectName(val);
+                  }
+                }}
+                onBlur={() => {
+                  setProjectNameFocused(false);
+                  const trimmed = projectNameDraft.trim();
+                  if (trimmed) {
+                    onChangeProjectName(trimmed);
+                  } else {
+                    setProjectNameDraft(projectName);
+                  }
+                }}
+                placeholder="輸入工程名稱…"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </label>
+
             {/* Cross-Module Bridge (01 + 03) */}
             <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5 dark:border-sky-900/70 dark:bg-sky-950/30">
               <div className="flex items-center gap-1.5 text-xs font-bold text-blue-900 dark:text-sky-200">
@@ -984,7 +1078,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
 
             <label className="block">
               <span className="font-semibold text-slate-700 dark:text-slate-300">
-                經驗基本週期公式（供 §3.3 靜力基準 V_d 用）
+                經驗基本週期公式（供 §3.2 調整係數 T₁ 與 §3.3 靜力基準 V_d 用）
               </span>
               <select
                 value={model.spectrumConfig.periodMethod}
@@ -1003,7 +1097,43 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
 
             <div className="space-y-1.5 pt-1">
               <span className="block font-semibold text-slate-700 dark:text-slate-300">
-                靜力基準 V_d 採計週期來源
+                §3.2 動力調整係數基本週期 T₁（採 01 號模組值）
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => updateSpectrum({ dynamicT1Basis: 'empirical' })}
+                  className={`rounded-lg border px-2 py-2 text-left text-[11px] font-semibold cursor-pointer ${
+                    activeDynamicT1Basis === 'empirical'
+                      ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-sky-500 dark:bg-sky-950/50 dark:text-sky-300'
+                      : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-400'
+                  }`}
+                >
+                  <div>經驗基本週期 T</div>
+                  <div className="mt-0.5 font-mono text-[10px] opacity-80">
+                    Ta = {empiricalTaSec.toFixed(3)} s
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateSpectrum({ dynamicT1Basis: 'max_14' })}
+                  className={`rounded-lg border px-2 py-2 text-left text-[11px] font-semibold cursor-pointer ${
+                    activeDynamicT1Basis === 'max_14'
+                      ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-sky-500 dark:bg-sky-950/50 dark:text-sky-300'
+                      : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-400'
+                  }`}
+                >
+                  <div>規範上限 1.4T</div>
+                  <div className="mt-0.5 font-mono text-[10px] opacity-80">
+                    1.4Ta = {max14TaSec.toFixed(3)} s
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-1">
+              <span className="block font-semibold text-slate-700 dark:text-slate-300">
+                01 靜力總橫力 V_d 採計週期來源（§3.3 標定基準）
               </span>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
@@ -1015,7 +1145,7 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                       : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-400'
                   }`}
                 >
-                  01 靜力週期 (Ta/自訂T)
+                  01 靜力週期 (T / 1.4T / 動力)
                 </button>
                 <button
                   type="button"
@@ -1030,24 +1160,60 @@ export const DynamicsParameterPanel: React.FC<DynamicsParameterPanelProps> = ({
                 </button>
               </div>
               {model.spectrumConfig.staticPeriodMode === 'module01' && (
-                <label className="block pt-1">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    01 自訂週期 T（秒，空白代表採經驗週期 Ta）
-                  </span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={model.spectrumConfig.customPeriod ?? ''}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      if (raw === '' || /^\d*\.?\d*$/.test(raw)) {
-                        updateSpectrum({ customPeriod: raw });
-                      }
-                    }}
-                    placeholder="留空採用經驗公式 Ta"
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
-                </label>
+                <div className="space-y-1.5 pt-1">
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'empirical', label: `經驗 T (${empiricalTaSec.toFixed(3)}s)` },
+                        { id: 'max_14', label: `1.4T (${max14TaSec.toFixed(3)}s)` },
+                        { id: 'dynamic', label: '動力週期' },
+                      ] as Array<{ id: PeriodSource; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          updateSpectrum({
+                            mod01PeriodSource: opt.id,
+                            ...(opt.id === 'empirical' || opt.id === 'max_14'
+                              ? { dynamicT1Basis: opt.id }
+                              : {}),
+                          })
+                        }
+                        className={`rounded-md border px-1.5 py-1.5 text-[10px] font-semibold cursor-pointer ${
+                          activeMod01PeriodSource === opt.id
+                            ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-sky-500 dark:bg-sky-950/50 dark:text-sky-300'
+                            : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-400'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {activeMod01PeriodSource === 'dynamic' && (
+                    <label className="block">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        01 動力週期 T（秒，依規範不得超過 1.4T = {max14TaSec.toFixed(3)} s）
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={model.spectrumConfig.customPeriod ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === '' || /^\d*\.?\d*$/.test(raw)) {
+                            updateSpectrum({
+                              mod01PeriodSource: 'dynamic',
+                              customPeriod: raw,
+                            });
+                          }
+                        }}
+                        placeholder={`輸入動力週期（上限 ${max14TaSec.toFixed(3)} s）`}
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                    </label>
+                  )}
+                </div>
               )}
             </div>
 

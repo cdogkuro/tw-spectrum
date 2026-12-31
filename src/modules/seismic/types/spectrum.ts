@@ -1,4 +1,5 @@
 export type PeriodMethod = 'steel' | 'concrete' | 'other';
+export type PeriodSource = 'empirical' | 'max_14' | 'dynamic';
 export type BuildingClass = '第一類' | '第二類' | '第三類' | '第四類';
 export type SpectrumDisplayMode = 'all' | 'both' | 'dbe' | 'mce';
 
@@ -69,7 +70,9 @@ export interface SpectrumInput {
   storyCount: number; // 地上樓層數 n（規範 2.11 / 2.15 節）
   customStories?: StoryInput[]; // 空陣列代表均勻分配層高與層重
   periodMethod: PeriodMethod;
-  customPeriod: string; // 空字串代表採用經驗公式基本週期
+  periodSource?: PeriodSource; // 選用之擬靜力分析週期：'empirical' (經驗基本週期 T)、'max_14' (1.4T 上限)、'dynamic' (動力週期，上限 1.4T)
+  customPeriod: string; // 動力週期輸入值（秒）
+  bypassPeriodCap?: boolean; // 供 §2.15 層間變位角檢核等特殊情境（不受 1.4T 上限限制）
   buildingClass: BuildingClass;
   alphaY: number;
   structuralSystemId: string;
@@ -266,7 +269,10 @@ export interface SpectrumResult {
   // 結構參數與週期
   buildingHeight: number;
   periodMethod: PeriodMethod;
+  periodSource: PeriodSource;
+  periodSourceLabel: string;
   empiricalPeriod: number;
+  rawDynamicPeriod: number | null;
   usedPeriod: number;
   isCustomPeriod: boolean;
   customPeriodExceedsLimit: boolean;

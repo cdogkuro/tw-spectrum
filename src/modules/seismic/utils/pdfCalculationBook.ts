@@ -672,7 +672,7 @@ export async function exportPdfCalculationBook(
       ['結構系統與韌性容量 R', `${res.structuralSystemLabel}（R = ${res.R.toFixed(2)}）`, res.heightLimit ? `高度上限 ${res.heightLimit} m${res.heightExceedsLimit ? '（已超限）' : ''}` : '無高度限制（表 1-3）'],
       ['起始降伏地震力放大倍數 αy', res.alphaY.toFixed(2), '規範第 2.2 節（極限鋼構 1.2 / RC 1.5 / 容許 1.0）'],
       ['有效阻尼比 ξ', `${res.dampingRatio.toFixed(1)}%`, `阻尼修正 Bs = ${res.bs.toFixed(2)}、B1 = ${res.b1.toFixed(2)}（表 3-1）`],
-      ['週期計算方式', PERIOD_METHOD_LABELS[res.periodMethod], res.isCustomPeriod ? `自訂週期（上限 1.4T = ${res.maxAllowedPeriod.toFixed(3)} s）` : '採用經驗公式週期'],
+      ['週期計算方式', PERIOD_METHOD_LABELS[res.periodMethod], `${res.periodSourceLabel}（上限 1.4T = ${res.maxAllowedPeriod.toFixed(3)} s）`],
     ],
     { colWidths: [28, 34, 38], monoCols: [1] }
   );
@@ -746,7 +746,7 @@ export async function exportPdfCalculationBook(
     [
       `經驗公式週期 T_emp = ${res.empiricalPeriod.toFixed(3)} sec（${PERIOD_METHOD_LABELS[res.periodMethod]}，hn = ${res.buildingHeight.toFixed(2)} m）`,
       `動力分析週期上限 1.4 × T_emp = ${res.maxAllowedPeriod.toFixed(3)} sec`,
-      `本案採用週期 T = ${res.usedPeriod.toFixed(3)} sec（${res.isCustomPeriod ? '自訂輸入週期' : '採用經驗公式週期'}${res.customPeriodExceedsLimit ? ' · 已達 1.4T 上限' : ''}）`,
+      `本案採用週期 T = ${res.usedPeriod.toFixed(3)} sec（${res.periodSourceLabel}）`,
     ],
     'slate'
   );

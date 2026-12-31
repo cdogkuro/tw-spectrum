@@ -1,7 +1,11 @@
 import type { FrameModel } from '../../frame/types/frame';
-import type { SpectrumInput } from '../../seismic/types/spectrum';
+import type { PeriodSource, SpectrumInput } from '../../seismic/types/spectrum';
 import { G_ACCEL, MAX_DYNAMICS_STORIES } from './dynamicsSolver';
-import type { ShearBuildingModel, StoryDynamicsInput } from '../types/dynamics';
+import type {
+  DynamicT1PeriodBasis,
+  ShearBuildingModel,
+  StoryDynamicsInput,
+} from '../types/dynamics';
 
 /**
  * 串聯 01 號模組（台灣耐震設計反應譜）：
@@ -78,8 +82,27 @@ export function syncSpectrumFromModule01(
     nextStories = builtStories;
   }
 
+  const trimmedSource = sourceName.trim();
+  const locText = `${seismicInput.city}${seismicInput.district}`.trim();
+  const syncedTitle =
+    trimmedSource && trimmedSource !== '01 號模組目前設定'
+      ? trimmedSource
+      : locText
+        ? `${nextStories.length}F ${locText} 剪力屋架動力分析`
+        : `${nextStories.length}F 剪力屋架動力分析`;
+
+  const parsedSeismicCustomT = (seismicInput.customPeriod ?? '').trim()
+    ? Number(seismicInput.customPeriod)
+    : NaN;
+  const effectiveMod01PeriodSource: PeriodSource =
+    seismicInput.periodSource ??
+    (Number.isFinite(parsedSeismicCustomT) && parsedSeismicCustomT > 0 ? 'dynamic' : 'empirical');
+  const syncedDynamicT1Basis: DynamicT1PeriodBasis =
+    effectiveMod01PeriodSource === 'max_14' ? 'max_14' : 'empirical';
+
   return {
     ...currentModel,
+    title: syncedTitle,
     // 01 號模組採用 tf 單位，同步時自動切換為 tf-m 讓靜力基底剪力可直接對照
     unitSystem: 'tf-m',
     stories: nextStories,
@@ -101,7 +124,10 @@ export function syncSpectrumFromModule01(
       alphaY: seismicInput.alphaY,
       dampingPct: seismicInput.dampingRatio || 5,
       periodMethod: seismicInput.periodMethod,
-      customPeriod: seismicInput.customPeriod ?? '',
+      mod01PeriodSource: effectiveMod01PeriodSource,
+      dynamicT1Basis: syncedDynamicT1Basis,
+      customPeriod:
+        effectiveMod01PeriodSource === 'dynamic' ? (seismicInput.customPeriod ?? '') : '',
       staticPeriodMode: 'module01',
       includeModesCount: Math.min(
         nextStories.length,

@@ -951,7 +951,7 @@ export const SeismicModule: React.FC<SeismicModuleProps> = ({
                             symbol: 'T',
                             label: '採用基本振動週期',
                             value: `${result.usedPeriod.toFixed(3)} sec`,
-                            note: `${result.isCustomPeriod ? '自訂週期' : '經驗公式'}（經驗值 ${result.empiricalPeriod.toFixed(3)}s · 上限 1.4T = ${result.maxAllowedPeriod.toFixed(3)}s）`,
+                            note: `${result.periodSourceLabel}（經驗值 ${result.empiricalPeriod.toFixed(3)}s · 上限 1.4T = ${result.maxAllowedPeriod.toFixed(3)}s）`,
                           },
                           {
                             symbol: 'T0D / T0M',

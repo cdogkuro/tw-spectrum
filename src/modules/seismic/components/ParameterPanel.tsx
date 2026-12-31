@@ -603,47 +603,119 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
           </div>
         </div>
 
-        {/* Empirical Period & Custom Period */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <div className="space-y-1">
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              經驗基本週期 T (s)
+        {/* Period Selection for Pseudo-Static Seismic Analysis (§2.5) */}
+        <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              擬靜力分析採計週期（規範 2.5 節）
             </span>
-            <div className="flex min-h-[40px] items-center rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-sm tabular-nums text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
-              {result.empiricalPeriod.toFixed(3)}
-            </div>
+            <span className="font-mono text-[11px] font-semibold text-blue-700 dark:text-sky-400">
+              採用 {result.usedPeriod.toFixed(3)}s
+            </span>
           </div>
 
-          <label className="block space-y-1">
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => onChange({ ...input, periodSource: 'empirical' })}
+              className={`flex flex-col items-start rounded-lg border px-2 py-2 text-left transition-colors cursor-pointer ${
+                result.periodSource === 'empirical'
+                  ? 'border-blue-600 bg-blue-50/90 text-blue-900 dark:border-sky-400 dark:bg-sky-950/60 dark:text-sky-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <span className="text-[11px] font-medium">經驗基本週期 T</span>
+              <span className="mt-0.5 font-mono text-sm font-bold tabular-nums">
+                {result.empiricalPeriod.toFixed(3)}s
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChange({ ...input, periodSource: 'max_14' })}
+              className={`flex flex-col items-start rounded-lg border px-2 py-2 text-left transition-colors cursor-pointer ${
+                result.periodSource === 'max_14'
+                  ? 'border-blue-600 bg-blue-50/90 text-blue-900 dark:border-sky-400 dark:bg-sky-950/60 dark:text-sky-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <span className="text-[11px] font-medium">規範上限 1.4T</span>
+              <span className="mt-0.5 font-mono text-sm font-bold tabular-nums">
+                {result.maxAllowedPeriod.toFixed(3)}s
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChange({ ...input, periodSource: 'dynamic' })}
+              className={`flex flex-col items-start rounded-lg border px-2 py-2 text-left transition-colors cursor-pointer ${
+                result.periodSource === 'dynamic'
+                  ? 'border-blue-600 bg-blue-50/90 text-blue-900 dark:border-sky-400 dark:bg-sky-950/60 dark:text-sky-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <span className="text-[11px] font-medium">動力週期</span>
+              <span className="mt-0.5 font-mono text-sm font-bold tabular-nums">
+                {result.rawDynamicPeriod !== null
+                  ? `${Math.min(result.rawDynamicPeriod, result.maxAllowedPeriod).toFixed(3)}s`
+                  : '未輸入'}
+              </span>
+            </button>
+          </div>
+
+          <label className="block space-y-1 pt-0.5">
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              自訂週期（上限 {result.maxAllowedPeriod.toFixed(3)}s）
+              動力週期輸入（不可超過 1.4T = {result.maxAllowedPeriod.toFixed(3)}s）
             </span>
             <input
               type="text"
               inputMode="decimal"
-              placeholder="選填覆寫"
+              placeholder={`輸入動力週期 (s)，上限 ${result.maxAllowedPeriod.toFixed(3)}s`}
               value={input.customPeriod}
+              onFocus={() => {
+                if (input.customPeriod.trim()) {
+                  onChange({ ...input, periodSource: 'dynamic' });
+                }
+              }}
               onChange={(e) => {
                 const raw = e.target.value;
                 if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
-                onChange({ ...input, customPeriod: raw });
+                onChange({
+                  ...input,
+                  customPeriod: raw,
+                  periodSource: raw.trim()
+                    ? 'dynamic'
+                    : input.periodSource === 'dynamic'
+                      ? 'empirical'
+                      : input.periodSource,
+                });
               }}
-              className={`min-h-[40px] w-full rounded-lg border px-3 font-mono text-sm tabular-nums focus:outline-none ${
-                result.customPeriodExceedsLimit
-                  ? 'border-rose-500 bg-rose-50 text-rose-800 dark:border-rose-500 dark:bg-rose-950/50 dark:text-rose-200'
-                  : 'border-slate-300 bg-white text-slate-900 focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
+              className={`min-h-[38px] w-full rounded-lg border px-3 font-mono text-sm tabular-nums focus:outline-none ${
+                result.periodSource === 'dynamic' && result.customPeriodExceedsLimit
+                  ? 'border-amber-500 bg-amber-50/70 text-amber-900 dark:border-amber-500 dark:bg-amber-950/50 dark:text-amber-200'
+                  : result.periodSource === 'dynamic'
+                    ? 'border-blue-500 bg-white text-slate-900 focus:border-blue-600 dark:border-sky-500 dark:bg-slate-950 dark:text-slate-100'
+                    : 'border-slate-300 bg-white text-slate-900 focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
               }`}
             />
           </label>
         </div>
 
-        {result.customPeriodExceedsLimit && (
-          <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-200">
+        {result.periodSource === 'dynamic' && result.customPeriodExceedsLimit && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>
-              自訂週期超過規範上限 1.4T（{result.maxAllowedPeriod.toFixed(3)} sec），請依規範檢核分析週期。
+              輸入動力週期 {result.rawDynamicPeriod?.toFixed(3)} sec 超過規範上限 1.4T（
+              {result.maxAllowedPeriod.toFixed(3)} sec），已依規範自動採 1.4T ={' '}
+              {result.maxAllowedPeriod.toFixed(3)} sec 計算。
             </span>
           </div>
+        )}
+
+        {result.periodSource === 'dynamic' && result.rawDynamicPeriod === null && (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            請於上方輸入動力週期；未輸入前暫以經驗基本週期 T = {result.empiricalPeriod.toFixed(3)}s 計算。
+          </p>
         )}
 
         {/* Building Class (I) & alpha_y */}
