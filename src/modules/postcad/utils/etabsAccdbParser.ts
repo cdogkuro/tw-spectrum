@@ -2,12 +2,16 @@ import { Buffer } from 'buffer';
 import MDBReader from 'mdb-reader';
 import {
   CaseResults,
+  EtabsBeamDesignRecord,
+  EtabsColumnDesignRecord,
+  EtabsGridLineDef,
   ForceStation,
   FrameDef,
   FrameForceResult,
   LoadCaseCategory,
   LoadCaseDef,
   MemberType,
+  MidasMaterialSummary,
   ModalMode,
   NodeDef,
   NodeDisplacement,
@@ -16,6 +20,7 @@ import {
   StructuralModel,
   WallDef,
 } from '../types/structural';
+import { normalizeModelColumnStories } from './storyConvention';
 
 // Ensure Buffer is globally available for mdb-reader browser decompression
 if (typeof globalThis !== 'undefined' && !(globalThis as unknown as { Buffer?: typeof Buffer }).Buffer) {
@@ -122,10 +127,15 @@ export interface AccdbInspection {
   detectedUnits: EtabsUnitSystem;
   detectedUnitNote: string;
   availableCases: string[];
+  /** Recommended cases to pre-select (all non-modal cases, prioritizing design combinations) */
+  recommendedCases: string[];
   hasExactGeometry: boolean;
   hasAnyForces: boolean;
   hasWalls: boolean;
+  hasConcreteDesign: boolean;
   etabsVersionHint?: string;
+  designCodeHint?: string;
+  materialSummaryHint?: string;
 }
 
 export interface AccdbParseDiagnostics {
@@ -135,6 +145,10 @@ export interface AccdbParseDiagnostics {
   columnCount: number;
   braceCount: number;
   wallCount: number;
+  gridLineCount: number;
+  restraintCount: number;
+  etabsDesignBeamCount: number;
+  etabsDesignColumnCount: number;
   skippedMissingNode: number;
   skippedZeroLength: number;
   zMinM: number;
@@ -381,8 +395,9 @@ function parseUnitString(text: string): EtabsUnitSystem | null {
 function detectUnitSystemAndVersion(
   reader: MDBReader,
   tableNames: string[]
-): { unit: EtabsUnitSystem; note: string; version?: string } {
+): { unit: EtabsUnitSystem; note: string; version?: string; concCode?: string } {
   let version: string | undefined;
+  let concCode: string | undefined;
 
   const progTbl = findTableName(tableNames, ['Program Control', 'Active Units', 'Database Units']);
   const rows = readTableRows(reader, progTbl);
@@ -392,6 +407,8 @@ function detectUnitSystemAndVersion(
     if (verStr || progName) {
       version = [progName, verStr].filter(Boolean).join(' ').trim();
     }
+    const cfCode = getStr(r, ['ConcFrmCode', 'Concrete Frame Code']);
+    if (cfCode) concCode = cfCode;
 
     const currUnits = getStr(r, ['CurrUnits', 'Current Units', 'Units', 'Database Units']);
     if (currUnits) {
@@ -401,6 +418,7 @@ function detectUnitSystemAndVersion(
           unit: parsed,
           note: `由 Program Control 自動偵測：${currUnits} → ${ETABS_UNIT_SYSTEMS[parsed].label}`,
           version,
+          concCode,
         };
       }
     }
@@ -414,6 +432,7 @@ function detectUnitSystemAndVersion(
           unit: parsed,
           note: `由資料庫單位表自動偵測：${forceU}, ${lenU}`,
           version,
+          concCode,
         };
       }
     }
@@ -436,6 +455,7 @@ function detectUnitSystemAndVersion(
         unit: 'kN_mm',
         note: `依樓層高度數值（中位數 ${med}）推斷長度單位為 mm，若力單位不同請手動調整`,
         version,
+        concCode,
       };
     }
     if (med >= 150) {
@@ -443,6 +463,7 @@ function detectUnitSystemAndVersion(
         unit: 'tf_cm',
         note: `依樓層高度數值（中位數 ${med}）推斷長度單位為 cm，若力單位不同請手動調整`,
         version,
+        concCode,
       };
     }
   }
@@ -451,7 +472,40 @@ function detectUnitSystemAndVersion(
     unit: 'tf_m',
     note: '未偵測到 Program Control 單位表，預設為 tf, m（若尺寸異常請核對 ETABS 匯出單位並切換）',
     version,
+    concCode,
   };
+}
+
+/** Infer concrete f'c (kgf/cm²) from a Taiwanese ETABS material name such as BEAM280 / SBEAM280 / COL350 / OTHER280 */
+function inferFcFromMaterialName(matName: string): number | undefined {
+  const m = matName.match(/(?:BEAM|SBEAM|COL|CONC|SLAB|WALL|SHELL|OTHER|FC|B|C|W)\D*(\d{3})(?!\d)/i);
+  if (!m) return undefined;
+  const val = parseInt(m[1], 10);
+  return val >= 140 && val <= 900 ? val : undefined;
+}
+
+/** Parse numeric percentage or ratio string such as "1.34 %" -> 1.34 */
+function parseRebarRatioPercent(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw > 0 ? Number((raw <= 0.12 ? raw * 100 : raw).toFixed(2)) : undefined;
+  }
+  if (typeof raw === 'string') {
+    const m = raw.match(/([\d.]+)\s*%/);
+    if (m) {
+      const v = parseFloat(m[1]);
+      return Number.isFinite(v) && v > 0 ? Number(v.toFixed(2)) : undefined;
+    }
+  }
+  return undefined;
+}
+
+function isTruthyFlag(val: unknown): boolean {
+  if (val === true || val === 1) return true;
+  if (typeof val === 'string') {
+    const s = val.trim().toLowerCase();
+    return s === 'yes' || s === 'true' || s === '1';
+  }
+  return false;
 }
 
 function createReaderFromBytes(bytes: ArrayBuffer): MDBReader {
@@ -474,16 +528,31 @@ export function inspectEtabsAccdb(bytes: ArrayBuffer, fileName: string): AccdbIn
 
   const roleMap: Array<[string, string[]]> = [
     ['程式與單位 (Program)', ['Program Control', 'Active Units', 'Database Units']],
-    ['樓層定義 (Stories)', ['Story Definitions', 'Story Data', 'Tower and Base Story Definitions']],
+    ['樓層定義 (Stories)', ['Story Definitions', 'Story Data']],
+    ['基底高程 (Base Elev)', ['Tower and Base Story Definitions']],
+    ['結構軸線 (Grid Lines)', ['Grid Definitions - Grid Lines']],
+    ['混凝土材料 (Concrete)', ['Material Properties - Concrete Data']],
+    ['鋼筋材料 (Rebar Mat)', ['Material Properties - Rebar Data']],
     ['節點幾何 (Point Conn)', ['Point Object Connectivity', 'Point Coordinates']],
     ['節點座標 (Joint Coord)', ['Joint Coordinates', 'Objects and Elements - Joints']],
+    ['支承束制 (Restraints)', ['Joint Assignments - Restraints']],
     ['梁構件幾何 (Beams)', ['Beam Object Connectivity']],
     ['柱構件幾何 (Columns)', ['Column Object Connectivity']],
     ['斜撐幾何 (Braces)', ['Brace Object Connectivity']],
     ['桿件幾何總表 (Frames)', ['Frame Object Connectivity', 'Objects and Elements - Frames']],
     ['剪力牆幾何 (Walls)', ['Wall Object Connectivity', 'Area Object Connectivity', 'Objects and Elements - Areas']],
     ['構件斷面指定 (Sections)', ['Frame Assignments - Section Properties', 'Frame Section Assignments', 'Frame Assignments - Summary']],
+    ['端點鉸接 (Releases)', ['Frame Assignments - Releases and Partial Fixity']],
     ['矩形混凝土斷面 (RC Sec)', ['Frame Section Property Definitions - Concrete Rectangular', 'Frame Section Property Definitions - Summary']],
+    ['梁配筋參數 (Beam Reinf)', ['Frame Section Property Definitions - Concrete Beam Reinforcing']],
+    ['柱配筋參數 (Col Reinf)', ['Frame Section Property Definitions - Concrete Column Reinforcing']],
+    ['梁設計結果 (Beam Design)', ['Concrete Beam Design Summary']],
+    ['梁彎矩包絡 (Beam Flex)', ['Concrete Beam Flexure Envelope']],
+    ['梁剪力包絡 (Beam Shear)', ['Concrete Beam Shear Envelope']],
+    ['柱設計結果 (Col Design)', ['Concrete Column Design Summary']],
+    ['柱雙軸包絡 (Col PMM)', ['Concrete Column PMM Envelope']],
+    ['柱剪力包絡 (Col Shear)', ['Concrete Column Shear Envelope']],
+    ['接頭檢核 (Joint Design)', ['Concrete Joint Design Summary', 'Concrete Joint Envelope']],
     ['梁桿件內力 (Beam Forces)', ['Element Forces - Beams']],
     ['柱桿件內力 (Column Forces)', ['Element Forces - Columns']],
     ['斜撐內力 (Brace Forces)', ['Element Forces - Braces']],
@@ -539,7 +608,7 @@ export function inspectEtabsAccdb(bytes: ArrayBuffer, fileName: string): AccdbIn
     }
   }
 
-  const { unit, note, version } = detectUnitSystemAndVersion(reader, allTableNames);
+  const { unit, note, version, concCode } = detectUnitSystemAndVersion(reader, allTableNames);
 
   const hasPoints = Boolean(
     findTableName(allTableNames, [
@@ -575,6 +644,62 @@ export function inspectEtabsAccdb(bytes: ArrayBuffer, fileName: string): AccdbIn
       'Story Forces',
     ])
   );
+  const hasConcreteDesign = Boolean(
+    findTableName(allTableNames, [
+      'Concrete Beam Design Summary',
+      'Concrete Beam Flexure Envelope',
+      'Concrete Column Design Summary',
+      'Concrete Column PMM Envelope',
+    ])
+  );
+
+  // Recommend all non-modal cases (putting design combinations first if user trims manually)
+  const availableCases = Array.from(caseSet);
+  const nonModalCases = availableCases.filter((c) => inferLoadCaseCategory(c) !== 'modal');
+  const recommendedCases = nonModalCases.length > 0 ? nonModalCases : availableCases;
+
+  // Quick concrete / rebar material preview hint
+  const ufPreview = ETABS_UNIT_SYSTEMS[unit];
+  const stressPreview = ((ufPreview.forceToKn / 9.80665) * 1000) / Math.pow(ufPreview.lengthToM * 100, 2);
+  const matListTbl = findTableName(allTableNames, ['Material List by Object Type']);
+  const concDataTbl = findTableName(allTableNames, ['Material Properties - Concrete Data']);
+  const rebarDataTbl = findTableName(allTableNames, ['Material Properties - Rebar Data']);
+  const fcHintMap = new Map<string, number>();
+  for (const r of readTableRows(reader, concDataTbl)) {
+    if (isUnitMetaRow(r)) continue;
+    const mn = getStr(r, ['Material', 'Name']);
+    const fcRaw = getNumStrict(r, ['Fc', "f'c"]);
+    if (mn && fcRaw !== null) {
+      const fcVal = Math.round(fcRaw * stressPreview);
+      if (fcVal >= 140 && fcVal <= 1200) fcHintMap.set(mn, fcVal);
+    }
+  }
+  const usedFcSet = new Set<number>();
+  for (const r of readTableRows(reader, matListTbl)) {
+    if (isUnitMetaRow(r)) continue;
+    const objType = getStr(r, ['Object Type']).toLowerCase();
+    const mn = getStr(r, ['Material']);
+    if (!mn || (!objType.includes('beam') && !objType.includes('col'))) continue;
+    const fc = fcHintMap.get(mn) ?? inferFcFromMaterialName(mn);
+    if (fc) usedFcSet.add(fc);
+  }
+  const fyHintVals: number[] = [];
+  for (const r of readTableRows(reader, rebarDataTbl)) {
+    if (isUnitMetaRow(r)) continue;
+    const fyRaw = getNumStrict(r, ['Fy']);
+    if (fyRaw !== null) {
+      const fyVal = Math.round(fyRaw * stressPreview);
+      if (fyVal >= 2400 && fyVal <= 8500) fyHintVals.push(fyVal);
+    }
+  }
+  const fcLabel =
+    usedFcSet.size > 0
+      ? `f'c=${Array.from(usedFcSet).sort((a, b) => a - b).join('/')}`
+      : '';
+  const fyLabel = fyHintVals.length > 0 ? `fy=${Math.round(fyHintVals[fyHintVals.length - 1])}` : '';
+  const materialSummaryHint = [fcLabel, fyLabel].filter(Boolean).join(' · ')
+    ? `${[fcLabel, fyLabel].filter(Boolean).join(' · ')} kgf/cm²`
+    : undefined;
 
   return {
     fileName,
@@ -583,11 +708,15 @@ export function inspectEtabsAccdb(bytes: ArrayBuffer, fileName: string): AccdbIn
     detectedTables,
     detectedUnits: unit,
     detectedUnitNote: note,
-    availableCases: Array.from(caseSet),
+    availableCases,
+    recommendedCases,
     hasExactGeometry: hasPoints && (hasConn || hasWalls),
     hasAnyForces,
     hasWalls,
+    hasConcreteDesign,
     etabsVersionHint: version,
+    designCodeHint: concCode,
+    materialSummaryHint,
   };
 }
 
@@ -604,7 +733,20 @@ export function parseEtabsAccdbToModel(
   const reader = createReaderFromBytes(bytes);
   const allTables = reader.getTableNames();
   const uf = ETABS_UNIT_SYSTEMS[unitSystem];
+  const lenToCm = uf.lengthToM * 100;
+  const areaToCm2 = lenToCm * lenToCm;
+  const areaPerLenToCm2PerCm = lenToCm;
+  const stressToKgfCm2 = ((uf.forceToKn / 9.80665) * 1000) / areaToCm2;
   const warnings: string[] = [];
+
+  const { version: etabsVersionDetected, concCode: concDesignCode } = detectUnitSystemAndVersion(
+    reader,
+    allTables
+  );
+  const projInfoRows = readTableRows(reader, findTableName(allTables, ['Project Information'])).filter(
+    (r) => !isUnitMetaRow(r)
+  );
+  const projectModelName = projInfoRows.length > 0 ? getStr(projInfoRows[0], ['Model Name', 'Project Name']) : '';
 
   // Read Element Forces / Drifts early (also helps discover stories & labels when needed)
   const beamForceRows = readTableRows(reader, findTableName(allTables, ['Element Forces - Beams'])).filter(
@@ -635,12 +777,8 @@ export function parseEtabsAccdbToModel(
     (r) => !isUnitMetaRow(r)
   );
 
-  // 1. Read Stories & optional BASE elevation
-  const storyTbl = findTableName(allTables, [
-    'Story Definitions',
-    'Story Data',
-    'Tower and Base Story Definitions',
-  ]);
+  // 1. Read Stories & optional BASE elevation (including ETABS v21–v23 "BSElev" column!)
+  const storyTbl = findTableName(allTables, ['Story Definitions', 'Story Data']);
   const storyRows = readTableRows(reader, storyTbl).filter((r) => !isUnitMetaRow(r));
   const storiesRaw: StoryDef[] = [];
   let explicitBaseElev: number | null = null;
@@ -648,7 +786,7 @@ export function parseEtabsAccdbToModel(
   for (const r of storyRows) {
     const name = getStr(r, ['Name', 'Story', 'StoryName']);
     if (!name) continue;
-    const elevVal = getNumStrict(r, ['Elevation', 'Elev', 'Z', 'Base Elevation', 'BaseElev']);
+    const elevVal = getNumStrict(r, ['Elevation', 'Elev', 'Z', 'BSElev', 'Base Elevation', 'BaseElev']);
     if (name.toUpperCase() === 'BASE') {
       if (elevVal !== null) explicitBaseElev = elevVal * uf.lengthToM;
       continue;
@@ -662,12 +800,13 @@ export function parseEtabsAccdbToModel(
     });
   }
 
-  // Also check Tower and Base Story Definitions specifically for Base Elevation if not yet found
+  // Always check Tower and Base Story Definitions specifically for BSElev / Base Elevation!
   if (explicitBaseElev === null) {
     const towerTbl = findTableName(allTables, ['Tower and Base Story Definitions']);
     if (towerTbl && towerTbl !== storyTbl) {
       for (const r of readTableRows(reader, towerTbl)) {
-        const be = getNumStrict(r, ['Base Elevation', 'BaseElev', 'Elevation']);
+        if (isUnitMetaRow(r)) continue;
+        const be = getNumStrict(r, ['BSElev', 'BS Elev', 'Base Elevation', 'BaseElev', 'Elevation']);
         if (be !== null) {
           explicitBaseElev = be * uf.lengthToM;
           break;
@@ -792,7 +931,26 @@ export function parseEtabsAccdbToModel(
   const hasRealNodes = nodes.length > 0 && Number.isFinite(minNodeZ);
   const anchorBaseZ = explicitBaseElev !== null ? explicitBaseElev : hasRealNodes ? minNodeZ : 0;
 
-  // Normalize stories (ETABS Story Definitions lists Roof top-down; anchor to baseZ!)
+  // Build per-story median Z map from actual Point Object Connectivity nodes so Story elevations match geometry 100%
+  const storyNodeZs = new Map<string, number[]>();
+  for (const n of nodes) {
+    if (!n.story) continue;
+    const key = n.story.trim().toUpperCase();
+    let list = storyNodeZs.get(key);
+    if (!list) {
+      list = [];
+      storyNodeZs.set(key, list);
+    }
+    list.push(n.z);
+  }
+  const getMedianStoryNodeZ = (storyName: string): number | null => {
+    const zs = storyNodeZs.get(storyName.trim().toUpperCase());
+    if (!zs || zs.length === 0) return null;
+    const sorted = [...zs].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  };
+
+  // Normalize stories (ETABS Story Definitions lists Roof top-down; anchor to BSElev and verify with real node Z!)
   let stories: StoryDef[] = [];
   if (storiesRaw.length > 0) {
     const hasElevs = storiesRaw.every((s) => !Number.isNaN(s.elevation));
@@ -800,10 +958,24 @@ export function parseEtabsAccdbToModel(
       stories = [...storiesRaw].sort((a, b) => a.elevation - b.elevation);
     } else {
       const bottomUp = [...storiesRaw].reverse();
-      let accum = anchorBaseZ;
+      // If BSElev was missing, anchor bottom story directly to its real node median Z (if available)
+      let startBaseZ = anchorBaseZ;
+      if (explicitBaseElev === null) {
+        const lowestNodeZ = getMedianStoryNodeZ(bottomUp[0].name);
+        if (lowestNodeZ !== null) {
+          startBaseZ = lowestNodeZ - bottomUp[0].height;
+        }
+      }
+      let accum = startBaseZ;
       stories = bottomUp.map((s) => {
         accum += s.height;
-        return { ...s, elevation: Number(accum.toFixed(3)) };
+        const exactNodeZ = getMedianStoryNodeZ(s.name);
+        const resolvedElev =
+          exactNodeZ !== null && Math.abs(exactNodeZ - accum) > 0.02
+            ? exactNodeZ
+            : accum;
+        accum = resolvedElev;
+        return { ...s, elevation: Number(resolvedElev.toFixed(3)) };
       });
     }
   } else if (hasRealNodes) {
@@ -869,12 +1041,175 @@ export function parseEtabsAccdbToModel(
     return best;
   };
 
+  // Read explicit Joint Assignments - Restraints so only actual restrained column bases are marked as supports
+  const restrainedNodeIds = new Set<string>();
+  const restraintTbl = findTableName(allTables, ['Joint Assignments - Restraints']);
+  if (restraintTbl) {
+    for (const r of readTableRows(reader, restraintTbl)) {
+      if (isUnitMetaRow(r)) continue;
+      const hasAnyRestraint =
+        isTruthyFlag(getField(r, ['UX', 'U1'])) ||
+        isTruthyFlag(getField(r, ['UY', 'U2'])) ||
+        isTruthyFlag(getField(r, ['UZ', 'U3'])) ||
+        isTruthyFlag(getField(r, ['RX', 'R1'])) ||
+        isTruthyFlag(getField(r, ['RY', 'R2'])) ||
+        isTruthyFlag(getField(r, ['RZ', 'R3']));
+      if (!hasAnyRestraint) continue;
+      const uid = getStr(r, ['UniqueName', 'Unique Name', 'Name']);
+      const story = getStr(r, ['Story']);
+      const label = getStr(r, ['Label', 'Joint', 'Point']);
+      const matched =
+        (uid ? nodeMap.get(uid) || nodeAliasMap.get(uid) : undefined) ||
+        (story && label ? nodeAliasMap.get(`${story}::${label}`) || nodeAliasMap.get(`${story}-${label}`) : undefined) ||
+        (label ? nodeAliasMap.get(label) : undefined);
+      if (matched) restrainedNodeIds.add(matched.id);
+    }
+  }
+
   // Fill missing node.story & accurately mark base supports
   for (const n of nodes) {
     if (!n.story) {
       n.story = inferStoryFromZ(n.z, true);
     }
-    n.isSupport = n.story.toUpperCase() === 'BASE' || (hasRealNodes && Math.abs(n.z - minNodeZ) < 0.18);
+    if (restrainedNodeIds.size > 0) {
+      n.isSupport = restrainedNodeIds.has(n.id);
+    } else {
+      n.isSupport = n.story.toUpperCase() === 'BASE' || (hasRealNodes && Math.abs(n.z - minNodeZ) < 0.18);
+    }
+  }
+
+  // 2B. Parse Grid Definitions - Grid Lines (real ETABS X/Y axis labels & coordinates)
+  const etabsGridLines: EtabsGridLineDef[] = [];
+  const seenGridKey = new Set<string>();
+  const gridTbl = findTableName(allTables, ['Grid Definitions - Grid Lines']);
+  if (gridTbl) {
+    for (const r of readTableRows(reader, gridTbl)) {
+      if (isUnitMetaRow(r)) continue;
+      const vis = getStr(r, ['Visible']).toLowerCase();
+      if (vis === 'no' || vis === 'false') continue;
+      const lineType = getStr(r, ['Grid Line Type', 'LineType', 'Direction']).toUpperCase();
+      const id = getStr(r, ['ID', 'GridID', 'Name']);
+      const ordRaw = getNumStrict(r, ['Ordinate', 'Coord', 'Location']);
+      if (!id || ordRaw === null) continue;
+      const direction: 'X' | 'Y' | null = lineType.startsWith('X')
+        ? 'X'
+        : lineType.startsWith('Y')
+          ? 'Y'
+          : null;
+      if (!direction) continue;
+      const key = `${direction}::${id}`;
+      if (seenGridKey.has(key)) continue;
+      seenGridKey.add(key);
+      etabsGridLines.push({
+        id,
+        direction,
+        coord: Number((ordRaw * uf.lengthToM).toFixed(4)),
+      });
+    }
+  }
+
+  // 2C. Parse Concrete & Rebar Material Properties (f'c, fy, fys in kgf/cm²) + Beam/Column Reinforcing Covers
+  const concreteFcByMat = new Map<string, number>();
+  const concDataTbl = findTableName(allTables, ['Material Properties - Concrete Data']);
+  if (concDataTbl) {
+    for (const r of readTableRows(reader, concDataTbl)) {
+      if (isUnitMetaRow(r)) continue;
+      const mat = getStr(r, ['Material', 'Name']);
+      const fcRaw = getNumStrict(r, ['Fc', "f'c"]);
+      if (!mat || fcRaw === null) continue;
+      const fcKgf = Math.round(fcRaw * stressToKgfCm2);
+      if (fcKgf >= 140 && fcKgf <= 1200) {
+        concreteFcByMat.set(mat, fcKgf);
+      }
+    }
+  }
+
+  const rebarFyByMat = new Map<string, number>();
+  const rebarDataTbl = findTableName(allTables, ['Material Properties - Rebar Data']);
+  if (rebarDataTbl) {
+    for (const r of readTableRows(reader, rebarDataTbl)) {
+      if (isUnitMetaRow(r)) continue;
+      const mat = getStr(r, ['Material', 'Name']);
+      const fyRaw = getNumStrict(r, ['Fy']);
+      if (!mat || fyRaw === null) continue;
+      const fyKgf = Math.round(fyRaw * stressToKgfCm2);
+      if (fyKgf >= 2400 && fyKgf <= 8500) {
+        rebarFyByMat.set(mat, fyKgf);
+      }
+    }
+  }
+  const defaultRebarFy =
+    rebarFyByMat.get('RMAT') ??
+    Array.from(rebarFyByMat.values()).find((v) => v >= 2800 && v <= 5600) ??
+    undefined;
+
+  const sectionReinfMap = new Map<
+    string,
+    { fyKgfCm2?: number; fysKgfCm2?: number; coverCm?: number; mainMat?: string; tieMat?: string }
+  >();
+  const beamReinfTbl = findTableName(allTables, [
+    'Frame Section Property Definitions - Concrete Beam Reinforcing',
+  ]);
+  if (beamReinfTbl) {
+    for (const r of readTableRows(reader, beamReinfTbl)) {
+      if (isUnitMetaRow(r)) continue;
+      const name = getStr(r, ['Name', 'Section']);
+      if (!name) continue;
+      const longMat = getStr(r, ['Longitudinal Bar Material', 'RebarMatLong']);
+      const tieMat = getStr(r, ['Tie Bar Material', 'RebarMatConfine']);
+      const topCov = getNumStrict(r, ['Top Cover', 'CoverTop']);
+      const botCov = getNumStrict(r, ['Bottom Cover', 'CoverBot']);
+      const covRaw = topCov ?? botCov;
+      sectionReinfMap.set(name, {
+        fyKgfCm2: rebarFyByMat.get(longMat) ?? defaultRebarFy,
+        fysKgfCm2: rebarFyByMat.get(tieMat) ?? rebarFyByMat.get(longMat) ?? defaultRebarFy,
+        coverCm: covRaw !== null && covRaw > 0 ? Number((covRaw * lenToCm).toFixed(1)) : undefined,
+        mainMat: longMat || undefined,
+        tieMat: tieMat || undefined,
+      });
+    }
+  }
+  const colReinfTbl = findTableName(allTables, [
+    'Frame Section Property Definitions - Concrete Column Reinforcing',
+  ]);
+  if (colReinfTbl) {
+    for (const r of readTableRows(reader, colReinfTbl)) {
+      if (isUnitMetaRow(r)) continue;
+      const name = getStr(r, ['Name', 'Section']);
+      if (!name) continue;
+      const longMat = getStr(r, ['Longitudinal Bar Material', 'RebarMatLong']);
+      const tieMat = getStr(r, ['Tie Bar Material', 'RebarMatConfine']);
+      const covRaw = getNumStrict(r, ['Clear Cover to Ties', 'Cover']);
+      sectionReinfMap.set(name, {
+        fyKgfCm2: rebarFyByMat.get(longMat) ?? defaultRebarFy,
+        fysKgfCm2: rebarFyByMat.get(tieMat) ?? rebarFyByMat.get(longMat) ?? defaultRebarFy,
+        coverCm: covRaw !== null && covRaw > 0 ? Number((covRaw * lenToCm).toFixed(1)) : undefined,
+        mainMat: longMat || undefined,
+        tieMat: tieMat || undefined,
+      });
+    }
+  }
+
+  // 2D. Parse Frame End Releases (detect hinged secondary beams)
+  const frameReleaseMap = new Map<string, { m3I: boolean; m3J: boolean; m2I: boolean; m2J: boolean }>();
+  const releaseTbl = findTableName(allTables, ['Frame Assignments - Releases and Partial Fixity']);
+  if (releaseTbl) {
+    for (const r of readTableRows(reader, releaseTbl)) {
+      if (isUnitMetaRow(r)) continue;
+      const uid = getStr(r, ['UniqueName', 'Unique Name', 'Name']);
+      const story = getStr(r, ['Story']);
+      const label = getStr(r, ['Label', 'Frame']);
+      const rel = {
+        m3I: isTruthyFlag(getField(r, ['M3I'])),
+        m3J: isTruthyFlag(getField(r, ['M3J'])),
+        m2I: isTruthyFlag(getField(r, ['M2I'])),
+        m2J: isTruthyFlag(getField(r, ['M2J'])),
+      };
+      if (rel.m3I || rel.m3J || rel.m2I || rel.m2J) {
+        if (uid) frameReleaseMap.set(uid, rel);
+        if (story && label) frameReleaseMap.set(`${story}-${label}`, rel);
+      }
+    }
   }
 
   // 3. Read Section Dimensions Map & Frame Assignments lookup (also recovers Story & Label by UniqueName!)
@@ -1073,6 +1408,21 @@ export function parseEtabsAccdbToModel(
         }
       }
 
+      const reinf = sectionReinfMap.get(secName);
+      const matName = secDim?.material || "fc'=350 kgf/cm²";
+      const fcKgfCm2 = concreteFcByMat.get(matName) ?? inferFcFromMaterialName(matName);
+      const fyKgfCm2 = reinf?.fyKgfCm2 ?? defaultRebarFy;
+      const fysKgfCm2 = reinf?.fysKgfCm2 ?? fyKgfCm2;
+      const endReleases = frameReleaseMap.get(uid) || frameReleaseMap.get(label);
+      const isSecondaryBeam =
+        mtype === 'beam' &&
+        Boolean(
+          endReleases?.m3I ||
+            endReleases?.m3J ||
+            /^SB/i.test(secName) ||
+            /SBEAM/i.test(matName)
+        );
+
       const fr: FrameDef = {
         id,
         label,
@@ -1081,7 +1431,13 @@ export function parseEtabsAccdbToModel(
         nodeI: nI.id,
         nodeJ: nJ.id,
         section: secName,
-        material: secDim?.material || "fc'=350 kgf/cm²",
+        material: matName,
+        ...(fcKgfCm2 ? { fcKgfCm2 } : {}),
+        ...(fyKgfCm2 ? { fyKgfCm2 } : {}),
+        ...(fysKgfCm2 ? { fysKgfCm2 } : {}),
+        ...(reinf?.coverCm ? { coverCm: reinf.coverCm } : {}),
+        ...(isSecondaryBeam ? { isSecondaryBeam: true } : {}),
+        ...(endReleases ? { endReleases } : {}),
         width: Number(Math.max(0.18, width).toFixed(3)),
         depth: Number(Math.max(0.2, depth).toFixed(3)),
         length: Number(len.toFixed(3)),
@@ -1166,6 +1522,328 @@ export function parseEtabsAccdbToModel(
       });
       seenWallId.add(uid);
     }
+  }
+
+  // 4C. Parse ETABS Concrete Design Summary & Envelope Tables (ACI 318-19 / 14 / 11 / 08, etc.)
+  const resolveFrameIdForDesign = (row: RawRow): string | undefined => {
+    const uid = getStr(row, ['UniqueName', 'Unique Name', 'Name']);
+    const story = getStr(row, ['Story']);
+    const label = getStr(row, ['Label', 'Beam', 'Column', 'Frame']);
+    return (
+      (uid ? frameKeyAlias.get(uid) : undefined) ||
+      (story && label ? frameKeyAlias.get(`${story}-${label}`) : undefined) ||
+      (label ? frameKeyAlias.get(label) : undefined)
+    );
+  };
+
+  interface BeamDesignAccum {
+    asTopI: number;
+    asBotI: number;
+    asTopM: number;
+    asBotM: number;
+    asTopJ: number;
+    asBotJ: number;
+    muNegI: number;
+    muPosI: number;
+    muNegM: number;
+    muPosM: number;
+    muNegJ: number;
+    muPosJ: number;
+    vRebarI: number;
+    vRebarM: number;
+    vRebarJ: number;
+    vuI: number;
+    vuM: number;
+    vuJ: number;
+    governingCombo?: string;
+  }
+  const beamDesignAcc = new Map<string, BeamDesignAccum>();
+  const getBeamAcc = (fid: string): BeamDesignAccum => {
+    let acc = beamDesignAcc.get(fid);
+    if (!acc) {
+      acc = {
+        asTopI: 0, asBotI: 0, asTopM: 0, asBotM: 0, asTopJ: 0, asBotJ: 0,
+        muNegI: 0, muPosI: 0, muNegM: 0, muPosM: 0, muNegJ: 0, muPosJ: 0,
+        vRebarI: 0, vRebarM: 0, vRebarJ: 0, vuI: 0, vuM: 0, vuJ: 0,
+      };
+      beamDesignAcc.set(fid, acc);
+    }
+    return acc;
+  };
+
+  const beamFlexTbl = findTableName(allTables, ['Concrete Beam Flexure Envelope']);
+  for (const r of readTableRows(reader, beamFlexTbl)) {
+    if (isUnitMetaRow(r)) continue;
+    const fid = resolveFrameIdForDesign(r);
+    if (!fid) continue;
+    const acc = getBeamAcc(fid);
+    const loc = getStr(r, ['Location']).toLowerCase();
+    const asTop = Math.max(0, getNum(r, ['As Top', 'AsTop'], 0)) * areaToCm2;
+    const asBot = Math.max(0, getNum(r, ['As Bot', 'AsBot'], 0)) * areaToCm2;
+    const muNeg = Math.abs(getNum(r, ['-ve Moment', 'NegMoment'], 0)) * uf.momentToKnm;
+    const muPos = Math.abs(getNum(r, ['+ve Moment', 'PosMoment'], 0)) * uf.momentToKnm;
+    const combo = getStr(r, ['-ve Moment Combo', '+ve Moment Combo']);
+    if (combo && !acc.governingCombo) acc.governingCombo = combo;
+    if (loc.includes('i')) {
+      acc.asTopI = Math.max(acc.asTopI, asTop);
+      acc.asBotI = Math.max(acc.asBotI, asBot);
+      acc.muNegI = Math.max(acc.muNegI, muNeg);
+      acc.muPosI = Math.max(acc.muPosI, muPos);
+    } else if (loc.includes('j')) {
+      acc.asTopJ = Math.max(acc.asTopJ, asTop);
+      acc.asBotJ = Math.max(acc.asBotJ, asBot);
+      acc.muNegJ = Math.max(acc.muNegJ, muNeg);
+      acc.muPosJ = Math.max(acc.muPosJ, muPos);
+    } else {
+      acc.asTopM = Math.max(acc.asTopM, asTop);
+      acc.asBotM = Math.max(acc.asBotM, asBot);
+      acc.muNegM = Math.max(acc.muNegM, muNeg);
+      acc.muPosM = Math.max(acc.muPosM, muPos);
+    }
+  }
+
+  const beamShearTbl = findTableName(allTables, ['Concrete Beam Shear Envelope']);
+  for (const r of readTableRows(reader, beamShearTbl)) {
+    if (isUnitMetaRow(r)) continue;
+    const fid = resolveFrameIdForDesign(r);
+    if (!fid) continue;
+    const acc = getBeamAcc(fid);
+    const loc = getStr(r, ['Location']).toLowerCase();
+    const vu = Math.abs(getNum(r, ['Shear Force', 'Vu'], 0)) * uf.forceToKn;
+    const vRebar = Math.max(0, getNum(r, ['VRebar (Av/s)', 'VRebar'], 0)) * areaPerLenToCm2PerCm;
+    const tTrn = Math.max(0, getNum(r, ['TTrnRebar (At/s)', 'TTrnRebar'], 0)) * areaPerLenToCm2PerCm;
+    const totalTrn = vRebar + 2 * tTrn;
+    if (loc.includes('i')) {
+      acc.vuI = Math.max(acc.vuI, vu);
+      acc.vRebarI = Math.max(acc.vRebarI, totalTrn);
+    } else if (loc.includes('j')) {
+      acc.vuJ = Math.max(acc.vuJ, vu);
+      acc.vRebarJ = Math.max(acc.vRebarJ, totalTrn);
+    } else {
+      acc.vuM = Math.max(acc.vuM, vu);
+      acc.vRebarM = Math.max(acc.vRebarM, totalTrn);
+    }
+  }
+
+  const beamSumTbl = findTableName(allTables, ['Concrete Beam Design Summary']);
+  for (const r of readTableRows(reader, beamSumTbl)) {
+    if (isUnitMetaRow(r)) continue;
+    const fid = resolveFrameIdForDesign(r);
+    if (!fid) continue;
+    const fr = frameById.get(fid);
+    if (!fr) continue;
+    const acc = getBeamAcc(fid);
+    const staM = getNum(r, ['Station'], 0) * uf.lengthToM;
+    const ratio = staM / Math.max(fr.length, 0.01);
+    // Prefer AsTopTotal / AsBotTotal (flexure + torsion Al) when present
+    const asTop =
+      Math.max(
+        getNum(r, ['AsTopTotal'], 0),
+        getNum(r, ['AsTop'], 0)
+      ) * areaToCm2;
+    const asBot =
+      Math.max(
+        getNum(r, ['AsBotTotal'], 0),
+        getNum(r, ['AsBot'], 0)
+      ) * areaToCm2;
+    const vTrn =
+      Math.max(
+        getNum(r, ['AtTrnTotal'], 0),
+        getNum(r, ['VRebar'], 0) + 2 * getNum(r, ['TTrnRebar'], 0)
+      ) * areaPerLenToCm2PerCm;
+    const combo = getStr(r, ['AsTopCombo', 'AsBotCombo', 'VCombo']);
+    if (combo && !acc.governingCombo) acc.governingCombo = combo;
+
+    if (ratio <= 0.25) {
+      acc.asTopI = Math.max(acc.asTopI, asTop);
+      acc.asBotI = Math.max(acc.asBotI, asBot);
+      acc.vRebarI = Math.max(acc.vRebarI, vTrn);
+    } else if (ratio >= 0.75) {
+      acc.asTopJ = Math.max(acc.asTopJ, asTop);
+      acc.asBotJ = Math.max(acc.asBotJ, asBot);
+      acc.vRebarJ = Math.max(acc.vRebarJ, vTrn);
+    } else {
+      acc.asTopM = Math.max(acc.asTopM, asTop);
+      acc.asBotM = Math.max(acc.asBotM, asBot);
+      acc.vRebarM = Math.max(acc.vRebarM, vTrn);
+    }
+  }
+
+  let etabsDesignBeamCount = 0;
+  for (const [fid, acc] of beamDesignAcc) {
+    const fr = frameById.get(fid);
+    if (!fr || fr.type !== 'beam') continue;
+    const maxAs = Math.max(acc.asTopI, acc.asBotI, acc.asTopM, acc.asBotM, acc.asTopJ, acc.asBotJ);
+    if (maxAs <= 0) continue;
+    const rec: EtabsBeamDesignRecord = {
+      kind: 'beam',
+      designCode: concDesignCode,
+      asTopICm2: Number(acc.asTopI.toFixed(2)),
+      asBotICm2: Number(acc.asBotI.toFixed(2)),
+      asTopMCm2: Number(acc.asTopM.toFixed(2)),
+      asBotMCm2: Number(acc.asBotM.toFixed(2)),
+      asTopJCm2: Number(acc.asTopJ.toFixed(2)),
+      asBotJCm2: Number(acc.asBotJ.toFixed(2)),
+      ...(acc.muNegI > 0 ? { muNegIKnm: Number(acc.muNegI.toFixed(1)) } : {}),
+      ...(acc.muPosI > 0 ? { muPosIKnm: Number(acc.muPosI.toFixed(1)) } : {}),
+      ...(acc.muNegM > 0 ? { muNegMKnm: Number(acc.muNegM.toFixed(1)) } : {}),
+      ...(acc.muPosM > 0 ? { muPosMKnm: Number(acc.muPosM.toFixed(1)) } : {}),
+      ...(acc.muNegJ > 0 ? { muNegJKnm: Number(acc.muNegJ.toFixed(1)) } : {}),
+      ...(acc.muPosJ > 0 ? { muPosJKnm: Number(acc.muPosJ.toFixed(1)) } : {}),
+      ...(acc.vRebarI > 0 ? { vRebarICm2PerCm: Number(acc.vRebarI.toFixed(4)) } : {}),
+      ...(acc.vRebarM > 0 ? { vRebarMCm2PerCm: Number(acc.vRebarM.toFixed(4)) } : {}),
+      ...(acc.vRebarJ > 0 ? { vRebarJCm2PerCm: Number(acc.vRebarJ.toFixed(4)) } : {}),
+      ...(acc.vuI > 0 ? { vuIKn: Number(acc.vuI.toFixed(1)) } : {}),
+      ...(acc.vuM > 0 ? { vuMKn: Number(acc.vuM.toFixed(1)) } : {}),
+      ...(acc.vuJ > 0 ? { vuJKn: Number(acc.vuJ.toFixed(1)) } : {}),
+      ...(acc.governingCombo ? { governingCombo: acc.governingCombo } : {}),
+      summaryText: `ETABS ${concDesignCode || 'ACI'} As(上/下): I=${acc.asTopI.toFixed(1)}/${acc.asBotI.toFixed(1)}, M=${acc.asTopM.toFixed(1)}/${acc.asBotM.toFixed(1)}, J=${acc.asTopJ.toFixed(1)}/${acc.asBotJ.toFixed(1)} cm²`,
+    };
+    fr.etabsDesign = rec;
+    etabsDesignBeamCount++;
+  }
+
+  interface ColDesignAccum {
+    asReq: number;
+    asMin: number;
+    rebarRatioPct: number;
+    puKn: number;
+    mMajorKnm: number;
+    mMinorKnm: number;
+    mBiaxialKnm: number;
+    vMajorKn: number;
+    vMinorKn: number;
+    atMajor: number;
+    atMinor: number;
+    bcMajorRatio: number;
+    bcMinorRatio: number;
+    jsMajorRatio: number;
+    jsMinorRatio: number;
+    pmmCombo?: string;
+    vCombo?: string;
+  }
+  const colDesignAcc = new Map<string, ColDesignAccum>();
+  const getColAcc = (fid: string): ColDesignAccum => {
+    let acc = colDesignAcc.get(fid);
+    if (!acc) {
+      acc = {
+        asReq: 0, asMin: 0, rebarRatioPct: 0, puKn: 0, mMajorKnm: 0, mMinorKnm: 0, mBiaxialKnm: 0,
+        vMajorKn: 0, vMinorKn: 0, atMajor: 0, atMinor: 0,
+        bcMajorRatio: 0, bcMinorRatio: 0, jsMajorRatio: 0, jsMinorRatio: 0,
+      };
+      colDesignAcc.set(fid, acc);
+    }
+    return acc;
+  };
+
+  const colSumTbl = findTableName(allTables, ['Concrete Column Design Summary']);
+  for (const r of readTableRows(reader, colSumTbl)) {
+    if (isUnitMetaRow(r)) continue;
+    const fid = resolveFrameIdForDesign(r);
+    if (!fid) continue;
+    const acc = getColAcc(fid);
+    const asReq = Math.max(0, getNum(r, ['As'], 0)) * areaToCm2;
+    const asMin = Math.max(0, getNum(r, ['AsMin'], 0)) * areaToCm2;
+    const vMaj = Math.max(0, getNum(r, ['VMajRebar'], 0)) * areaPerLenToCm2PerCm;
+    const vMin = Math.max(0, getNum(r, ['VMinRebar'], 0)) * areaPerLenToCm2PerCm;
+    if (asReq >= acc.asReq) {
+      acc.asReq = asReq;
+      const pc = getStr(r, ['PMMCombo']);
+      if (pc) acc.pmmCombo = pc;
+    }
+    acc.asMin = Math.max(acc.asMin, asMin);
+    acc.atMajor = Math.max(acc.atMajor, vMaj);
+    acc.atMinor = Math.max(acc.atMinor, vMin);
+    const vc = getStr(r, ['VMajCombo', 'VMinCombo']);
+    if (vc && !acc.vCombo) acc.vCombo = vc;
+  }
+
+  const colPmmTbl = findTableName(allTables, ['Concrete Column PMM Envelope']);
+  for (const r of readTableRows(reader, colPmmTbl)) {
+    if (isUnitMetaRow(r)) continue;
+    const fid = resolveFrameIdForDesign(r);
+    if (!fid) continue;
+    const acc = getColAcc(fid);
+    // In ETABS Concrete Column PMM Envelope, P is positive in compression
+    const pVal = Math.abs(getNum(r, ['P'], 0)) * uf.forceToKn;
+    const mMaj = Math.abs(getNum(r, ['M Major', 'MMajor', 'M3'], 0)) * uf.momentToKnm;
+    const mMin = Math.abs(getNum(r, ['M Minor', 'MMinor', 'M2'], 0)) * uf.momentToKnm;
+    const mBiax = Math.hypot(mMaj, mMin);
+    const pct = parseRebarRatioPercent(getField(r, ['PMM Ratio or Rebar %', 'Rebar %', 'RebarRatio']));
+    acc.puKn = Math.max(acc.puKn, pVal);
+    acc.mMajorKnm = Math.max(acc.mMajorKnm, mMaj);
+    acc.mMinorKnm = Math.max(acc.mMinorKnm, mMin);
+    acc.mBiaxialKnm = Math.max(acc.mBiaxialKnm, mBiax);
+    if (pct !== undefined) acc.rebarRatioPct = Math.max(acc.rebarRatioPct, pct);
+    const pc = getStr(r, ['PMM Combo', 'PMMCombo']);
+    if (pc && !acc.pmmCombo) acc.pmmCombo = pc;
+  }
+
+  const colShearTbl = findTableName(allTables, ['Concrete Column Shear Envelope']);
+  for (const r of readTableRows(reader, colShearTbl)) {
+    if (isUnitMetaRow(r)) continue;
+    const fid = resolveFrameIdForDesign(r);
+    if (!fid) continue;
+    const acc = getColAcc(fid);
+    const vMaj = Math.abs(getNum(r, ['V Major', 'VMajor', 'V2'], 0)) * uf.forceToKn;
+    const vMin = Math.abs(getNum(r, ['V Minor', 'VMinor', 'V3'], 0)) * uf.forceToKn;
+    const atMaj = Math.max(0, getNum(r, ['At Major', 'AtMajor'], 0)) * areaPerLenToCm2PerCm;
+    const atMin = Math.max(0, getNum(r, ['At Minor', 'AtMinor'], 0)) * areaPerLenToCm2PerCm;
+    acc.vMajorKn = Math.max(acc.vMajorKn, vMaj);
+    acc.vMinorKn = Math.max(acc.vMinorKn, vMin);
+    acc.atMajor = Math.max(acc.atMajor, atMaj);
+    acc.atMinor = Math.max(acc.atMinor, atMin);
+    const vc = getStr(r, ['V Major Combo', 'V Minor Combo']);
+    if (vc && !acc.vCombo) acc.vCombo = vc;
+  }
+
+  for (const jTbl of findAllTables(allTables, [
+    ['Concrete Joint Design Summary'],
+    ['Concrete Joint Envelope'],
+  ])) {
+    for (const r of readTableRows(reader, jTbl)) {
+      if (isUnitMetaRow(r)) continue;
+      const fid = resolveFrameIdForDesign(r);
+      if (!fid) continue;
+      const acc = getColAcc(fid);
+      acc.bcMajorRatio = Math.max(acc.bcMajorRatio, getNum(r, ['BCMajRatio', 'B/C Major Ratio'], 0));
+      acc.bcMinorRatio = Math.max(acc.bcMinorRatio, getNum(r, ['BCMinRatio', 'B/C Minor Ratio'], 0));
+      acc.jsMajorRatio = Math.max(acc.jsMajorRatio, getNum(r, ['JSMajRatio', 'JS Major Ratio'], 0));
+      acc.jsMinorRatio = Math.max(acc.jsMinorRatio, getNum(r, ['JSMinRatio', 'JS Minor Ratio'], 0));
+    }
+  }
+
+  let etabsDesignColumnCount = 0;
+  for (const [fid, acc] of colDesignAcc) {
+    const fr = frameById.get(fid);
+    if (!fr || fr.type !== 'column') continue;
+    if (acc.asReq <= 0 && acc.rebarRatioPct <= 0) continue;
+    const agCm2 = Math.max(fr.width * 100, 20) * Math.max(fr.depth * 100, 20);
+    const asReqCm2 = acc.asReq > 0 ? acc.asReq : (acc.rebarRatioPct / 100) * agCm2;
+    const rec: EtabsColumnDesignRecord = {
+      kind: 'column',
+      designCode: concDesignCode,
+      asReqCm2: Number(asReqCm2.toFixed(2)),
+      ...(acc.asMin > 0 ? { asMinCm2: Number(acc.asMin.toFixed(2)) } : {}),
+      ...(acc.rebarRatioPct > 0 ? { rebarRatioPct: Number(acc.rebarRatioPct.toFixed(2)) } : {}),
+      ...(acc.puKn > 0 ? { puKn: Number(acc.puKn.toFixed(1)) } : {}),
+      ...(acc.mMajorKnm > 0 ? { mMajorKnm: Number(acc.mMajorKnm.toFixed(1)) } : {}),
+      ...(acc.mMinorKnm > 0 ? { mMinorKnm: Number(acc.mMinorKnm.toFixed(1)) } : {}),
+      ...(acc.mBiaxialKnm > 0 ? { mBiaxialKnm: Number(acc.mBiaxialKnm.toFixed(1)) } : {}),
+      ...(acc.vMajorKn > 0 ? { vMajorKn: Number(acc.vMajorKn.toFixed(1)) } : {}),
+      ...(acc.vMinorKn > 0 ? { vMinorKn: Number(acc.vMinorKn.toFixed(1)) } : {}),
+      ...(acc.atMajor > 0 ? { atMajorCm2PerCm: Number(acc.atMajor.toFixed(4)) } : {}),
+      ...(acc.atMinor > 0 ? { atMinorCm2PerCm: Number(acc.atMinor.toFixed(4)) } : {}),
+      ...(acc.bcMajorRatio > 0 ? { bcMajorRatio: Number(acc.bcMajorRatio.toFixed(3)) } : {}),
+      ...(acc.bcMinorRatio > 0 ? { bcMinorRatio: Number(acc.bcMinorRatio.toFixed(3)) } : {}),
+      ...(acc.jsMajorRatio > 0 ? { jsMajorRatio: Number(acc.jsMajorRatio.toFixed(3)) } : {}),
+      ...(acc.jsMinorRatio > 0 ? { jsMinorRatio: Number(acc.jsMinorRatio.toFixed(3)) } : {}),
+      ...(acc.pmmCombo ? { pmmCombo: acc.pmmCombo } : {}),
+      ...(acc.vCombo ? { vCombo: acc.vCombo } : {}),
+      summaryText: `ETABS ${concDesignCode || 'ACI'} As=${asReqCm2.toFixed(1)}cm² (${(acc.rebarRatioPct || (asReqCm2 / agCm2) * 100).toFixed(2)}%)`,
+    };
+    fr.etabsDesign = rec;
+    etabsDesignColumnCount++;
   }
 
   // 5. Synthetic 3D Frame Builder ONLY if zero real frames AND zero walls were built from connectivity tables
@@ -1357,10 +2035,14 @@ export function parseEtabsAccdbToModel(
   collectCase(storyForceRows);
   collectCase(jointDispRows);
 
+  const allCaseList = Array.from(allCasesSet);
+  const defaultNonModalCases = allCaseList.filter((c) => inferLoadCaseCategory(c) !== 'modal');
   const chosenCaseNames =
     selectedCases && selectedCases.length > 0
       ? selectedCases.filter((c) => allCasesSet.has(c))
-      : Array.from(allCasesSet).slice(0, 20);
+      : defaultNonModalCases.length > 0
+        ? defaultNonModalCases
+        : allCaseList;
 
   if (chosenCaseNames.length === 0) {
     chosenCaseNames.push('ACCDB_GEOMETRY');
@@ -1368,10 +2050,16 @@ export function parseEtabsAccdbToModel(
   const chosenSet = new Set(chosenCaseNames);
 
   // 7. Group Forces, Drifts, Shears, Displacements by Load Case
+  //    Preserve ALL stations (no .slice(0,11) truncation), capture biaxial V3/M2/T, and keep both Max & Min M3 envelopes!
   const forcesByCaseAndFrame = new Map<string, Map<string, ForceStation[]>>();
   for (const { row } of allTaggedForceRows) {
     const cname = getStr(row, ['Output Case', 'OutputCase', 'Load Case/Combo', 'Case', 'LoadCase']);
     if (!cname || !chosenSet.has(cname)) continue;
+    // Skip unscaled eigen mode shapes (Step Type = Mode) so they never distort structural member forces
+    const stepType = getStr(row, ['Step Type', 'StepType']).toLowerCase();
+    const caseType = getStr(row, ['Case Type', 'CaseType']).toLowerCase();
+    if (stepType === 'mode' || caseType === 'linmodeigen') continue;
+
     const story = getStr(row, ['Story']);
     const uid = getStr(row, ['Unique Name', 'UniqueName']);
     const rawLabel = getStr(row, ['Beam', 'Column', 'Brace', 'Frame', 'Label']);
@@ -1387,6 +2075,9 @@ export function parseEtabsAccdbToModel(
     const dist = getNum(row, ['Station', 'ObjSta'], 0) * uf.lengthToM;
     const p = getNum(row, ['P'], 0) * uf.forceToKn;
     const v2 = getNum(row, ['V2'], 0) * uf.forceToKn;
+    const v3 = getNum(row, ['V3'], 0) * uf.forceToKn;
+    const t = getNum(row, ['T'], 0) * uf.momentToKnm;
+    const m2 = getNum(row, ['M2'], 0) * uf.momentToKnm;
     const m3 = getNum(row, ['M3'], 0) * uf.momentToKnm;
 
     let caseMap = forcesByCaseAndFrame.get(cname);
@@ -1405,6 +2096,11 @@ export function parseEtabsAccdbToModel(
       p: Number(p.toFixed(1)),
       v2: Number(v2.toFixed(1)),
       m3: Number(m3.toFixed(1)),
+      v3: Number(v3.toFixed(1)),
+      m2: Number(m2.toFixed(1)),
+      t: Number(t.toFixed(1)),
+      m3Pos: Number(m3.toFixed(1)),
+      m3Neg: Number(m3.toFixed(1)),
     });
   }
 
@@ -1568,8 +2264,18 @@ export function parseEtabsAccdbToModel(
       for (const st of rawStations) {
         const key = Math.round(st.dist * 20) / 20;
         const prev = staMap.get(key);
-        if (!prev || Math.abs(st.m3) + Math.abs(st.v2) * 0.5 > Math.abs(prev.m3) + Math.abs(prev.v2) * 0.5) {
-          staMap.set(key, st);
+        if (!prev) {
+          staMap.set(key, { ...st });
+        } else {
+          // Merge Max & Min envelope rows at the same station without losing opposite-sign bending or biaxial peaks
+          prev.m3Pos = Math.max(prev.m3Pos ?? prev.m3, st.m3Pos ?? st.m3);
+          prev.m3Neg = Math.min(prev.m3Neg ?? prev.m3, st.m3Neg ?? st.m3);
+          if (Math.abs(st.m3) > Math.abs(prev.m3)) prev.m3 = st.m3;
+          if (Math.abs(st.v2) > Math.abs(prev.v2)) prev.v2 = st.v2;
+          if (Math.abs(st.p) > Math.abs(prev.p)) prev.p = st.p;
+          if (Math.abs(st.v3 ?? 0) > Math.abs(prev.v3 ?? 0)) prev.v3 = st.v3 ?? 0;
+          if (Math.abs(st.m2 ?? 0) > Math.abs(prev.m2 ?? 0)) prev.m2 = st.m2 ?? 0;
+          if (Math.abs(st.t ?? 0) > Math.abs(prev.t ?? 0)) prev.t = st.t ?? 0;
         }
       }
       const stations = Array.from(staMap.values()).sort((a, b) => a.dist - b.dist);
@@ -1577,44 +2283,81 @@ export function parseEtabsAccdbToModel(
       let maxP = 0;
       let maxV2 = 0;
       let maxM3 = 0;
+      let maxV3 = 0;
+      let maxM2 = 0;
+      let maxT = 0;
       for (const st of stations) {
         if (Math.abs(st.p) > Math.abs(maxP)) maxP = st.p;
         if (Math.abs(st.v2) > Math.abs(maxV2)) maxV2 = st.v2;
         if (Math.abs(st.m3) > Math.abs(maxM3)) maxM3 = st.m3;
+        if (Math.abs(st.v3 ?? 0) > Math.abs(maxV3)) maxV3 = st.v3 ?? 0;
+        if (Math.abs(st.m2 ?? 0) > Math.abs(maxM2)) maxM2 = st.m2 ?? 0;
+        if (Math.abs(st.t ?? 0) > Math.abs(maxT)) maxT = st.t ?? 0;
       }
 
-      const finalStations: ForceStation[] =
-        stations.length >= 2
-          ? stations.slice(0, 11)
-          : [
-              { ratio: 0, dist: 0, p: maxP, v2: maxV2, m3: maxM3 },
-              {
-                ratio: 0.5,
-                dist: Number((fr.length / 2).toFixed(2)),
-                p: maxP,
-                v2: 0,
-                m3: Number((maxM3 * 0.5).toFixed(1)),
-              },
-              { ratio: 1, dist: fr.length, p: maxP, v2: -maxV2, m3: -maxM3 },
-            ];
+      // Preserve ALL stations up to 25 (NEVER truncate J-end with .slice(0,11)!).
+      // If a long member has > 25 stations, downsample evenly while ALWAYS keeping I-end (0) and J-end (last).
+      let finalStations: ForceStation[];
+      if (stations.length >= 2) {
+        if (stations.length <= 25) {
+          finalStations = stations;
+        } else {
+          const picked = new Set<number>([0, stations.length - 1, Math.floor(stations.length / 2)]);
+          let peakMIdx = 0;
+          let peakVIdx = 0;
+          for (let k = 0; k < stations.length; k++) {
+            if (Math.abs(stations[k].m3) > Math.abs(stations[peakMIdx].m3)) peakMIdx = k;
+            if (Math.abs(stations[k].v2) > Math.abs(stations[peakVIdx].v2)) peakVIdx = k;
+          }
+          picked.add(peakMIdx);
+          picked.add(peakVIdx);
+          const step = (stations.length - 1) / 20;
+          for (let sIdx = 1; sIdx < 20; sIdx++) picked.add(Math.round(sIdx * step));
+          finalStations = Array.from(picked)
+            .sort((a, b) => a - b)
+            .map((idx) => stations[idx]);
+        }
+      } else {
+        finalStations = [
+          { ratio: 0, dist: 0, p: maxP, v2: maxV2, m3: maxM3, v3: maxV3, m2: maxM2, t: maxT },
+          {
+            ratio: 0.5,
+            dist: Number((fr.length / 2).toFixed(2)),
+            p: maxP,
+            v2: 0,
+            m3: Number((maxM3 * 0.5).toFixed(1)),
+            v3: 0,
+            m2: Number((maxM2 * 0.5).toFixed(1)),
+            t: maxT,
+          },
+          { ratio: 1, dist: fr.length, p: maxP, v2: -maxV2, m3: -maxM3, v3: -maxV3, m2: -maxM2, t: maxT },
+        ];
+      }
 
       const bCm = Math.max(fr.width * 100, 30);
       const hCm = Math.max(fr.depth * 100, 45);
+      const effM = Math.hypot(maxM3, maxM2);
+      const effV = Math.max(Math.abs(maxV2), Math.abs(maxV3));
       const approxCapP = bCm * hCm * 1.45;
       const approxCapM = bCm * hCm * hCm * 0.0042;
       const approxCapV = bCm * hCm * 0.22;
-      const pmmRatio = Number(Math.min(1.6, Math.abs(maxP) / approxCapP + Math.abs(maxM3) / approxCapM).toFixed(3));
-      const shearRatio = Number(Math.min(1.6, Math.abs(maxV2) / approxCapV).toFixed(3));
+      const pmmRatio = Number(Math.min(1.6, Math.abs(maxP) / approxCapP + effM / approxCapM).toFixed(3));
+      const shearRatio = Number(Math.min(1.6, effV / approxCapV).toFixed(3));
 
       frameForces[fr.id] = {
         frameId: fr.id,
         maxP: Number(maxP.toFixed(1)),
         maxV2: Number(maxV2.toFixed(1)),
         maxM3: Number(maxM3.toFixed(1)),
+        ...(Math.abs(maxV3) > 0.05 ? { maxV3: Number(maxV3.toFixed(1)) } : {}),
+        ...(Math.abs(maxM2) > 0.05 ? { maxM2: Number(maxM2.toFixed(1)) } : {}),
+        ...(Math.abs(maxT) > 0.05 ? { maxT: Number(maxT.toFixed(1)) } : {}),
         dcRatio: Number(Math.max(pmmRatio, shearRatio).toFixed(3)),
         pmmRatio,
         shearRatio,
-        governingNote: '由 ETABS .accdb 內力匯入（可於 CAD 配筋圖依台灣規範精算）',
+        governingNote: fr.etabsDesign
+          ? `由 ETABS .accdb (${fr.etabsDesign.summaryText}) 匯入`
+          : '由 ETABS .accdb 內力匯入（可於 CAD 配筋圖依台灣規範精算）',
         stations: finalStations,
       };
     }
@@ -1695,16 +2438,48 @@ export function parseEtabsAccdbToModel(
     );
   }
 
+  // Build active ETABS concrete & rebar material summaries from actual building frames
+  const matUsageCount = new Map<string, { name: string; fc: number; fy: number; fys: number; count: number }>();
+  for (const fr of frames) {
+    if (!fr.fcKgfCm2) continue;
+    const fy = fr.fyKgfCm2 ?? defaultRebarFy ?? 4200;
+    const fys = fr.fysKgfCm2 ?? fy;
+    const key = `${fr.material}__${fr.fcKgfCm2}__${fy}__${fys}`;
+    const cur = matUsageCount.get(key);
+    if (cur) cur.count++;
+    else matUsageCount.set(key, { name: fr.material, fc: fr.fcKgfCm2, fy, fys, count: 1 });
+  }
+  const etabsMaterials: MidasMaterialSummary[] = Array.from(matUsageCount.values())
+    .sort((a, b) => b.count - a.count)
+    .map((m) => ({
+      name: m.name,
+      fcMpa: Number(((m.fc * 9.80665) / 100).toFixed(2)),
+      fcKgfCm2: m.fc,
+      mainRebarGrade: `SD${Math.round(m.fy / 10)}`,
+      subRebarGrade: `SD${Math.round(m.fys / 10)}`,
+      fyKgfCm2: m.fy,
+      fysKgfCm2: m.fys,
+      designCode: concDesignCode || 'ACI 318',
+    }));
+  const etabsMaterial = etabsMaterials[0];
+
   const beamCount = frames.filter((f) => f.type === 'beam').length;
   const columnCount = frames.filter((f) => f.type === 'column').length;
   const braceCount = frames.filter((f) => f.type === 'brace').length;
+  const modelTitle = projectModelName || fileName.replace(/\.(accdb|mdb)$/i, '');
 
-  const model: StructuralModel = {
+  const rawModel: StructuralModel = {
     metadata: {
       id: `accdb-${Date.now()}`,
       name: fileName.replace(/\.(accdb|mdb)$/i, ''),
-      description: `由 ETABS Access 資料庫匯入（${stories.length} 層 · ${beamCount} 梁 · ${columnCount} 柱${
+      description: `由 ${etabsVersionDetected || 'ETABS'} Access 資料庫匯入${
+        projectModelName ? ` [${modelTitle}]` : ''
+      }（${stories.length} 層 · ${beamCount} 梁 · ${columnCount} 柱${
         walls.length > 0 ? ` · ${walls.length} 牆` : ''
+      }${
+        etabsDesignBeamCount + etabsDesignColumnCount > 0
+          ? ` · ACI 設計 ${etabsDesignBeamCount} 梁/${etabsDesignColumnCount} 柱`
+          : ''
       } · 原始單位 ${uf.label}）`,
       units: {
         force: 'kN',
@@ -1712,10 +2487,12 @@ export function parseEtabsAccdbToModel(
         moment: 'kN·m',
         displacement: 'mm',
       },
-      designCode: '台灣建築物混凝土結構設計規範 (112年)',
+      designCode: concDesignCode
+        ? `台灣建築物混凝土結構設計規範 (112年) / ETABS ${concDesignCode}`
+        : '台灣建築物混凝土結構設計規範 (112年)',
       source: 'accdb',
       timestamp: new Date().toLocaleString('zh-TW'),
-      etabsVersion: 'ETABS Access Export (.accdb)',
+      etabsVersion: etabsVersionDetected || 'ETABS Access Export (.accdb)',
     },
     stories,
     nodes,
@@ -1724,7 +2501,13 @@ export function parseEtabsAccdbToModel(
     loadCases,
     resultsByCase,
     modalData,
+    etabsGridLines: etabsGridLines.length > 0 ? etabsGridLines : undefined,
+    etabsMaterial,
+    etabsMaterials: etabsMaterials.length > 0 ? etabsMaterials : undefined,
   };
+
+  // Normalize column story assignments cleanly under Taiwan floor-level convention (1F column sits between 1F and 2F)
+  const model = normalizeModelColumnStories(rawModel);
 
   return {
     model,
@@ -1735,6 +2518,10 @@ export function parseEtabsAccdbToModel(
       columnCount,
       braceCount,
       wallCount: walls.length,
+      gridLineCount: etabsGridLines.length,
+      restraintCount: restrainedNodeIds.size,
+      etabsDesignBeamCount,
+      etabsDesignColumnCount,
       skippedMissingNode,
       skippedZeroLength,
       zMinM,

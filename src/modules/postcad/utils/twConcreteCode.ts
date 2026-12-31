@@ -1,5 +1,7 @@
 import {
   CaseResults,
+  EtabsBeamDesignRecord,
+  ForceStation,
   FrameDef,
   FrameForceResult,
   getMidasRebarForFrame,
@@ -221,13 +223,13 @@ function inferYieldKgfFromGrade(grade: string | undefined, fallback = 4200): num
 
 /**
  * Derive initial ConcreteDesignParams directly from an imported model's `.mgn` DesignMaterialTable
- * (preserving exact f'c, fy, fys without artificial 3-step clamping, and enabling per-member materials).
+ * or ETABS `.accdb` Material Properties tables (preserving exact f'c, fy, fys and enabling per-member materials).
  */
 export function deriveConcreteParamsFromModel(
   model: StructuralModel,
   base: ConcreteDesignParams = DEFAULT_CONCRETE_PARAMS
 ): ConcreteDesignParams {
-  const m = model.midasMaterial;
+  const m = model.midasMaterial ?? model.etabsMaterial;
   if (!m) {
     return {
       ...base,
@@ -1315,6 +1317,8 @@ export interface BeamDesignSpanOptions {
   /** Optional governing end & mid-span shears (kN) for merged bay */
   vuEndOverrideKn?: number;
   vuMidOverrideKn?: number;
+  /** Optional merged ETABS ACI concrete beam design summary/envelope */
+  etabsBeamOverride?: EtabsBeamDesignRecord;
 }
 
 /**
@@ -1348,36 +1352,75 @@ export function designConcreteBeam(
   const maxAggSizeCm = getMaxAggSizeCm(params);
   const maxPerRow = calcMaxBarsPerRow(b, params.cover, stirrupBar.db, mainBar.db, maxAggSizeCm);
 
+  const etabsBeam: EtabsBeamDesignRecord | undefined =
+    spanOptions?.etabsBeamOverride ??
+    (frame.etabsDesign?.kind === 'beam' ? frame.etabsDesign : undefined);
+
   // Extract Left / Mid / Right design moments from ETABS/Midas stations (or merged column-to-column bay envelope)
   const stations = force.stations;
-  const mLeftRaw = stations[0]?.m3 ?? force.maxM3;
-  const mRightRaw = stations[stations.length - 1]?.m3 ?? -force.maxM3;
-  const mMidRaw =
-    stations[Math.floor(stations.length / 2)]?.m3 ?? Math.abs(force.maxM3) * 0.52;
+  const stL = stations[0];
+  const stR = stations[stations.length - 1];
+  const stM = stations[Math.floor(stations.length / 2)];
+  const mLeftNegSta = stL ? Math.max(Math.abs(stL.m3Neg ?? stL.m3), Math.abs(stL.m3)) : Math.abs(force.maxM3);
+  const mLeftPosSta = stL ? Math.max(0, stL.m3Pos ?? (stL.m3 > 0 ? stL.m3 : 0)) : 0;
+  const mRightNegSta = stR ? Math.max(Math.abs(stR.m3Neg ?? stR.m3), Math.abs(stR.m3)) : Math.abs(force.maxM3);
+  const mRightPosSta = stR ? Math.max(0, stR.m3Pos ?? (stR.m3 > 0 ? stR.m3 : 0)) : 0;
+  const mMidPosSta = stM ? Math.max(stM.m3Pos ?? 0, Math.abs(stM.m3)) : Math.abs(force.maxM3) * 0.52;
+  const mMidNegSta = stM ? Math.abs(Math.min(0, stM.m3Neg ?? stM.m3)) : 0;
 
   // Under reversible seismic loading, ends experience both negative (hogging) & positive (sagging) moments
-  const leftNeg = spanOptions?.momentsOverride
-    ? spanOptions.momentsOverride.leftNeg
-    : Math.max(Math.abs(mLeftRaw), Math.abs(force.maxM3) * 0.85);
-  const leftPos = spanOptions?.momentsOverride
-    ? spanOptions.momentsOverride.leftPos
-    : Math.max(leftNeg * 0.5, Math.abs(mMidRaw) * 0.45);
-  const rightNeg = spanOptions?.momentsOverride
-    ? spanOptions.momentsOverride.rightNeg
-    : Math.max(Math.abs(mRightRaw), Math.abs(force.maxM3) * 0.85);
-  const rightPos = spanOptions?.momentsOverride
-    ? spanOptions.momentsOverride.rightPos
-    : Math.max(rightNeg * 0.5, Math.abs(mMidRaw) * 0.45);
-  const midPos = spanOptions?.momentsOverride
-    ? spanOptions.momentsOverride.midPos
-    : Math.max(Math.abs(mMidRaw), Math.abs(force.maxM3) * 0.55);
-  const midNeg = spanOptions?.momentsOverride
-    ? spanOptions.momentsOverride.midNeg
-    : Math.max(leftNeg, rightNeg) * 0.25;
+  const leftNeg = Math.max(
+    spanOptions?.momentsOverride
+      ? spanOptions.momentsOverride.leftNeg
+      : Math.max(mLeftNegSta, Math.abs(force.maxM3) * 0.85),
+    etabsBeam?.muNegIKnm ?? 0
+  );
+  const leftPos = Math.max(
+    spanOptions?.momentsOverride
+      ? spanOptions.momentsOverride.leftPos
+      : Math.max(mLeftPosSta, leftNeg * 0.5, mMidPosSta * 0.45),
+    etabsBeam?.muPosIKnm ?? 0
+  );
+  const rightNeg = Math.max(
+    spanOptions?.momentsOverride
+      ? spanOptions.momentsOverride.rightNeg
+      : Math.max(mRightNegSta, Math.abs(force.maxM3) * 0.85),
+    etabsBeam?.muNegJKnm ?? 0
+  );
+  const rightPos = Math.max(
+    spanOptions?.momentsOverride
+      ? spanOptions.momentsOverride.rightPos
+      : Math.max(mRightPosSta, rightNeg * 0.5, mMidPosSta * 0.45),
+    etabsBeam?.muPosJKnm ?? 0
+  );
+  const midPos = Math.max(
+    spanOptions?.momentsOverride
+      ? spanOptions.momentsOverride.midPos
+      : Math.max(mMidPosSta, Math.abs(force.maxM3) * 0.55),
+    etabsBeam?.muPosMKnm ?? 0
+  );
+  const midNeg = Math.max(
+    spanOptions?.momentsOverride
+      ? spanOptions.momentsOverride.midNeg
+      : Math.max(mMidNegSta, Math.max(leftNeg, rightNeg) * 0.25),
+    etabsBeam?.muNegMKnm ?? 0
+  );
 
-  const rawTopLeft = Math.max(asMin, calcFlexuralAsReq(leftNeg, b, d, params.fc, params.fy));
-  const rawTopRight = Math.max(asMin, calcFlexuralAsReq(rightNeg, b, d, params.fc, params.fy));
-  const rawBotMid = Math.max(asMin, calcFlexuralAsReq(midPos, b, d, params.fc, params.fy));
+  const rawTopLeft = Math.max(
+    asMin,
+    calcFlexuralAsReq(leftNeg, b, d, params.fc, params.fy),
+    etabsBeam?.asTopICm2 ?? 0
+  );
+  const rawTopRight = Math.max(
+    asMin,
+    calcFlexuralAsReq(rightNeg, b, d, params.fc, params.fy),
+    etabsBeam?.asTopJCm2 ?? 0
+  );
+  const rawBotMid = Math.max(
+    asMin,
+    calcFlexuralAsReq(midPos, b, d, params.fc, params.fy),
+    etabsBeam?.asBotMCm2 ?? 0
+  );
   const maxEndAs = Math.max(rawTopLeft, rawTopRight);
 
   // 規範 18.6.3.2 & RC05 大梁鋼筋配置參考圖：
@@ -1386,10 +1429,27 @@ export function designConcreteBeam(
   // - RC05 上層連續貫通筋 >= -As/3 (左右兩端取大者)
   // - RC05 下層連續貫通筋 >= +As/2 (跨中正彎矩鋼筋之一半)
   const smrfMinRatio = params.seismicClass === 'SMRF' ? 0.5 : 0.33;
-  const buildZone = (zoneName: string, muNeg: number, muPos: number, isEnd: boolean): BeamZoneRebar => {
+  const buildZone = (
+    zoneName: string,
+    muNeg: number,
+    muPos: number,
+    isEnd: boolean,
+    etabsTopAs = 0,
+    etabsBotAs = 0
+  ): BeamZoneRebar => {
     const minTopContinuous = isEnd ? maxEndAs * 0.25 : maxEndAs / 3;
-    let asTopReq = Math.max(asMin, calcFlexuralAsReq(muNeg, b, d, params.fc, params.fy), minTopContinuous);
-    let asBotReq = Math.max(asMin, calcFlexuralAsReq(muPos, b, d, params.fc, params.fy), maxEndAs * 0.25);
+    let asTopReq = Math.max(
+      asMin,
+      calcFlexuralAsReq(muNeg, b, d, params.fc, params.fy),
+      minTopContinuous,
+      etabsTopAs
+    );
+    let asBotReq = Math.max(
+      asMin,
+      calcFlexuralAsReq(muPos, b, d, params.fc, params.fy),
+      maxEndAs * 0.25,
+      etabsBotAs
+    );
     if (isEnd) {
       asBotReq = Math.max(asBotReq, asTopReq * smrfMinRatio, rawBotMid * 0.5);
     }
@@ -1429,9 +1489,9 @@ export function designConcreteBeam(
   const firstStirrupOffsetCm = 5;
   const fullSpanConfined = 2 * h >= lengthCm / 2;
 
-  const rawLeft = buildZone('左端 (A-A)', leftNeg, leftPos, true);
-  const rawMid = buildZone('跨中 (B-B)', midNeg, midPos, false);
-  const rawRight = buildZone('右端 (C-C)', rightNeg, rightPos, true);
+  const rawLeft = buildZone('左端 (A-A)', leftNeg, leftPos, true, etabsBeam?.asTopICm2 ?? 0, etabsBeam?.asBotICm2 ?? 0);
+  const rawMid = buildZone('跨中 (B-B)', midNeg, midPos, false, etabsBeam?.asTopMCm2 ?? 0, etabsBeam?.asBotMCm2 ?? 0);
+  const rawRight = buildZone('右端 (C-C)', rightNeg, rightPos, true, etabsBeam?.asTopJCm2 ?? 0, etabsBeam?.asBotJCm2 ?? 0);
 
   // If a confined face needs more vertical crossties than the opposite face has interior bars,
   // shift the minimum excess bar(s) down to Layer 2 (靠旁) so every crosstie engages real bars.
@@ -1466,10 +1526,13 @@ export function designConcreteBeam(
   );
 
   // Shear & Confinement Stirrups (規範 18.6.4 & 18.6.5) based on column-to-column clear span Ln
-  const vuMaxKn =
+  const etabsEndVu = Math.max(etabsBeam?.vuIKn ?? 0, etabsBeam?.vuJKn ?? 0);
+  const vuMaxKn = Math.max(
     spanOptions?.vuEndOverrideKn !== undefined
       ? Math.abs(spanOptions.vuEndOverrideKn)
-      : Math.abs(force.maxV2);
+      : Math.abs(force.maxV2),
+    etabsEndVu
+  );
   const vuKgf = vuMaxKn * KN_TO_KGF;
   const phiV = 0.75;
   // In SMRF end plastic hinge zone, Vc = 0 when seismic shear dominates
@@ -1497,11 +1560,14 @@ export function designConcreteBeam(
   const avMid = stirrupLegsMid * stirrupBar.area;
 
   // SMRF end zone max spacing s0 (規範 18.6.4.4): min(d/4, 6*db, 15cm), practical cap 10cm for SMRF
+  // Also satisfy ETABS shear + torsion transverse rebar Av/s + 2At/s when present
   const sMaxEndCode =
     params.seismicClass === 'SMRF'
       ? Math.min(d / 4, 6 * mainBar.db, 15, 10)
       : Math.min(d / 4, 8 * mainBar.db, 15);
-  const sReqEnd = vsReqKgf > 1 ? (av * params.fyt * d) / vsReqKgf : 25;
+  const etabsVRebarEnd = Math.max(etabsBeam?.vRebarICm2PerCm ?? 0, etabsBeam?.vRebarJCm2PerCm ?? 0);
+  const sReqEtabsEnd = etabsVRebarEnd > 0.001 ? av / etabsVRebarEnd : 25;
+  const sReqEnd = Math.min(vsReqKgf > 1 ? (av * params.fyt * d) / vsReqKgf : 25, sReqEtabsEnd);
   const rawEndCm = Math.max(
     7.5,
     Math.min(Math.floor(Math.min(sMaxEndCode, sReqEnd) * 2) / 2, 15)
@@ -1515,13 +1581,17 @@ export function designConcreteBeam(
     codeAllowedSpacings
   );
 
-  // Mid-span spacing <= d/2 (uses interior bay shear envelope to safely resist secondary-beam point loads)
-  const vuMidKn =
+  // Mid-span spacing <= d/2 (uses interior bay shear envelope + ETABS mid shear/torsion when present)
+  const vuMidKn = Math.max(
     spanOptions?.vuMidOverrideKn !== undefined
       ? Math.max(Math.abs(spanOptions.vuMidOverrideKn), vuMaxKn * 0.55)
-      : vuMaxKn * 0.55;
+      : vuMaxKn * 0.55,
+    etabsBeam?.vuMKn ?? 0
+  );
   const vsMidReqKgf = Math.max(0, (vuMidKn * KN_TO_KGF) / phiV - vcKgfFull);
-  const sReqMid = vsMidReqKgf > 1 ? (avMid * params.fyt * d) / vsMidReqKgf : 25;
+  const etabsVRebarMid = etabsBeam?.vRebarMCm2PerCm ?? 0;
+  const sReqEtabsMid = etabsVRebarMid > 0.001 ? avMid / etabsVRebarMid : 25;
+  const sReqMid = Math.min(vsMidReqKgf > 1 ? (avMid * params.fyt * d) / vsMidReqKgf : 25, sReqEtabsMid);
   const rawMidCm = Math.max(
     10,
     Math.min(Math.floor(Math.min(d / 2, 25, sReqMid)), 25)
@@ -2171,10 +2241,25 @@ export function designConcreteColumn(
   const stirrupBar = getRebarSpec(params.preferredStirrup);
   const beta1 = computeBeta1(params.fc);
 
-  // ETABS convention: negative P = compression -> convert to positive compression Pu
-  const puKn = Math.max(0, -force.maxP);
-  const muKnm = Math.abs(force.maxM3);
-  const vuKn = Math.abs(force.maxV2);
+  const etabsCol = frame.etabsDesign?.kind === 'column' ? frame.etabsDesign : undefined;
+
+  // ETABS convention: negative P = compression -> convert to positive compression Pu;
+  // include biaxial bending (M3 + M2) & biaxial shear (V2 / V3) plus ETABS PMM/Shear design envelopes when available.
+  const puKn = Math.max(0, -force.maxP, etabsCol?.puKn ?? 0);
+  const muFromForce = Math.hypot(force.maxM3, force.maxM2 ?? 0);
+  const muKnm = Math.max(
+    muFromForce,
+    etabsCol?.mBiaxialKnm ?? 0,
+    etabsCol?.mMajorKnm ?? 0,
+    etabsCol?.mMinorKnm ?? 0
+  );
+  const vuKn = Math.max(
+    Math.abs(force.maxV2),
+    Math.abs(force.maxV3 ?? 0),
+    etabsCol?.vMajorKn ?? 0,
+    etabsCol?.vMinorKn ?? 0
+  );
+  const minEtabsAsCm2 = etabsCol?.asReqCm2 ?? 0;
 
   // Check §18.4.5.2(f) high-axial (Pu > 0.3*Ag*f'c) or high-strength (f'c > 700 kgf/cm²) trigger
   const puKgf = puKn * KN_TO_KGF;
@@ -2264,7 +2349,7 @@ export function designConcreteColumn(
     chosenLayout = layout;
     chosenCurve = curve;
     chosenUtil = util;
-    if ((util <= 0.92 && xHxSatisfiedOrSaturated && yHxSatisfiedOrSaturated) || rhoG >= 0.045) break;
+    if ((util <= 0.92 && ast >= minEtabsAsCm2 - 0.01 && xHxSatisfiedOrSaturated && yHxSatisfiedOrSaturated) || rhoG >= 0.045) break;
   }
 
   const chosenNx = chosenLayout.nxOuter;
@@ -2360,11 +2445,17 @@ export function designConcreteColumn(
     Math.max(xFaceEval.maxUnsupportedClearDistCm, yFaceEval.maxUnsupportedClearDistCm).toFixed(1)
   );
 
-  // Maximum confinement spacing s_max (規範 18.4.5.3)
+  // Maximum confinement spacing s_max (規範 18.4.5.3) + ETABS transverse shear rebar At Major / Minor if present
   const dbMult = getClause1845DbMultiplier(params.fy);
   const s0Formula = Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3));
   const sMaxEnd = Math.min(Math.min(b, h) / 4, dbMult * mainBar.db, s0Formula);
-  const sFromAsh = Math.min(ashEval.sFromX, ashEval.sFromY);
+  const etabsAtReqX = etabsCol?.atMajorCm2PerCm ?? 0;
+  const etabsAtReqY = etabsCol?.atMinorCm2PerCm ?? 0;
+  const sFromEtabsAt = Math.min(
+    etabsAtReqX > 0.001 ? (legsX * stirrupBar.area) / etabsAtReqX : 25,
+    etabsAtReqY > 0.001 ? (legsY * stirrupBar.area) / etabsAtReqY : 25
+  );
+  const sFromAsh = Math.min(ashEval.sFromX, ashEval.sFromY, sFromEtabsAt);
   const stirrupSpacingEndCm = Math.max(
     7.5,
     Math.min(Math.floor(Math.min(sMaxEnd, sFromAsh, 10) * 2) / 2, 15)
@@ -2527,6 +2618,30 @@ export function designConcreteColumn(
       provided: `${phiVnKn.toFixed(1)} kN`,
       passed: phiVnKn >= vuKn - 0.5,
     },
+    ...(etabsCol && (etabsCol.bcMajorRatio || etabsCol.bcMinorRatio)
+      ? [
+          {
+            clause: '規範 18.4.2 (ETABS)',
+            title: '強柱弱梁檢核 (B/C Ratio)',
+            requirement: 'B/C Ratio ≤ 1.00 (ΣMnc ≥ 1.2 ΣMnb)',
+            provided: `強軸=${(etabsCol.bcMajorRatio ?? 0).toFixed(3)} · 弱軸=${(etabsCol.bcMinorRatio ?? 0).toFixed(3)}`,
+            passed:
+              (etabsCol.bcMajorRatio ?? 0) <= 1.0 && (etabsCol.bcMinorRatio ?? 0) <= 1.0,
+          },
+        ]
+      : []),
+    ...(etabsCol && (etabsCol.jsMajorRatio || etabsCol.jsMinorRatio)
+      ? [
+          {
+            clause: '規範 18.5.4 (ETABS)',
+            title: '梁柱接頭剪力檢核 (JS Ratio)',
+            requirement: 'JS Ratio ≤ 1.00',
+            provided: `強軸=${(etabsCol.jsMajorRatio ?? 0).toFixed(3)} · 弱軸=${(etabsCol.jsMinorRatio ?? 0).toFixed(3)}`,
+            passed:
+              (etabsCol.jsMajorRatio ?? 0) <= 1.0 && (etabsCol.jsMinorRatio ?? 0) <= 1.0,
+          },
+        ]
+      : []),
   ];
 
   return {
@@ -3288,32 +3403,82 @@ export function buildRebarDesignFromMidas(
 }
 
 /**
- * Compute a single governing envelope LoadCaseResults across all imported force tables
+ * Compute a single governing envelope LoadCaseResults across all imported non-modal force tables
+ * (merging station-by-station positive/negative moment & biaxial force envelopes across every combination)
  * so rebar post-processing never requires manual load combination switching.
  */
 export function getGoverningEnvelopeResults(model: StructuralModel): CaseResults | undefined {
-  const allCases = Object.values(model.resultsByCase);
-  if (allCases.length === 0) return undefined;
-  if (allCases.length === 1) return allCases[0];
+  const modalIds = new Set(
+    model.loadCases.filter((lc) => lc.category === 'modal').map((lc) => lc.id)
+  );
+  const allEntries = Object.entries(model.resultsByCase);
+  if (allEntries.length === 0) return undefined;
+  const nonModalCases = allEntries
+    .filter(([cid]) => !modalIds.has(cid))
+    .map(([, res]) => res);
+  const activeCases = nonModalCases.length > 0 ? nonModalCases : allEntries.map(([, res]) => res);
+  if (activeCases.length === 1) return activeCases[0];
 
-  const base = allCases[0];
+  const base = activeCases[0];
   const mergedForces: Record<string, FrameForceResult> = {};
+  const stationEnvelopes = new Map<string, Map<number, ForceStation>>();
 
-  for (const res of allCases) {
+  for (const res of activeCases) {
     for (const [fid, f] of Object.entries(res.frameForces)) {
+      let staMap = stationEnvelopes.get(fid);
+      if (!staMap) {
+        staMap = new Map();
+        stationEnvelopes.set(fid, staMap);
+      }
+      for (const st of f.stations || []) {
+        const key = Math.round(st.dist * 20) / 20;
+        const prevSt = staMap.get(key);
+        if (!prevSt) {
+          staMap.set(key, {
+            ...st,
+            m3Pos: st.m3Pos ?? st.m3,
+            m3Neg: st.m3Neg ?? st.m3,
+          });
+        } else {
+          prevSt.m3Pos = Math.max(prevSt.m3Pos ?? prevSt.m3, st.m3Pos ?? st.m3);
+          prevSt.m3Neg = Math.min(prevSt.m3Neg ?? prevSt.m3, st.m3Neg ?? st.m3);
+          if (Math.abs(st.m3) > Math.abs(prevSt.m3)) prevSt.m3 = st.m3;
+          if (Math.abs(st.v2) > Math.abs(prevSt.v2)) prevSt.v2 = st.v2;
+          if (Math.abs(st.p) > Math.abs(prevSt.p)) prevSt.p = st.p;
+          if (Math.abs(st.v3 ?? 0) > Math.abs(prevSt.v3 ?? 0)) prevSt.v3 = st.v3 ?? 0;
+          if (Math.abs(st.m2 ?? 0) > Math.abs(prevSt.m2 ?? 0)) prevSt.m2 = st.m2 ?? 0;
+          if (Math.abs(st.t ?? 0) > Math.abs(prevSt.t ?? 0)) prevSt.t = st.t ?? 0;
+        }
+      }
+
       const prev = mergedForces[fid];
       if (!prev) {
         mergedForces[fid] = { ...f };
       } else {
+        const maxV3 =
+          Math.abs(f.maxV3 ?? 0) > Math.abs(prev.maxV3 ?? 0) ? f.maxV3 : prev.maxV3;
+        const maxM2 =
+          Math.abs(f.maxM2 ?? 0) > Math.abs(prev.maxM2 ?? 0) ? f.maxM2 : prev.maxM2;
+        const maxT =
+          Math.abs(f.maxT ?? 0) > Math.abs(prev.maxT ?? 0) ? f.maxT : prev.maxT;
         mergedForces[fid] = {
           ...prev,
           maxP: Math.abs(f.maxP) > Math.abs(prev.maxP) ? f.maxP : prev.maxP,
           maxV2: Math.abs(f.maxV2) > Math.abs(prev.maxV2) ? f.maxV2 : prev.maxV2,
           maxM3: Math.abs(f.maxM3) > Math.abs(prev.maxM3) ? f.maxM3 : prev.maxM3,
+          ...(maxV3 !== undefined ? { maxV3 } : {}),
+          ...(maxM2 !== undefined ? { maxM2 } : {}),
+          ...(maxT !== undefined ? { maxT } : {}),
           dcRatio: Math.max(prev.dcRatio, f.dcRatio),
-          stations: Math.abs(f.maxM3) >= Math.abs(prev.maxM3) ? f.stations : prev.stations,
         };
       }
+    }
+  }
+
+  for (const [fid, merged] of Object.entries(mergedForces)) {
+    const staMap = stationEnvelopes.get(fid);
+    if (staMap && staMap.size >= 2) {
+      merged.stations = Array.from(staMap.values()).sort((a, b) => a.dist - b.dist);
     }
   }
 
@@ -4140,7 +4305,13 @@ export function buildColumnToColumnBeamChain(
       const availableForces = subForces.filter((f): f is FrameForceResult => f !== null);
       if (availableForces.length > 0) {
         const { h: bayH } = inferConcreteSectionCm(primaryFrame, params);
-        const orientedStations: Array<{ xCm: number; m3: number; v2: number }> = [];
+        const orientedStations: Array<{
+          xCm: number;
+          m3: number;
+          m3Pos?: number;
+          m3Neg?: number;
+          v2: number;
+        }> = [];
         let accCm = 0;
         let maxAbsM3 = 0;
         let maxAbsV2 = 0;
@@ -4159,6 +4330,8 @@ export function buildColumnToColumnBeamChain(
                 orientedStations.push({
                   xCm: accCm + localRatio * segLen,
                   m3: st.m3,
+                  m3Pos: st.m3Pos,
+                  m3Neg: st.m3Neg,
                   v2: st.v2,
                 });
               }
@@ -4175,6 +4348,61 @@ export function buildColumnToColumnBeamChain(
           accCm += segLen;
         }
 
+        // Merge ETABS concrete beam design summaries across constituent bay frames (respecting segment orientation)
+        const bayEtabsBeams: Array<{ rec: EtabsBeamDesignRecord; rev: boolean; idx: number }> = [];
+        for (let r = 0; r < bay.frames.length; r++) {
+          const ed = bay.frames[r].etabsDesign;
+          if (ed && ed.kind === 'beam') {
+            bayEtabsBeams.push({ rec: ed, rev: bay.reversed[r], idx: r });
+          }
+        }
+        let mergedEtabsBeam: EtabsBeamDesignRecord | undefined;
+        if (bayEtabsBeams.length > 0) {
+          const firstSeg = bayEtabsBeams[0];
+          const lastSeg = bayEtabsBeams[bayEtabsBeams.length - 1];
+          const asTopI = firstSeg.rev ? firstSeg.rec.asTopJCm2 : firstSeg.rec.asTopICm2;
+          const asBotI = firstSeg.rev ? firstSeg.rec.asBotJCm2 : firstSeg.rec.asBotICm2;
+          const asTopJ = lastSeg.rev ? lastSeg.rec.asTopICm2 : lastSeg.rec.asTopJCm2;
+          const asBotJ = lastSeg.rev ? lastSeg.rec.asBotICm2 : lastSeg.rec.asBotJCm2;
+          const asTopM = Math.max(...bayEtabsBeams.map((x) => x.rec.asTopMCm2));
+          const asBotM = Math.max(...bayEtabsBeams.map((x) => x.rec.asBotMCm2));
+          const muNegI = firstSeg.rev ? firstSeg.rec.muNegJKnm : firstSeg.rec.muNegIKnm;
+          const muPosI = firstSeg.rev ? firstSeg.rec.muPosJKnm : firstSeg.rec.muPosIKnm;
+          const muNegJ = lastSeg.rev ? lastSeg.rec.muNegIKnm : lastSeg.rec.muNegJKnm;
+          const muPosJ = lastSeg.rev ? lastSeg.rec.muPosIKnm : lastSeg.rec.muPosJKnm;
+          const muNegM = Math.max(0, ...bayEtabsBeams.map((x) => x.rec.muNegMKnm ?? 0));
+          const muPosM = Math.max(0, ...bayEtabsBeams.map((x) => x.rec.muPosMKnm ?? 0));
+          const vRebarI = firstSeg.rev ? firstSeg.rec.vRebarJCm2PerCm : firstSeg.rec.vRebarICm2PerCm;
+          const vRebarJ = lastSeg.rev ? lastSeg.rec.vRebarICm2PerCm : lastSeg.rec.vRebarJCm2PerCm;
+          const vRebarM = Math.max(0, ...bayEtabsBeams.map((x) => x.rec.vRebarMCm2PerCm ?? 0));
+          const vuI = firstSeg.rev ? firstSeg.rec.vuJKn : firstSeg.rec.vuIKn;
+          const vuJ = lastSeg.rev ? lastSeg.rec.vuIKn : lastSeg.rec.vuJKn;
+          const vuM = Math.max(0, ...bayEtabsBeams.map((x) => x.rec.vuMKn ?? 0));
+          mergedEtabsBeam = {
+            kind: 'beam',
+            designCode: firstSeg.rec.designCode,
+            asTopICm2: asTopI,
+            asBotICm2: asBotI,
+            asTopMCm2: asTopM,
+            asBotMCm2: asBotM,
+            asTopJCm2: asTopJ,
+            asBotJCm2: asBotJ,
+            ...(muNegI ? { muNegIKnm: muNegI } : {}),
+            ...(muPosI ? { muPosIKnm: muPosI } : {}),
+            ...(muNegM ? { muNegMKnm: muNegM } : {}),
+            ...(muPosM ? { muPosMKnm: muPosM } : {}),
+            ...(muNegJ ? { muNegJKnm: muNegJ } : {}),
+            ...(muPosJ ? { muPosJKnm: muPosJ } : {}),
+            ...(vRebarI ? { vRebarICm2PerCm: vRebarI } : {}),
+            ...(vRebarM ? { vRebarMCm2PerCm: vRebarM } : {}),
+            ...(vRebarJ ? { vRebarJCm2PerCm: vRebarJ } : {}),
+            ...(vuI ? { vuIKn: vuI } : {}),
+            ...(vuM ? { vuMKn: vuM } : {}),
+            ...(vuJ ? { vuJKn: vuJ } : {}),
+            summaryText: firstSeg.rec.summaryText,
+          };
+        }
+
         orientedStations.sort((a, b) => a.xCm - b.xCm);
 
         // Classify stations strictly into Column Left End / Mid-Span (across secondary beams) / Column Right End
@@ -4188,19 +4416,24 @@ export function buildColumnToColumnBeamChain(
           (st) => st.xCm > endBoundaryLeft + 1 && st.xCm < endBoundaryRight - 1
         );
 
+        const stationNegMag = (st: { m3: number; m3Neg?: number }) =>
+          Math.max(Math.abs(st.m3Neg ?? st.m3), Math.abs(st.m3));
+        const stationPosMag = (st: { m3: number; m3Pos?: number }) =>
+          Math.max(st.m3Pos ?? 0, Math.abs(st.m3));
+
         const mLeftPeak =
           leftStations.length > 0
-            ? Math.max(...leftStations.map((st) => Math.abs(st.m3)))
+            ? Math.max(...leftStations.map(stationNegMag))
             : Math.abs(orientedStations[0]?.m3 ?? maxAbsM3);
         const mRightPeak =
           rightStations.length > 0
-            ? Math.max(...rightStations.map((st) => Math.abs(st.m3)))
+            ? Math.max(...rightStations.map(stationNegMag))
             : Math.abs(orientedStations[orientedStations.length - 1]?.m3 ?? maxAbsM3);
 
         // Mid-span sagging peak across ALL interior stations (including right at secondary-beam loads!)
         const mMidPosPeak =
           midStations.length > 0
-            ? Math.max(...midStations.map((st) => Math.abs(st.m3)))
+            ? Math.max(...midStations.map(stationPosMag))
             : maxAbsM3 * 0.55;
 
         const leftNeg = Math.max(mLeftPeak, maxAbsM3 * 0.85);
@@ -4243,6 +4476,7 @@ export function buildColumnToColumnBeamChain(
           },
           vuEndOverrideKn: maxAbsV2,
           vuMidOverrideKn: vuMidKn,
+          etabsBeamOverride: mergedEtabsBeam,
         });
       }
     }

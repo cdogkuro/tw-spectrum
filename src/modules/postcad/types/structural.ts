@@ -39,6 +39,70 @@ export interface NodeDef {
   isSupport?: boolean;
 }
 
+export interface EtabsGridLineDef {
+  id: string; // e.g. 'X1', 'Y1-', 'A'
+  direction: 'X' | 'Y';
+  coord: number; // meters
+}
+
+export interface EtabsBeamDesignRecord {
+  kind: 'beam';
+  designCode?: string;
+  /** Governing required longitudinal rebar areas in cm² (max of flexure & flexure+torsion) */
+  asTopICm2: number;
+  asBotICm2: number;
+  asTopMCm2: number;
+  asBotMCm2: number;
+  asTopJCm2: number;
+  asBotJCm2: number;
+  /** Governing factored design moments from ETABS Flexure Envelope (kN·m, magnitudes) */
+  muNegIKnm?: number;
+  muPosIKnm?: number;
+  muNegMKnm?: number;
+  muPosMKnm?: number;
+  muNegJKnm?: number;
+  muPosJKnm?: number;
+  /** Governing transverse shear+torsion rebar Av/s + 2At/s in cm²/cm */
+  vRebarICm2PerCm?: number;
+  vRebarMCm2PerCm?: number;
+  vRebarJCm2PerCm?: number;
+  /** Governing factored shears from ETABS Shear Envelope (kN, magnitudes) */
+  vuIKn?: number;
+  vuMKn?: number;
+  vuJKn?: number;
+  governingCombo?: string;
+  summaryText: string;
+}
+
+export interface EtabsColumnDesignRecord {
+  kind: 'column';
+  designCode?: string;
+  /** Governing required total longitudinal steel area As from ETABS PMM design (cm²) */
+  asReqCm2: number;
+  asMinCm2?: number;
+  rebarRatioPct?: number;
+  /** Governing biaxial forces from ETABS PMM & Shear Envelopes */
+  puKn?: number;
+  mMajorKnm?: number;
+  mMinorKnm?: number;
+  mBiaxialKnm?: number;
+  vMajorKn?: number;
+  vMinorKn?: number;
+  /** Governing required transverse rebar Av/s (cm²/cm) */
+  atMajorCm2PerCm?: number;
+  atMinorCm2PerCm?: number;
+  /** Beam-Column Capacity (Strong-Column / Weak-Beam) & Joint Shear Ratios from ETABS Joint Design */
+  bcMajorRatio?: number;
+  bcMinorRatio?: number;
+  jsMajorRatio?: number;
+  jsMinorRatio?: number;
+  pmmCombo?: string;
+  vCombo?: string;
+  summaryText: string;
+}
+
+export type EtabsMemberDesignRecord = EtabsBeamDesignRecord | EtabsColumnDesignRecord;
+
 export interface FrameDef {
   id: string;
   label: string;
@@ -49,9 +113,13 @@ export interface FrameDef {
   nodeJ: string;
   section: string;
   material: string;
-  fcKgfCm2?: number; // Member-specific concrete f'c (kgf/cm²) from Midas .mgn DesignMaterialTable
-  fyKgfCm2?: number; // Member-specific main rebar yield fy (kgf/cm²) from Midas .mgn
-  fysKgfCm2?: number; // Member-specific stirrup yield fys (kgf/cm²) from Midas .mgn
+  fcKgfCm2?: number; // Member-specific concrete f'c (kgf/cm²) from Midas .mgn or ETABS .accdb
+  fyKgfCm2?: number; // Member-specific main rebar yield fy (kgf/cm²) from Midas .mgn or ETABS .accdb
+  fysKgfCm2?: number; // Member-specific stirrup yield fys (kgf/cm²) from Midas .mgn or ETABS .accdb
+  coverCm?: number; // Member-specific concrete clear cover (cm) when provided by ETABS reinforcing table
+  isSecondaryBeam?: boolean; // True when frame has hinged moment releases or SB/SBEAM designation
+  endReleases?: { m3I: boolean; m3J: boolean; m2I?: boolean; m2J?: boolean };
+  etabsDesign?: EtabsMemberDesignRecord; // Optional ETABS ACI concrete design summary/envelope for this frame
   width: number; // visual cross-section width (m)
   depth: number; // visual cross-section depth (m)
   length: number; // computed member length (m)
@@ -90,13 +158,21 @@ export interface ForceStation {
   p: number; // kN (negative = compression, positive = tension)
   v2: number; // kN
   m3: number; // kN·m
+  v3?: number; // kN (minor-axis shear)
+  m2?: number; // kN·m (minor-axis moment)
+  t?: number; // kN·m (torsion)
+  m3Pos?: number; // max positive M3 envelope at this station (kN·m)
+  m3Neg?: number; // min negative M3 envelope at this station (kN·m)
 }
 
 export interface FrameForceResult {
   frameId: string;
   maxP: number; // signed governing axial force (kN)
-  maxV2: number; // signed governing shear (kN)
+  maxV2: number; // signed governing major shear (kN)
   maxM3: number; // signed governing major moment (kN·m)
+  maxV3?: number; // signed governing minor shear (kN)
+  maxM2?: number; // signed governing minor moment (kN·m)
+  maxT?: number; // signed governing torsion (kN·m)
   dcRatio: number; // Design Demand/Capacity ratio
   pmmRatio: number; // Flexural-axial interaction ratio
   shearRatio: number; // Shear D/C ratio
@@ -238,6 +314,12 @@ export interface StructuralModel {
   midasMaterial?: MidasMaterialSummary;
   /** All concrete design materials from Midas Gen .mgn DesignMaterialTable */
   midasMaterials?: MidasMaterialSummary[];
+  /** Explicit grid lines parsed from ETABS Grid Definitions - Grid Lines */
+  etabsGridLines?: EtabsGridLineDef[];
+  /** Dominant concrete & rebar material summary parsed from ETABS Material Properties tables */
+  etabsMaterial?: MidasMaterialSummary;
+  /** All concrete design materials used by frames in ETABS .accdb */
+  etabsMaterials?: MidasMaterialSummary[];
 }
 
 export function hasMidasRebarData(model: StructuralModel): boolean {
