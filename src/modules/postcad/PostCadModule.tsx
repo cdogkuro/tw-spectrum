@@ -322,11 +322,13 @@ export const PostCadModule: React.FC<PostCadModuleProps> = ({
           ? 'member'
           : 'property';
 
-    const mMat = nextModel.midasMaterial;
+    const mMat = nextModel.midasMaterial ?? nextModel.etabsMaterial;
+    const matList = nextModel.midasMaterial ? nextModel.midasMaterials : nextModel.etabsMaterials;
+    const matSrcLabel = nextModel.midasMaterial ? '.mgn' : '.accdb';
     const matNote = mMat
-      ? `（已套用 .mgn 材料：f'c=${
-          nextModel.midasMaterials && nextModel.midasMaterials.length > 1
-            ? Array.from(new Set(nextModel.midasMaterials.map((x) => x.fcKgfCm2))).sort((a, b) => a - b).join('/')
+      ? `（已套用 ${matSrcLabel} 材料：f'c=${
+          matList && matList.length > 1
+            ? Array.from(new Set(matList.map((x) => x.fcKgfCm2))).sort((a, b) => a - b).join('/')
             : nextConcreteParams.fc
         } · fy=${nextConcreteParams.fy} · fys=${nextConcreteParams.fyt} kgf/cm²）`
       : '';

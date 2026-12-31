@@ -74,8 +74,6 @@ interface EtabsBridgeModalProps {
   initialTab?: BridgeModalTab;
 }
 
-const DEFAULT_MAX_PRESELECTED_CASES = 12;
-
 function formatFileSize(bytes: number): string {
   if (bytes >= 1024 * 1024) {
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -163,7 +161,7 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
         const inspection = inspectEtabsAccdb(buffer, file.name);
         setStagedAccdb({ bytes: buffer, inspection });
         setSelectedUnit(inspection.detectedUnits);
-        setSelectedCases(inspection.availableCases.slice(0, DEFAULT_MAX_PRESELECTED_CASES));
+        setSelectedCases(inspection.recommendedCases);
       } catch (err) {
         setImportError(
           err instanceof Error
@@ -194,7 +192,7 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
           const inspection = inspectEtabsAccdb(buffer, file.name);
           setStagedAccdb({ bytes: buffer, inspection });
           setSelectedUnit(inspection.detectedUnits);
-          setSelectedCases(inspection.availableCases.slice(0, DEFAULT_MAX_PRESELECTED_CASES));
+          setSelectedCases(inspection.recommendedCases);
           return;
         }
         if (probe.kind === 'json-text') {
@@ -576,13 +574,17 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
           casesArg
         );
         const wallPart = diagnostics.wallCount > 0 ? ` · ${diagnostics.wallCount} 牆` : '';
+        const designPart =
+          diagnostics.etabsDesignBeamCount + diagnostics.etabsDesignColumnCount > 0
+            ? ` · ACI 設計 ${diagnostics.etabsDesignBeamCount} 梁/${diagnostics.etabsDesignColumnCount} 柱`
+            : '';
         const warnPart =
           diagnostics.skippedMissingNode > 0
             ? `（略過 ${diagnostics.skippedMissingNode} 筆缺節點桿件）`
             : '';
         onLoadModel(
           model,
-          `已從 ACCDB 載入「${model.metadata.name}」（${model.stories.length} 層 · ${diagnostics.beamCount} 梁 · ${diagnostics.columnCount} 柱${wallPart}）${warnPart}`
+          `已從 ACCDB 載入「${model.metadata.name}」（${model.stories.length} 層 · ${diagnostics.beamCount} 梁 · ${diagnostics.columnCount} 柱${wallPart}${designPart}）${warnPart}`
         );
         setStagedAccdb(null);
         onClose();
@@ -1385,6 +1387,31 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
                       </div>
                     )}
 
+                  {/* ETABS ACI Concrete Design & Material Auto-Detection Banner */}
+                  {(stagedAccdb.inspection.hasConcreteDesign ||
+                    stagedAccdb.inspection.materialSummaryHint) && (
+                    <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 px-3.5 py-2.5 text-[11px] text-emerald-200 space-y-1">
+                      <div className="font-semibold text-emerald-300">
+                        已偵測 ETABS 混凝土材料與設計結果
+                        {stagedAccdb.inspection.designCodeHint
+                          ? ` (${stagedAccdb.inspection.designCodeHint})`
+                          : ''}
+                      </div>
+                      <div className="font-mono text-emerald-100/90">
+                        {[
+                          stagedAccdb.inspection.materialSummaryHint
+                            ? `自動套用材料：${stagedAccdb.inspection.materialSummaryHint}`
+                            : '',
+                          stagedAccdb.inspection.hasConcreteDesign
+                            ? '匯入後將一併帶入 ETABS 梁/柱 ACI 設計鋼筋量與接頭檢核'
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Unit System Selector */}
                   <div className="rounded-lg bg-[#090d16] border border-slate-800 p-3.5 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1422,25 +1449,42 @@ export const EtabsBridgeModal: React.FC<EtabsBridgeModalProps> = ({
                         <div className="flex items-center gap-2 text-[11px]">
                           <button
                             type="button"
-                            onClick={() => setSelectedCases(stagedAccdb.inspection.availableCases)}
-                            className="text-slate-300 hover:text-sky-300"
+                            onClick={() =>
+                              setSelectedCases(stagedAccdb.inspection.recommendedCases)
+                            }
+                            className="text-sky-300 hover:text-sky-200"
                           >
-                            全選
+                            建議全選 ({stagedAccdb.inspection.recommendedCases.length})
                           </button>
                           <span className="text-slate-700">|</span>
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              const combos = stagedAccdb.inspection.availableCases.filter((c) => {
+                                const u = c.toUpperCase();
+                                return (
+                                  u.includes('COMB') ||
+                                  u.includes('DCON') ||
+                                  u.includes('UDCON') ||
+                                  u.includes('ENV') ||
+                                  u.includes('+')
+                                );
+                              });
                               setSelectedCases(
-                                stagedAccdb.inspection.availableCases.slice(
-                                  0,
-                                  DEFAULT_MAX_PRESELECTED_CASES
-                                )
-                              )
-                            }
+                                combos.length > 0 ? combos : stagedAccdb.inspection.recommendedCases
+                              );
+                            }}
                             className="text-slate-300 hover:text-sky-300"
                           >
-                            前 {DEFAULT_MAX_PRESELECTED_CASES} 項
+                            僅設計組合
+                          </button>
+                          <span className="text-slate-700">|</span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCases(stagedAccdb.inspection.availableCases)}
+                            className="text-slate-300 hover:text-sky-300"
+                          >
+                            全部
                           </button>
                           <span className="text-slate-700">|</span>
                           <button

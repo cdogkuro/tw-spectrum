@@ -371,26 +371,89 @@ export function extractModelGridAxes(model: StructuralModel): {
     return { frameIds, sMin: Number(sMin.toFixed(3)), sMax: Number(sMax.toFixed(3)) };
   };
 
-  // Build X-axes: orthogonal X1..Xk first, then any skewed Y-running axes
-  const xAxes: GridAxisDef[] = primaryXCoords.map((coord, idx) => {
-    const id = `X${idx + 1}`;
-    const geom: AxisLineGeom = { originX: coord, originY: 0, dirX: 0, dirY: 1 };
-    const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
-    return {
-      id,
-      direction: 'X',
-      coord,
-      isSkewed: false,
-      angleDeg: 0,
-      ...geom,
-      sMin,
-      sMax,
-      label: `柱線 ${id} 立面圖`,
-      frameIds,
-    };
-  });
+  // Optional ETABS explicit grid line labels (e.g. X1..X5, Y1-, Y1..Y3 from Grid Definitions - Grid Lines)
+  const etabsXGrids = [...(model.etabsGridLines ?? [])]
+    .filter((g) => g.direction === 'X')
+    .sort((a, b) => a.coord - b.coord);
+  const etabsYGrids = [...(model.etabsGridLines ?? [])]
+    .filter((g) => g.direction === 'Y')
+    .sort((a, b) => a.coord - b.coord);
+
+  const buildUniqueFallbackId = (prefix: 'X' | 'Y', used: Set<string>, startNum: number): string => {
+    let n = startNum;
+    while (used.has(`${prefix}${n}`)) n++;
+    const id = `${prefix}${n}`;
+    used.add(id);
+    return id;
+  };
+
+  // Build X-axes: if ETABS Grid Lines are defined, anchor directly to real ETABS X grid lines carrying frames
+  // (plus any extra multi-column line not in ETABS grid), avoiding duplicate IDs or secondary-beam-only lines.
+  const xAxes: GridAxisDef[] = [];
+  if (etabsXGrids.length > 0) {
+    const usedIds = new Set<string>();
+    for (const gl of etabsXGrids) {
+      const geom: AxisLineGeom = { originX: gl.coord, originY: 0, dirX: 0, dirY: 1 };
+      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
+      if (frameIds.length === 0) continue;
+      usedIds.add(gl.id);
+      xAxes.push({
+        id: gl.id,
+        direction: 'X',
+        coord: gl.coord,
+        isSkewed: false,
+        angleDeg: 0,
+        ...geom,
+        sMin,
+        sMax,
+        label: `柱線 ${gl.id} 立面圖`,
+        frameIds,
+      });
+    }
+    // Append any extra real column line (>= 2 columns) not covered by ETABS grid definitions
+    for (const coord of primaryXCoords) {
+      if (xAxes.some((ax) => Math.abs(ax.coord - coord) <= GRID_TOL_M)) continue;
+      const colCount = colPlanPts.filter((p) => Math.abs(p.x - coord) <= GRID_TOL_M).length;
+      if (colCount < 2) continue;
+      const id = buildUniqueFallbackId('X', usedIds, xAxes.length + 1);
+      const geom: AxisLineGeom = { originX: coord, originY: 0, dirX: 0, dirY: 1 };
+      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
+      xAxes.push({
+        id,
+        direction: 'X',
+        coord,
+        isSkewed: false,
+        angleDeg: 0,
+        ...geom,
+        sMin,
+        sMax,
+        label: `柱線 ${id} 立面圖`,
+        frameIds,
+      });
+    }
+    xAxes.sort((a, b) => a.coord - b.coord);
+  } else {
+    primaryXCoords.forEach((coord, idx) => {
+      const id = `X${idx + 1}`;
+      const geom: AxisLineGeom = { originX: coord, originY: 0, dirX: 0, dirY: 1 };
+      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
+      xAxes.push({
+        id,
+        direction: 'X',
+        coord,
+        isSkewed: false,
+        angleDeg: 0,
+        ...geom,
+        sMin,
+        sMax,
+        label: `柱線 ${id} 立面圖`,
+        frameIds,
+      });
+    });
+  }
   validSkewX.forEach((sk) => {
-    const id = `X${xAxes.length + 1}`;
+    const usedX = new Set(xAxes.map((a) => a.id));
+    const id = buildUniqueFallbackId('X', usedX, xAxes.length + 1);
     const geom: AxisLineGeom = {
       originX: sk.originX,
       originY: sk.originY,
@@ -415,26 +478,71 @@ export function extractModelGridAxes(model: StructuralModel): {
     });
   });
 
-  // Build Y-axes: orthogonal Y1..Yk first, then skewed X-running axes (e.g. Y5, Y6)
-  const yAxes: GridAxisDef[] = primaryYCoords.map((coord, idx) => {
-    const id = `Y${idx + 1}`;
-    const geom: AxisLineGeom = { originX: 0, originY: coord, dirX: 1, dirY: 0 };
-    const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
-    return {
-      id,
-      direction: 'Y',
-      coord,
-      isSkewed: false,
-      angleDeg: 0,
-      ...geom,
-      sMin,
-      sMax,
-      label: `柱線 ${id} 立面圖`,
-      frameIds,
-    };
-  });
+  // Build Y-axes: if ETABS Grid Lines are defined, anchor directly to real ETABS Y grid lines carrying frames
+  const yAxes: GridAxisDef[] = [];
+  if (etabsYGrids.length > 0) {
+    const usedIds = new Set<string>();
+    for (const gl of etabsYGrids) {
+      const geom: AxisLineGeom = { originX: 0, originY: gl.coord, dirX: 1, dirY: 0 };
+      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
+      if (frameIds.length === 0) continue;
+      usedIds.add(gl.id);
+      yAxes.push({
+        id: gl.id,
+        direction: 'Y',
+        coord: gl.coord,
+        isSkewed: false,
+        angleDeg: 0,
+        ...geom,
+        sMin,
+        sMax,
+        label: `柱線 ${gl.id} 立面圖`,
+        frameIds,
+      });
+    }
+    for (const coord of primaryYCoords) {
+      if (yAxes.some((ax) => Math.abs(ax.coord - coord) <= GRID_TOL_M)) continue;
+      const colCount = colPlanPts.filter((p) => Math.abs(p.y - coord) <= GRID_TOL_M).length;
+      if (colCount < 2) continue;
+      const id = buildUniqueFallbackId('Y', usedIds, yAxes.length + 1);
+      const geom: AxisLineGeom = { originX: 0, originY: coord, dirX: 1, dirY: 0 };
+      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
+      yAxes.push({
+        id,
+        direction: 'Y',
+        coord,
+        isSkewed: false,
+        angleDeg: 0,
+        ...geom,
+        sMin,
+        sMax,
+        label: `柱線 ${id} 立面圖`,
+        frameIds,
+      });
+    }
+    yAxes.sort((a, b) => a.coord - b.coord);
+  } else {
+    primaryYCoords.forEach((coord, idx) => {
+      const id = `Y${idx + 1}`;
+      const geom: AxisLineGeom = { originX: 0, originY: coord, dirX: 1, dirY: 0 };
+      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
+      yAxes.push({
+        id,
+        direction: 'Y',
+        coord,
+        isSkewed: false,
+        angleDeg: 0,
+        ...geom,
+        sMin,
+        sMax,
+        label: `柱線 ${id} 立面圖`,
+        frameIds,
+      });
+    });
+  }
   validSkewY.forEach((sk) => {
-    const id = `Y${yAxes.length + 1}`;
+    const usedY = new Set(yAxes.map((a) => a.id));
+    const id = buildUniqueFallbackId('Y', usedY, yAxes.length + 1);
     const geom: AxisLineGeom = {
       originX: sk.originX,
       originY: sk.originY,
