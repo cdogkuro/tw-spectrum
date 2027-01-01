@@ -1496,6 +1496,7 @@ export const ColumnScheduleCadView: React.FC<{
   params: ConcreteDesignParams;
   onSelectColumnFrame: (frameId: string) => void;
 }> = ({ sheet, selectedFrameId, params, onSelectColumnFrame }) => {
+  const STANDARD_COLS_PER_SHEET = 5;
   const numCols = Math.max(sheet.stacks.length, 1);
   const numRows = Math.max(sheet.stories.length, 1);
   const storyColW = 92;
@@ -1503,7 +1504,9 @@ export const ColumnScheduleCadView: React.FC<{
   const headerH = 54;
   const rowH = 172;
   const pad = 24;
-  const svgW = pad * 2 + storyColW + numCols * colW;
+  const tableW = storyColW + numCols * colW;
+  const canvasCols = Math.max(numCols, STANDARD_COLS_PER_SHEET);
+  const svgW = pad * 2 + storyColW + canvasCols * colW;
   const svgH = pad * 2 + headerH + numRows * rowH + 56;
 
   const sheetColDesigns = sheet.stacks.flatMap((st) =>
@@ -1547,7 +1550,7 @@ export const ColumnScheduleCadView: React.FC<{
           <rect
             x={pad}
             y={pad}
-            width={storyColW + numCols * colW}
+            width={tableW}
             height={headerH + numRows * rowH}
             fill="none"
             stroke="#00ff00"
@@ -1558,7 +1561,7 @@ export const ColumnScheduleCadView: React.FC<{
           <line
             x1={pad}
             y1={pad + headerH}
-            x2={pad + storyColW + numCols * colW}
+            x2={pad + tableW}
             y2={pad + headerH}
             stroke="#00ff00"
             strokeWidth="1.3"
@@ -1640,7 +1643,7 @@ export const ColumnScheduleCadView: React.FC<{
                   <line
                     x1={pad}
                     y1={y0}
-                    x2={pad + storyColW + numCols * colW}
+                    x2={pad + tableW}
                     y2={y0}
                     stroke="#00ff00"
                     strokeWidth="0.95"
