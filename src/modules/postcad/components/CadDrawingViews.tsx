@@ -26,6 +26,7 @@ import {
   getColumnMidZoneStirrup,
   getMaxAggSizeCm,
 } from '../utils/twConcreteCode';
+import { formatStoryMemberLabel, stripStoryPrefixFromLabel } from '../utils/storyConvention';
 
 /**
  * 1. 一般事項 (General Notes & RC Design Criteria Sheet)
@@ -531,7 +532,7 @@ export const StructuralPlanCadView: React.FC<{
         {pickedFrame && (
           <div className="flex items-center gap-2">
             <span className="text-xs font-mono text-cyan-300">
-              已選：{pickedFrame.label} ({pickedFrame.section})
+              已選：{formatStoryMemberLabel(pickedFrame.story, pickedFrame.label)} ({pickedFrame.section})
             </span>
             <button
               type="button"
@@ -810,7 +811,7 @@ export const StructuralPlanCadView: React.FC<{
             );
           })}
 
-          {/* Columns (Yellow solid/outlined squares; slanted columns anchored at top slab node with dashed lean line) */}
+          {/* Columns (Yellow solid/outlined squares; slanted columns anchored at plan elevation node with dashed lean line) */}
           {storyCols.map((cf) => {
             const nI = nodeMap.get(cf.nodeI);
             const nJ = nodeMap.get(cf.nodeJ);
@@ -818,16 +819,24 @@ export const StructuralPlanCadView: React.FC<{
             const nTop = nI.z >= nJ.z ? nI : nJ;
             const nBot = nI.z >= nJ.z ? nJ : nI;
             const isSlanted = Math.hypot(nTop.x - nBot.x, nTop.y - nBot.y) > 0.05;
-            const cx = toX(nTop.x);
-            const cy = toY(nTop.y);
-            const bx = toX(nBot.x);
-            const by = toY(nBot.y);
+            const anchorNode =
+              Math.abs(nBot.z - plan.elevation) <= Math.abs(nTop.z - plan.elevation)
+                ? nBot
+                : nTop;
+            const farNode = anchorNode === nBot ? nTop : nBot;
+            const cx = toX(anchorNode.x);
+            const cy = toY(anchorNode.y);
+            const bx = toX(farNode.x);
+            const by = toY(farNode.y);
             const sec = getActualMemberSectionCm(cf);
             const cw = Math.max(10, Math.min(24, (sec.b / 100) * scale));
             const ch = Math.max(10, Math.min(24, (sec.h / 100) * scale));
             const isSel = pickedFrameId === cf.id;
             const isHov = hoveredFrameId === cf.id;
-            const shortLbl = cf.label.replace(new RegExp(`^${plan.story}-`, 'i'), '');
+            const shortLbl = stripStoryPrefixFromLabel(
+              cf.story,
+              stripStoryPrefixFromLabel(plan.story, cf.label)
+            );
 
             return (
               <g
@@ -1090,7 +1099,7 @@ export const FrameElevationCadView: React.FC<{
         {pickedFrame && (
           <div className="flex items-center gap-2">
             <span className="text-xs font-mono text-cyan-300">
-              已選：{pickedFrame.story} {pickedFrame.label} ({pickedFrame.section})
+              已選：{formatStoryMemberLabel(pickedFrame.story, pickedFrame.label)} ({pickedFrame.section})
             </span>
             <button
               type="button"
@@ -1310,7 +1319,8 @@ export const FrameElevationCadView: React.FC<{
             const yBot = toY(nBot.z);
             const dI = pointDistToAxis(nI.x, nI.y, elevation);
             const dJ = pointDistToAxis(nJ.x, nJ.y, elevation);
-            const isOutOfPlaneSlanted = dI > GRID_TOL_M || dJ > GRID_TOL_M;
+            const horizLean = Math.hypot(nJ.x - nI.x, nJ.y - nI.y);
+            const isOutOfPlaneSlanted = horizLean > 0.05 && (dI > 0.12 || dJ > 0.12);
             const isInPlaneSlanted = !isOutOfPlaneSlanted && Math.abs(xTop - xBot) > 1.5;
 
             const sec = getActualMemberSectionCm(cf);

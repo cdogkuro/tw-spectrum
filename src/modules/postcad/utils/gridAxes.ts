@@ -17,6 +17,12 @@ export interface GridAxisDef {
 }
 
 export const GRID_TOL_M = 0.35;
+/** Strict elevation cut-plane tolerance (m) for explicit ETABS grid lines */
+const EXPLICIT_GRID_TOL_M = 0.06;
+/** Column/beam elevation plane tolerance (m) for auto-clustered axes without explicit ETABS grid definitions */
+const AUTO_GRID_TOL_M = 0.12;
+/** Clustering tolerance (m) when inferring orthogonal grid coordinates without explicit ETABS grid lines */
+const AUTO_CLUSTER_TOL_M = 0.16;
 
 export type AxisLineGeom = Pick<GridAxisDef, 'originX' | 'originY' | 'dirX' | 'dirY'>;
 
@@ -52,7 +58,7 @@ export function intersectGridAxes(
 }
 
 /** Cluster 1D coordinates within tolerance and return sorted representative coordinates */
-function clusterCoords(values: number[], tol = GRID_TOL_M): number[] {
+function clusterCoords(values: number[], tol = AUTO_CLUSTER_TOL_M): number[] {
   if (values.length === 0) return [];
   const sorted = [...values].sort((a, b) => a - b);
   const clusters: number[][] = [];
@@ -64,7 +70,8 @@ function clusterCoords(values: number[], tol = GRID_TOL_M): number[] {
       last.push(v);
     }
   }
-  return clusters.map((c) => Number((c.reduce((a, b) => a + b, 0) / c.length).toFixed(3)));
+  // Use cluster median so a single eccentric outlier cannot pull an axis away from aligned columns
+  return clusters.map((c) => Number(c[Math.floor(c.length / 2)].toFixed(3)));
 }
 
 export function findNearestOrthogonalAxis(
@@ -118,6 +125,10 @@ const gridAxesCache = new WeakMap<
  * - X-axes (X1..Xn): vertical column lines (constant X, dir = (0, 1)) + any skewed Y-running lines
  * - Y-axes (Y1..Ym): horizontal column lines (constant Y, dir = (1, 0)) + any skewed X-running lines
  *   (e.g. RC_4F.mgn: X1..X6 vertical, Y1..Y4 horizontal, Y5 & Y6 sloped 10.2° front girder axes)
+ *
+ * Uses two-pass nearest-parallel-axis exclusive ownership with strict cut-plane tolerance for
+ * explicit ETABS grid lines so neighboring parallel axes or off-grid columns never bleed into
+ * unrelated elevation views.
  */
 export function extractModelGridAxes(model: StructuralModel): {
   xAxes: GridAxisDef[];
@@ -136,39 +147,48 @@ export function extractModelGridAxes(model: StructuralModel): {
   const colFrames = model.frames.filter((f) => f.type === 'column');
   const beamFrames = model.frames.filter((f) => f.type === 'beam');
 
-  // Collect ALL unique column endpoint plan positions (including both ends of slanted columns!)
+  // Collect unique column endpoint plan positions (prefer vertical column positions for orthogonal clustering
+  // so slanted columns don't shift orthogonal grid coordinates)
   const colPlanPts: Array<{ x: number; y: number }> = [];
-  const addColPt = (x: number, y: number) => {
-    if (!colPlanPts.some((p) => Math.hypot(p.x - x, p.y - y) <= GRID_TOL_M)) {
-      colPlanPts.push({ x, y });
+  const verticalColPts: Array<{ x: number; y: number }> = [];
+  const addUniquePt = (list: Array<{ x: number; y: number }>, x: number, y: number, tol: number) => {
+    if (!list.some((p) => Math.hypot(p.x - x, p.y - y) <= tol)) {
+      list.push({ x, y });
     }
   };
   for (const cf of colFrames) {
     const nI = nodeMap.get(cf.nodeI);
     const nJ = nodeMap.get(cf.nodeJ);
-    if (nI) addColPt(nI.x, nI.y);
-    if (nJ) addColPt(nJ.x, nJ.y);
+    if (!nI || !nJ) continue;
+    const horizLean = Math.hypot(nJ.x - nI.x, nJ.y - nI.y);
+    addUniquePt(colPlanPts, nI.x, nI.y, AUTO_CLUSTER_TOL_M);
+    addUniquePt(colPlanPts, nJ.x, nJ.y, AUTO_CLUSTER_TOL_M);
+    if (horizLean <= 0.05) {
+      addUniquePt(verticalColPts, (nI.x + nJ.x) / 2, (nI.y + nJ.y) / 2, AUTO_CLUSTER_TOL_M);
+    }
   }
   const sourcePts =
-    colPlanPts.length > 0
-      ? colPlanPts
-      : model.nodes.map((n) => ({ x: n.x, y: n.y }));
+    verticalColPts.length > 0
+      ? verticalColPts
+      : colPlanPts.length > 0
+        ? colPlanPts
+        : model.nodes.map((n) => ({ x: n.x, y: n.y }));
 
-  const rawXCoords = clusterCoords(sourcePts.map((p) => p.x));
-  const rawYCoords = clusterCoords(sourcePts.map((p) => p.y));
+  const rawXCoords = clusterCoords(sourcePts.map((p) => p.x), AUTO_CLUSTER_TOL_M);
+  const rawYCoords = clusterCoords(sourcePts.map((p) => p.y), AUTO_CLUSTER_TOL_M);
 
   // Filter orthogonal grid lines: require >= 2 distinct column plan points OR >= 1 collinear beam
   const filterPrimaryConstX = (coords: number[]) => {
     const kept = coords.filter((coord) => {
-      const colCount = colPlanPts.filter((p) => Math.abs(p.x - coord) <= GRID_TOL_M).length;
+      const colCount = colPlanPts.filter((p) => Math.abs(p.x - coord) <= AUTO_CLUSTER_TOL_M).length;
       const beamCount = beamFrames.filter((f) => {
         const nI = nodeMap.get(f.nodeI);
         const nJ = nodeMap.get(f.nodeJ);
         return (
           nI &&
           nJ &&
-          Math.abs(nI.x - coord) <= GRID_TOL_M &&
-          Math.abs(nJ.x - coord) <= GRID_TOL_M
+          Math.abs(nI.x - coord) <= AUTO_CLUSTER_TOL_M &&
+          Math.abs(nJ.x - coord) <= AUTO_CLUSTER_TOL_M
         );
       }).length;
       return colCount >= 2 || beamCount >= 1;
@@ -178,15 +198,15 @@ export function extractModelGridAxes(model: StructuralModel): {
 
   const filterPrimaryConstY = (coords: number[]) => {
     const kept = coords.filter((coord) => {
-      const colCount = colPlanPts.filter((p) => Math.abs(p.y - coord) <= GRID_TOL_M).length;
+      const colCount = colPlanPts.filter((p) => Math.abs(p.y - coord) <= AUTO_CLUSTER_TOL_M).length;
       const beamCount = beamFrames.filter((f) => {
         const nI = nodeMap.get(f.nodeI);
         const nJ = nodeMap.get(f.nodeJ);
         return (
           nI &&
           nJ &&
-          Math.abs(nI.y - coord) <= GRID_TOL_M &&
-          Math.abs(nJ.y - coord) <= GRID_TOL_M
+          Math.abs(nI.y - coord) <= AUTO_CLUSTER_TOL_M &&
+          Math.abs(nJ.y - coord) <= AUTO_CLUSTER_TOL_M
         );
       }).length;
       return colCount >= 2 || beamCount >= 1;
@@ -234,7 +254,7 @@ export function extractModelGridAxes(model: StructuralModel): {
     const match = skewClusters.find(
       (cl) =>
         Math.abs(cl.dirX * ux + cl.dirY * uy) > 0.995 &&
-        Math.abs(cl.offset - offset) <= GRID_TOL_M
+        Math.abs(cl.offset - offset) <= AUTO_CLUSTER_TOL_M
     );
     if (match) {
       match.pts.push({ x: nI.x, y: nI.y }, { x: nJ.x, y: nJ.y });
@@ -314,63 +334,6 @@ export function extractModelGridAxes(model: StructuralModel): {
   validSkewY.sort((a, b) => a.offset - b.offset);
   validSkewX.sort((a, b) => a.offset - b.offset);
 
-  const collectAxisFrames = (
-    axGeom: AxisLineGeom,
-    isSkewed: boolean,
-    skewSpan?: { sMin: number; sMax: number }
-  ): { frameIds: string[]; sMin: number; sMax: number } => {
-    const frameIds: string[] = [];
-    let sMin = Infinity;
-    let sMax = -Infinity;
-
-    for (const f of model.frames) {
-      const nI = nodeMap.get(f.nodeI);
-      const nJ = nodeMap.get(f.nodeJ);
-      if (!nI || !nJ) continue;
-      const dI = pointDistToAxis(nI.x, nI.y, axGeom);
-      const dJ = pointDistToAxis(nJ.x, nJ.y, axGeom);
-      const sI = projectPointOnAxis(nI.x, nI.y, axGeom);
-      const sJ = projectPointOnAxis(nJ.x, nJ.y, axGeom);
-
-      let onAxis = false;
-      if (f.type === 'beam') {
-        onAxis = dI <= GRID_TOL_M && dJ <= GRID_TOL_M;
-      } else if (f.type === 'column') {
-        const horizLean = Math.hypot(nJ.x - nI.x, nJ.y - nI.y);
-        if (dI <= GRID_TOL_M && dJ <= GRID_TOL_M) {
-          onAxis = true;
-        } else if (
-          horizLean > 0.05 &&
-          (dI <= GRID_TOL_M || dJ <= GRID_TOL_M) &&
-          Math.abs(sI - sJ) <= GRID_TOL_M
-        ) {
-          onAxis = true;
-        }
-      } else {
-        onAxis = dI <= GRID_TOL_M && dJ <= GRID_TOL_M;
-      }
-
-      if (onAxis && isSkewed && skewSpan) {
-        const inSpan =
-          Math.min(sI, sJ) >= skewSpan.sMin - 0.6 &&
-          Math.max(sI, sJ) <= skewSpan.sMax + 0.6;
-        if (!inSpan) onAxis = false;
-      }
-
-      if (onAxis) {
-        frameIds.push(f.id);
-        sMin = Math.min(sMin, sI, sJ);
-        sMax = Math.max(sMax, sI, sJ);
-      }
-    }
-
-    if (!Number.isFinite(sMin) || !Number.isFinite(sMax)) {
-      sMin = skewSpan?.sMin ?? 0;
-      sMax = skewSpan?.sMax ?? 10;
-    }
-    return { frameIds, sMin: Number(sMin.toFixed(3)), sMax: Number(sMax.toFixed(3)) };
-  };
-
   // Optional ETABS explicit grid line labels (e.g. X1..X5, Y1-, Y1..Y3 from Grid Definitions - Grid Lines)
   const etabsXGrids = [...(model.etabsGridLines ?? [])]
     .filter((g) => g.direction === 'X')
@@ -387,185 +350,350 @@ export function extractModelGridAxes(model: StructuralModel): {
     return id;
   };
 
-  // Build X-axes: if ETABS Grid Lines are defined, anchor directly to real ETABS X grid lines carrying frames
-  // (plus any extra multi-column line not in ETABS grid), avoiding duplicate IDs or secondary-beam-only lines.
-  const xAxes: GridAxisDef[] = [];
+  interface AxisCandidate {
+    id: string;
+    direction: 'X' | 'Y';
+    coord: number;
+    isSkewed: boolean;
+    angleDeg: number;
+    originX: number;
+    originY: number;
+    dirX: number;
+    dirY: number;
+    label: string;
+    isExplicit: boolean;
+    tol: number;
+    skewSpan?: { sMin: number; sMax: number };
+    frameIds: string[];
+    beamNodeIds: Set<string>;
+    sMin: number;
+    sMax: number;
+  }
+
+  const makeCandidate = (
+    base: Omit<AxisCandidate, 'frameIds' | 'beamNodeIds' | 'sMin' | 'sMax'>
+  ): AxisCandidate => ({
+    ...base,
+    frameIds: [],
+    beamNodeIds: new Set<string>(),
+    sMin: Infinity,
+    sMax: -Infinity,
+  });
+
+  // Pass 1: Build candidate X-axes and Y-axes geometries before assigning frames
+  const xCandidates: AxisCandidate[] = [];
   if (etabsXGrids.length > 0) {
     const usedIds = new Set<string>();
     for (const gl of etabsXGrids) {
-      const geom: AxisLineGeom = { originX: gl.coord, originY: 0, dirX: 0, dirY: 1 };
-      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
-      if (frameIds.length === 0) continue;
       usedIds.add(gl.id);
-      xAxes.push({
-        id: gl.id,
-        direction: 'X',
-        coord: gl.coord,
-        isSkewed: false,
-        angleDeg: 0,
-        ...geom,
-        sMin,
-        sMax,
-        label: `柱線 ${gl.id} 立面圖`,
-        frameIds,
-      });
+      xCandidates.push(
+        makeCandidate({
+          id: gl.id,
+          direction: 'X',
+          coord: gl.coord,
+          isSkewed: false,
+          angleDeg: 0,
+          originX: gl.coord,
+          originY: 0,
+          dirX: 0,
+          dirY: 1,
+          label: `柱線 ${gl.id} 立面圖`,
+          isExplicit: true,
+          tol: EXPLICIT_GRID_TOL_M,
+        })
+      );
     }
-    // Append any extra real column line (>= 2 columns) not covered by ETABS grid definitions
+    // Append any extra real column line (>= 2 columns) far from all explicit ETABS X grid lines
     for (const coord of primaryXCoords) {
-      if (xAxes.some((ax) => Math.abs(ax.coord - coord) <= GRID_TOL_M)) continue;
-      const colCount = colPlanPts.filter((p) => Math.abs(p.x - coord) <= GRID_TOL_M).length;
+      if (xCandidates.some((ax) => Math.abs(ax.coord - coord) <= GRID_TOL_M)) continue;
+      const colCount = colPlanPts.filter((p) => Math.abs(p.x - coord) <= AUTO_CLUSTER_TOL_M).length;
       if (colCount < 2) continue;
-      const id = buildUniqueFallbackId('X', usedIds, xAxes.length + 1);
-      const geom: AxisLineGeom = { originX: coord, originY: 0, dirX: 0, dirY: 1 };
-      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
-      xAxes.push({
-        id,
-        direction: 'X',
-        coord,
-        isSkewed: false,
-        angleDeg: 0,
-        ...geom,
-        sMin,
-        sMax,
-        label: `柱線 ${id} 立面圖`,
-        frameIds,
-      });
+      const id = buildUniqueFallbackId('X', usedIds, xCandidates.length + 1);
+      xCandidates.push(
+        makeCandidate({
+          id,
+          direction: 'X',
+          coord,
+          isSkewed: false,
+          angleDeg: 0,
+          originX: coord,
+          originY: 0,
+          dirX: 0,
+          dirY: 1,
+          label: `柱線 ${id} 立面圖`,
+          isExplicit: false,
+          tol: AUTO_GRID_TOL_M,
+        })
+      );
     }
-    xAxes.sort((a, b) => a.coord - b.coord);
+    xCandidates.sort((a, b) => a.coord - b.coord);
   } else {
     primaryXCoords.forEach((coord, idx) => {
       const id = `X${idx + 1}`;
-      const geom: AxisLineGeom = { originX: coord, originY: 0, dirX: 0, dirY: 1 };
-      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
-      xAxes.push({
-        id,
-        direction: 'X',
-        coord,
-        isSkewed: false,
-        angleDeg: 0,
-        ...geom,
-        sMin,
-        sMax,
-        label: `柱線 ${id} 立面圖`,
-        frameIds,
-      });
+      xCandidates.push(
+        makeCandidate({
+          id,
+          direction: 'X',
+          coord,
+          isSkewed: false,
+          angleDeg: 0,
+          originX: coord,
+          originY: 0,
+          dirX: 0,
+          dirY: 1,
+          label: `柱線 ${id} 立面圖`,
+          isExplicit: false,
+          tol: AUTO_GRID_TOL_M,
+        })
+      );
     });
   }
   validSkewX.forEach((sk) => {
-    const usedX = new Set(xAxes.map((a) => a.id));
-    const id = buildUniqueFallbackId('X', usedX, xAxes.length + 1);
-    const geom: AxisLineGeom = {
-      originX: sk.originX,
-      originY: sk.originY,
-      dirX: sk.dirX,
-      dirY: sk.dirY,
-    };
-    const { frameIds, sMin, sMax } = collectAxisFrames(geom, true, {
-      sMin: sk.sMin,
-      sMax: sk.sMax,
-    });
-    xAxes.push({
-      id,
-      direction: 'X',
-      coord: sk.offset,
-      isSkewed: true,
-      angleDeg: sk.angleDeg,
-      ...geom,
-      sMin,
-      sMax,
-      label: `柱線 ${id} 立面圖 (斜軸 ${sk.angleDeg.toFixed(1)}°)`,
-      frameIds,
-    });
+    const usedX = new Set(xCandidates.map((a) => a.id));
+    const id = buildUniqueFallbackId('X', usedX, xCandidates.length + 1);
+    xCandidates.push(
+      makeCandidate({
+        id,
+        direction: 'X',
+        coord: sk.offset,
+        isSkewed: true,
+        angleDeg: sk.angleDeg,
+        originX: sk.originX,
+        originY: sk.originY,
+        dirX: sk.dirX,
+        dirY: sk.dirY,
+        label: `柱線 ${id} 立面圖 (斜軸 ${sk.angleDeg.toFixed(1)}°)`,
+        isExplicit: false,
+        tol: AUTO_GRID_TOL_M,
+        skewSpan: { sMin: sk.sMin, sMax: sk.sMax },
+      })
+    );
   });
 
-  // Build Y-axes: if ETABS Grid Lines are defined, anchor directly to real ETABS Y grid lines carrying frames
-  const yAxes: GridAxisDef[] = [];
+  const yCandidates: AxisCandidate[] = [];
   if (etabsYGrids.length > 0) {
     const usedIds = new Set<string>();
     for (const gl of etabsYGrids) {
-      const geom: AxisLineGeom = { originX: 0, originY: gl.coord, dirX: 1, dirY: 0 };
-      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
-      if (frameIds.length === 0) continue;
       usedIds.add(gl.id);
-      yAxes.push({
-        id: gl.id,
-        direction: 'Y',
-        coord: gl.coord,
-        isSkewed: false,
-        angleDeg: 0,
-        ...geom,
-        sMin,
-        sMax,
-        label: `柱線 ${gl.id} 立面圖`,
-        frameIds,
-      });
+      yCandidates.push(
+        makeCandidate({
+          id: gl.id,
+          direction: 'Y',
+          coord: gl.coord,
+          isSkewed: false,
+          angleDeg: 0,
+          originX: 0,
+          originY: gl.coord,
+          dirX: 1,
+          dirY: 0,
+          label: `柱線 ${gl.id} 立面圖`,
+          isExplicit: true,
+          tol: EXPLICIT_GRID_TOL_M,
+        })
+      );
     }
     for (const coord of primaryYCoords) {
-      if (yAxes.some((ax) => Math.abs(ax.coord - coord) <= GRID_TOL_M)) continue;
-      const colCount = colPlanPts.filter((p) => Math.abs(p.y - coord) <= GRID_TOL_M).length;
+      if (yCandidates.some((ax) => Math.abs(ax.coord - coord) <= GRID_TOL_M)) continue;
+      const colCount = colPlanPts.filter((p) => Math.abs(p.y - coord) <= AUTO_CLUSTER_TOL_M).length;
       if (colCount < 2) continue;
-      const id = buildUniqueFallbackId('Y', usedIds, yAxes.length + 1);
-      const geom: AxisLineGeom = { originX: 0, originY: coord, dirX: 1, dirY: 0 };
-      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
-      yAxes.push({
-        id,
-        direction: 'Y',
-        coord,
-        isSkewed: false,
-        angleDeg: 0,
-        ...geom,
-        sMin,
-        sMax,
-        label: `柱線 ${id} 立面圖`,
-        frameIds,
-      });
+      const id = buildUniqueFallbackId('Y', usedIds, yCandidates.length + 1);
+      yCandidates.push(
+        makeCandidate({
+          id,
+          direction: 'Y',
+          coord,
+          isSkewed: false,
+          angleDeg: 0,
+          originX: 0,
+          originY: coord,
+          dirX: 1,
+          dirY: 0,
+          label: `柱線 ${id} 立面圖`,
+          isExplicit: false,
+          tol: AUTO_GRID_TOL_M,
+        })
+      );
     }
-    yAxes.sort((a, b) => a.coord - b.coord);
+    yCandidates.sort((a, b) => a.coord - b.coord);
   } else {
     primaryYCoords.forEach((coord, idx) => {
       const id = `Y${idx + 1}`;
-      const geom: AxisLineGeom = { originX: 0, originY: coord, dirX: 1, dirY: 0 };
-      const { frameIds, sMin, sMax } = collectAxisFrames(geom, false);
-      yAxes.push({
-        id,
-        direction: 'Y',
-        coord,
-        isSkewed: false,
-        angleDeg: 0,
-        ...geom,
-        sMin,
-        sMax,
-        label: `柱線 ${id} 立面圖`,
-        frameIds,
-      });
+      yCandidates.push(
+        makeCandidate({
+          id,
+          direction: 'Y',
+          coord,
+          isSkewed: false,
+          angleDeg: 0,
+          originX: 0,
+          originY: coord,
+          dirX: 1,
+          dirY: 0,
+          label: `柱線 ${id} 立面圖`,
+          isExplicit: false,
+          tol: AUTO_GRID_TOL_M,
+        })
+      );
     });
   }
   validSkewY.forEach((sk) => {
-    const usedY = new Set(yAxes.map((a) => a.id));
-    const id = buildUniqueFallbackId('Y', usedY, yAxes.length + 1);
-    const geom: AxisLineGeom = {
-      originX: sk.originX,
-      originY: sk.originY,
-      dirX: sk.dirX,
-      dirY: sk.dirY,
-    };
-    const { frameIds, sMin, sMax } = collectAxisFrames(geom, true, {
-      sMin: sk.sMin,
-      sMax: sk.sMax,
-    });
-    yAxes.push({
-      id,
-      direction: 'Y',
-      coord: sk.offset,
-      isSkewed: true,
-      angleDeg: sk.angleDeg,
-      ...geom,
-      sMin,
-      sMax,
-      label: `柱線 ${id} 立面圖 (斜軸 ${sk.angleDeg.toFixed(1)}°)`,
-      frameIds,
-    });
+    const usedY = new Set(yCandidates.map((a) => a.id));
+    const id = buildUniqueFallbackId('Y', usedY, yCandidates.length + 1);
+    yCandidates.push(
+      makeCandidate({
+        id,
+        direction: 'Y',
+        coord: sk.offset,
+        isSkewed: true,
+        angleDeg: sk.angleDeg,
+        originX: sk.originX,
+        originY: sk.originY,
+        dirX: sk.dirX,
+        dirY: sk.dirY,
+        label: `柱線 ${id} 立面圖 (斜軸 ${sk.angleDeg.toFixed(1)}°)`,
+        isExplicit: false,
+        tol: AUTO_GRID_TOL_M,
+        skewSpan: { sMin: sk.sMin, sMax: sk.sMax },
+      })
+    );
   });
+
+  // Pass 2: Exclusive nearest-parallel-axis assignment within each axis family (X-axes and Y-axes).
+  // A frame may belong to both an orthogonal axis and a non-parallel skewed axis meeting at a corner,
+  // but it is NEVER duplicated onto two distinct parallel axes (e.g. X1=0.00m and X2=0.25m).
+  const assignFramesToFamily = (candidates: AxisCandidate[]) => {
+    if (candidates.length === 0) return;
+
+    const addFrameToCandidate = (cand: AxisCandidate, frameId: string, sI: number, sJ: number, nodeI?: string, nodeJ?: string) => {
+      cand.frameIds.push(frameId);
+      cand.sMin = Math.min(cand.sMin, sI, sJ);
+      cand.sMax = Math.max(cand.sMax, sI, sJ);
+      if (nodeI) cand.beamNodeIds.add(nodeI);
+      if (nodeJ) cand.beamNodeIds.add(nodeJ);
+    };
+
+    const pickNonParallelBest = (
+      hits: Array<{ cand: AxisCandidate; score: number; sI: number; sJ: number }>
+    ): Array<{ cand: AxisCandidate; score: number; sI: number; sJ: number }> => {
+      if (hits.length <= 1) return hits;
+      hits.sort((a, b) => a.score - b.score);
+      const chosen: typeof hits = [];
+      for (const h of hits) {
+        // Reject any hit that is parallel to an already-chosen strictly closer axis
+        const hasCloserParallel = chosen.some(
+          (c) =>
+            Math.abs(c.cand.dirX * h.cand.dirX + c.cand.dirY * h.cand.dirY) > 0.995 &&
+            h.score > c.score + 0.005
+        );
+        if (!hasCloserParallel) {
+          chosen.push(h);
+        }
+      }
+      return chosen;
+    };
+
+    // 2A. Assign beams and braces first (so beamNodeIds are known for columns)
+    for (const f of model.frames) {
+      if (f.type === 'column') continue;
+      const nI = nodeMap.get(f.nodeI);
+      const nJ = nodeMap.get(f.nodeJ);
+      if (!nI || !nJ) continue;
+
+      const hits: Array<{ cand: AxisCandidate; score: number; sI: number; sJ: number }> = [];
+      for (const cand of candidates) {
+        const dI = pointDistToAxis(nI.x, nI.y, cand);
+        const dJ = pointDistToAxis(nJ.x, nJ.y, cand);
+        if (dI > cand.tol || dJ > cand.tol) continue;
+        const sI = projectPointOnAxis(nI.x, nI.y, cand);
+        const sJ = projectPointOnAxis(nJ.x, nJ.y, cand);
+        if (cand.isSkewed && cand.skewSpan) {
+          const inSpan =
+            Math.min(sI, sJ) >= cand.skewSpan.sMin - 0.6 &&
+            Math.max(sI, sJ) <= cand.skewSpan.sMax + 0.6;
+          if (!inSpan) continue;
+        }
+        hits.push({ cand, score: Math.max(dI, dJ), sI, sJ });
+      }
+      for (const h of pickNonParallelBest(hits)) {
+        addFrameToCandidate(h.cand, f.id, h.sI, h.sJ, f.type === 'beam' ? f.nodeI : undefined, f.type === 'beam' ? f.nodeJ : undefined);
+      }
+    }
+
+    // 2B. Assign columns with strict cut-plane tolerance + nearest-parallel-axis exclusivity
+    for (const f of model.frames) {
+      if (f.type !== 'column') continue;
+      const nI = nodeMap.get(f.nodeI);
+      const nJ = nodeMap.get(f.nodeJ);
+      if (!nI || !nJ) continue;
+      const horizLean = Math.hypot(nJ.x - nI.x, nJ.y - nI.y);
+
+      const hits: Array<{ cand: AxisCandidate; score: number; sI: number; sJ: number }> = [];
+      for (const cand of candidates) {
+        const dI = pointDistToAxis(nI.x, nI.y, cand);
+        const dJ = pointDistToAxis(nJ.x, nJ.y, cand);
+        const sI = projectPointOnAxis(nI.x, nI.y, cand);
+        const sJ = projectPointOnAxis(nJ.x, nJ.y, cand);
+
+        if (cand.isSkewed && cand.skewSpan) {
+          const inSpan =
+            Math.min(sI, sJ) >= cand.skewSpan.sMin - 0.6 &&
+            Math.max(sI, sJ) <= cand.skewSpan.sMax + 0.6;
+          if (!inSpan) continue;
+        }
+
+        const sharesAxisBeamNode =
+          cand.beamNodeIds.has(f.nodeI) || cand.beamNodeIds.has(f.nodeJ);
+        const effectiveTol = sharesAxisBeamNode ? Math.max(cand.tol, AUTO_GRID_TOL_M) : cand.tol;
+
+        let matched = false;
+        let score = Infinity;
+        if (dI <= effectiveTol && dJ <= effectiveTol) {
+          matched = true;
+          score = Math.max(dI, dJ);
+        } else if (
+          horizLean > 0.05 &&
+          (dI <= effectiveTol || dJ <= effectiveTol) &&
+          Math.abs(sI - sJ) <= Math.max(effectiveTol, AUTO_GRID_TOL_M)
+        ) {
+          matched = true;
+          score = Math.min(dI, dJ) + 0.005;
+        }
+
+        if (matched) {
+          hits.push({ cand, score, sI, sJ });
+        }
+      }
+
+      for (const h of pickNonParallelBest(hits)) {
+        addFrameToCandidate(h.cand, f.id, h.sI, h.sJ);
+      }
+    }
+  };
+
+  assignFramesToFamily(xCandidates);
+  assignFramesToFamily(yCandidates);
+
+  const finalizeCandidates = (candidates: AxisCandidate[]): GridAxisDef[] =>
+    candidates
+      .filter((c) => c.frameIds.length > 0 || !c.isExplicit)
+      .map((c) => ({
+        id: c.id,
+        direction: c.direction,
+        coord: c.coord,
+        isSkewed: c.isSkewed,
+        angleDeg: c.angleDeg,
+        originX: c.originX,
+        originY: c.originY,
+        dirX: c.dirX,
+        dirY: c.dirY,
+        sMin: Number((Number.isFinite(c.sMin) ? c.sMin : (c.skewSpan?.sMin ?? 0)).toFixed(3)),
+        sMax: Number((Number.isFinite(c.sMax) ? c.sMax : (c.skewSpan?.sMax ?? 10)).toFixed(3)),
+        label: c.label,
+        frameIds: c.frameIds,
+      }));
+
+  const xAxes = finalizeCandidates(xCandidates);
+  const yAxes = finalizeCandidates(yCandidates);
 
   const result = { xAxes, yAxes };
   gridAxesCache.set(model, {

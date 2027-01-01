@@ -20,7 +20,7 @@ import {
   StructuralModel,
   WallDef,
 } from '../types/structural';
-import { normalizeModelColumnStories } from './storyConvention';
+import { normalizeModelColumnStories, stripStoryPrefixFromLabel } from './storyConvention';
 
 // Ensure Buffer is globally available for mdb-reader browser decompression
 if (typeof globalThis !== 'undefined' && !(globalThis as unknown as { Buffer?: typeof Buffer }).Buffer) {
@@ -781,16 +781,26 @@ export function parseEtabsAccdbToModel(
   const storyTbl = findTableName(allTables, ['Story Definitions', 'Story Data']);
   const storyRows = readTableRows(reader, storyTbl).filter((r) => !isUnitMetaRow(r));
   const storiesRaw: StoryDef[] = [];
+  const seenStoryName = new Set<string>();
+  let primaryTower: string | null = null;
   let explicitBaseElev: number | null = null;
 
   for (const r of storyRows) {
     const name = getStr(r, ['Name', 'Story', 'StoryName']);
     if (!name) continue;
+    const tower = getStr(r, ['Tower', 'TowerName']);
+    if (tower) {
+      if (primaryTower === null) primaryTower = tower;
+      else if (tower !== primaryTower && seenStoryName.has(name.trim().toUpperCase())) continue;
+    }
     const elevVal = getNumStrict(r, ['Elevation', 'Elev', 'Z', 'BSElev', 'Base Elevation', 'BaseElev']);
     if (name.toUpperCase() === 'BASE') {
-      if (elevVal !== null) explicitBaseElev = elevVal * uf.lengthToM;
+      if (elevVal !== null && explicitBaseElev === null) explicitBaseElev = elevVal * uf.lengthToM;
       continue;
     }
+    const normName = name.trim().toUpperCase();
+    if (seenStoryName.has(normName)) continue;
+    seenStoryName.add(normName);
     const hRaw = getNumStrict(r, ['Height', 'StoryHeight', 'H']);
     const h = hRaw !== null && hRaw > 0 ? hRaw * uf.lengthToM : 3.6;
     storiesRaw.push({
@@ -1083,12 +1093,21 @@ export function parseEtabsAccdbToModel(
   const seenGridKey = new Set<string>();
   const gridTbl = findTableName(allTables, ['Grid Definitions - Grid Lines']);
   if (gridTbl) {
+    let primaryGridSys: string | null = null;
     for (const r of readTableRows(reader, gridTbl)) {
       if (isUnitMetaRow(r)) continue;
       const vis = getStr(r, ['Visible']).toLowerCase();
       if (vis === 'no' || vis === 'false') continue;
+      const explicitId = getStr(r, ['ID', 'GridID']);
+      const gridSys = explicitId
+        ? getStr(r, ['Name', 'GridSys', 'Grid System', 'CoordSys'])
+        : getStr(r, ['GridSys', 'Grid System', 'CoordSys']);
+      if (gridSys) {
+        if (primaryGridSys === null) primaryGridSys = gridSys;
+        else if (gridSys !== primaryGridSys) continue;
+      }
       const lineType = getStr(r, ['Grid Line Type', 'LineType', 'Direction']).toUpperCase();
-      const id = getStr(r, ['ID', 'GridID', 'Name']);
+      const id = explicitId || getStr(r, ['Name']);
       const ordRaw = getNumStrict(r, ['Ordinate', 'Coord', 'Location']);
       if (!id || ordRaw === null) continue;
       const direction: 'X' | 'Y' | null = lineType.startsWith('X')
@@ -1387,10 +1406,13 @@ export function parseEtabsAccdbToModel(
         else mtype = Math.abs(dz) > horiz * 1.8 ? 'column' : Math.abs(dz) < horiz * 0.2 ? 'beam' : 'brace';
       }
 
-      const label = rawLabel ? (rawLabel.startsWith(`${story}-`) ? rawLabel : `${story}-${rawLabel}`) : `${story}-${id}`;
+      const cleanLabel = rawLabel ? stripStoryPrefixFromLabel(story, rawLabel) : id;
+      const storyLabelKey = `${story}-${cleanLabel}`;
+      const label = cleanLabel || id;
       const secName =
         frameSectionLookup.get(uid) ||
-        frameSectionLookup.get(label) ||
+        frameSectionLookup.get(storyLabelKey) ||
+        (rawLabel ? frameSectionLookup.get(`${story}-${rawLabel}`) : undefined) ||
         meta?.section ||
         getStr(r, ['Section', 'Section Property', 'AnalSect', 'DesignSect'], mtype === 'column' ? 'C70x70' : 'G45x75');
       const secDim = sectionDimMap.get(secName);
@@ -1413,7 +1435,10 @@ export function parseEtabsAccdbToModel(
       const fcKgfCm2 = concreteFcByMat.get(matName) ?? inferFcFromMaterialName(matName);
       const fyKgfCm2 = reinf?.fyKgfCm2 ?? defaultRebarFy;
       const fysKgfCm2 = reinf?.fysKgfCm2 ?? fyKgfCm2;
-      const endReleases = frameReleaseMap.get(uid) || frameReleaseMap.get(label);
+      const endReleases =
+        frameReleaseMap.get(uid) ||
+        frameReleaseMap.get(storyLabelKey) ||
+        (rawLabel ? frameReleaseMap.get(`${story}-${rawLabel}`) : undefined);
       const isSecondaryBeam =
         mtype === 'beam' &&
         Boolean(
@@ -1446,7 +1471,9 @@ export function parseEtabsAccdbToModel(
       frameById.set(id, fr);
       seenEdgeKey.add(edgeA);
       frameKeyAlias.set(id, id);
-      frameKeyAlias.set(label, id);
+      frameKeyAlias.set(storyLabelKey, id);
+      if (rawLabel) frameKeyAlias.set(`${story}-${rawLabel}`, id);
+      if (!frameKeyAlias.has(label)) frameKeyAlias.set(label, id);
       if (uid) frameKeyAlias.set(uid, id);
       const objName = getStr(r, ['ObjName']);
       if (objName) {
@@ -1512,10 +1539,10 @@ export function parseEtabsAccdbToModel(
       }
 
       const story = rawStory || inferStoryFromZ(Math.max(...zs), false);
-      const label = getStr(r, ['Label', 'WallBay', 'ObjName'], uid);
+      const rawWallLabel = getStr(r, ['Label', 'WallBay', 'ObjName'], uid);
       walls.push({
         id: uid,
-        label: `${story}-${label}`,
+        label: stripStoryPrefixFromLabel(story, rawWallLabel) || uid,
         story,
         nodeIds: cornerNodes.map((n) => n.id),
         thickness: 0.25,
@@ -1884,9 +1911,10 @@ export function parseEtabsAccdbToModel(
 
       const existing = discoveredFrames.get(key);
       if (!existing) {
+        const cleanSynthLabel = stripStoryPrefixFromLabel(story, rawLabel || uid) || rawLabel || uid;
         discoveredFrames.set(key, {
           id: key,
-          label: `${story}-${rawLabel || uid}`,
+          label: cleanSynthLabel,
           story,
           type: inferredType,
           maxSta: sta,
@@ -1911,8 +1939,10 @@ export function parseEtabsAccdbToModel(
       const stObj = stories.find((s) => s.name === df.story) || stories[0];
       const topZ = stObj.elevation;
       const botZ = Number((topZ - stObj.height).toFixed(2));
+      const synthStoryKey = `${df.story}-${df.label}`;
       const secName =
         frameSectionLookup.get(df.id) ||
+        frameSectionLookup.get(synthStoryKey) ||
         frameSectionLookup.get(df.label) ||
         (df.type === 'column' ? 'C75x75' : 'G45x75');
 
@@ -1955,7 +1985,8 @@ export function parseEtabsAccdbToModel(
       frames.push(fr);
       frameById.set(fr.id, fr);
       frameKeyAlias.set(fr.id, fr.id);
-      frameKeyAlias.set(fr.label, fr.id);
+      frameKeyAlias.set(synthStoryKey, fr.id);
+      if (!frameKeyAlias.has(fr.label)) frameKeyAlias.set(fr.label, fr.id);
     }
   }
 
@@ -1984,7 +2015,7 @@ export function parseEtabsAccdbToModel(
         for (let ix = 0; ix < xs.length; ix++) {
           const fr: FrameDef = {
             id: `C${cid++}`,
-            label: `${st.name}-C${cid - 1}`,
+            label: `C${cid - 1}`,
             type: 'column',
             story: st.name,
             nodeI: `G_${lvl - 1}_${ix}_${iy}`,
@@ -2001,7 +2032,7 @@ export function parseEtabsAccdbToModel(
         for (let ix = 0; ix < xs.length - 1; ix++) {
           const fr: FrameDef = {
             id: `B${bid++}`,
-            label: `${st.name}-B${bid - 1}`,
+            label: `B${bid - 1}`,
             type: 'beam',
             story: st.name,
             nodeI: `G_${lvl}_${ix}_${iy}`,

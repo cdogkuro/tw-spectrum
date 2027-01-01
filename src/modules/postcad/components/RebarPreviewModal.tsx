@@ -33,6 +33,7 @@ import {
   ConcreteDesignParams,
   RebarDesignResult,
 } from '../utils/twConcreteCode';
+import { stripStoryPrefixFromLabel } from '../utils/storyConvention';
 import {
   buildBeamSectionSheets,
   CadEntityOverride,
@@ -2055,7 +2056,7 @@ export const RebarPreviewModal: React.FC<RebarPreviewModalProps> = ({
               <h2 className="text-xs font-semibold text-slate-100 truncate">
                 {isBeamSectionsMode
                   ? `梁配筋橫斷面圖集 (${sectionScopeLabel || '全部樓層'}) — 第 ${safeSectionSheetIndex + 1} / ${sectionSheets.length} 張`
-                  : `${design.label} (${design.sectionLabel}) — ${design.story}`}
+                  : `${stripStoryPrefixFromLabel(design.story, design.label)} (${design.sectionLabel}) — ${design.story}`}
               </h2>
               <span className="text-[11px] font-mono text-cyan-300 hidden md:inline">
                 {isBeamSectionsMode && activeSectionPage

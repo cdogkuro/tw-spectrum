@@ -19,6 +19,10 @@ import {
   isTopRoofStory,
   RebarDesignResult,
 } from '../utils/twConcreteCode';
+import {
+  formatStoryMemberLabel,
+  stripStoryPrefixFromLabel,
+} from '../utils/storyConvention';
 
 export interface Rc05LayerVisibility {
   conc: boolean;
@@ -947,8 +951,8 @@ export function buildBeamSectionSheets(
     const last = pageRows[pageRows.length - 1].beam;
     const beamRangeLabel =
       pageRows.length === 1
-        ? `${first.story} ${first.label}`
-        : `${first.label} ~ ${last.label}`;
+        ? formatStoryMemberLabel(first.story, first.label)
+        : `${stripStoryPrefixFromLabel(first.story, first.label)} ~ ${stripStoryPrefixFromLabel(last.story, last.label)}`;
 
     const rightMostX = Math.max(1400 - innerInset, tableRightX + 14);
     const bottomMostY = Math.max(848, cursorY + 34);
@@ -1481,7 +1485,7 @@ export const Rc05RebarSheetSvg: React.FC<Rc05RebarSheetSvgProps> = ({
           <text x="34" y="928" fill={pal.textSub} fontSize="11.5" fontWeight="500" fontFamily="JetBrains Mono, monospace">
             {design.kind === 'beam' && beamViewMode === 'sections' && activeSectionPage
               ? `${sectionScopeLabel || '全模型'} · 本張 ${activeSectionPage.rows.length} 支梁 (${activeSectionPage.beamRangeLabel})`
-              : `${design.story} · ${design.label} (${design.sectionLabel})`}
+              : `${formatStoryMemberLabel(design.story, design.label, ' · ')} (${design.sectionLabel})`}
           </text>
 
           {/* Col 2: Code & Materials */}
@@ -2406,7 +2410,9 @@ const Rc05BeamContent: React.FC<{
                     fontSize={idFs}
                     fontWeight="700"
                   >
-                    {isSel ? `▶ ${sp.label}` : sp.label}
+                    {isSel
+                      ? `▶ ${stripStoryPrefixFromLabel(sp.story, sp.label)}`
+                      : stripStoryPrefixFromLabel(sp.story, sp.label)}
                   </text>
                   <text
                     x={leftEdge + 12}
@@ -3678,7 +3684,7 @@ const Rc05BeamContent: React.FC<{
                 const botRightBarYs = plan.rightHasBotL2 || allBotL2 ? [yBotSpan1, yBotSpan2] : [yBotSpan1];
 
                 // Cyan underlined span title centered below beam
-                const titleText = `${g.span.story} ${g.span.label} (${g.span.b}x${g.span.h})`;
+                const titleText = `${formatStoryMemberLabel(g.span.story, g.span.label)} (${g.span.b}x${g.span.h})`;
                 const titleFs = Math.max(
                   5.2,
                   Math.min(22, (g.w < 150 * annotScale ? 11.5 : g.w < 220 * annotScale ? 14 : 16.5) * annotScale)

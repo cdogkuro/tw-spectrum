@@ -20,6 +20,7 @@ import {
   evaluateRowLateralSupport,
   type RowLateralSupportEval,
 } from './stirrupHookGeometry';
+import { stripStoryPrefixFromLabel } from './storyConvention';
 
 export { calcStirrupCornerBarInsetCm, calcStirrupInsideBendRadiusCm };
 
@@ -3995,7 +3996,7 @@ function mergeMidasMidSections(sections: MidasBeamSectionRebar[]): MidasBeamSect
 function buildMergedBayLabel(frames: FrameDef[]): string {
   const uniqueLabels: string[] = [];
   for (const fr of frames) {
-    const lbl = (fr.label || fr.id).trim();
+    const lbl = stripStoryPrefixFromLabel(fr.story, fr.label || fr.id) || (fr.label || fr.id).trim();
     if (!uniqueLabels.includes(lbl)) uniqueLabels.push(lbl);
   }
   if (uniqueLabels.length === 1) return uniqueLabels[0];

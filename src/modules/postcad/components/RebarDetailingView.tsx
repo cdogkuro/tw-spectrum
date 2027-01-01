@@ -34,6 +34,7 @@ import {
   DrawingCatalog,
   findDrawingSheetForFrame,
 } from '../utils/drawingCatalog';
+import { formatStoryMemberLabel } from '../utils/storyConvention';
 import {
   BeamElevationRowData,
   BeamRebarDesignResult,
@@ -489,7 +490,7 @@ const BeamElevationCadSvg: React.FC<{
         <span className="text-xs font-semibold text-slate-200">
           {headerSpans.length >= 2
             ? `連續梁縱斷面配筋圖 (${headerSpans.length} 跨 · ${rows.length} 層) · ${headerSpans.map((s) => s.label).join(' — ')} (${totalSpanCm} cm)`
-            : `梁縱斷面配筋圖 · ${design.story} ${design.label} (${design.b}x${design.h}, ${design.lengthCm} cm)`}
+            : `梁縱斷面配筋圖 · ${formatStoryMemberLabel(design.story, design.label)} (${design.b}x${design.h}, ${design.lengthCm} cm)`}
         </span>
         <span className="text-[11px] font-mono text-slate-400">
           保護層 {params.cover} cm
@@ -1050,7 +1051,7 @@ const BeamElevationCadSvg: React.FC<{
                   const botM = plan.botMidLabels;
                   const botR = plan.botRightLabels;
                   const fs = sb.w < 160 ? 8.5 : 10.2;
-                  const titleText = `${sb.span.story} ${sb.span.label} (${sb.span.b}x${sb.span.h})`;
+                  const titleText = `${formatStoryMemberLabel(sb.span.story, sb.span.label)} (${sb.span.b}x${sb.span.h})`;
                   const titleFs = sb.w < 140 ? 10.5 : 13.5;
                   const titleCx = sb.x + sb.w / 2;
                   const titleY = beamY + beamH + stubPx + (anyBotCut ? 42 : 32);

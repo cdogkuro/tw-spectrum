@@ -127,9 +127,14 @@ export interface FrameDrawingMatch {
 }
 
 /**
- * Resolve columns that physically appear on a floor framing plan at `planElevation`:
- * - Prefer columns whose TOP node supports this floor slab framing elevation (standard structural plan).
- * - For the bottom-most floor plan (e.g. 1F at EL. 0.0m) with no columns below, show columns rising from this floor.
+ * Resolve columns that physically appear on a floor framing plan for `planStory` at `planElevation`:
+ * - Under Taiwan floor-level convention (2F slab to 3F slab = 2F column), a floor plan (e.g. 2F結構平面圖)
+ *   shows the columns belonging to that story (`fr.story === planStory`, rising from 2F slab to 3F slab),
+ *   so selecting or double-clicking a column on 2F plan opens the 2F column section (not 1F).
+ * - Under standard story-top naming (BASE=0m, 1F=4.2m, ...), `fr.story === planStory` likewise matches
+ *   the exact columns of that story.
+ * - For a Roof / top-most floor plan (e.g. RF結構平面圖) where no columns belong to `RF` or rise above it,
+ *   fall back to the top-story columns supporting the roof slab (`topZ ≈ planElevation`).
  */
 export function getColumnsForPlanStory(
   model: StructuralModel,
@@ -138,14 +143,15 @@ export function getColumnsForPlanStory(
 ): FrameDef[] {
   const nodeMap = new Map(model.nodes.map((n) => [n.id, n]));
   const allCols = model.frames.filter((f) => f.type === 'column');
-  const supportingBelow = allCols.filter((cf) => {
-    const nI = nodeMap.get(cf.nodeI);
-    const nJ = nodeMap.get(cf.nodeJ);
-    if (!nI || !nJ) return false;
-    return Math.abs(Math.max(nI.z, nJ.z) - planElevation) <= 0.25;
-  });
-  if (supportingBelow.length > 0) return supportingBelow;
+  const targetStoryKey = planStory.trim().toUpperCase();
 
+  // 1. Primary: columns whose normalized story matches this floor plan
+  const matchingStory = allCols.filter(
+    (cf) => cf.story.trim().toUpperCase() === targetStoryKey
+  );
+  if (matchingStory.length > 0) return matchingStory;
+
+  // 2. Geometric fallback: columns rising from this floor elevation (botZ ≈ planElevation)
   const risingAbove = allCols.filter((cf) => {
     const nI = nodeMap.get(cf.nodeI);
     const nJ = nodeMap.get(cf.nodeJ);
@@ -154,7 +160,13 @@ export function getColumnsForPlanStory(
   });
   if (risingAbove.length > 0) return risingAbove;
 
-  return allCols.filter((f) => f.story === planStory);
+  // 3. Top-most / Roof plan fallback (no columns above): show columns supporting this slab
+  return allCols.filter((cf) => {
+    const nI = nodeMap.get(cf.nodeI);
+    const nJ = nodeMap.get(cf.nodeJ);
+    if (!nI || !nJ) return false;
+    return Math.abs(Math.max(nI.z, nJ.z) - planElevation) <= 0.25;
+  });
 }
 
 /**

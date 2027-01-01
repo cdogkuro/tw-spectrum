@@ -18,6 +18,10 @@ import {
   isTopRoofStory,
   RebarDesignResult,
 } from './twConcreteCode';
+import {
+  formatStoryMemberLabel,
+  stripStoryPrefixFromLabel,
+} from './storyConvention';
 
 /**
  * AutoCAD DXF R12 (AC1009) ASCII builder aligned with Taiwan RC05_V4.2_R1.dwg standards:
@@ -1354,7 +1358,7 @@ function drawTaiwanBeamElevationRowToDxf(
     }
 
     // Cyan underlined span title centered below beam
-    const titleStr = `${sp.story} ${sp.label} (${sp.b}x${sp.h})`;
+    const titleStr = `${formatStoryMemberLabel(sp.story, sp.label)} (${sp.b}x${sp.h})`;
     const titleH = 12.5 * textScale;
     const titleCx = sx + spLen / 2;
     const titleY = beamBotBaseY - stubH - (anyBotCutDim ? 54 : 36) * textScale;
@@ -1832,8 +1836,8 @@ function appendConsolidatedBeamSectionsSheets(
     const lastB = pageRows[pageRows.length - 1].beam;
     const rangeLabel =
       pageRows.length === 1
-        ? `${firstB.story} ${firstB.label}`
-        : `${firstB.label} ~ ${lastB.label}`;
+        ? formatStoryMemberLabel(firstB.story, firstB.label)
+        : `${stripStoryPrefixFromLabel(firstB.story, firstB.label)} ~ ${stripStoryPrefixFromLabel(lastB.story, lastB.label)}`;
 
     const pageFcLabel = formatUniqueStrengthLabel(
       pageRows.map((r) => r.beam.fc),
