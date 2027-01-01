@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   Crosshair,
   Download,
   Folder,
@@ -1589,6 +1591,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   const [inlineBeamStyle, setInlineBeamStyle] = useState<Rc05BeamStyle>(() =>
     initialFrameMatch?.sheetKind === 'secondary' ? 'secondary' : 'girder'
   );
+  const [isRebarSettingsOpen, setIsRebarSettingsOpen] = useState<boolean>(false);
   const [isDetailingSettingsOpen, setIsDetailingSettingsOpen] = useState<boolean>(false);
   const [detailingSettingsTab, setDetailingSettingsTab] = useState<Rc05BeamStyle>('girder');
   const [beamViewMode, setBeamViewMode] = useState<Rc05BeamViewMode>('elevation');
@@ -2094,117 +2097,8 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
 
   return (
     <div className="h-full overflow-y-auto bg-[#090d16]">
-      <div className="max-w-[1440px] mx-auto px-6 py-6 space-y-5">
-        {/* Header & DXF Export Controls */}
-        <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-slate-800/80">
-          <div>
-            <h1 className="text-xl font-semibold text-slate-100 tracking-tight">
-              RC 鋼筋配筋設計與 CAD 詳圖
-            </h1>
-            <p className="text-xs text-slate-400 mt-1">
-              {hasMidasRebar
-                ? rebarSourceMode === 'midas'
-                  ? `已載入 Midas Gen .mgn DesignDB（${model.midasMaterial?.designCode || 'TWN-USD112'} · ${
-                      model.midasMaterials && model.midasMaterials.length > 0
-                        ? model.midasMaterials.map((m) => m.name).join('/')
-                        : model.midasMaterial?.name || 'RC'
-                    } · f'c=${
-                      activeDesign?.fc ?? params.fc
-                    } · fy=${activeDesign?.fy ?? params.fy} · fys=${activeDesign?.fyt ?? params.fyt}）· 目前採用：${
-                      midasRebarSortMode === 'property'
-                        ? 'Sorted by Property（依斷面屬性 RcDesignBeamSectTable / RcDesignColumnSectTable）'
-                        : 'Sorted by Member（依單支構件 RcDesignBeamTable / RcDesignColumnTable）'
-                    }`
-                  : `目前切換為「依內力規範重算」（台灣 112 年規範 · f'c=${activeDesign?.fc ?? params.fc} · fy=${activeDesign?.fy ?? params.fy} · fys=${activeDesign?.fyt ?? params.fyt} · ${params.seismicClass}），可隨時切回 Midas .mgn 配筋`
-                : `依據台灣《建築物混凝土結構設計規範》（112 年修訂版 · ${params.seismicClass}）由分析內力自動計算配筋並匯出 AutoCAD DXF`}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {hasMidasRebar && (
-              <div className="flex flex-wrap items-center gap-1 rounded-md bg-[#111827] p-0.5 border border-slate-700/90">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRebarSourceMode('midas');
-                    onChangeMidasRebarSortMode?.('property');
-                  }}
-                  disabled={!hasMidasPropertyRebar && hasMidasMemberRebar}
-                  title={
-                    !hasMidasPropertyRebar && hasMidasMemberRebar
-                      ? '此 .mgn 檔案不含斷面配筋表 (RcDesignBeamSectTable)'
-                      : !hasSeparatedMidasModes
-                        ? '舊版專案存檔僅含單一配筋表，重新匯入 .mgn 後即可分開切換 Property / Member'
-                        : '採用 Midas Gen Sorted by Property（RcDesignBeamSectTable / RcDesignColumnSectTable，同斷面統一配筋，與 MIDAS DShop 一致）'
-                  }
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
-                    rebarSourceMode === 'midas' && midasRebarSortMode === 'property'
-                      ? 'bg-sky-500/20 text-sky-300 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Sorted by Property (依斷面)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRebarSourceMode('midas');
-                    onChangeMidasRebarSortMode?.('member');
-                  }}
-                  disabled={!hasMidasMemberRebar && hasMidasPropertyRebar}
-                  title={
-                    !hasMidasMemberRebar && hasMidasPropertyRebar
-                      ? '此 .mgn 檔案不含單支構件配筋表 (RcDesignBeamTable)'
-                      : !hasSeparatedMidasModes
-                        ? '舊版專案存檔僅含單一配筋表，重新匯入 .mgn 後即可分開切換 Property / Member'
-                        : '採用 Midas Gen Sorted by Member（RcDesignBeamTable / RcDesignColumnTable，保留各構件獨立配筋）'
-                  }
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
-                    rebarSourceMode === 'midas' && midasRebarSortMode === 'member'
-                      ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Sorted by Member (依構件)
-                </button>
-                <span className="h-4 w-px bg-slate-700/80 mx-0.5 hidden sm:inline-block" />
-                <button
-                  type="button"
-                  onClick={() => setRebarSourceMode('recalc')}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                    rebarSourceMode === 'recalc'
-                      ? 'bg-amber-500/20 text-amber-300 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  依內力規範重算
-                </button>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleExportStoryBatchDxf}
-              disabled={!activeDesign}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#111827] border border-slate-700 text-slate-200 hover:border-slate-500 hover:text-white disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>匯出本層圖集 DXF</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportSingleDxf}
-              disabled={!activeDesign}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>下載構件 CAD (.DXF)</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Conservative Construction Stirrup Spacing Selector Bar */}
+      <div className="max-w-[1440px] mx-auto px-5 py-4 space-y-3">
+        {/* Compact Header & Collapsible Itemized Settings */}
         {(() => {
           const allowed =
             params.allowedStirrupSpacings !== undefined
@@ -2228,93 +2122,236 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
               return { ...p, allowedStirrupSpacings: next };
             });
           };
+          const r = getBeamDetailingRatios(params, inlineBeamStyle);
+          const sourceSummary = hasMidasRebar
+            ? rebarSourceMode === 'midas'
+              ? midasRebarSortMode === 'property'
+                ? '依斷面 (Property)'
+                : '依構件 (Member)'
+              : '規範重算'
+            : '規範計算';
+          const stirrupSummary = isRawMode ? '間距原值' : `間距 @${allowed.join('/')}`;
+
           return (
-            <div className="rounded-lg bg-[#111827] border border-slate-800/90 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-slate-200 whitespace-nowrap">
-                  箍筋施工間距 (cm)
-                </span>
-                <span className="text-[11px] text-slate-400 hidden sm:inline">
-                  取保守值向下歸整（例：23→20、13→12）
-                </span>
-                <div className="flex flex-wrap items-center gap-1">
-                  {STIRRUP_SPACING_CANDIDATES_CM.map((sp) => {
-                    const active = allowed.includes(sp);
-                    return (
-                      <button
-                        key={sp}
-                        type="button"
-                        onClick={() => toggleSpacing(sp)}
-                        className={`px-2 py-0.5 rounded font-mono text-[11px] border transition-colors ${
-                          active
-                            ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 font-semibold'
-                            : 'bg-[#090d16] border-slate-800 text-slate-500 hover:text-slate-300 hover:border-slate-700'
-                        }`}
-                      >
-                        @{sp}
-                      </button>
-                    );
-                  })}
+            <div className="space-y-2 pb-3 border-b border-slate-800/80">
+              {/* Top Single-Row Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="min-w-0 flex items-baseline gap-3 flex-wrap">
+                  <h1 className="text-lg font-semibold text-slate-100 tracking-tight whitespace-nowrap">
+                    RC 鋼筋配筋設計與 CAD 詳圖
+                  </h1>
+                  <span className="text-[11px] font-mono text-slate-400 truncate">
+                    {hasMidasRebar && rebarSourceMode === 'midas'
+                      ? `${model.midasMaterial?.designCode || 'TWN-USD112'} · f'c=${activeDesign?.fc ?? params.fc} · fy=${activeDesign?.fy ?? params.fy} · fys=${activeDesign?.fyt ?? params.fyt}`
+                      : `台灣 112 年規範 · f'c=${activeDesign?.fc ?? params.fc} · fy=${activeDesign?.fy ?? params.fy} · fys=${activeDesign?.fyt ?? params.fyt} · ${params.seismicClass}`}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsRebarSettingsOpen((v) => !v)}
+                    aria-expanded={isRebarSettingsOpen}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                      isRebarSettingsOpen
+                        ? 'bg-sky-500/15 border-sky-500/60 text-sky-200'
+                        : 'bg-[#111827] border-slate-700 text-slate-200 hover:border-slate-500 hover:text-white'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
+                    <span>配筋設定</span>
+                    <span className="hidden md:inline text-[11px] font-mono text-slate-400 border-l border-slate-700 pl-1.5 ml-0.5">
+                      {sourceSummary} · {stirrupSummary}
+                    </span>
+                    {isRebarSettingsOpen ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleExportStoryBatchDxf}
+                    disabled={!activeDesign}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-[#111827] border border-slate-700 text-slate-200 hover:border-slate-500 hover:text-white disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>本層圖集 DXF</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleExportSingleDxf}
+                    disabled={!activeDesign}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>下載構件 .DXF</span>
+                  </button>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setParams((p) => ({
-                      ...p,
-                      allowedStirrupSpacings: [...DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM],
-                    }))
-                  }
-                  className="px-2 py-0.5 rounded bg-[#090d16] border border-slate-700 text-slate-300 hover:text-sky-300 hover:border-sky-500/50 transition-colors"
-                >
-                  慣用 (10/12/15/20/25)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setParams((p) => ({
-                      ...p,
-                      allowedStirrupSpacings: [7.5, 10, 12.5, 15, 17.5, 20, 25],
-                    }))
-                  }
-                  className="px-2 py-0.5 rounded bg-[#090d16] border border-slate-700 text-slate-300 hover:text-sky-300 hover:border-sky-500/50 transition-colors"
-                >
-                  2.5cm 級距
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setParams((p) => ({ ...p, allowedStirrupSpacings: [] }))}
-                  className={`px-2 py-0.5 rounded border transition-colors ${
-                    isRawMode
-                      ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-semibold'
-                      : 'bg-[#090d16] border-slate-700 text-slate-400 hover:text-amber-300'
-                  }`}
-                >
-                  不歸整 (原值)
-                </button>
-                <span className="h-4 w-px bg-slate-700/80 mx-0.5 hidden sm:inline-block" />
-                {(() => {
-                  const r = getBeamDetailingRatios(params, inlineBeamStyle);
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDetailingSettingsTab(inlineBeamStyle);
-                        setIsDetailingSettingsOpen(true);
-                      }}
-                      title="設定大梁／小梁主筋截斷點 (a, b, c, d) 與梁肋筋配置範圍 (e, f)"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/50 text-amber-200 hover:bg-amber-500/25 transition-colors font-mono"
-                    >
-                      <SlidersHorizontal className="w-3 h-3" />
-                      <span>
-                        截斷/箍筋設定 ({inlineBeamStyle === 'girder' ? '大梁' : '小梁'} a={r.topOuterRatio.toFixed(3)} b={r.topInnerRatio.toFixed(3)} c={r.botOuterRatio.toFixed(3)} d={r.botInnerRatio.toFixed(3)} e={r.stirrupEndRatio.toFixed(3)})
+              {/* Collapsible Itemized Settings List (條列整理) */}
+              {isRebarSettingsOpen && (
+                <div className="rounded-lg bg-[#111827] border border-slate-800 divide-y divide-slate-800/80 text-xs">
+                  {/* Item 1: 配筋來源 */}
+                  {hasMidasRebar && (
+                    <div className="grid grid-cols-1 md:grid-cols-[150px_1fr] items-center gap-2 px-3.5 py-2">
+                      <div className="font-semibold text-slate-300">1. 配筋資料來源</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRebarSourceMode('midas');
+                            onChangeMidasRebarSortMode?.('property');
+                          }}
+                          disabled={!hasMidasPropertyRebar && hasMidasMemberRebar}
+                          title={
+                            !hasMidasPropertyRebar && hasMidasMemberRebar
+                              ? '此 .mgn 檔案不含斷面配筋表 (RcDesignBeamSectTable)'
+                              : !hasSeparatedMidasModes
+                                ? '舊版專案存檔僅含單一配筋表，重新匯入 .mgn 後即可分開切換 Property / Member'
+                                : '採用 Midas Gen Sorted by Property（同斷面統一配筋，與 MIDAS DShop 一致）'
+                          }
+                          className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                            rebarSourceMode === 'midas' && midasRebarSortMode === 'property'
+                              ? 'bg-sky-500/20 border-sky-500/60 text-sky-300 font-semibold'
+                              : 'bg-[#090d16] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                          }`}
+                        >
+                          Sorted by Property (依斷面)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRebarSourceMode('midas');
+                            onChangeMidasRebarSortMode?.('member');
+                          }}
+                          disabled={!hasMidasMemberRebar && hasMidasPropertyRebar}
+                          title={
+                            !hasMidasMemberRebar && hasMidasPropertyRebar
+                              ? '此 .mgn 檔案不含單支構件配筋表 (RcDesignBeamTable)'
+                              : !hasSeparatedMidasModes
+                                ? '舊版專案存檔僅含單一配筋表，重新匯入 .mgn 後即可分開切換 Property / Member'
+                                : '採用 Midas Gen Sorted by Member（保留各構件獨立配筋）'
+                          }
+                          className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                            rebarSourceMode === 'midas' && midasRebarSortMode === 'member'
+                              ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 font-semibold'
+                              : 'bg-[#090d16] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                          }`}
+                        >
+                          Sorted by Member (依構件)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRebarSourceMode('recalc')}
+                          className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
+                            rebarSourceMode === 'recalc'
+                              ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-semibold'
+                              : 'bg-[#090d16] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                          }`}
+                        >
+                          依內力規範重算
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Item 2: 箍筋施工間距 */}
+                  <div className="grid grid-cols-1 md:grid-cols-[150px_1fr] items-center gap-2 px-3.5 py-2">
+                    <div>
+                      <div className="font-semibold text-slate-300">
+                        {hasMidasRebar ? '2.' : '1.'} 箍筋施工間距 (cm)
+                      </div>
+                      <div className="text-[10px] text-slate-500">向下歸整保守值</div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {STIRRUP_SPACING_CANDIDATES_CM.map((sp) => {
+                          const active = allowed.includes(sp);
+                          return (
+                            <button
+                              key={sp}
+                              type="button"
+                              onClick={() => toggleSpacing(sp)}
+                              className={`px-2 py-0.5 rounded font-mono text-[11px] border transition-colors ${
+                                active
+                                  ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 font-semibold'
+                                  : 'bg-[#090d16] border-slate-800 text-slate-500 hover:text-slate-300 hover:border-slate-700'
+                              }`}
+                            >
+                              @{sp}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setParams((p) => ({
+                              ...p,
+                              allowedStirrupSpacings: [...DEFAULT_ALLOWED_STIRRUP_SPACINGS_CM],
+                            }))
+                          }
+                          className="px-2 py-0.5 rounded bg-[#090d16] border border-slate-700 text-slate-300 hover:text-sky-300 hover:border-sky-500/50 transition-colors"
+                        >
+                          慣用
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setParams((p) => ({
+                              ...p,
+                              allowedStirrupSpacings: [7.5, 10, 12.5, 15, 17.5, 20, 25],
+                            }))
+                          }
+                          className="px-2 py-0.5 rounded bg-[#090d16] border border-slate-700 text-slate-300 hover:text-sky-300 hover:border-sky-500/50 transition-colors"
+                        >
+                          2.5cm 級距
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setParams((p) => ({ ...p, allowedStirrupSpacings: [] }))}
+                          className={`px-2 py-0.5 rounded border transition-colors ${
+                            isRawMode
+                              ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-semibold'
+                              : 'bg-[#090d16] border-slate-700 text-slate-400 hover:text-amber-300'
+                          }`}
+                        >
+                          不歸整
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Item 3: 梁主筋截斷與箍筋區 */}
+                  <div className="grid grid-cols-1 md:grid-cols-[150px_1fr] items-center gap-2 px-3.5 py-2">
+                    <div className="font-semibold text-slate-300">
+                      {hasMidasRebar ? '3.' : '2.'} 截斷與箍筋區比例
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] text-slate-300">
+                        {inlineBeamStyle === 'girder' ? '大梁' : '小梁'}：a={r.topOuterRatio.toFixed(3)} · b={r.topInnerRatio.toFixed(3)} · c={r.botOuterRatio.toFixed(3)} · d={r.botInnerRatio.toFixed(3)} · e={r.stirrupEndRatio.toFixed(3)}
                       </span>
-                    </button>
-                  );
-                })()}
-              </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailingSettingsTab(inlineBeamStyle);
+                          setIsDetailingSettingsOpen(true);
+                        }}
+                        title="設定大梁／小梁主筋截斷點 (a, b, c, d) 與梁肋筋配置範圍 (e, f)"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-500/15 border border-amber-500/50 text-amber-200 hover:bg-amber-500/25 transition-colors text-[11px] font-medium"
+                      >
+                        <SlidersHorizontal className="w-3 h-3" />
+                        <span>調整截斷/箍筋參數</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           );
         })()}
