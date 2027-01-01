@@ -20,6 +20,10 @@ import {
   evaluateRowLateralSupport,
   type RowLateralSupportEval,
 } from './stirrupHookGeometry';
+import {
+  getColumnPlanScheduleOrientation,
+  projectColumnWidthAlongPlanDir,
+} from './localAxes';
 import { stripStoryPrefixFromLabel } from './storyConvention';
 
 export { calcStirrupCornerBarInsetCm, calcStirrupInsideBendRadiusCm };
@@ -437,7 +441,9 @@ export interface ColumnFaceSpacingDetail {
   providedLegsEnd: number;
   /** Supported bar indices (0-based along this face) in End zone lo */
   supportedIndicesEnd: number[];
-  /** Actual hx center-to-center spacing in End zone lo (cm) */
+  /** Whether interior crossties exist on this face in End zone lo (outer hoop only has no hx) */
+  hasCrosstieEnd: boolean;
+  /** Actual hx center-to-center spacing in End zone lo (cm; 0 when no crosstie) */
   hxEndCm: number;
   /** Max clear distance from any unsupported bar to adjacent supported bar in End zone lo (cm) */
   maxUnsupClearEndCm: number;
@@ -449,7 +455,9 @@ export interface ColumnFaceSpacingDetail {
   providedLegsMid: number;
   /** Supported bar indices in Mid zone */
   supportedIndicesMid: number[];
-  /** Actual hx center-to-center spacing in Mid zone (cm) */
+  /** Whether interior crossties exist on this face in Mid zone */
+  hasCrosstieMid: boolean;
+  /** Actual hx center-to-center spacing in Mid zone (cm; 0 when no crosstie) */
   hxMidCm: number;
   /** Max unsupported clear distance in Mid zone (cm) */
   maxUnsupClearMidCm: number;
@@ -468,6 +476,10 @@ export interface ColumnClause1845Detail {
   lateralSupportClause: '18.4.5.2(e)' | '18.4.5.2(f)';
   /** Governing hx limit in End zone lo: 20.0 cm for §18.4.5.2(f), 35.0 cm for §18.4.5.2(e) */
   hxLimitEndCm: number;
+  /** True iff at least one direction has interior crossties in End zone lo (outer hoop only -> no hx) */
+  hasHxEnd: boolean;
+  /** True iff at least one direction has interior crossties in Mid zone */
+  hasHxMid: boolean;
   /** X-face (width b, nx outer bars, tied by legsY vertical legs) detailed calculation */
   xFace: ColumnFaceSpacingDetail;
   /** Y-face (depth h, ny outer bars, tied by legsX horizontal legs) detailed calculation */
@@ -481,13 +493,17 @@ export interface ColumnClause1845Detail {
   dbMultiplier: number;
   sMaxQuarterDimCm: number;
   sMaxDbCm: number;
-  s0FormulaCm: number;
+  s0XCm?: number;
+  s0YCm?: number;
+  s0FormulaCm?: number;
   sMaxEndCm: number;
   sMaxMidCm: number;
-  /** §18.4.5.4 (Table 18.4.5.4) confinement steel area breakdown */
+  /** §18.4.5.4 (Table 18.4.5.4) confinement steel area & back-solved spacing breakdown */
   achCm2: number;
   bcXCm: number;
   bcYCm: number;
+  ashXCm2: number;
+  ashYCm2: number;
   ashRatioA: number;
   ashRatioB: number;
   kf: number;
@@ -499,6 +515,24 @@ export interface ColumnClause1845Detail {
   ashProvXPerCm: number;
   ashReqYPerCm: number;
   ashProvYPerCm: number;
+  /** Back-solved max confinement spacing from Eq.(a): Ash / (0.3 * bc * (f'c/fyt) * (Ag/Ach - 1)) */
+  sMax1XCm: number;
+  sMax1YCm: number;
+  sMax1Cm: number;
+  /** Back-solved max confinement spacing from Eq.(b): Ash / (0.09 * bc * (f'c/fyt)) */
+  sMax2XCm: number;
+  sMax2YCm: number;
+  sMax2Cm: number;
+  /** Back-solved max confinement spacing from Eq.(c) for high axial load / high strength */
+  sMax3XCm?: number;
+  sMax3YCm?: number;
+  sMax3Cm?: number;
+  /** Controlling §18.4.5.4 spacing limit per axis and overall */
+  sMaxAshXCm: number;
+  sMaxAshYCm: number;
+  sMaxAshCm: number;
+  /** Final governing confinement zone spacing limit: min(§18.4.5.3 sMaxEndCm, §18.4.5.4 sMaxAshCm) */
+  sMaxGovEndCm: number;
   ashPassed: boolean;
 }
 
@@ -508,8 +542,14 @@ export interface ColumnRebarDesignResult {
   label: string;
   story: string;
   sectionLabel: string;
-  b: number; // cm
-  h: number; // cm
+  b: number; // cm (Global Plan X horizontal dimension in column schedule)
+  h: number; // cm (Global Plan Y vertical dimension in column schedule)
+  /** Element Beta Angle (degrees) from Midas Gen / ETABS */
+  betaAngleDeg?: number;
+  /** Which Midas local axis ('z'=H or 'y'=B) aligns with Global Plan X (horizontal) */
+  localAxisX?: 'z' | 'y';
+  /** Which Midas local axis ('y'=B or 'z'=H) aligns with Global Plan Y (vertical) */
+  localAxisY?: 'y' | 'z';
   /** Effective concrete & rebar strengths (kgf/cm²) actually used for this column's design/checks */
   fc?: number;
   fy?: number;
@@ -806,12 +846,22 @@ export function computeBeta1(fcKgfCm2: number): number {
 }
 
 /**
- * Extract actual section dimensions (b along local X / width, h along local Y / depth) in cm
- * directly from a FrameDef without applying manual beam/column overrides.
+ * Extract actual section dimensions in cm:
+ * - b = Local y section width B = Size[1] (frame.width)
+ * - h = Local z section depth H = Size[0] (frame.depth)
+ * Always prioritizes exact numeric frame.width / frame.depth parsed from Midas SectionTable / ETABS
+ * so section names like "C80x50 (50×80)" never accidentally invert B and H.
  */
 export function getActualMemberSectionCm(frame: FrameDef): { b: number; h: number } {
+  const rawB = Number.isFinite(frame.width) ? Math.round(frame.width * 100) : 0;
+  const rawH = Number.isFinite(frame.depth) ? Math.round(frame.depth * 100) : 0;
+  if (rawB >= 15 && rawB <= 400 && rawH >= 15 && rawH <= 400) {
+    return { b: rawB, h: rawH };
+  }
+
   const secStr = (frame.section || '').trim();
-  const rcMatch = secStr.match(/(?:^|[^0-9])(\d{2,3})\s*[xX×*]\s*(\d{2,3})(?:[^0-9]|$)/);
+  const parenMatch = secStr.match(/\((\d{2,3})\s*[xX×*]\s*(\d{2,3})\)/);
+  const rcMatch = parenMatch || secStr.match(/(?:^|[^0-9])(\d{2,3})\s*[xX×*]\s*(\d{2,3})(?:[^0-9]|$)/);
   if (rcMatch) {
     const bVal = Number(rcMatch[1]);
     const hVal = Number(rcMatch[2]);
@@ -820,12 +870,7 @@ export function getActualMemberSectionCm(frame: FrameDef): { b: number; h: numbe
     }
   }
 
-  const rawB = Number.isFinite(frame.width) ? Math.round(frame.width * 100) : 0;
-  const rawH = Number.isFinite(frame.depth) ? Math.round(frame.depth * 100) : 0;
   if (frame.type === 'column') {
-    if (rawB >= 20 && rawH >= 20) {
-      return { b: rawB, h: rawH };
-    }
     const dim = Math.max(50, Math.round(Math.max(rawB, rawH) / 5) * 5);
     return { b: dim, h: dim };
   }
@@ -835,16 +880,19 @@ export function getActualMemberSectionCm(frame: FrameDef): { b: number; h: numbe
 }
 
 /**
- * Compute a column's actual width (cm) projected along a beam's plan unit vector (ux, uy).
- * For an X-direction beam (ux=1, uy=0), uses column b (width); for a Y-direction beam (ux=0, uy=1), uses column h (depth).
+ * Compute a column's actual width (cm) projected along a beam/elevation plan unit vector (ux, uy),
+ * following Midas Gen local-axis orientation (at Beta=0°: H=Size[0] along Global X, B=Size[1] along Global Y,
+ * rotated CCW by betaAngleDeg about +Z).
  */
 export function getColumnWidthAlongAxisCm(colFrame: FrameDef, ux: number, uy: number): number {
-  const { b, h } = getActualMemberSectionCm(colFrame);
-  const len = Math.hypot(ux, uy);
-  if (len < 1e-4) return b;
-  const ax = Math.abs(ux / len);
-  const ay = Math.abs(uy / len);
-  const projected = ax * b + ay * h;
+  const { b: bLocalY, h: hLocalZ } = getActualMemberSectionCm(colFrame);
+  const projected = projectColumnWidthAlongPlanDir(
+    bLocalY,
+    hLocalZ,
+    colFrame.betaAngleDeg ?? 0,
+    ux,
+    uy
+  );
   return Math.max(25, Math.round(projected));
 }
 
@@ -2112,12 +2160,14 @@ function buildColumnClause1845Detail(input: {
     minLegsEnd: xFaceEndEval.minRequiredLegs,
     providedLegsEnd: legsY,
     supportedIndicesEnd: xFaceEndEval.supportedIndices,
+    hasCrosstieEnd: xFaceEndEval.hasCrosstie,
     hxEndCm: xFaceEndEval.hxCm,
     maxUnsupClearEndCm: xFaceEndEval.maxUnsupportedClearDistCm,
     endPassed: xFaceEndEval.passed,
     minLegsMid: xFaceMidEval.minRequiredLegs,
     providedLegsMid: legsYMid,
     supportedIndicesMid: xFaceMidEval.supportedIndices,
+    hasCrosstieMid: xFaceMidEval.hasCrosstie,
     hxMidCm: xFaceMidEval.hxCm,
     maxUnsupClearMidCm: xFaceMidEval.maxUnsupportedClearDistCm,
     midPassed: xFaceMidEval.passed,
@@ -2136,16 +2186,20 @@ function buildColumnClause1845Detail(input: {
     minLegsEnd: yFaceEndEval.minRequiredLegs,
     providedLegsEnd: legsX,
     supportedIndicesEnd: yFaceEndEval.supportedIndices,
+    hasCrosstieEnd: yFaceEndEval.hasCrosstie,
     hxEndCm: yFaceEndEval.hxCm,
     maxUnsupClearEndCm: yFaceEndEval.maxUnsupportedClearDistCm,
     endPassed: yFaceEndEval.passed,
     minLegsMid: yFaceMidEval.minRequiredLegs,
     providedLegsMid: legsXMid,
     supportedIndicesMid: yFaceMidEval.supportedIndices,
+    hasCrosstieMid: yFaceMidEval.hasCrosstie,
     hxMidCm: yFaceMidEval.hxCm,
     maxUnsupClearMidCm: yFaceMidEval.maxUnsupportedClearDistCm,
     midPassed: yFaceMidEval.passed,
   };
+  const hasHxEnd = xFaceEndEval.hasCrosstie || yFaceEndEval.hasCrosstie;
+  const hasHxMid = xFaceMidEval.hasCrosstie || yFaceMidEval.hasCrosstie;
 
   // §18.4.5.1 confinement zone length lo
   const loMinSectionCm = Math.max(b, h);
@@ -2153,41 +2207,91 @@ function buildColumnClause1845Detail(input: {
   const loMinAbsCm = 45;
   const loCm = Math.round(Math.max(loMinSectionCm, lengthCm / 6, loMinAbsCm, midasLcrCm ?? 0));
 
-  // §18.4.5.3 & §18.4.5.5 spacing limits
-  const hxCm = Math.max(xFaceEndEval.hxCm, yFaceEndEval.hxCm);
+  // §18.4.5.3 & §18.4.5.5 spacing limits (bidirectional s_o only on faces with crossties)
   const dbMultiplier = getClause1845DbMultiplier(fy);
-  const sMaxQuarterDimCm = Number((Math.min(b, h) / 4).toFixed(2));
-  const sMaxDbCm = Number((dbMultiplier * mainBar.db).toFixed(2));
-  const s0FormulaCm = Number(Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3)).toFixed(2));
-  const sMaxEndCm = Number(Math.min(sMaxQuarterDimCm, sMaxDbCm, s0FormulaCm).toFixed(2));
-  const sMaxMidCm = Number(Math.min(15.0, sMaxDbCm).toFixed(2));
+  const sMaxQuarterDimCm = Number((Math.min(b, h) / 4).toFixed(3));
+  const sMaxDbCm = Number((dbMultiplier * mainBar.db).toFixed(3));
+  const s0XCm = xFaceEndEval.hasCrosstie
+    ? Number(Math.max(10, Math.min(15, 10 + (35 - xFaceEndEval.hxCm) / 3)).toFixed(3))
+    : undefined;
+  const s0YCm = yFaceEndEval.hasCrosstie
+    ? Number(Math.max(10, Math.min(15, 10 + (35 - yFaceEndEval.hxCm) / 3)).toFixed(3))
+    : undefined;
+  const s0Candidates = [s0XCm, s0YCm].filter((v): v is number => v !== undefined);
+  const s0FormulaCm =
+    s0Candidates.length > 0 ? Number(Math.min(...s0Candidates).toFixed(3)) : undefined;
+  const sMaxEndCm = Number(
+    Math.min(sMaxQuarterDimCm, sMaxDbCm, s0FormulaCm ?? 15.0).toFixed(3)
+  );
+  const sMaxMidCm = Number(Math.min(15.0, sMaxDbCm).toFixed(3));
 
-  // §18.4.5.4 (Table 18.4.5.4) confinement steel area Ash / (s * bc) in BOTH X and Y directions
+  // §18.4.5.4 (Table 18.4.5.4) back-solved confinement stirrup spacing S in BOTH X and Y directions
   const coreB = Math.max(1, b - 2 * coverCm);
   const coreH = Math.max(1, h - 2 * coverCm);
-  const achCm2 = Number((coreB * coreH).toFixed(1));
-  const bcXCm = Number(Math.max(1, b - 2 * coverCm - stirrupBarEnd.db).toFixed(2));
-  const bcYCm = Number(Math.max(1, h - 2 * coverCm - stirrupBarEnd.db).toFixed(2));
+  const achRaw = coreB * coreH;
+  const achCm2 = Number(achRaw.toFixed(1));
+  const bcXRaw = Math.max(1, b - 2 * coverCm - stirrupBarEnd.db);
+  const bcYRaw = Math.max(1, h - 2 * coverCm - stirrupBarEnd.db);
+  const bcXCm = Number(bcXRaw.toFixed(2));
+  const bcYCm = Number(bcYRaw.toFixed(2));
+  const ashXRaw = legsX * stirrupBarEnd.area;
+  const ashYRaw = legsY * stirrupBarEnd.area;
+  const ashXCm2 = Number(ashXRaw.toFixed(3));
+  const ashYCm2 = Number(ashYRaw.toFixed(3));
 
-  const ashRatioA = Number((0.3 * (ag / Math.max(achCm2, 1) - 1) * (fc / Math.max(fyt, 1))).toFixed(5));
-  const ashRatioB = Number((0.09 * (fc / Math.max(fyt, 1))).toFixed(5));
-  const kf = Number(Math.max(1.0, fc / 1750 + 0.6).toFixed(3));
+  const rawRatioA = 0.3 * (ag / Math.max(achRaw, 1) - 1) * (fc / Math.max(fyt, 1));
+  const rawRatioB = 0.09 * (fc / Math.max(fyt, 1));
+  const rawKf = Math.max(1.0, fc / 1750 + 0.6);
   const nl = Math.max(
     4,
     xFaceEndEval.supportedIndices.length * 2 + yFaceEndEval.supportedIndices.length * 2 - 4
   );
-  const kn = Number((nl / Math.max(nl - 2, 1)).toFixed(3));
-  const ashRatioC = isHighAxialOrFc
-    ? Number((0.2 * kf * kn * (puKgf / Math.max(fyt * achCm2, 1))).toFixed(5))
-    : undefined;
-  const ashRatioReq = Number(Math.max(ashRatioA, ashRatioB, ashRatioC ?? 0).toFixed(5));
+  const rawKn = nl / Math.max(nl - 2, 1);
+  const rawRatioC =
+    isHighAxialOrFc && puKgf > 0
+      ? 0.2 * rawKf * rawKn * (puKgf / Math.max(fyt * achRaw, 1))
+      : undefined;
+  const rawRatioReq = Math.max(rawRatioA, rawRatioB, rawRatioC ?? 0);
 
-  const ashReqXPerCm = Number((ashRatioReq * bcYCm).toFixed(3));
-  const ashProvXPerCm = Number(((legsX * stirrupBarEnd.area) / Math.max(stirrupSpacingEndCm, 1)).toFixed(3));
-  const ashReqYPerCm = Number((ashRatioReq * bcXCm).toFixed(3));
-  const ashProvYPerCm = Number(((legsY * stirrupBarEnd.area) / Math.max(stirrupSpacingEndCm, 1)).toFixed(3));
-  const ashPassed =
-    ashProvXPerCm >= ashReqXPerCm - 0.005 && ashProvYPerCm >= ashReqYPerCm - 0.005;
+  const ashRatioA = Number(rawRatioA.toFixed(5));
+  const ashRatioB = Number(rawRatioB.toFixed(5));
+  const kf = Number(rawKf.toFixed(3));
+  const kn = Number(rawKn.toFixed(3));
+  const ashRatioC = rawRatioC !== undefined ? Number(rawRatioC.toFixed(5)) : undefined;
+  const ashRatioReq = Number(rawRatioReq.toFixed(5));
+
+  // Back-solve spacing S from Ash / (ratio * bc) for both X (Ash,x with bc,y) and Y (Ash,y with bc,x)
+  const sMax1XCm = Number((ashXRaw / Math.max(rawRatioA * bcYRaw, 1e-6)).toFixed(3));
+  const sMax1YCm = Number((ashYRaw / Math.max(rawRatioA * bcXRaw, 1e-6)).toFixed(3));
+  const sMax1Cm = Number(Math.min(sMax1XCm, sMax1YCm).toFixed(3));
+
+  const sMax2XCm = Number((ashXRaw / Math.max(rawRatioB * bcYRaw, 1e-6)).toFixed(3));
+  const sMax2YCm = Number((ashYRaw / Math.max(rawRatioB * bcXRaw, 1e-6)).toFixed(3));
+  const sMax2Cm = Number(Math.min(sMax2XCm, sMax2YCm).toFixed(3));
+
+  const sMax3XCm =
+    rawRatioC !== undefined && rawRatioC > 1e-6
+      ? Number((ashXRaw / (rawRatioC * bcYRaw)).toFixed(3))
+      : undefined;
+  const sMax3YCm =
+    rawRatioC !== undefined && rawRatioC > 1e-6
+      ? Number((ashYRaw / (rawRatioC * bcXRaw)).toFixed(3))
+      : undefined;
+  const sMax3Cm =
+    sMax3XCm !== undefined && sMax3YCm !== undefined
+      ? Number(Math.min(sMax3XCm, sMax3YCm).toFixed(3))
+      : undefined;
+
+  const sMaxAshXCm = Number(Math.min(sMax1XCm, sMax2XCm, sMax3XCm ?? Infinity).toFixed(3));
+  const sMaxAshYCm = Number(Math.min(sMax1YCm, sMax2YCm, sMax3YCm ?? Infinity).toFixed(3));
+  const sMaxAshCm = Number(Math.min(sMax1Cm, sMax2Cm, sMax3Cm ?? Infinity).toFixed(3));
+  const sMaxGovEndCm = Number(Math.min(sMaxEndCm, sMaxAshCm).toFixed(3));
+
+  const ashReqXPerCm = Number((rawRatioReq * bcYRaw).toFixed(3));
+  const ashProvXPerCm = Number((ashXRaw / Math.max(stirrupSpacingEndCm, 1)).toFixed(3));
+  const ashReqYPerCm = Number((rawRatioReq * bcXRaw).toFixed(3));
+  const ashProvYPerCm = Number((ashYRaw / Math.max(stirrupSpacingEndCm, 1)).toFixed(3));
+  const ashPassed = stirrupSpacingEndCm <= sMaxAshCm + 0.05;
 
   return {
     coverCm: Number(coverCm.toFixed(2)),
@@ -2195,6 +2299,8 @@ function buildColumnClause1845Detail(input: {
     isHighAxialOrFc,
     lateralSupportClause,
     hxLimitEndCm,
+    hasHxEnd,
+    hasHxMid,
     xFace,
     yFace,
     loMinSectionCm,
@@ -2204,12 +2310,16 @@ function buildColumnClause1845Detail(input: {
     dbMultiplier,
     sMaxQuarterDimCm,
     sMaxDbCm,
+    s0XCm,
+    s0YCm,
     s0FormulaCm,
     sMaxEndCm,
     sMaxMidCm,
     achCm2,
     bcXCm,
     bcYCm,
+    ashXCm2,
+    ashYCm2,
     ashRatioA,
     ashRatioB,
     kf,
@@ -2221,6 +2331,19 @@ function buildColumnClause1845Detail(input: {
     ashProvXPerCm,
     ashReqYPerCm,
     ashProvYPerCm,
+    sMax1XCm,
+    sMax1YCm,
+    sMax1Cm,
+    sMax2XCm,
+    sMax2YCm,
+    sMax2Cm,
+    sMax3XCm,
+    sMax3YCm,
+    sMax3Cm,
+    sMaxAshXCm,
+    sMaxAshYCm,
+    sMaxAshCm,
+    sMaxGovEndCm,
     ashPassed,
   };
 }
@@ -2235,7 +2358,15 @@ export function designConcreteColumn(
   rawParams: ConcreteDesignParams
 ): ColumnRebarDesignResult {
   const params = resolveFrameConcreteParams(frame, rawParams);
-  const { b, h } = inferConcreteSectionCm(frame, params);
+  const { b: rawB, h: rawH } = inferConcreteSectionCm(frame, params);
+  const colOrient = getColumnPlanScheduleOrientation(frame);
+  const hasManualOverride =
+    Boolean(params.overrideB && params.overrideH && params.overrideB >= 20 && params.overrideH >= 20);
+  // Align column cross-section to Global Plan X (b) × Global Plan Y (h) per Midas Gen Beta Angle:
+  // Beta = 0°: H (Local z = rawH) lies along Global X, B (Local y = rawB) lies along Global Y.
+  // Beta = 90°: B (Local y = rawB) lies along Global X, H (Local z = rawH) lies along Global Y.
+  const b = hasManualOverride ? rawB : colOrient.isHAlongGlobalX ? rawH : rawB;
+  const h = hasManualOverride ? rawH : colOrient.isHAlongGlobalX ? rawB : rawH;
   const ag = b * h;
   const lengthCm = Math.round(frame.length * 100);
   const mainBar = getRebarSpec(params.preferredColBar);
@@ -2441,14 +2572,22 @@ export function designConcreteColumn(
 
   const xFaceEval = ashEval.xE;
   const yFaceEval = ashEval.yE;
-  const hxCm = Number(Math.max(xFaceEval.hxCm, yFaceEval.hxCm).toFixed(1));
+  const hasHxEnd = xFaceEval.hasCrosstie || yFaceEval.hasCrosstie;
+  const hxCm = hasHxEnd
+    ? Number(
+        Math.max(
+          xFaceEval.hasCrosstie ? xFaceEval.hxCm : 0,
+          yFaceEval.hasCrosstie ? yFaceEval.hxCm : 0
+        ).toFixed(1)
+      )
+    : 0;
   const colMaxUnsupClearCm = Number(
     Math.max(xFaceEval.maxUnsupportedClearDistCm, yFaceEval.maxUnsupportedClearDistCm).toFixed(1)
   );
 
   // Maximum confinement spacing s_max (規範 18.4.5.3) + ETABS transverse shear rebar At Major / Minor if present
   const dbMult = getClause1845DbMultiplier(params.fy);
-  const s0Formula = Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3));
+  const s0Formula = hasHxEnd ? Math.max(10, Math.min(15, 10 + (35 - hxCm) / 3)) : 15;
   const sMaxEnd = Math.min(Math.min(b, h) / 4, dbMult * mainBar.db, s0Formula);
   const etabsAtReqX = etabsCol?.atMajorCm2PerCm ?? 0;
   const etabsAtReqY = etabsCol?.atMinorCm2PerCm ?? 0;
@@ -2578,10 +2717,14 @@ export function designConcreteColumn(
     {
       clause: `規範 ${clause1845.lateralSupportClause}`,
       title: '柱箍筋與繫筋橫向支撐（主筋中心距 hx 與無支承淨距）',
-      requirement: clause1845.isHighAxialOrFc
+      requirement: !clause1845.hasHxEnd
+        ? '僅外箍筋（無繫筋，無 hx）；無支承淨距 ≤ 15.0 cm'
+        : clause1845.isHighAxialOrFc
         ? 'Pu>0.3Agf\'c 或 f\'c>700：每根主筋皆須支撐，hx ≤ 20.0 cm'
         : '角隅與隔根主筋受支撐(≤135°)，hx ≤ 35.0 cm 且無支承淨距 ≤ 15.0 cm',
-      provided: `hx=${hxCm.toFixed(1)} cm，無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm（中心距 X=${clause1845.xFace.adjacentCtcCm}/Y=${clause1845.yFace.adjacentCtcCm} cm，${legsX}×${legsY} 肢）`,
+      provided: clause1845.hasHxEnd
+        ? `hx=${hxCm.toFixed(1)} cm，無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm（中心距 X=${clause1845.xFace.adjacentCtcCm}/Y=${clause1845.yFace.adjacentCtcCm} cm，${legsX}×${legsY} 肢）`
+        : `無 hx（僅外箍筋 ${legsX}×${legsY} 肢，無繫筋），無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm（中心距 X=${clause1845.xFace.adjacentCtcCm}/Y=${clause1845.yFace.adjacentCtcCm} cm）`,
       passed: xFaceEval.passed && yFaceEval.passed,
     },
     {
@@ -2592,25 +2735,18 @@ export function designConcreteColumn(
       passed: loCm >= Math.max(clause1845.loMinSectionCm, clause1845.loMinSpanCm, 45) - 0.5,
     },
     {
-      clause: '規範 18.4.5.3',
-      title: '柱端圍束區 (lo) 箍筋最大間距',
-      requirement: `s ≤ min(b/4=${clause1845.sMaxQuarterDimCm}, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm}, so=${clause1845.s0FormulaCm}) = ${clause1845.sMaxEndCm} cm`,
-      provided: `${stirrupBar.size}@${stirrupSpacingEndCm}cm (${legsX}×${legsY} 肢)`,
-      passed: stirrupSpacingEndCm <= clause1845.sMaxEndCm + 0.01,
+      clause: '規範 18.4.5.3 / 18.4.5.4',
+      title: '柱端圍束區 (lo) 箍筋最大間距 S（含表 18.4.5.4 雙向反求）',
+      requirement: `s ≤ min(b/4=${clause1845.sMaxQuarterDimCm.toFixed(2)}, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm.toFixed(2)}, ${clause1845.s0FormulaCm !== undefined ? `so=${clause1845.s0FormulaCm.toFixed(3)}` : '15.00(無hx)'}, smax1=${clause1845.sMax1Cm.toFixed(3)}, smax2=${clause1845.sMax2Cm.toFixed(3)}${clause1845.sMax3Cm !== undefined ? `, smax3=${clause1845.sMax3Cm.toFixed(3)}` : ''}) = ${clause1845.sMaxGovEndCm.toFixed(3)} cm`,
+      provided: `${stirrupBar.size}@${stirrupSpacingEndCm}cm (${legsX}×${legsY} 肢 · X向≤${clause1845.sMaxAshXCm.toFixed(2)} / Y向≤${clause1845.sMaxAshYCm.toFixed(2)} cm)`,
+      passed: stirrupSpacingEndCm <= clause1845.sMaxGovEndCm + 0.05,
     },
     {
       clause: '規範 18.4.5.5',
       title: '柱中央非圍束區箍筋間距與支撐 (§25.7.2.3)',
-      requirement: `s_mid ≤ min(15, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm}) = ${clause1845.sMaxMidCm} cm 且無支承淨距 ≤ 15.0 cm`,
-      provided: `${stirrupBarMid.size}@${stirrupSpacingMidCm}cm (${legsXMid}×${legsYMid} 肢 · hx=${hxMidCm}cm)`,
+      requirement: `s_mid ≤ min(15, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm.toFixed(2)}) = ${clause1845.sMaxMidCm.toFixed(2)} cm 且無支承淨距 ≤ 15.0 cm`,
+      provided: `${stirrupBarMid.size}@${stirrupSpacingMidCm}cm (${legsXMid}×${legsYMid} 肢 · ${clause1845.hasHxMid ? `hx=${hxMidCm}cm` : '僅外箍筋・無hx'})`,
       passed: stirrupSpacingMidCm <= clause1845.sMaxMidCm + 0.01 && xFaceMidEval.passed && yFaceMidEval.passed,
-    },
-    {
-      clause: '規範 18.4.5.4',
-      title: '表 18.4.5.4 柱圍束鋼筋量 Ash/s（X・Y 雙向）',
-      requirement: `X ≥ ${clause1845.ashReqXPerCm.toFixed(3)} / Y ≥ ${clause1845.ashReqYPerCm.toFixed(3)} cm²/cm${clause1845.isHighAxialOrFc ? ` (含 kf=${clause1845.kf}, kn=${clause1845.kn})` : ''}`,
-      provided: `X=${clause1845.ashProvXPerCm.toFixed(3)} / Y=${clause1845.ashProvYPerCm.toFixed(3)} cm²/cm`,
-      passed: clause1845.ashPassed,
     },
     {
       clause: '規範 18.4.6',
@@ -2653,6 +2789,9 @@ export function designConcreteColumn(
     sectionLabel: `${b}×${h} cm`,
     b,
     h,
+    betaAngleDeg: colOrient.betaAngleDeg,
+    localAxisX: colOrient.localAxisX,
+    localAxisY: colOrient.localAxisY,
     fc: params.fc,
     fy: params.fy,
     fyt: params.fyt,
@@ -3077,11 +3216,26 @@ function buildColumnFromMidasRebar(
   rawParams: ConcreteDesignParams
 ): ColumnRebarDesignResult {
   const params = resolveFrameConcreteParams(frame, rawParams);
+  // Midas Gen SB convention: frame.width = B (Local y = Size[1]), frame.depth = H (Local z = Size[0]).
+  // Map Local (y, z) to Global Plan (X horizontal = b, Y vertical = h) using Beta Angle:
+  // - Beta = 0° (isHAlongGlobalX=true):  b (Global X) = H (Local z), h (Global Y) = B (Local y)
+  // - Beta = 90° (isHAlongGlobalX=false): b (Global X) = B (Local y), h (Global Y) = H (Local z)
+  const colOrient = getColumnPlanScheduleOrientation(frame);
+  const rawLocalB = Math.round(Math.max(frame.width * 100, 30));
+  const rawLocalH = Math.round(Math.max(frame.depth * 100, 30));
   const b = Math.round(
-    params.overrideB && params.overrideB >= 25 ? params.overrideB : Math.max(frame.width * 100, 30)
+    params.overrideB && params.overrideB >= 25
+      ? params.overrideB
+      : colOrient.isHAlongGlobalX
+        ? rawLocalH
+        : rawLocalB
   );
   const h = Math.round(
-    params.overrideH && params.overrideH >= 25 ? params.overrideH : Math.max(frame.depth * 100, 30)
+    params.overrideH && params.overrideH >= 25
+      ? params.overrideH
+      : colOrient.isHAlongGlobalX
+        ? rawLocalB
+        : rawLocalH
   );
   const ag = b * h;
   const lengthCm = Math.round(frame.length * 100);
@@ -3095,10 +3249,14 @@ function buildColumnFromMidasRebar(
     stMid?.rebarName || stEnd?.rebarName || params.preferredStirrup
   );
 
-  // Convert Midas Corner + Major/Minor intermediate counts into perimeter nx × ny layout
-  // 4 corner bars + 2 faces along X (midMajorAxisBar) + 2 faces along Y (midMinorAxisBar)
-  const midXPerFace = Math.max(0, Math.round(midas.midMajorAxisBar.number / 2));
-  const midYPerFace = Math.max(0, Math.round(midas.midMinorAxisBar.number / 2));
+  // Midas Gen column rebar axis definition:
+  // - MidMajorAxisBar: intermediate bars on the two faces parallel to Local y (length B), resisting My about Local y.
+  // - MidMinorAxisBar: intermediate bars on the two faces parallel to Local z (length H), resisting Mz about Local z.
+  // Map to Schedule Global-X horizontal faces (nx) and Global-Y vertical faces (ny) per Beta Angle:
+  const midAlongLocalYFace = Math.max(0, Math.round(midas.midMajorAxisBar.number / 2));
+  const midAlongLocalZFace = Math.max(0, Math.round(midas.midMinorAxisBar.number / 2));
+  const midXPerFace = colOrient.isHAlongGlobalX ? midAlongLocalZFace : midAlongLocalYFace;
+  const midYPerFace = colOrient.isHAlongGlobalX ? midAlongLocalYFace : midAlongLocalZFace;
   const rawNx = Math.max(2, 2 + midXPerFace);
   const rawNy = Math.max(2, 2 + midYPerFace);
 
@@ -3151,8 +3309,15 @@ function buildColumnFromMidasRebar(
     maxHxCm: hxLimitEndCm,
     requireEveryBarSupported: isHighAxialOrFc,
   });
-  const rawLegsX = Math.max(2, midas.majorStirrup?.number || 2);
-  const rawLegsY = Math.max(2, midas.minorStirrup?.number || 2);
+  // Midas Gen stirrup axis definition:
+  // - MajorStirrupBar: legs running parallel to Local z (depth H, resisting major-plane shear Vz).
+  // - MinorStirrupBar: legs running parallel to Local y (width B, resisting minor-plane shear Vy).
+  // Map to Schedule legsX (horizontal legs along Global X, tying Y-face bars)
+  // and legsY (vertical legs along Global Y, tying X-face bars) per Beta Angle:
+  const rawMajorLegs = Math.max(2, midas.majorStirrup?.number || 2);
+  const rawMinorLegs = Math.max(2, midas.minorStirrup?.number || 2);
+  const rawLegsX = colOrient.isHAlongGlobalX ? rawMajorLegs : rawMinorLegs;
+  const rawLegsY = colOrient.isHAlongGlobalX ? rawMinorLegs : rawMajorLegs;
   // legsX ties Y-face bars (horizontal legs); legsY ties X-face bars (vertical legs)
   const legsX = Math.max(rawLegsX, yFaceReq.minRequiredLegs);
   const legsY = Math.max(rawLegsY, xFaceReq.minRequiredLegs);
@@ -3177,15 +3342,25 @@ function buildColumnFromMidasRebar(
     maxHxCm: hxLimitEndCm,
     requireEveryBarSupported: isHighAxialOrFc,
   });
-  const hxCm = Number(Math.max(xFaceEval.hxCm, yFaceEval.hxCm).toFixed(1));
+  const hasHxEnd = xFaceEval.hasCrosstie || yFaceEval.hasCrosstie;
+  const hxCm = hasHxEnd
+    ? Number(
+        Math.max(
+          xFaceEval.hasCrosstie ? xFaceEval.hxCm : 0,
+          yFaceEval.hasCrosstie ? yFaceEval.hxCm : 0
+        ).toFixed(1)
+      )
+    : 0;
   const colMaxUnsupClearCm = Number(
     Math.max(xFaceEval.maxUnsupportedClearDistCm, yFaceEval.maxUnsupportedClearDistCm).toFixed(1)
   );
 
   // Mid-zone (non-confined) transverse reinforcement from Midas MajorStirrupBarM / MinorStirrupBarM
   // validated against Taiwan 112 concrete code §18.4.5.5 & §25.7.2.3 (alternate bar & clear <= 15 cm).
-  const rawLegsXMid = Math.max(2, midas.majorStirrupMid?.number ?? midas.majorStirrup?.number ?? 2);
-  const rawLegsYMid = Math.max(2, midas.minorStirrupMid?.number ?? midas.minorStirrup?.number ?? 2);
+  const rawMajorLegsMid = Math.max(2, midas.majorStirrupMid?.number ?? midas.majorStirrup?.number ?? 2);
+  const rawMinorLegsMid = Math.max(2, midas.minorStirrupMid?.number ?? midas.minorStirrup?.number ?? 2);
+  const rawLegsXMid = colOrient.isHAlongGlobalX ? rawMajorLegsMid : rawMinorLegsMid;
+  const rawLegsYMid = colOrient.isHAlongGlobalX ? rawMinorLegsMid : rawMajorLegsMid;
   const xFaceMidReq = evaluateRowLateralSupport({
     faceWidthCm: b,
     coverCm: coverClear,
@@ -3299,10 +3474,14 @@ function buildColumnFromMidasRebar(
     {
       clause: `規範 ${clause1845.lateralSupportClause}`,
       title: '柱箍筋與繫筋橫向支撐（主筋中心距 hx 與無支承淨距）',
-      requirement: clause1845.isHighAxialOrFc
+      requirement: !clause1845.hasHxEnd
+        ? '僅外箍筋（無繫筋，無 hx）；無支承淨距 ≤ 15.0 cm'
+        : clause1845.isHighAxialOrFc
         ? 'Pu>0.3Agf\'c 或 f\'c>700：每根主筋皆須支撐，hx ≤ 20.0 cm'
         : '角隅與隔根主筋受支撐(≤135°)，hx ≤ 35.0 cm 且無支承淨距 ≤ 15.0 cm',
-      provided: `hx=${hxCm.toFixed(1)} cm，無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm（中心距 X=${clause1845.xFace.adjacentCtcCm}/Y=${clause1845.yFace.adjacentCtcCm} cm，${legsX}×${legsY} 肢）${colLegsUpgraded ? `〔原 Midas ${rawLegsX}×${rawLegsY} 肢，已依規範 §${clause1845.lateralSupportClause} 補設繫筋〕` : ''}`,
+      provided: clause1845.hasHxEnd
+        ? `hx=${hxCm.toFixed(1)} cm，無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm（中心距 X=${clause1845.xFace.adjacentCtcCm}/Y=${clause1845.yFace.adjacentCtcCm} cm，${legsX}×${legsY} 肢）${colLegsUpgraded ? `〔原 Midas ${rawLegsX}×${rawLegsY} 肢，已依規範 §${clause1845.lateralSupportClause} 補設繫筋〕` : ''}`
+        : `無 hx（僅外箍筋 ${legsX}×${legsY} 肢，無繫筋），無支承淨距 ${colMaxUnsupClearCm.toFixed(1)} cm（中心距 X=${clause1845.xFace.adjacentCtcCm}/Y=${clause1845.yFace.adjacentCtcCm} cm）`,
       passed: xFaceEval.passed && yFaceEval.passed,
     },
     {
@@ -3313,25 +3492,18 @@ function buildColumnFromMidasRebar(
       passed: loCm >= Math.max(clause1845.loMinSectionCm, clause1845.loMinSpanCm, 45) - 0.5,
     },
     {
-      clause: '規範 18.4.5.3',
-      title: '柱端圍束區 (lo) 箍筋最大間距',
-      requirement: `s ≤ min(b/4=${clause1845.sMaxQuarterDimCm}, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm}, so=${clause1845.s0FormulaCm}) = ${clause1845.sMaxEndCm} cm`,
-      provided: `${stirrupBar.metricName}@${stirrupSpacingEndCm}cm (${legsX}×${legsY} 肢)`,
-      passed: stirrupSpacingEndCm <= clause1845.sMaxEndCm + 0.5,
+      clause: '規範 18.4.5.3 / 18.4.5.4',
+      title: '柱端圍束區 (lo) 箍筋最大間距 S（含表 18.4.5.4 雙向反求）',
+      requirement: `s ≤ min(b/4=${clause1845.sMaxQuarterDimCm.toFixed(2)}, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm.toFixed(2)}, ${clause1845.s0FormulaCm !== undefined ? `so=${clause1845.s0FormulaCm.toFixed(3)}` : '15.00(無hx)'}, smax1=${clause1845.sMax1Cm.toFixed(3)}, smax2=${clause1845.sMax2Cm.toFixed(3)}${clause1845.sMax3Cm !== undefined ? `, smax3=${clause1845.sMax3Cm.toFixed(3)}` : ''}) = ${clause1845.sMaxGovEndCm.toFixed(3)} cm`,
+      provided: `${stirrupBar.metricName}@${stirrupSpacingEndCm}cm (${legsX}×${legsY} 肢 · X向≤${clause1845.sMaxAshXCm.toFixed(2)} / Y向≤${clause1845.sMaxAshYCm.toFixed(2)} cm)`,
+      passed: stirrupSpacingEndCm <= clause1845.sMaxGovEndCm + 0.05,
     },
     {
       clause: '規範 18.4.5.5',
       title: '柱中央非圍束區箍筋間距與支撐 (§25.7.2.3)',
-      requirement: `s_mid ≤ min(15, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm}) = ${clause1845.sMaxMidCm} cm 且無支承淨距 ≤ 15.0 cm`,
-      provided: `${stirrupBarMid.metricName}@${stirrupSpacingMidCm}cm (${legsXMid}×${legsYMid} 肢 · hx=${hxMidCm}cm)${midLegsUpgraded ? `〔原 Midas ${rawLegsXMid}×${rawLegsYMid} 肢，已依規範補設繫筋〕` : ''}`,
+      requirement: `s_mid ≤ min(15, ${clause1845.dbMultiplier}db=${clause1845.sMaxDbCm.toFixed(2)}) = ${clause1845.sMaxMidCm.toFixed(2)} cm 且無支承淨距 ≤ 15.0 cm`,
+      provided: `${stirrupBarMid.metricName}@${stirrupSpacingMidCm}cm (${legsXMid}×${legsYMid} 肢 · ${clause1845.hasHxMid ? `hx=${hxMidCm}cm` : '僅外箍筋・無hx'})${midLegsUpgraded ? `〔原 Midas ${rawLegsXMid}×${rawLegsYMid} 肢，已依規範補設繫筋〕` : ''}`,
       passed: stirrupSpacingMidCm <= clause1845.sMaxMidCm + 0.5 && xFaceMidEval.passed && yFaceMidEval.passed,
-    },
-    {
-      clause: '規範 18.4.5.4',
-      title: '表 18.4.5.4 柱圍束鋼筋量 Ash/s（X・Y 雙向）',
-      requirement: `X ≥ ${clause1845.ashReqXPerCm.toFixed(3)} / Y ≥ ${clause1845.ashReqYPerCm.toFixed(3)} cm²/cm${clause1845.isHighAxialOrFc ? ` (含 kf=${clause1845.kf}, kn=${clause1845.kn})` : ''}`,
-      provided: `X=${clause1845.ashProvXPerCm.toFixed(3)} / Y=${clause1845.ashProvYPerCm.toFixed(3)} cm²/cm`,
-      passed: clause1845.ashPassed,
     },
     {
       clause: '規範 18.4.6',
@@ -3350,6 +3522,9 @@ function buildColumnFromMidasRebar(
     sectionLabel: `${b}×${h} cm`,
     b,
     h,
+    betaAngleDeg: colOrient.betaAngleDeg,
+    localAxisX: colOrient.localAxisX,
+    localAxisY: colOrient.localAxisY,
     fc: params.fc,
     fy: params.fy,
     fyt: params.fyt,

@@ -4292,7 +4292,7 @@ const Rc05ColumnContent: React.FC<{
       {layers.text && (
         <g fontFamily="'Microsoft JhengHei', 'Noto Sans TC', sans-serif">
           <text x={elevX + elevW / 2} y={subtitleY} textAnchor="middle" fill={pal.textSub} fontSize={14 * annScale} fontWeight="700">
-            柱鋼筋配置詳圖 · {design.label} ({design.sectionLabel} · {scaleLabel})
+            柱鋼筋配置詳圖 · {design.label} ({design.sectionLabel} · X({design.localAxisX ?? 'z'})/Y({design.localAxisY ?? 'y'}) β={Number((design.betaAngleDeg ?? 0).toFixed(1))}° · {scaleLabel})
           </text>
         </g>
       )}
@@ -4337,7 +4337,7 @@ const Rc05ColumnContent: React.FC<{
             x2={secOx + drawW}
             yDim={secEndOy + drawH + 22 * annScale}
             yExtStart={secEndOy + drawH + 4 * annScale}
-            label={`b = ${design.b} cm`}
+            label={`b = ${design.b} cm [X:${design.localAxisX ?? 'z'}]`}
             labelAbove={false}
             strokeWidth={swElevDim}
             scale={annScale}
@@ -4350,7 +4350,7 @@ const Rc05ColumnContent: React.FC<{
             y2={secEndOy + drawH}
             xDim={secOx - 22 * annScale}
             xExtStart={secOx - 4 * annScale}
-            label={`h = ${design.h}`}
+            label={`h = ${design.h} [Y:${design.localAxisY ?? 'y'}]`}
             labelLeft={true}
             strokeWidth={swElevDim}
             scale={annScale}
@@ -4380,7 +4380,7 @@ const Rc05ColumnContent: React.FC<{
               </text>
               {design.clause1845 && (
                 <text x={secCx} y={secEndOy + drawH + 135 * annScale} textAnchor="middle" fill={pal.textSub} fontSize={9.6 * annScale}>
-                  中心距/淨距 X:{design.clause1845.xFace.adjacentCtcCm}/{design.clause1845.xFace.adjacentClearCm} · Y:{design.clause1845.yFace.adjacentCtcCm}/{design.clause1845.yFace.adjacentClearCm}cm · hx={design.hxCm}cm (§{design.clause1845.lateralSupportClause})
+                  中心距/淨距 X:{design.clause1845.xFace.adjacentCtcCm}/{design.clause1845.xFace.adjacentClearCm} · Y:{design.clause1845.yFace.adjacentCtcCm}/{design.clause1845.yFace.adjacentClearCm}cm · hx={design.clause1845.hasHxEnd ? `${design.hxCm}cm` : '無(僅外箍筋)'} (§{design.clause1845.lateralSupportClause})
                 </text>
               )}
             </g>
@@ -4423,7 +4423,7 @@ const Rc05ColumnContent: React.FC<{
             x2={secOx + drawW}
             yDim={secMidOy + drawH + 22 * annScale}
             yExtStart={secMidOy + drawH + 4 * annScale}
-            label={`b = ${design.b} cm`}
+            label={`b = ${design.b} cm [X:${design.localAxisX ?? 'z'}]`}
             labelAbove={false}
             strokeWidth={swElevDim}
             scale={annScale}
@@ -4436,7 +4436,7 @@ const Rc05ColumnContent: React.FC<{
             y2={secMidOy + drawH}
             xDim={secOx - 22 * annScale}
             xExtStart={secOx - 4 * annScale}
-            label={`h = ${design.h}`}
+            label={`h = ${design.h} [Y:${design.localAxisY ?? 'y'}]`}
             labelLeft={true}
             strokeWidth={swElevDim}
             scale={annScale}

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Crosshair, RotateCcw } from 'lucide-react';
+import { Crosshair, Download, RotateCcw } from 'lucide-react';
 import { FrameDef, NodeDef, StructuralModel } from '../types/structural';
 import {
   ColumnScheduleSheetItem,
@@ -24,8 +24,10 @@ import {
   formatUniqueStrengthLabel,
   getActualMemberSectionCm,
   getColumnMidZoneStirrup,
+  getColumnWidthAlongAxisCm,
   getMaxAggSizeCm,
 } from '../utils/twConcreteCode';
+import { getColumnPlanOrientation, getColumnPlanScheduleOrientation } from '../utils/localAxes';
 import { formatStoryMemberLabel, stripStoryPrefixFromLabel } from '../utils/storyConvention';
 
 /**
@@ -532,7 +534,14 @@ export const StructuralPlanCadView: React.FC<{
         {pickedFrame && (
           <div className="flex items-center gap-2">
             <span className="text-xs font-mono text-cyan-300">
-              已選：{formatStoryMemberLabel(pickedFrame.story, pickedFrame.label)} ({pickedFrame.section})
+              已選：{formatStoryMemberLabel(pickedFrame.story, pickedFrame.label)} ({pickedFrame.section}
+              {pickedFrame.type === 'column'
+                ? (() => {
+                    const o = getColumnPlanScheduleOrientation(pickedFrame);
+                    return ` · X(${o.localAxisX})/Y(${o.localAxisY}) β=${Number(o.betaAngleDeg.toFixed(1))}°`;
+                  })()
+                : ''}
+              )
             </span>
             <button
               type="button"
@@ -829,14 +838,28 @@ export const StructuralPlanCadView: React.FC<{
             const bx = toX(farNode.x);
             const by = toY(farNode.y);
             const sec = getActualMemberSectionCm(cf);
-            const cw = Math.max(10, Math.min(24, (sec.b / 100) * scale));
-            const ch = Math.max(10, Math.min(24, (sec.h / 100) * scale));
+            // Midas Gen column orientation in Plan XY:
+            // At Beta = 0°: H (sec.h, Local z = Size[0]) lies along Global X (horizontal),
+            //               B (sec.b, Local y = Size[1]) lies along Global Y (vertical).
+            // Rotated CCW by Beta Angle in Plan XY (svgRotateDeg in SVG coordinates).
+            const planOrient = getColumnPlanOrientation(nI, nJ, cf.betaAngleDeg ?? 0);
+            const cw = Math.max(9, Math.min(30, (sec.h / 100) * scale));
+            const ch = Math.max(9, Math.min(30, (sec.b / 100) * scale));
+            const rotAnchor =
+              planOrient.svgRotateDeg !== 0
+                ? `rotate(${planOrient.svgRotateDeg}, ${cx.toFixed(1)}, ${cy.toFixed(1)})`
+                : undefined;
+            const rotFar =
+              planOrient.svgRotateDeg !== 0
+                ? `rotate(${planOrient.svgRotateDeg}, ${bx.toFixed(1)}, ${by.toFixed(1)})`
+                : undefined;
             const isSel = pickedFrameId === cf.id;
             const isHov = hoveredFrameId === cf.id;
             const shortLbl = stripStoryPrefixFromLabel(
               cf.story,
               stripStoryPrefixFromLabel(plan.story, cf.label)
             );
+            const labelOffsetR = Math.max(cw, ch) / 2;
 
             return (
               <g
@@ -863,6 +886,7 @@ export const StructuralPlanCadView: React.FC<{
                       y={by - ch / 2}
                       width={cw}
                       height={ch}
+                      transform={rotFar}
                       fill="none"
                       stroke="#f59e0b"
                       strokeWidth="1"
@@ -875,14 +899,15 @@ export const StructuralPlanCadView: React.FC<{
                   y={cy - ch / 2}
                   width={cw}
                   height={ch}
+                  transform={rotAnchor}
                   fill={isSel ? '#00ff00' : '#ffff00'}
                   fillOpacity={isSel ? 0.5 : 0.28}
                   stroke={isSel ? '#00ff00' : isHov ? '#ffffff' : '#ffff00'}
                   strokeWidth={isSel || isHov ? 2.2 : 1.4}
                 />
                 <text
-                  x={cx + cw / 2 + 4}
-                  y={cy + ch / 2 + 10}
+                  x={cx + labelOffsetR + 4}
+                  y={cy + labelOffsetR + 10}
                   textAnchor="start"
                   fill="#ffff00"
                   fontSize="9.5"
@@ -1323,8 +1348,8 @@ export const FrameElevationCadView: React.FC<{
             const isOutOfPlaneSlanted = horizLean > 0.05 && (dI > 0.12 || dJ > 0.12);
             const isInPlaneSlanted = !isOutOfPlaneSlanted && Math.abs(xTop - xBot) > 1.5;
 
-            const sec = getActualMemberSectionCm(cf);
-            const wPx = Math.max(8, Math.min(20, (sec.b / 100) * scale));
+            const colWAlongElevCm = getColumnWidthAlongAxisCm(cf, elevation.dirX, elevation.dirY);
+            const wPx = Math.max(8, Math.min(24, (colWAlongElevCm / 100) * scale));
             const isSel = pickedFrameId === cf.id;
             const isHov = hoveredFrameId === cf.id;
             const baseStroke = isOutOfPlaneSlanted ? '#f59e0b' : '#ffff00';
@@ -1495,13 +1520,14 @@ export const ColumnScheduleCadView: React.FC<{
   selectedFrameId: string | null;
   params: ConcreteDesignParams;
   onSelectColumnFrame: (frameId: string) => void;
-}> = ({ sheet, selectedFrameId, params, onSelectColumnFrame }) => {
+  onExportScheduleDxf?: () => void;
+}> = ({ sheet, selectedFrameId, params, onSelectColumnFrame, onExportScheduleDxf }) => {
   const STANDARD_COLS_PER_SHEET = 5;
   const numCols = Math.max(sheet.stacks.length, 1);
   const numRows = Math.max(sheet.stories.length, 1);
   const storyColW = 92;
   const colW = 248;
-  const headerH = 54;
+  const headerH = 66;
   const rowH = 172;
   const pad = 24;
   const tableW = storyColW + numCols * colW;
@@ -1534,9 +1560,21 @@ export const ColumnScheduleCadView: React.FC<{
             柱編號 {sheet.rangeSummary} · 共 {sheet.stories.length} 層 · 含端部圍束區 / 中央非圍束區雙斷面 · 點擊任一柱斷面檢視 P-M 曲線與規範檢核
           </span>
         </div>
-        <span className="text-[11px] font-mono text-emerald-400">
-          f&apos;c={colSheetFc} · fy={colSheetFy} · fys={colSheetFys} · {params.seismicClass}
-        </span>
+        <div className="flex items-center gap-2.5">
+          <span className="text-[11px] font-mono text-emerald-400">
+            f&apos;c={colSheetFc} · fy={colSheetFy} · fys={colSheetFys} · {params.seismicClass}
+          </span>
+          {onExportScheduleDxf && (
+            <button
+              type="button"
+              onClick={onExportScheduleDxf}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 hover:bg-sky-500/25 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>匯出全部柱斷面 A1 .DXF</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="rounded-md bg-black border border-slate-800 overflow-x-auto">
@@ -1592,10 +1630,14 @@ export const ColumnScheduleCadView: React.FC<{
           {/* Column stack headers */}
           {sheet.stacks.map((stack, ci) => {
             const x0 = pad + storyColW + ci * colW;
+            const axisX = stack.localAxisX ?? 'z';
+            const axisY = stack.localAxisY ?? 'y';
+            const betaDeg = Number((stack.betaAngleDeg ?? 0).toFixed(1));
+            const isRotated = Math.abs(betaDeg % 180) > 0.5;
             const fullGridTitle =
               stack.gridTags && stack.gridTags.length > 1
-                ? `${stack.stackId} 柱線位置（共 ${stack.gridTags.length} 處）：${stack.gridTags.join(', ')}`
-                : `${stack.stackId} 柱線 ${stack.gridTag}`;
+                ? `${stack.stackId} 柱線位置（共 ${stack.gridTags.length} 處 · X(${axisX})/Y(${axisY}) β=${betaDeg}°）：${stack.gridTags.join(', ')}`
+                : `${stack.stackId} 柱線 ${stack.gridTag} · X(${axisX})/Y(${axisY}) β=${betaDeg}°`;
             return (
               <g key={`ch-${stack.stackId}-${stack.gridTag}-${ci}`}>
                 <title>{fullGridTitle}</title>
@@ -1611,7 +1653,7 @@ export const ColumnScheduleCadView: React.FC<{
                 )}
                 <text
                   x={x0 + colW / 2}
-                  y={pad + 23}
+                  y={pad + 21}
                   textAnchor="middle"
                   fill="#00ffff"
                   fontSize="15"
@@ -1622,13 +1664,24 @@ export const ColumnScheduleCadView: React.FC<{
                 </text>
                 <text
                   x={x0 + colW / 2}
-                  y={pad + 42}
+                  y={pad + 39}
                   textAnchor="middle"
                   fill="#ffff00"
                   fontSize="10.5"
                   fontFamily="JetBrains Mono, 'Noto Sans TC', monospace"
                 >
                   柱線 {stack.gridTag}
+                </text>
+                <text
+                  x={x0 + colW / 2}
+                  y={pad + 55}
+                  textAnchor="middle"
+                  fill={isRotated ? '#f59e0b' : '#38bdf8'}
+                  fontSize="9.8"
+                  fontWeight={isRotated ? '700' : '500'}
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  X({axisX})/Y({axisY}) · β={betaDeg}°
                 </text>
               </g>
             );
@@ -1884,16 +1937,17 @@ export const ColumnScheduleCadView: React.FC<{
                         </g>
                       ))}
 
-                      {/* Footer: Steel ratio & P-M D/C */}
+                      {/* Footer: Steel ratio, P-M D/C & Midas Local Axis orientation */}
                       <text
                         x={x0 + colW / 2}
                         y={y0 + 157}
                         textAnchor="middle"
                         fill={design.allPassed ? '#94a3b8' : '#ef4444'}
-                        fontSize="9.8"
+                        fontSize="9.5"
                         fontFamily="JetBrains Mono, monospace"
                       >
-                        ρ={(design.rhoG * 100).toFixed(2)}% · D/C={design.pmUtilization.toFixed(2)}
+                        ρ={(design.rhoG * 100).toFixed(2)}% · D/C={design.pmUtilization.toFixed(2)} · X({design.localAxisX ?? 'z'})/Y({design.localAxisY ?? 'y'})
+                        {design.betaAngleDeg ? ` β=${Number(design.betaAngleDeg.toFixed(0))}°` : ''}
                       </text>
                     </g>
                   );

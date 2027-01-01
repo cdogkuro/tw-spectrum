@@ -10,7 +10,6 @@ import {
   ColumnRebarDesignResult,
   compareBeamDesignsBySectionAndMember,
   computeBeamStirrupEndZoneCm,
-  computeColumnElevationLapSplicePlan,
   computeGirderCutoffPlan,
   ConcreteDesignParams,
   formatUniqueStrengthLabel,
@@ -18,6 +17,7 @@ import {
   isTopRoofStory,
   RebarDesignResult,
 } from './twConcreteCode';
+import type { ColumnScheduleSheetItem, ColumnStackEntry } from './drawingCatalog';
 import {
   formatStoryMemberLabel,
   stripStoryPrefixFromLabel,
@@ -1470,11 +1470,14 @@ function appendBeamDrawing(
 }
 
 function calcColumnDxfSheetHeight(design: ColumnRebarDesignResult): number {
-  const s = Math.min(1.6, Math.max(1.0, design.lengthCm / 320));
-  const secGapY = Math.max(95, Math.round(85 * s));
-  return Math.max(design.lengthCm + 175 * s, design.h * 2 + secGapY + 210 * s);
+  const s = Math.min(1.45, Math.max(0.95, Math.max(design.b, design.h) / 70));
+  return Math.max(design.h + 195 * s, 240);
 }
 
+/**
+ * Exports pure Column Cross-Section drawings (橫斷面圖: SECTION A-A End lo & SECTION B-B Mid side-by-side)
+ * in 1:1 true-scale cm model space (without column elevation).
+ */
 function appendColumnDrawing(
   dxf: DxfBuilder,
   design: ColumnRebarDesignResult,
@@ -1482,23 +1485,33 @@ function appendColumnDrawing(
   originX: number,
   originY: number
 ) {
-  const { b, h, lengthCm, loCm, stirrupBar, mainBar, barCoords } = design;
+  const { b, h, loCm, stirrupBar, mainBar, barCoords } = design;
   const midStirrup = getColumnMidZoneStirrup(design);
-  const s = Math.min(1.6, Math.max(1.0, lengthCm / 320));
-  const secGapY = Math.max(95, Math.round(85 * s));
-  const sheetW = Math.max(b * 2 + 340 * s, 560);
+  const s = Math.min(1.45, Math.max(0.95, Math.max(b, h) / 70));
+  const secGapX = Math.max(105, Math.round(92 * s));
+  const padLeft = 72 * s;
+  const padRight = 56 * s;
+  const sheetW = Math.max(padLeft + b * 2 + secGapX + padRight, 460);
   const sheetH = calcColumnDxfSheetHeight(design);
+  const frameLeftX = originX - 42 * s;
+  const frameBotY = originY - 58 * s;
 
-  const frameInset = 6 * s;
-  dxf.rect(originX - 55 * s, originY - 70 * s, sheetW, sheetH, 'STL');
-  dxf.rect(originX - 55 * s + frameInset, originY - 70 * s + frameInset, sheetW - frameInset * 2, sheetH - frameInset * 2, 'C-TEXT');
+  const frameInset = 5 * s;
+  dxf.rect(frameLeftX, frameBotY, sheetW, sheetH, 'STL');
+  dxf.rect(
+    frameLeftX + frameInset,
+    frameBotY + frameInset,
+    sheetW - frameInset * 2,
+    sheetH - frameInset * 2,
+    'C-TEXT'
+  );
 
-  const topInsideY = originY - 70 * s + sheetH;
+  const topInsideY = frameBotY + sheetH;
   dxf.text(
-    originX - 28 * s,
-    topInsideY - 26 * s,
-    10.0 * s,
-    `COLUMN REBAR DETAILING: ${design.label} (${design.sectionLabel}, H=${lengthCm}cm)`,
+    frameLeftX + 18 * s,
+    topInsideY - 22 * s,
+    8.6 * s,
+    `COLUMN CROSS-SECTION: ${design.label} (${design.sectionLabel}, X(${design.localAxisX ?? 'z'})/Y(${design.localAxisY ?? 'y'}) BETA=${Number((design.betaAngleDeg ?? 0).toFixed(1))}deg)`,
     'TEXT'
   );
   const colFc = design.fc ?? params.fc;
@@ -1508,17 +1521,18 @@ function appendColumnDrawing(
     ? ` | Sctc/Sclr X=${design.clause1845.xFace.adjacentCtcCm}/${design.clause1845.xFace.adjacentClearCm} Y=${design.clause1845.yFace.adjacentCtcCm}/${design.clause1845.yFace.adjacentClearCm}cm hx=${design.hxCm}cm (Sec ${design.clause1845.lateralSupportClause})`
     : '';
   dxf.text(
-    originX - 28 * s,
-    topInsideY - 40 * s,
-    5.6 * s,
+    frameLeftX + 18 * s,
+    topInsideY - 35 * s,
+    4.9 * s,
     `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${colFc} | fy=${colFy} | fys=${colFys} kgf/cm2 | ${design.rebarSummaryText}${spacingNote}`,
     'C-TEXT'
   );
 
-  // 1. Column Cross-Sections (Left side): SECTION A-A (END lo) stacked above SECTION B-B (MID)
-  const sx = originX + 24 * s;
-  const secMidY = originY + 45 * s;
-  const secEndY = secMidY + h + secGapY;
+  // Side-by-side Column Cross-Sections: Left = SECTION A-A (END lo), Right = SECTION B-B (MID)
+  const contentW = b * 2 + secGapX;
+  const sxEnd = frameLeftX + Math.max(padLeft, (sheetW - contentW) / 2);
+  const sxMid = sxEnd + b + secGapX;
+  const secOy = frameBotY + 62 * s;
 
   const drawColumnCrossSectionAt = (
     ox: number,
@@ -1549,105 +1563,39 @@ function appendColumnDrawing(
       dxf.circle(ox + pt.x, oy + pt.y, mainBar.db / 2, 'C-6');
     }
 
-    dxf.dimensionHorizontal(ox, ox + b, oy, -18, `b=${b} cm`, 0.95);
-    dxf.dimensionVertical(oy, oy + h, ox, -18, `h=${h} cm`, 0.95);
-    dxf.text(ox + b / 2, oy + h + 14, 6.0, zoneTitle, 'TEXT', 'center');
+    dxf.dimensionHorizontal(ox, ox + b, oy, -18, `b=${b}cm [X:${design.localAxisX ?? 'z'}]`, 0.95);
+    dxf.dimensionVertical(oy, oy + h, ox, -18, `h=${h}cm [Y:${design.localAxisY ?? 'y'}]`, 0.95);
+    dxf.text(ox + b / 2, oy + h + 14, 5.8, zoneTitle, 'TEXT', 'center');
     dxf.text(
       ox + b / 2,
       oy - 38,
-      4.6,
+      4.5,
       `MAIN: ${design.totalBars}-${mainBar.size} | HOOP: ${zoneStirrupBar.size}@${zoneSpacingCm} (${zoneLegsX}x${zoneLegsY}L)`,
       'C-TEXT',
       'center'
     );
   };
 
-  // Upper left: SECTION A-A (End Confinement Zone lo)
+  // Left: SECTION A-A (End Confinement Zone lo)
   drawColumnCrossSectionAt(
-    sx,
-    secEndY,
-    `COLUMN SECTION A-A (END lo=${loCm}cm)`,
+    sxEnd,
+    secOy,
+    `SECTION A-A (END lo=${loCm}cm)`,
     stirrupBar,
     design.stirrupSpacingEndCm,
     design.legsX,
     design.legsY
   );
 
-  // Lower left: SECTION B-B (Mid Non-Confined Zone)
+  // Right: SECTION B-B (Mid Non-Confined Zone)
   drawColumnCrossSectionAt(
-    sx,
-    secMidY,
-    'COLUMN SECTION B-B (MID NON-CONFINED)',
+    sxMid,
+    secOy,
+    'SECTION B-B (MID NON-CONFINED)',
     midStirrup.stirrupBar,
     midStirrup.spacingCm,
     midStirrup.legsX,
     midStirrup.legsY
-  );
-
-  // 2. Column Elevation (Right side)
-  const inset = params.cover + stirrupBar.db / 2;
-  const ex = sx + b + 145 * s;
-  const ey = originY + 20;
-  dxf.rect(ex, ey, b, lengthCm, 'C-MAIN');
-
-  const lapPlan = computeColumnElevationLapSplicePlan(design, params);
-  for (const bar of lapPlan.bars) {
-    if (!bar.hasSplice) {
-      // Non-spliced bar on this story passes straight through (splices on adjacent story: 每2層搭接一次)
-      dxf.line(ex + bar.xCm, ey, ex + bar.xCm, ey + lengthCm, 'C-6');
-      continue;
-    }
-    // Lower column bar rising straight along outer track and terminating at lap top (centered at Hn/2)
-    dxf.line(ex + bar.xCm, ey, ex + bar.xCm, ey + bar.lapTopYCm, 'C-6');
-    // Upper column bar coming down, 1:6 inward crank at lap top, tight contact lap (0 TYP) to lap bottom
-    dxf.line(ex + bar.xCm, ey + lengthCm, ex + bar.xCm, ey + bar.crankTopYCm, 'C-6');
-    dxf.line(ex + bar.xCm, ey + bar.crankTopYCm, ex + bar.innerXCm, ey + bar.lapTopYCm, 'C-6');
-    dxf.line(ex + bar.innerXCm, ey + bar.lapTopYCm, ex + bar.innerXCm, ey + bar.lapBotYCm, 'C-6');
-  }
-
-  const sEnd = design.stirrupSpacingEndCm;
-  for (const yCm of lapPlan.hoopYsCm) {
-    dxf.line(ex + inset, ey + yCm, ex + b - inset, ey + yCm, 'C-6');
-  }
-
-  // Elevation section cut markers A-A (upper lo) & B-B (mid-height, offset from Hn= midpoint text)
-  const elevDimScale = Math.min(1.25, s);
-  const midZoneClearOffset = Math.min(26 * elevDimScale, Math.max(0, lengthCm * 0.5 - loCm - 10));
-  const cutBY = ey + lengthCm * 0.5 - midZoneClearOffset;
-  const cutAY = Math.max(cutBY + 28, ey + lengthCm - Math.min(lengthCm * 0.42, loCm * 0.55));
-  for (const { tag, cy } of [
-    { tag: 'A', cy: cutAY },
-    { tag: 'B', cy: cutBY },
-  ]) {
-    dxf.line(ex - 42 * elevDimScale, cy, ex + b + 10, cy, 'C-4');
-    dxf.circle(ex - 52 * elevDimScale, cy, 8.5 * elevDimScale, 'C-4');
-    dxf.text(ex - 52 * elevDimScale, cy - 2.6 * elevDimScale, 5.6 * elevDimScale, tag, 'C-4', 'center');
-  }
-
-  dxf.dimensionVertical(ey, ey + lengthCm, ex, -18 * elevDimScale, `Hn=${lengthCm} cm`, elevDimScale);
-  dxf.dimensionVertical(
-    ey,
-    ey + loCm,
-    ex + b,
-    18 * elevDimScale,
-    `lo=${loCm} (${stirrupBar.size}@${sEnd})`,
-    elevDimScale
-  );
-  dxf.dimensionVertical(
-    ey + lapPlan.lapBotYCm,
-    ey + lapPlan.lapTopYCm,
-    ex + b,
-    18 * elevDimScale,
-    `LAP lst=${lapPlan.lapLenCodeCm} (Hn/2, 50% / 2F)`,
-    elevDimScale
-  );
-  dxf.dimensionVertical(
-    ey + lengthCm - loCm,
-    ey + lengthCm,
-    ex + b,
-    18 * elevDimScale,
-    `lo=${loCm} (${stirrupBar.size}@${sEnd})`,
-    elevDimScale
   );
 }
 
@@ -2048,7 +1996,8 @@ export function generateSingleMemberDxf(
 
 export function generateBatchRebarDxf(
   designs: RebarDesignResult[],
-  params: ConcreteDesignParams
+  params: ConcreteDesignParams,
+  drawingScale = 20
 ): string {
   const dxf = new DxfBuilder();
   const beamDesigns = designs.filter((d): d is BeamRebarDesignResult => d.kind === 'beam');
@@ -2067,14 +2016,559 @@ export function generateBatchRebarDxf(
     cursorY = appendConsolidatedBeamSectionsSheets(dxf, beamDesigns, params, 0, cursorY);
   }
 
-  // 3. Columns (align top of each column sheet cleanly below cursorY so nothing overlaps)
-  for (const design of colDesigns) {
-    const s = Math.min(1.6, Math.max(1.0, design.lengthCm / 320));
-    const colSheetH = calcColumnDxfSheetHeight(design);
-    const colOriginY = cursorY - (colSheetH - 70 * s);
-    appendColumnDrawing(dxf, design, params, 0, colOriginY);
-    cursorY -= colSheetH + 85;
+  // 3. Column Cross-Sections paginated into ISO A1 frames side-by-side in the same DXF file
+  if (colDesigns.length > 0) {
+    appendColumnDesignsA1Grid(dxf, colDesigns, params, 0, cursorY, drawingScale);
   }
 
   return dxf.toDxfString();
 }
+
+function compareColumnLabelsNatural(a: string, b: string): number {
+  const rx = /^([A-Za-z_-]*)(\d+)(.*)$/;
+  const ma = a.match(rx);
+  const mb = b.match(rx);
+  if (ma && mb && ma[1] === mb[1]) {
+    const diff = Number(ma[2]) - Number(mb[2]);
+    if (diff !== 0) return diff;
+    return ma[3].localeCompare(mb[3]);
+  }
+  return a.localeCompare(b, undefined, { numeric: true });
+}
+
+/**
+ * Draws a single column cross-section cell (End lo + Mid zones, hoops, crossties, longitudinal bars,
+ * b/h dimensions, and local-axis annotation) inside the given table cell rectangle.
+ */
+function drawColumnDualSectionCellToDxf(
+  dxf: DxfBuilder,
+  design: ColumnRebarDesignResult,
+  params: ConcreteDesignParams,
+  x0: number,
+  rowTopY: number,
+  rowBotY: number,
+  colW: number,
+  maxColH: number,
+  secGapX: number,
+  dimLeftReserve: number,
+  titlePrefix?: string
+) {
+  const { b, h, mainBar, stirrupBar, barCoords } = design;
+  const midStirrup = getColumnMidZoneStirrup(design);
+  const pairW = dimLeftReserve + b * 2 + secGapX;
+  const sxEnd = x0 + (colW - pairW) / 2 + dimLeftReserve;
+  const sxMid = sxEnd + b + secGapX;
+  const secOy = rowBotY + 52 + Math.max(0, (maxColH - h) / 2);
+
+  const axisX = design.localAxisX ?? 'z';
+  const axisY = design.localAxisY ?? 'y';
+  const headerText = titlePrefix
+    ? `${titlePrefix} | ${b}x${h} | ${design.totalBars}-${mainBar.metricName}`
+    : `${b}x${h} | ${design.totalBars}-${mainBar.metricName} | X(${axisX})/Y(${axisY})`;
+
+  dxf.text(x0 + colW / 2, rowTopY - 16, 7.0, headerText, 'TEXT', 'center');
+
+  const zones = [
+    {
+      ox: sxEnd,
+      label: `END lo=${design.loCm}`,
+      stBar: stirrupBar,
+      spacing: design.stirrupSpacingEndCm,
+      legsX: design.legsX,
+      legsY: design.legsY,
+      showDims: true,
+    },
+    {
+      ox: sxMid,
+      label: 'MID',
+      stBar: midStirrup.stirrupBar,
+      spacing: midStirrup.spacingCm,
+      legsX: midStirrup.legsX,
+      legsY: midStirrup.legsY,
+      showDims: false,
+    },
+  ];
+
+  for (const z of zones) {
+    dxf.rect(z.ox, secOy, b, h, 'C-MAIN');
+    const colSteel = buildColumnCrossSectionSteelGeometry({
+      b,
+      h,
+      cover: params.cover,
+      stirrupDb: z.stBar.db,
+      mainDb: mainBar.db,
+      nx: design.nx,
+      ny: design.ny,
+      legsX: z.legsX,
+      legsY: z.legsY,
+      barCoords,
+    });
+    drawSectionPrimitivesToDxf(dxf, colSteel.outerHoop, z.ox, secOy, 'C-6');
+    drawSectionPrimitivesToDxf(dxf, colSteel.crossties, z.ox, secOy, 'C-6');
+    for (const pt of barCoords) {
+      dxf.circle(z.ox + pt.x, secOy + pt.y, mainBar.db / 2, 'C-6');
+    }
+
+    if (z.showDims) {
+      dxf.dimensionHorizontal(z.ox, z.ox + b, secOy, -10, `${b}`, 0.75);
+      dxf.dimensionVertical(secOy, secOy + h, z.ox, -10, `${h}`, 0.75);
+    }
+
+    dxf.text(z.ox + b / 2, secOy + h + 7, 5.8, z.label, 'C-4', 'center');
+    dxf.text(
+      z.ox + b / 2,
+      rowBotY + 21,
+      5.6,
+      `${z.stBar.metricName}@${z.spacing} (${z.legsX}x${z.legsY}L)`,
+      'C-TEXT',
+      'center'
+    );
+  }
+
+  dxf.text(
+    x0 + colW / 2,
+    rowBotY + 8,
+    5.2,
+    `rho=${(design.rhoG * 100).toFixed(2)}% | D/C=${design.pmUtilization.toFixed(2)} | BETA=${Number((design.betaAngleDeg ?? 0).toFixed(1))}deg`,
+    'C-TEXT',
+    'center'
+  );
+}
+
+/**
+ * Picks the smallest standard plotting scale >= requestedScale so at least one column cell
+ * strictly fits inside a standard ISO A1 sheet frame (841x594 mm, 15 mm margin).
+ */
+function resolveA1ScaleForColumnCell(
+  requestedScale: number,
+  minInnerW: number,
+  minInnerH: number
+): { effectiveScale: number; paperWcm: number; paperHcm: number; marginCm: number } {
+  const iso = DXF_ISO_SHEET_MM.A1;
+  const base = Math.max(5, requestedScale);
+  const candidates = Array.from(new Set([base, 20, 25, 30, 40, 50, 60, 75, 100]))
+    .filter((s) => s >= base)
+    .sort((a, b) => a - b);
+
+  for (const sc of candidates) {
+    const paperWcm = (iso.w / 10) * sc;
+    const paperHcm = (iso.h / 10) * sc;
+    const marginCm = (iso.m / 10) * sc;
+    if (paperWcm - marginCm * 2 >= minInnerW && paperHcm - marginCm * 2 >= minInnerH) {
+      return { effectiveScale: sc, paperWcm, paperHcm, marginCm };
+    }
+  }
+
+  const neededSc = Math.ceil(
+    Math.max(
+      minInnerW / ((iso.w - iso.m * 2) / 10),
+      minInnerH / ((iso.h - iso.m * 2) / 10)
+    )
+  );
+  const effectiveScale = Math.max(base, neededSc);
+  return {
+    effectiveScale,
+    paperWcm: (iso.w / 10) * effectiveScale,
+    paperHcm: (iso.h / 10) * effectiveScale,
+    marginCm: (iso.m / 10) * effectiveScale,
+  };
+}
+
+/**
+ * Appends a flat list of ColumnRebarDesignResult sorted naturally into ISO A1 sheet frames
+ * placed side-by-side in the same DXF file (automatic Sheet 1/N, 2/N pagination).
+ */
+function appendColumnDesignsA1Grid(
+  dxf: DxfBuilder,
+  colDesigns: ColumnRebarDesignResult[],
+  params: ConcreteDesignParams,
+  originX: number,
+  startY: number,
+  drawingScale = 20
+): number {
+  if (colDesigns.length === 0) return startY;
+
+  const sorted = [...colDesigns].sort((a, b) => {
+    const cmpLabel = compareColumnLabelsNatural(
+      stripStoryPrefixFromLabel(a.story, a.label),
+      stripStoryPrefixFromLabel(b.story, b.label)
+    );
+    if (cmpLabel !== 0) return cmpLabel;
+    return a.story.localeCompare(b.story, undefined, { numeric: true });
+  });
+
+  let maxColB = 60;
+  let maxColH = 60;
+  for (const d of sorted) {
+    if (d.b > maxColB) maxColB = d.b;
+    if (d.h > maxColH) maxColH = d.h;
+  }
+
+  const dimLeftReserve = 30;
+  const secGapX = Math.max(40, Math.round(maxColB * 0.35));
+  const cellPadX = 24;
+  const colW = Math.max(240, dimLeftReserve + maxColB * 2 + secGapX + cellPadX * 2);
+  const rowH = Math.max(185, maxColH + 114);
+  const titleH = 54;
+  const footerH = 22;
+
+  const { effectiveScale, paperWcm, paperHcm, marginCm } = resolveA1ScaleForColumnCell(
+    drawingScale,
+    colW,
+    titleH + rowH + footerH
+  );
+
+  const availW = paperWcm - marginCm * 2;
+  const availH = paperHcm - marginCm * 2 - titleH - footerH;
+  const colsPerPage = Math.max(1, Math.floor(availW / colW));
+  const rowsPerPage = Math.max(1, Math.floor(availH / rowH));
+  const perPage = colsPerPage * rowsPerPage;
+
+  const pages: ColumnRebarDesignResult[][] = [];
+  for (let i = 0; i < sorted.length; i += perPage) {
+    pages.push(sorted.slice(i, i + perPage));
+  }
+
+  const totalPages = pages.length;
+  const sheetGapX = Math.max(120, marginCm * 4);
+
+  pages.forEach((pageItems, pIdx) => {
+    const sx = originX + pIdx * (paperWcm + sheetGapX);
+    const sheetTopY = startY;
+    const sheetBotY = sheetTopY - paperHcm;
+    const tableLeftX = sx + marginCm;
+    const tableTopY = sheetTopY - marginCm - titleH;
+
+    // Exact ISO A1 outer & inner sheet borders
+    dxf.rect(sx, sheetBotY, paperWcm, paperHcm, 'STL');
+    dxf.rect(
+      sx + marginCm * 0.4,
+      sheetBotY + marginCm * 0.4,
+      paperWcm - marginCm * 0.8,
+      paperHcm - marginCm * 0.8,
+      'C-TEXT'
+    );
+
+    const firstTag = formatStoryMemberLabel(pageItems[0].story, pageItems[0].label);
+    const lastTag = formatStoryMemberLabel(
+      pageItems[pageItems.length - 1].story,
+      pageItems[pageItems.length - 1].label
+    );
+    const rangeLabel = pageItems.length === 1 ? firstTag : `${firstTag} ~ ${lastTag}`;
+
+    const fcStr = formatUniqueStrengthLabel(
+      pageItems.map((d) => d.fc),
+      params.fc
+    );
+    const fyStr = formatUniqueStrengthLabel(
+      pageItems.map((d) => d.fy),
+      params.fy
+    );
+    const fysStr = formatUniqueStrengthLabel(
+      pageItems.map((d) => d.fyt),
+      params.fyt
+    );
+
+    dxf.text(
+      tableLeftX,
+      sheetTopY - marginCm - 18,
+      11.0,
+      `COLUMN CROSS-SECTIONS (${pIdx + 1}/${totalPages}): ${rangeLabel} (SCALE 1:${effectiveScale}, A1)`,
+      'TEXT'
+    );
+    dxf.text(
+      tableLeftX,
+      sheetTopY - marginCm - 36,
+      6.2,
+      `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${fcStr} | fy=${fyStr} | fys=${fysStr} kgf/cm2 | END (lo) & MID TRUE SCALE 1:1 (cm)`,
+      'C-TEXT'
+    );
+
+    const actualCols = Math.min(colsPerPage, pageItems.length);
+    const actualRows = Math.ceil(pageItems.length / colsPerPage);
+    const gridW = actualCols * colW;
+    const gridH = actualRows * rowH;
+    const tableBotY = tableTopY - gridH;
+
+    dxf.rect(tableLeftX, tableBotY, gridW, gridH, 'TABLE');
+    for (let c = 1; c < actualCols; c++) {
+      dxf.line(tableLeftX + c * colW, tableTopY, tableLeftX + c * colW, tableBotY, 'TABLE');
+    }
+    for (let r = 1; r < actualRows; r++) {
+      dxf.line(tableLeftX, tableTopY - r * rowH, tableLeftX + gridW, tableTopY - r * rowH, 'TABLE');
+    }
+
+    pageItems.forEach((design, idx) => {
+      const r = Math.floor(idx / colsPerPage);
+      const c = idx % colsPerPage;
+      const cellX = tableLeftX + c * colW;
+      const cellTopY = tableTopY - r * rowH;
+      const cellBotY = cellTopY - rowH;
+      const titleTag = formatStoryMemberLabel(design.story, design.label);
+      drawColumnDualSectionCellToDxf(
+        dxf,
+        design,
+        params,
+        cellX,
+        cellTopY,
+        cellBotY,
+        colW,
+        maxColH,
+        secGapX,
+        dimLeftReserve,
+        titleTag
+      );
+    });
+
+    dxf.text(
+      sx + paperWcm - marginCm,
+      sheetBotY + marginCm * 0.65,
+      6.5,
+      `SHEET ${pIdx + 1} / ${totalPages}  |  A1 (841x594mm)  |  SCALE 1:${effectiveScale}`,
+      'TEXT',
+      'right'
+    );
+  });
+
+  return startY - paperHcm - 80;
+}
+
+/**
+ * Exports ALL sorted RC Column Cross-Sections (柱橫斷面表) in 1:1 true-scale cm model space,
+ * framed strictly inside standard ISO A1 borders (841x594 mm at 1:drawingScale).
+ * Automatically paginates into 2 or more A1 sheets side-by-side inside ONE single .dxf file
+ * whenever all columns/stories exceed a single A1 sheet.
+ */
+export function generateAllColumnsA1Dxf(
+  stacks: ColumnStackEntry[],
+  stories: string[],
+  params: ConcreteDesignParams,
+  drawingScale = 20
+): string {
+  const dxf = new DxfBuilder();
+  if (stacks.length === 0 || stories.length === 0) return dxf.toDxfString();
+
+  let maxColB = 60;
+  let maxColH = 60;
+  for (const st of stacks) {
+    for (const cell of Object.values(st.byStory)) {
+      if (cell.design.b > maxColB) maxColB = cell.design.b;
+      if (cell.design.h > maxColH) maxColH = cell.design.h;
+    }
+  }
+
+  const dimLeftReserve = 30;
+  const secGapX = Math.max(40, Math.round(maxColB * 0.35));
+  const cellPadX = 24;
+  const colW = Math.max(240, dimLeftReserve + maxColB * 2 + secGapX + cellPadX * 2);
+  const rowH = Math.max(185, maxColH + 114);
+  const storyColW = 92;
+  const titleH = 54;
+  const tableHeaderH = 66;
+  const footerH = 22;
+
+  const { effectiveScale, paperWcm, paperHcm, marginCm } = resolveA1ScaleForColumnCell(
+    drawingScale,
+    storyColW + colW,
+    titleH + tableHeaderH + rowH + footerH
+  );
+
+  const availColsW = paperWcm - marginCm * 2 - storyColW;
+  const availRowsH = paperHcm - marginCm * 2 - titleH - tableHeaderH - footerH;
+  const colsPerPage = Math.max(1, Math.floor(availColsW / colW));
+  const rowsPerPage = Math.max(1, Math.floor(availRowsH / rowH));
+
+  const stackGroups: ColumnStackEntry[][] = [];
+  for (let i = 0; i < stacks.length; i += colsPerPage) {
+    stackGroups.push(stacks.slice(i, i + colsPerPage));
+  }
+
+  const storyGroups: string[][] = [];
+  for (let i = 0; i < stories.length; i += rowsPerPage) {
+    storyGroups.push(stories.slice(i, i + rowsPerPage));
+  }
+
+  const pages: Array<{ pageStacks: ColumnStackEntry[]; pageStories: string[] }> = [];
+  for (const sg of stackGroups) {
+    for (const stg of storyGroups) {
+      pages.push({ pageStacks: sg, pageStories: stg });
+    }
+  }
+
+  const totalPages = pages.length;
+  const sheetGapX = Math.max(120, marginCm * 4);
+
+  pages.forEach(({ pageStacks, pageStories }, pIdx) => {
+    const sx = pIdx * (paperWcm + sheetGapX);
+    const sheetTopY = 0;
+    const sheetBotY = sheetTopY - paperHcm;
+    const tableLeftX = sx + marginCm;
+    const tableTopY = sheetTopY - marginCm - titleH;
+    const tableW = storyColW + pageStacks.length * colW;
+    const tableH = tableHeaderH + pageStories.length * rowH;
+    const tableBotY = tableTopY - tableH;
+
+    // Exact ISO A1 outer & inner sheet borders
+    dxf.rect(sx, sheetBotY, paperWcm, paperHcm, 'STL');
+    dxf.rect(
+      sx + marginCm * 0.4,
+      sheetBotY + marginCm * 0.4,
+      paperWcm - marginCm * 0.8,
+      paperHcm - marginCm * 0.8,
+      'C-TEXT'
+    );
+
+    // Collect designs on this A1 sheet for accurate material strength labels
+    const pageDesigns: ColumnRebarDesignResult[] = [];
+    for (const st of pageStacks) {
+      for (const storyName of pageStories) {
+        const cell = st.byStory[storyName];
+        if (cell) pageDesigns.push(cell.design);
+      }
+    }
+
+    const fcStr = formatUniqueStrengthLabel(
+      pageDesigns.map((d) => d.fc),
+      params.fc
+    );
+    const fyStr = formatUniqueStrengthLabel(
+      pageDesigns.map((d) => d.fy),
+      params.fy
+    );
+    const fysStr = formatUniqueStrengthLabel(
+      pageDesigns.map((d) => d.fyt),
+      params.fyt
+    );
+
+    const colRange =
+      pageStacks.length === 1
+        ? pageStacks[0].stackId
+        : `${pageStacks[0].stackId} ~ ${pageStacks[pageStacks.length - 1].stackId}`;
+    const storyRange =
+      pageStories.length === 1
+        ? pageStories[0]
+        : `${pageStories[0]} ~ ${pageStories[pageStories.length - 1]}`;
+
+    // Sheet Title & Code Stamp inside A1 top margin
+    dxf.text(
+      tableLeftX,
+      sheetTopY - marginCm - 18,
+      11.5,
+      `COLUMN CROSS-SECTION SCHEDULE (${pIdx + 1}/${totalPages}): ${colRange} | ${storyRange} (SCALE 1:${effectiveScale}, A1)`,
+      'TEXT'
+    );
+    dxf.text(
+      tableLeftX,
+      sheetTopY - marginCm - 36,
+      6.4,
+      `CODE: TWN-USD112 (${params.seismicClass}) | fc'=${fcStr} | fy=${fyStr} | fys=${fysStr} kgf/cm2 | END (lo) & MID CROSS-SECTIONS | TRUE SCALE 1:1 (cm)`,
+      'C-TEXT'
+    );
+
+    // Crisp White Table Outer Frame & Header Dividers
+    dxf.rect(tableLeftX, tableBotY, tableW, tableH, 'TABLE');
+    dxf.line(
+      tableLeftX,
+      tableTopY - tableHeaderH,
+      tableLeftX + tableW,
+      tableTopY - tableHeaderH,
+      'TABLE'
+    );
+    dxf.line(tableLeftX + storyColW, tableTopY, tableLeftX + storyColW, tableBotY, 'TABLE');
+    dxf.text(
+      tableLeftX + storyColW / 2,
+      tableTopY - tableHeaderH / 2 - 4,
+      8.5,
+      'STORY / COL',
+      'TEXT',
+      'center'
+    );
+
+    // Column Stack Headers
+    pageStacks.forEach((stack, ci) => {
+      const x0 = tableLeftX + storyColW + ci * colW;
+      if (ci > 0) dxf.line(x0, tableTopY, x0, tableBotY, 'TABLE');
+      const axisX = stack.localAxisX ?? 'z';
+      const axisY = stack.localAxisY ?? 'y';
+      const betaDeg = Number((stack.betaAngleDeg ?? 0).toFixed(1));
+      dxf.text(x0 + colW / 2, tableTopY - 20, 10.5, stack.stackId, 'TEXT', 'center');
+      dxf.text(x0 + colW / 2, tableTopY - 38, 6.8, `GRID: ${stack.gridTag}`, 'C-TEXT', 'center');
+      dxf.text(
+        x0 + colW / 2,
+        tableTopY - 54,
+        6.6,
+        `X(${axisX})/Y(${axisY}) BETA=${betaDeg}deg`,
+        'C-4',
+        'center'
+      );
+    });
+
+    // Story Rows & Dual Cross-Sections per Cell
+    pageStories.forEach((storyName, ri) => {
+      const rowTopY = tableTopY - tableHeaderH - ri * rowH;
+      const rowBotY = rowTopY - rowH;
+      if (ri > 0) dxf.line(tableLeftX, rowTopY, tableLeftX + tableW, rowTopY, 'TABLE');
+
+      dxf.text(
+        tableLeftX + storyColW / 2,
+        (rowTopY + rowBotY) / 2 - 4,
+        9.8,
+        storyName,
+        'TEXT',
+        'center'
+      );
+
+      pageStacks.forEach((stack, ci) => {
+        const x0 = tableLeftX + storyColW + ci * colW;
+        const cell = stack.byStory[storyName];
+        if (!cell) {
+          dxf.text(x0 + colW / 2, (rowTopY + rowBotY) / 2 - 3, 9, '-', 'C-TEXT', 'center');
+          return;
+        }
+        drawColumnDualSectionCellToDxf(
+          dxf,
+          cell.design,
+          params,
+          x0,
+          rowTopY,
+          rowBotY,
+          colW,
+          maxColH,
+          secGapX,
+          dimLeftReserve
+        );
+      });
+    });
+
+    // Bottom A1 Title Block Stamp
+    dxf.text(
+      tableLeftX,
+      sheetBotY + marginCm * 0.65,
+      6.0,
+      `TOTAL COLUMNS: ${stacks.length} | STORIES: ${stories.length} | SORTED BY STACK & MIDAS LOCAL AXIS`,
+      'C-TEXT'
+    );
+    dxf.text(
+      sx + paperWcm - marginCm,
+      sheetBotY + marginCm * 0.65,
+      6.8,
+      `SHEET ${pIdx + 1} / ${totalPages}  |  A1 (841x594mm)  |  SCALE 1:${effectiveScale}`,
+      'TEXT',
+      'right'
+    );
+  });
+
+  return dxf.toDxfString();
+}
+
+/**
+ * Exports a single ColumnScheduleSheetItem wrapped inside ISO A1 frame(s).
+ */
+export function generateColumnScheduleDxf(
+  sheet: ColumnScheduleSheetItem,
+  params: ConcreteDesignParams,
+  drawingScale = 20
+): string {
+  return generateAllColumnsA1Dxf(sheet.stacks, sheet.stories, params, drawingScale);
+}
+

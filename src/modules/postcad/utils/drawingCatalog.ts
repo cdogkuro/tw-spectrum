@@ -95,6 +95,12 @@ export interface ColumnStackEntry {
   gridTags?: string[];
   x: number;
   y: number;
+  /** Representative Midas Gen Beta Angle (deg) for this column stack */
+  betaAngleDeg?: number;
+  /** Which Midas local axis ('z' or 'y') maps to Global X on this stack */
+  localAxisX?: 'z' | 'y';
+  /** Which Midas local axis ('y' or 'z') maps to Global Y on this stack */
+  localAxisY?: 'y' | 'z';
   byStory: Record<string, ColumnStackStoryCell>;
 }
 
@@ -684,8 +690,25 @@ export function buildDrawingCatalog(
     return `${uniq[0]}, ${uniq[1]} 等 ${uniq.length} 處`;
   };
 
+  const normalizeColBeta180 = (beta?: number): number => {
+    const deg = Number.isFinite(beta) ? Math.round(beta as number) : 0;
+    return ((deg % 180) + 180) % 180;
+  };
+
   const colDesignSignature = (d: ColumnRebarDesignResult): string =>
-    `${d.b}x${d.h}|${d.totalBars}-${d.mainBar.size}|${d.stirrupBar.size}@${d.stirrupSpacingEndCm}/${d.stirrupSpacingMidCm}|${d.legsX}x${d.legsY}|${d.legsXMid ?? d.legsX}x${d.legsYMid ?? d.legsY}`;
+    `${d.b}x${d.h}|${d.localAxisX ?? 'z'}:${normalizeColBeta180(d.betaAngleDeg)}|${d.nx}x${d.ny}|${d.totalBars}-${d.mainBar.size}|${d.stirrupBar.size}@${d.stirrupSpacingEndCm}/${d.stirrupSpacingMidCm}|${d.legsX}x${d.legsY}|${d.legsXMid ?? d.legsX}x${d.legsYMid ?? d.legsY}`;
+
+  const stackOrientSignature = (byStory: Record<string, ColumnStackStoryCell>): string => {
+    const keys = Array.from(
+      new Set(
+        Object.values(byStory).map(
+          (cell) =>
+            `${cell.design.localAxisX ?? 'z'}:${normalizeColBeta180(cell.design.betaAngleDeg)}`
+        )
+      )
+    ).sort();
+    return keys.join(',');
+  };
 
   // Sort physical column clusters neatly by Y ascending then X ascending
   colClusters.sort((a, b) => {
@@ -737,6 +760,7 @@ export function buildDrawingCatalog(
         }
       }
 
+      const firstCell = Object.values(byStory)[0];
       return {
         stackId: realName || `C${idx + 1}`,
         hasRealName: Boolean(realName),
@@ -744,14 +768,17 @@ export function buildDrawingCatalog(
         gridTags: [gridTag],
         x: cl.x,
         y: cl.y,
+        betaAngleDeg: firstCell?.design.betaAngleDeg ?? 0,
+        localAxisX: firstCell?.design.localAxisX ?? 'z',
+        localAxisY: firstCell?.design.localAxisY ?? 'y',
         byStory,
       };
     })
     .filter((st) => Object.keys(st.byStory).length > 0);
 
-  // In Midas "Sorted by Property" mode, merge physical column stacks that share the exact same
-  // column designation (e.g. C1, C2, C3) and identical story-by-story reinforcement into one schedule column,
-  // matching MIDAS DShop / Taiwan column schedule convention (no fabricated C4/C5/...).
+  // In Midas "Sorted by Property" mode, merge physical column stacks ONLY when they share the exact same
+  // column designation (e.g. C1, C2, C3), identical Midas local-axis orientation (Beta Angle / X(z) vs X(y)),
+  // and identical story-by-story reinforcement — ensuring β=0° and β=90° columns are NEVER mixed.
   let allStacks: ColumnStackEntry[];
   const shouldMergeBySectionName = rebarSourceMode === 'midas' && midasSortMode === 'property';
 
@@ -762,8 +789,10 @@ export function buildDrawingCatalog(
         merged.push(st);
         continue;
       }
+      const stOrientKey = stackOrientSignature(st.byStory);
       const compatible = merged.find((target) => {
         if (target.stackId !== st.stackId) return false;
+        if (stackOrientSignature(target.byStory) !== stOrientKey) return false;
         for (const [storyName, cell] of Object.entries(st.byStory)) {
           const existing = target.byStory[storyName];
           if (
@@ -802,6 +831,9 @@ export function buildDrawingCatalog(
           gridTags: [...(st.gridTags ?? [st.gridTag])],
           x: st.x,
           y: st.y,
+          betaAngleDeg: st.betaAngleDeg,
+          localAxisX: st.localAxisX,
+          localAxisY: st.localAxisY,
           byStory: Object.fromEntries(
             Object.entries(st.byStory).map(([k, v]) => [
               k,
@@ -816,10 +848,12 @@ export function buildDrawingCatalog(
     allStacks = physicalStacks.map(({ hasRealName: _ignored, ...rest }) => rest);
   }
 
-  // Sort stacks naturally by real column designation (C1 -> C2 -> C3 -> ...), then by grid coordinates
+  // Sort stacks naturally by real column designation (C1 -> C2 -> C3 -> ...), then local-axis beta angle, then grid coordinates
   allStacks.sort((a, b) => {
     const nameCmp = a.stackId.localeCompare(b.stackId, undefined, { numeric: true });
     if (nameCmp !== 0) return nameCmp;
+    const betaCmp = normalizeColBeta180(a.betaAngleDeg) - normalizeColBeta180(b.betaAngleDeg);
+    if (betaCmp !== 0) return betaCmp;
     if (Math.abs(a.y - b.y) > GRID_TOL_M) return a.y - b.y;
     return a.x - b.x;
   });

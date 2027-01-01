@@ -25,7 +25,11 @@ import {
   StructuralModel,
 } from '../types/structural';
 import { downloadTextFile } from '../utils/etabsBridge';
-import { generateBatchRebarDxf, generateSingleMemberDxf } from '../utils/dxfGenerator';
+import {
+  generateAllColumnsA1Dxf,
+  generateBatchRebarDxf,
+  generateSingleMemberDxf,
+} from '../utils/dxfGenerator';
 import {
   buildBeamCrossSectionSteelGeometry,
   buildColumnCrossSectionSteelGeometry,
@@ -75,6 +79,7 @@ import {
   Rc05DrawingScale,
   Rc05SheetSize,
 } from './Rc05RebarSheetSvg';
+import { MgnRebarCompareView } from './MgnRebarCompareView';
 import { RebarPreviewModal } from './RebarPreviewModal';
 
 interface RebarDetailingViewProps {
@@ -1274,11 +1279,11 @@ const ColumnCadSheet: React.FC<{
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       {/* Column Cross-Section CAD Drawing */}
       <div className="rounded-md bg-[#070b12] border border-slate-800/90 p-4 flex flex-col items-center">
-        <div className="w-full flex items-center justify-between mb-2">
+        <div className="w-full flex items-center justify-between mb-2 gap-2">
           <span className="text-xs font-semibold text-slate-200">
-            柱斷面配筋詳圖 · {design.label} ({design.sectionLabel})
+            柱斷面配筋詳圖 · {design.label} ({design.sectionLabel} · X({design.localAxisX ?? 'z'})/Y({design.localAxisY ?? 'y'}) β={Number((design.betaAngleDeg ?? 0).toFixed(1))}°)
           </span>
-          <span className="text-[11px] font-mono text-sky-300">
+          <span className="text-[11px] font-mono text-sky-300 shrink-0">
             {design.totalBars}-{design.mainBar.size} (ρ={(design.rhoG * 100).toFixed(2)}%)
           </span>
         </div>
@@ -1347,10 +1352,10 @@ const ColumnCadSheet: React.FC<{
                 {layers.text && (
                   <g fontFamily="JetBrains Mono, monospace" fontSize="9.5">
                     <text x={pad + drawW / 2} y={pad + drawH + 28} textAnchor="middle" fill="#facc15">
-                      b = {design.b} cm
+                      b = {design.b} cm [X:{design.localAxisX ?? 'z'}]
                     </text>
                     <text x={pad - 18} y={pad + drawH / 2 + 3} textAnchor="end" fill="#facc15">
-                      {design.h}
+                      {design.h} ({design.localAxisY ?? 'y'})
                     </text>
                     <text x={pad + drawW / 2} y={pad - 10} textAnchor="middle" fill="#22c55e" fontSize="8.8">
                       {zone.topText}
@@ -1376,7 +1381,8 @@ const ColumnCadSheet: React.FC<{
           <div>
             橫向支撐 hx：
             <span className="text-emerald-400">
-              端 {design.hxCm}cm / 中 {midStirrup.hxCm}cm
+              端 {design.clause1845?.hasHxEnd === false ? '無(僅外箍筋)' : `${design.hxCm}cm`} / 中{' '}
+              {design.clause1845?.hasHxMid === false ? '無(僅外箍筋)' : `${midStirrup.hxCm}cm`}
               {design.clause1845 ? ` (§${design.clause1845.lateralSupportClause})` : ''}
             </span>
           </div>
@@ -1609,7 +1615,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
 
   // Ensure selectedDrawingId always points to a valid node in the current model's catalog
   const validDrawingIds = useMemo(() => {
-    const ids = new Set<string>(['general']);
+    const ids = new Set<string>(['general', 'mgn-compare']);
     drawingCatalog.plans.forEach((p) => ids.add(p.id));
     drawingCatalog.elevations.forEach((e) => ids.add(e.id));
     drawingCatalog.girderSheets.forEach((g) => ids.add(g.id));
@@ -1723,6 +1729,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
   );
 
   const isGeneralNotesView = sidebarMode === 'tree' && effectiveDrawingId === 'general';
+  const isMgnCompareView = sidebarMode === 'tree' && effectiveDrawingId === 'mgn-compare';
 
   const eligibleFrames: FrameDef[] = useMemo(() => {
     return model.frames.filter((f) => {
@@ -1963,8 +1970,36 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
       : `${activeDesign.frameId}:${activeDesign.kind === 'beam' ? beamViewMode : 'col'}`
     : '';
 
+  const allColumnStacks = useMemo(
+    () => drawingCatalog.columnSheets.flatMap((s) => s.stacks),
+    [drawingCatalog.columnSheets]
+  );
+  const allColumnStories = useMemo(
+    () => drawingCatalog.columnSheets[0]?.stories ?? [],
+    [drawingCatalog.columnSheets]
+  );
+
+  const handleExportColumnScheduleDxf = () => {
+    if (allColumnStacks.length === 0 || allColumnStories.length === 0) return;
+    const dxfContent = generateAllColumnsA1Dxf(
+      allColumnStacks,
+      allColumnStories,
+      params,
+      drawingScale
+    );
+    downloadTextFile(
+      `${model.metadata.id}_Column_Sections_A1_1-${drawingScale}.dxf`,
+      dxfContent,
+      'application/dxf;charset=utf-8'
+    );
+  };
+
   const handleExportSingleDxf = () => {
     if (!activeDesign) return;
+    if (activeDesign.kind === 'column' && allColumnStacks.length > 0 && allColumnStories.length > 0) {
+      handleExportColumnScheduleDxf();
+      return;
+    }
     const dxfContent = generateSingleMemberDxf(
       activeDesign,
       params,
@@ -1985,7 +2020,9 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
     const filename =
       activeDesign.kind === 'beam' && beamViewMode === 'sections'
         ? `${model.metadata.id}_${storyFilter === 'ALL' ? 'ALL' : storyFilter}_Beam_Sections_1-${drawingScale}.dxf`
-        : `${activeDesign.label}_rebar.dxf`;
+        : activeDesign.kind === 'column'
+          ? `${activeDesign.label}_column_section.dxf`
+          : `${activeDesign.label}_rebar.dxf`;
     downloadTextFile(filename, dxfContent, 'application/dxf;charset=utf-8');
   };
 
@@ -1995,9 +2032,9 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
     const storyBeamFrames = model.frames.filter(
       (f) => f.story === targetStory && f.type === 'beam'
     );
-    const storyColFrames = model.frames
-      .filter((f) => f.story === targetStory && f.type === 'column')
-      .slice(0, 8);
+    const storyColFrames = model.frames.filter(
+      (f) => f.story === targetStory && f.type === 'column'
+    );
     const beamDesigns = buildMergedStoryBeamDesigns(
       model,
       storyBeamFrames,
@@ -2019,7 +2056,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
     const designs = [...beamDesigns, ...colDesigns];
 
     if (designs.length === 0) return;
-    const dxfContent = generateBatchRebarDxf(designs, params);
+    const dxfContent = generateBatchRebarDxf(designs, params, drawingScale);
     downloadTextFile(
       `${model.metadata.id}_${targetStory}_RC_Detailing_Sheet.dxf`,
       dxfContent,
@@ -2148,6 +2185,31 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {hasMidasRebar && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isMgnCompareView) {
+                          const fallback =
+                            drawingCatalog.girderSheets[0]?.id ||
+                            drawingCatalog.columnSheets[0]?.id ||
+                            'general';
+                          handleSelectTreeDrawing(fallback);
+                        } else {
+                          handleSelectTreeDrawing('mgn-compare');
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                        isMgnCompareView
+                          ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200 font-semibold'
+                          : 'bg-[#111827] border-slate-700 text-emerald-300 hover:border-emerald-500/60 hover:text-emerald-200'
+                      }`}
+                    >
+                      <Table2 className="w-3.5 h-3.5" />
+                      <span>MGN 配筋比對表</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setIsRebarSettingsOpen((v) => !v)}
@@ -2187,7 +2249,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>下載構件 .DXF</span>
+                    <span>{activeDesign?.kind === 'column' ? '下載柱斷面 A1 .DXF' : '下載構件 .DXF'}</span>
                   </button>
                 </div>
               </div>
@@ -2420,6 +2482,28 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                     />
                     <span className="truncate">一般事項</span>
                   </button>
+
+                  {/* Root Leaf: MGN 配筋比對表 */}
+                  {hasMidasRebar && (
+                    <button
+                      type="button"
+                      data-drawing-id="mgn-compare"
+                      onClick={() => handleSelectTreeDrawing('mgn-compare')}
+                      className={`w-full flex items-center gap-2 px-2 py-1.5 mt-0.5 rounded text-left transition-colors ${
+                        effectiveDrawingId === 'mgn-compare'
+                          ? 'bg-[#0078d7] text-white font-medium'
+                          : 'text-slate-200 hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <span className="w-3.5 h-3.5 inline-flex items-center justify-center shrink-0" />
+                      <Table2
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          effectiveDrawingId === 'mgn-compare' ? 'text-white' : 'text-emerald-400'
+                        }`}
+                      />
+                      <span className="truncate">MGN 配筋比對表</span>
+                    </button>
+                  )}
 
                   {/* Folder 1: 平面圖 */}
                   <div className="mt-0.5">
@@ -2758,13 +2842,24 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
           </div>
 
           {/* Right Panel: Selected Drawing View / CAD Rebar Sheet & Code Verification Table */}
-          <div className="space-y-5">
+          <div className="space-y-5 min-w-0">
             {isGeneralNotesView ? (
               <GeneralNotesCadView
                 model={model}
                 catalog={drawingCatalog}
                 params={params}
                 onChangeParams={setParams}
+              />
+            ) : isMgnCompareView ? (
+              <MgnRebarCompareView
+                model={model}
+                activeResults={activeResults}
+                params={params}
+                midasRebarSortMode={midasRebarSortMode}
+                hasMidasPropertyRebar={hasMidasPropertyRebar}
+                hasMidasMemberRebar={hasMidasMemberRebar}
+                onChangeMidasRebarSortMode={onChangeMidasRebarSortMode}
+                onInspectFrame={handleInspectFrameFromPlanOrElev}
               />
             ) : activePlanSheet ? (
               <StructuralPlanCadView
@@ -2809,6 +2904,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                     selectedFrameId={activeFrame.id}
                     params={params}
                     onSelectColumnFrame={(fid) => onSelectFrame(fid)}
+                    onExportScheduleDxf={handleExportColumnScheduleDxf}
                   />
                 )}
 
@@ -2837,30 +2933,32 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <div className="flex items-center rounded bg-[#090d16] p-0.5 border border-slate-800 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setInlineDrawingMode('rc05')}
-                          className={`px-2.5 py-0.5 rounded transition-colors ${
-                            inlineDrawingMode === 'rc05'
-                              ? 'bg-sky-500/20 text-sky-300 font-medium'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          CAD 視窗 (真實比例)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setInlineDrawingMode('classic')}
-                          className={`px-2.5 py-0.5 rounded transition-colors ${
-                            inlineDrawingMode === 'classic'
-                              ? 'bg-sky-500/20 text-sky-300 font-medium'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          簡化斷面檢視
-                        </button>
-                      </div>
+                      {activeDesign.kind === 'beam' && (
+                        <div className="flex items-center rounded bg-[#090d16] p-0.5 border border-slate-800 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setInlineDrawingMode('rc05')}
+                            className={`px-2.5 py-0.5 rounded transition-colors ${
+                              inlineDrawingMode === 'rc05'
+                                ? 'bg-sky-500/20 text-sky-300 font-medium'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            CAD 視窗 (真實比例)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setInlineDrawingMode('classic')}
+                            className={`px-2.5 py-0.5 rounded transition-colors ${
+                              inlineDrawingMode === 'classic'
+                                ? 'bg-sky-500/20 text-sky-300 font-medium'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            簡化斷面檢視
+                          </button>
+                        </div>
+                      )}
 
                       <button
                         type="button"
@@ -2910,23 +3008,43 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                           ))}
                         </div>
                       ) : (
-                        <div className="text-slate-400 pt-0.5">
-                          角筋 {activeMidasRebar.cornerBar.number}-{activeMidasRebar.cornerBar.rebarName}
-                          {' · '}主軸中筋 {activeMidasRebar.midMajorAxisBar.number}-{activeMidasRebar.midMajorAxisBar.rebarName}
-                          {' · '}次軸中筋 {activeMidasRebar.midMinorAxisBar.number}-{activeMidasRebar.midMinorAxisBar.rebarName}
-                          {activeMidasRebar.majorStirrup
-                            ? ` · 端箍筋 ${activeMidasRebar.majorStirrup.number}-${activeMidasRebar.majorStirrup.rebarName}@${activeMidasRebar.majorStirrup.spacingCm}cm`
-                            : ''}
-                          {activeMidasRebar.majorStirrupMid
-                            ? ` · 中央箍筋 ${activeMidasRebar.majorStirrupMid.number}-${activeMidasRebar.majorStirrupMid.rebarName}@${activeMidasRebar.majorStirrupMid.spacingCm}cm`
-                            : ''}
+                        <div className="text-slate-400 pt-0.5 space-y-0.5">
+                          <div>
+                            局部軸對齊：
+                            <span className="text-cyan-300">
+                              X({activeDesign.kind === 'column' ? (activeDesign.localAxisX ?? 'z') : 'z'}) / Y({activeDesign.kind === 'column' ? (activeDesign.localAxisY ?? 'y') : 'y'}) · β={Number((activeFrame.betaAngleDeg ?? 0).toFixed(1))}°
+                            </span>
+                            {' · '}角筋 {activeMidasRebar.cornerBar.number}-{activeMidasRebar.cornerBar.rebarName}
+                            {' · '}主軸(y面)中筋 {activeMidasRebar.midMajorAxisBar.number}-{activeMidasRebar.midMajorAxisBar.rebarName}
+                            {' · '}次軸(z面)中筋 {activeMidasRebar.midMinorAxisBar.number}-{activeMidasRebar.midMinorAxisBar.rebarName}
+                          </div>
+                          <div>
+                            端箍筋：
+                            {activeMidasRebar.majorStirrup
+                              ? `主向(z) ${activeMidasRebar.majorStirrup.number}-${activeMidasRebar.majorStirrup.rebarName}@${activeMidasRebar.majorStirrup.spacingCm}cm`
+                              : '—'}
+                            {activeMidasRebar.minorStirrup
+                              ? ` / 次向(y) ${activeMidasRebar.minorStirrup.number}-${activeMidasRebar.minorStirrup.rebarName}@${activeMidasRebar.minorStirrup.spacingCm}cm`
+                              : ''}
+                            {(activeMidasRebar.majorStirrupMid || activeMidasRebar.minorStirrupMid) && (
+                              <>
+                                {' · '}中央箍筋：
+                                {activeMidasRebar.majorStirrupMid
+                                  ? `主向(z) ${activeMidasRebar.majorStirrupMid.number}-${activeMidasRebar.majorStirrupMid.rebarName}@${activeMidasRebar.majorStirrupMid.spacingCm}cm`
+                                  : '—'}
+                                {activeMidasRebar.minorStirrupMid
+                                  ? ` / 次向(y) ${activeMidasRebar.minorStirrupMid.number}-${activeMidasRebar.minorStirrupMid.rebarName}@${activeMidasRebar.minorStirrupMid.spacingCm}cm`
+                                  : ''}
+                              </>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
                   )}
 
-                  {/* Classic Mode Layer Toggles (CAD viewport has its own full layer bar & scale/sheet controls) */}
-                  {inlineDrawingMode === 'classic' && (
+                  {/* Layer Toggles (shown for Columns and Classic Beam mode; Beam CAD viewport has its own layer bar) */}
+                  {(activeDesign.kind === 'column' || inlineDrawingMode === 'classic') && (
                     <div className="flex flex-wrap items-center gap-2 text-[11px]">
                       <span className="text-slate-400 mr-1">CAD 圖層顯示：</span>
                       {(
@@ -2955,8 +3073,10 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                     </div>
                   )}
 
-                  {/* Direct Inline True-Scale AutoCAD Viewport (no preview modal click-through required) */}
-                  {inlineDrawingMode === 'rc05' ? (
+                  {/* Column Cross-Section + P-M Curve (no CAD preview window for columns); Beams keep inline CAD viewport */}
+                  {activeDesign.kind === 'column' ? (
+                    <ColumnCadSheet design={activeDesign} params={params} layers={layers} />
+                  ) : inlineDrawingMode === 'rc05' ? (
                     <div className="space-y-3">
                       <RebarPreviewModal
                         inline={true}
@@ -3001,11 +3121,8 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                           activeFrameIndex >= 0 ? `${activeFrameIndex + 1} / ${eligibleFrames.length}` : undefined
                         }
                       />
-                      {activeDesign.kind === 'column' && (
-                        <ColumnCadSheet design={activeDesign} params={params} layers={layers} />
-                      )}
                     </div>
-                  ) : activeDesign.kind === 'beam' ? (
+                  ) : (
                     <div className="space-y-4">
                       <BeamElevationCadSvg
                         design={activeDesign}
@@ -3076,8 +3193,6 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                         })()}
                       </div>
                     </div>
-                  ) : (
-                    <ColumnCadSheet design={activeDesign} params={params} layers={layers} />
                   )}
                 </div>
 
@@ -3213,7 +3328,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                                     </td>
                                     <td className="py-1.5 px-2 text-right">
                                       <span className={face.endPassed ? 'text-emerald-400' : 'text-red-400'}>
-                                        {face.hxEndCm.toFixed(1)} / {face.maxUnsupClearEndCm.toFixed(1)} cm
+                                        {face.hasCrosstieEnd ? `${face.hxEndCm.toFixed(1)}` : '無 hx'} / {face.maxUnsupClearEndCm.toFixed(1)} cm
                                       </span>
                                     </td>
                                     <td className="py-1.5 px-2 text-right text-sky-300">
@@ -3221,7 +3336,7 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                                     </td>
                                     <td className="py-1.5 pl-2 text-right">
                                       <span className={face.midPassed ? 'text-emerald-400' : 'text-red-400'}>
-                                        {face.hxMidCm.toFixed(1)} / {face.maxUnsupClearMidCm.toFixed(1)} cm
+                                        {face.hasCrosstieMid ? `${face.hxMidCm.toFixed(1)}` : '無 hx'} / {face.maxUnsupClearMidCm.toFixed(1)} cm
                                       </span>
                                     </td>
                                   </tr>
@@ -3235,27 +3350,42 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                           <div className="rounded-md bg-[#0b101b] border border-slate-800/80 p-3.5 space-y-1.5 font-mono tabular-nums text-[11.5px]">
                             <div className="font-sans font-semibold text-amber-300 mb-1">
-                              步驟 3｜§18.4.5.1 圍束長度 lo 與 §18.4.5.3 / §18.4.5.5 箍筋間距
+                              步驟 3｜§18.4.5.1 圍束長度 lo 與 §18.4.5.3 / §18.4.5.5 箍筋間距規定
                             </div>
                             <div className="text-slate-300">
                               lo = max(柱深 {c18.loMinSectionCm}, Ln/6={c18.loMinSpanCm}, 45) →{' '}
                               <span className="text-amber-300 font-semibold">{c18.loCm} cm</span>
                             </div>
                             <div className="text-slate-300">
-                              so = clamp(10 + (35 − {activeDesign.hxCm})/3, 10, 15) ={' '}
-                              <span className="text-slate-100">{c18.s0FormulaCm} cm</span>
+                              {c18.s0FormulaCm !== undefined ? (
+                                <>
+                                  so,x ={' '}
+                                  <span className="text-slate-100">
+                                    {c18.s0XCm !== undefined ? c18.s0XCm.toFixed(3) : '無(僅外箍筋)'}
+                                  </span>{' '}
+                                  · so,y ={' '}
+                                  <span className="text-slate-100">
+                                    {c18.s0YCm !== undefined ? c18.s0YCm.toFixed(3) : '無(僅外箍筋)'}
+                                  </span>{' '}
+                                  → so ={' '}
+                                  <span className="text-slate-100 font-semibold">
+                                    {c18.s0FormulaCm.toFixed(3)} cm
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  僅外箍筋（無繫筋，無 hx）→{' '}
+                                  <span className="text-slate-100 font-semibold">so 不適用（上限 15.000 cm）</span>
+                                </>
+                              )}
                             </div>
                             <div className="text-slate-300">
-                              端區 s_max = min(min(b,h)/4={c18.sMaxQuarterDimCm}, {c18.dbMultiplier}db={c18.sMaxDbCm}, so={c18.s0FormulaCm}) ={' '}
-                              <span className="text-slate-100 font-semibold">{c18.sMaxEndCm} cm</span>
-                              {' → 實配 '}
-                              <span className="text-emerald-400 font-semibold">
-                                {activeDesign.stirrupBar.size}@{activeDesign.stirrupSpacingEndCm}cm
-                              </span>
+                              §18.4.5.3 端區上限 s_18453 = min(min(b,h)/4={c18.sMaxQuarterDimCm.toFixed(2)}, {c18.dbMultiplier}db={c18.sMaxDbCm.toFixed(2)}, {c18.s0FormulaCm !== undefined ? `so=${c18.s0FormulaCm.toFixed(3)}` : '15.00(無hx)'}) ={' '}
+                              <span className="text-amber-300 font-semibold">{c18.sMaxEndCm.toFixed(3)} cm</span>
                             </div>
                             <div className="text-slate-300">
-                              中央 s_mid,max = min(15, {c18.dbMultiplier}db={c18.sMaxDbCm}) ={' '}
-                              <span className="text-slate-100 font-semibold">{c18.sMaxMidCm} cm</span>
+                              §18.4.5.5 中央區上限 s_mid,max = min(15, {c18.dbMultiplier}db={c18.sMaxDbCm.toFixed(2)}) ={' '}
+                              <span className="text-slate-100 font-semibold">{c18.sMaxMidCm.toFixed(2)} cm</span>
                               {' → 實配 '}
                               <span className="text-sky-300 font-semibold">
                                 {midSt.stirrupBar.size}@{midSt.spacingCm}cm
@@ -3265,33 +3395,50 @@ export const RebarDetailingView: React.FC<RebarDetailingViewProps> = ({
 
                           <div className="rounded-md bg-[#0b101b] border border-slate-800/80 p-3.5 space-y-1.5 font-mono tabular-nums text-[11.5px]">
                             <div className="font-sans font-semibold text-purple-300 mb-1">
-                              步驟 4｜§18.4.5.4（表 18.4.5.4）圍束鋼筋量 Ash/(s·bc) 雙向檢核
+                              步驟 4｜§18.4.5.4（表 18.4.5.4）圍束區箍筋間距 S 雙向反求與控制值
+                            </div>
+                            <div className="text-slate-400">
+                              Ag={activeDesign.ag} · Ach={c18.achCm2} cm² · bc,x={c18.bcXCm} · bc,y={c18.bcYCm} cm · Ash,x={c18.ashXCm2.toFixed(2)} ({activeDesign.legsX}肢) · Ash,y={c18.ashYCm2.toFixed(2)} cm² ({activeDesign.legsY}肢)
                             </div>
                             <div className="text-slate-300">
-                              Ag={activeDesign.ag} cm² · Ach={c18.achCm2} cm² · bc,x={c18.bcXCm} cm · bc,y={c18.bcYCm} cm
+                              s_max1 = Ash / [0.3·bc·(f&apos;c/fyt)·(Ag/Ach−1)] →{' '}
+                              X={c18.sMax1XCm.toFixed(3)} · Y={c18.sMax1YCm.toFixed(3)} →{' '}
+                              <span className="text-purple-200 font-semibold">
+                                s_max1 = min = {c18.sMax1Cm.toFixed(3)} cm
+                              </span>
                             </div>
                             <div className="text-slate-300">
-                              (a) 0.3(Ag/Ach−1)(f&apos;c/fyt)={c18.ashRatioA.toFixed(4)} · (b) 0.09(f&apos;c/fyt)={c18.ashRatioB.toFixed(4)}
+                              s_max2 = Ash / [0.09·bc·(f&apos;c/fyt)] →{' '}
+                              X={c18.sMax2XCm.toFixed(3)} · Y={c18.sMax2YCm.toFixed(3)} →{' '}
+                              <span className="text-purple-200 font-semibold">
+                                s_max2 = min = {c18.sMax2Cm.toFixed(3)} cm
+                              </span>
                             </div>
-                            {c18.ashRatioC !== undefined ? (
+                            {c18.sMax3Cm !== undefined && c18.sMax3XCm !== undefined && c18.sMax3YCm !== undefined ? (
                               <div className="text-amber-300">
-                                (c) 高軸力/高強度：kf={c18.kf} (式18.4.5.4a) · nl={c18.nl} → kn={c18.kn} (式18.4.5.4b) → 0.2·kf·kn·Pu/(fyt·Ach)={c18.ashRatioC.toFixed(4)}
+                                s_max3 = Ash / [0.2·kf·kn·(Pu/(fyt·Ach))·bc] (kf={c18.kf}, nl={c18.nl}, kn={c18.kn}) → X={c18.sMax3XCm.toFixed(3)} · Y={c18.sMax3YCm.toFixed(3)} →{' '}
+                                <span className="font-semibold">s_max3 = {c18.sMax3Cm.toFixed(3)} cm</span>
                               </div>
                             ) : (
                               <div className="text-slate-400">
-                                kf={c18.kf} · nl={c18.nl} 支受支撐主筋 → kn={c18.kn}（未達高軸力/高強度門檻，採 max(a, b)={c18.ashRatioReq.toFixed(4)}）
+                                kf={c18.kf} · nl={c18.nl} 支 → kn={c18.kn}（未達高軸力/高強度門檻，s_max,Ash = min(s_max1, s_max2) ={' '}
+                                <span className="text-slate-200">{c18.sMaxAshCm.toFixed(3)} cm</span>）
                               </div>
                             )}
-                            <div className="text-slate-200">
-                              X 向 ({activeDesign.legsX}肢)：實配{' '}
-                              <span className={c18.ashProvXPerCm >= c18.ashReqXPerCm - 0.005 ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
-                                {c18.ashProvXPerCm.toFixed(3)}
-                              </span>{' '}
-                              vs 需求 {c18.ashReqXPerCm.toFixed(3)} cm²/cm ｜ Y 向 ({activeDesign.legsY}肢)：實配{' '}
-                              <span className={c18.ashProvYPerCm >= c18.ashReqYPerCm - 0.005 ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
-                                {c18.ashProvYPerCm.toFixed(3)}
-                              </span>{' '}
-                              vs 需求 {c18.ashReqYPerCm.toFixed(3)} cm²/cm
+                            <div className="pt-1 border-t border-slate-800/80 text-slate-200">
+                              圍束區控制間距 s_max = min(步驟3 {c18.sMaxEndCm.toFixed(3)}, 步驟4 {c18.sMaxAshCm.toFixed(3)}) ={' '}
+                              <span className="text-amber-300 font-semibold">{c18.sMaxGovEndCm.toFixed(3)} cm</span>
+                              {' → 實配 '}
+                              <span
+                                className={
+                                  activeDesign.stirrupSpacingEndCm <= c18.sMaxGovEndCm + 0.05
+                                    ? 'text-emerald-400 font-semibold'
+                                    : 'text-red-400 font-semibold'
+                                }
+                              >
+                                {activeDesign.stirrupBar.size}@{activeDesign.stirrupSpacingEndCm}cm (
+                                {activeDesign.stirrupSpacingEndCm <= c18.sMaxGovEndCm + 0.05 ? 'OK' : 'NG'})
+                              </span>
                             </div>
                           </div>
                         </div>

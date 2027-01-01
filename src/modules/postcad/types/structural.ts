@@ -120,9 +120,10 @@ export interface FrameDef {
   isSecondaryBeam?: boolean; // True when frame has hinged moment releases or SB/SBEAM designation
   endReleases?: { m3I: boolean; m3J: boolean; m2I?: boolean; m2J?: boolean };
   etabsDesign?: EtabsMemberDesignRecord; // Optional ETABS ACI concrete design summary/envelope for this frame
-  width: number; // visual cross-section width (m)
-  depth: number; // visual cross-section depth (m)
+  width: number; // visual cross-section width (m, Midas Local y = B = Size[1])
+  depth: number; // visual cross-section depth (m, Midas Local z = H = Size[0])
   length: number; // computed member length (m)
+  betaAngleDeg?: number; // Midas Gen Beta Angle / ETABS Local Axis rotation angle (degrees)
 }
 
 export interface LoadCaseDef {

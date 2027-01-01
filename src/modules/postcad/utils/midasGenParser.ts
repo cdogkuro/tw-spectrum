@@ -1220,9 +1220,41 @@ export function parseMidasFileToModel(
   let propertyRebarMatchedFrames = 0;
   let memberRebarMatchedFrames = 0;
 
+  const extractElementBetaAngleDeg = (elemNode: XmlNode): number => {
+    const directPaths = [
+      'Angle',
+      'BetaAngle',
+      'Beta',
+      'dAngle',
+      'AngleBeta',
+      'ElemAngle',
+      'LocalAngle',
+      'Angle/Value',
+      'BetaAngle/Value',
+      'Beta/Value',
+      'dAngle/Value',
+      'AngleBeta/Value',
+    ];
+    for (const p of directPaths) {
+      const v = xmlOptFloat(elemNode, p);
+      if (v !== undefined && Number.isFinite(v)) return v;
+    }
+    for (const ch of elemNode.children) {
+      if (/^(?:d)?(?:beta)?angle(?:beta)?$/i.test(ch.tag) || /^beta$/i.test(ch.tag)) {
+        const direct = parseFloat(ch.text.trim());
+        if (Number.isFinite(direct)) return direct;
+        const innerVal = xmlOptFloat(ch, 'Value');
+        if (innerVal !== undefined && Number.isFinite(innerVal)) return innerVal;
+      }
+    }
+    return 0;
+  };
+
   for (const { id: elemId, value } of reader.iterRecords('ModelDB', 'ElementTable')) {
     const matId = xmlInt(value, 'MaterialKey/Value', 1);
     const sectId = xmlInt(value, 'SectionKey/Value', 1);
+    const rawBetaAngle = extractElementBetaAngleDeg(value);
+    const betaAngleDeg = Number.isFinite(rawBetaAngle) ? Number(rawBetaAngle.toFixed(3)) : 0;
     const nodeVals = xmlFindAll(value, 'NodeKey/S_Node_K/Value')
       .map((n) => parseInt(n.text.trim(), 10))
       .filter((n) => Number.isFinite(n) && n > 0);
@@ -1310,6 +1342,7 @@ export function parseMidasFileToModel(
       width: sect?.width ?? (mType === 'column' ? 0.6 : 0.4),
       depth: sect?.depth ?? (mType === 'column' ? 0.6 : 0.65),
       length: Number(length.toFixed(3)),
+      betaAngleDeg,
     };
     frames.push(frame);
 
@@ -1693,6 +1726,8 @@ function parseMgtTextToModel(
           : 'beam';
     const botZ = Math.min(nI.z, nJ.z);
     const topZ = Math.max(nI.z, nJ.z);
+    const rawBetaMgt = parseFloat(cols[6] || '0');
+    const betaAngleDeg = Number.isFinite(rawBetaMgt) ? Number(rawBetaMgt.toFixed(3)) : 0;
     frames.push({
       id: eid,
       label: sect?.name ? `${sect.name}-${eid}` : `${mType === 'column' ? 'C' : 'B'}${eid}`,
@@ -1708,6 +1743,7 @@ function parseMgtTextToModel(
       width: sect?.width ?? 0.45,
       depth: sect?.depth ?? 0.65,
       length: Number(length.toFixed(3)),
+      betaAngleDeg,
     });
   }
 

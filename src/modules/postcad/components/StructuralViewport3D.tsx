@@ -125,31 +125,50 @@ function createStructuralGlobalAxesTriad(
 }
 
 /**
- * Compute a proper right-handed orthonormal local-axis quaternion for a BoxGeometry(width, len, depth):
- * - Local Y = unit longitudinal member axis (dir, scaled by length)
- * - Local X = cross-section width axis (scaled by frame.width = b)
- * - Local Z = cross-section depth axis (scaled by frame.depth = h)
+ * Compute a proper right-handed orthonormal local-axis quaternion for a BoxGeometry(width, len, depth)
+ * strictly aligned with Midas Gen's Element Local Coordinate System & Beta Angle convention:
+ * - Mesh Local Y (scaled by len)   = Midas Local x (unit vector I -> J)
+ * - Mesh Local X (scaled by width) = Midas Local y (section width B = Size[1])
+ * - Mesh Local Z (scaled by depth) = -Midas Local z (section depth H = Size[0], negated to keep det = +1)
  *
- * For beams/braces (any X, Y, skewed, or sloped direction):
- *   Local X (width b) is strictly horizontal, and Local Z (depth h) lies upright in the vertical plane.
- * For columns (vertical or slanted):
- *   Local X (width b) aligns with structural X, and Local Z (depth h) aligns with structural Y.
+ * In Three.js space: Global +X = (+1,0,0), Global +Y = (0,0,-1), Global +Z = (0,+1,0):
+ * - Vertical elements (columns parallel to Global Z) at Beta = 0°:
+ *     Local y (B) -> Global +Y (0,0,-1), Local z (H) -> eX × eY -> Global -X / +X (along X).
+ * - Non-vertical elements (beams / braces / slanted columns) at Beta = 0°:
+ *     Local y (B) -> normalize(Global +Z × eX) [horizontal], Local z (H) -> eX × eY [vertical plane].
+ * - Beta Angle β (degrees): right-handed rotation of (Local y, Local z) about Local +x.
  */
+const _eY0 = new THREE.Vector3();
+const _eZ0 = new THREE.Vector3();
+const _eNegZ = new THREE.Vector3();
+
 function setFrameBasisQuaternion(
   dir: THREE.Vector3,
-  memberType: FrameDef['type'],
+  betaAngleDeg: number,
   outQuat: THREE.Quaternion
 ) {
-  const isNearVertical = Math.abs(dir.y) > 0.995;
-  if (memberType === 'column' || isNearVertical) {
-    const ref = Math.abs(dir.z) > 0.99 ? _refX : _refZ;
-    _eWidth.crossVectors(dir, ref).normalize();
-    _eDepth.crossVectors(_eWidth, dir).normalize();
+  const horizLen = Math.hypot(dir.x, dir.z);
+  const isVertical = horizLen < 1e-3;
+  if (isVertical) {
+    _eY0.copy(_STRUCT_GLOBAL_Y);
   } else {
-    _eWidth.crossVectors(dir, _worldUp).normalize();
-    _eDepth.crossVectors(_eWidth, dir).normalize();
+    _eY0.crossVectors(_STRUCT_GLOBAL_Z, dir).normalize();
   }
-  _basisMat.makeBasis(_eWidth, dir, _eDepth);
+  _eZ0.crossVectors(dir, _eY0).normalize();
+
+  const rad = ((Number.isFinite(betaAngleDeg) ? betaAngleDeg : 0) * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+
+  // Rotate (eY0, eZ0) right-handedly around +dir by Beta Angle β:
+  // eY = cos(β)*eY0 + sin(β)*eZ0
+  // eZ = -sin(β)*eY0 + cos(β)*eZ0
+  _eWidth.copy(_eY0).multiplyScalar(c).addScaledVector(_eZ0, s).normalize();
+  _eDepth.copy(_eY0).multiplyScalar(-s).addScaledVector(_eZ0, c).normalize();
+
+  // makeBasis(colX=eY, colY=eX, colZ=-eZ) preserves det = +1 since eY × eX = -eZ
+  _eNegZ.copy(_eDepth).negate();
+  _basisMat.makeBasis(_eWidth, dir, _eNegZ);
   outQuat.setFromRotationMatrix(_basisMat);
 }
 
@@ -512,7 +531,7 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
         _dir.subVectors(_vJ, _vI);
         const len = Math.max(_dir.length(), 0.05);
         _dir.divideScalar(len);
-        setFrameBasisQuaternion(_dir, rec.frame.type, _quat);
+        setFrameBasisQuaternion(_dir, rec.frame.betaAngleDeg ?? 0, _quat);
 
         rec.mesh.position.copy(_mid);
         rec.mesh.quaternion.copy(_quat);
@@ -1481,6 +1500,8 @@ export const StructuralViewport3D: React.FC<StructuralViewport3DProps> = ({
                 <span className="text-slate-600">·</span>
                 <span className="text-slate-400">
                   {selectedFrame.material} · L={selectedFrame.length.toFixed(2)}m
+                  {selectedFrame.betaAngleDeg !== undefined &&
+                    ` · β=${Number(selectedFrame.betaAngleDeg.toFixed(1))}°`}
                 </span>
               </div>
             </div>

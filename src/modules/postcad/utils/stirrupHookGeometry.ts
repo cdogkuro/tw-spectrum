@@ -146,9 +146,11 @@ export interface RowLateralSupportEval {
   maxIndexGap: number;
   /** Maximum clear distance (cm) from any unsupported bar to its bounding supported bar along the tie */
   maxUnsupportedClearDistCm: number;
-  /** Maximum center-to-center spacing hx (cm) between consecutive laterally supported bars */
+  /** True iff at least one interior crosstie leg is present (outer hoop only has no hx) */
+  hasCrosstie: boolean;
+  /** Maximum center-to-center spacing hx (cm) between consecutive laterally supported bars (0 when no crosstie) */
   hxCm: number;
-  /** True iff index gap, unsupported clear distance <= 15 cm, and hx <= maxHxCm (if set) all pass */
+  /** True iff index gap, unsupported clear distance <= 15 cm, and hx <= maxHxCm (when crosstie exists) all pass */
   passed: boolean;
 }
 
@@ -435,7 +437,6 @@ export function evaluateRowLateralSupport(params: {
 
   if (n <= 2) {
     const clearSpacing = Math.max(0, ctcSpan - mainDbCm);
-    const hxCm = Number(ctcSpan.toFixed(2));
     return {
       barCount: n,
       bendInsetCm: Number(bendInset.toFixed(2)),
@@ -443,35 +444,31 @@ export function evaluateRowLateralSupport(params: {
       adjacentClearSpacingCm: Number(clearSpacing.toFixed(2)),
       adjacentCtcSpacingCm: Number(ctcSpan.toFixed(2)),
       alternateCtcSpacingCm: Number(ctcSpan.toFixed(2)),
-      canSkipAlternateBar: !requireEveryBarSupported && clearSpacing <= 15.0 + 1e-6 && (maxHxCm === undefined || ctcSpan <= maxHxCm + 1e-6),
-      skipBlockedReason: requireEveryBarSupported
-        ? 'high_axial_or_fc'
-        : clearSpacing > 15.0 + 1e-6
-        ? 'clear_gt_15'
-        : maxHxCm !== undefined && ctcSpan > maxHxCm + 1e-6
-        ? 'hx_gt_limit'
-        : undefined,
+      canSkipAlternateBar: true,
+      skipBlockedReason: undefined,
       minRequiredInteriorTies: 0,
       minRequiredLegs: 2,
       supportedInteriorIndices: [],
       supportedIndices: [0, 1],
       maxIndexGap: 1,
       maxUnsupportedClearDistCm: 0,
-      hxCm,
-      passed: maxHxCm === undefined ? true : hxCm <= maxHxCm + 1e-6,
+      hasCrosstie: false,
+      hxCm: 0,
+      passed: true,
     };
   }
 
   const adjacentCtc = ctcSpan / (n - 1);
   const adjacentClear = Math.max(0, adjacentCtc - mainDbCm);
   const alternateCtc = 2 * adjacentCtc;
+  const wouldHaveCrosstiesIfSkipping = Math.floor((n - 2) / 2) > 0;
 
   let skipBlockedReason: 'high_axial_or_fc' | 'clear_gt_15' | 'hx_gt_limit' | undefined;
   if (requireEveryBarSupported) {
     skipBlockedReason = 'high_axial_or_fc';
   } else if (adjacentClear > 15.0 + 1e-6) {
     skipBlockedReason = 'clear_gt_15';
-  } else if (maxHxCm !== undefined && alternateCtc > maxHxCm + 1e-6) {
+  } else if (wouldHaveCrosstiesIfSkipping && maxHxCm !== undefined && alternateCtc > maxHxCm + 1e-6) {
     skipBlockedReason = 'hx_gt_limit';
   }
 
@@ -489,6 +486,7 @@ export function evaluateRowLateralSupport(params: {
 
   const supportedInteriorIndices = pickInteriorBarIndices(n, actualTies);
   const supported = [0, ...supportedInteriorIndices, n - 1];
+  const hasCrosstie = supportedInteriorIndices.length > 0;
 
   let maxIndexGap = 1;
   let maxUnsupportedClear = 0;
@@ -510,13 +508,13 @@ export function evaluateRowLateralSupport(params: {
     }
   }
 
-  const hxCm = Number((maxIndexGap * adjacentCtc).toFixed(2));
+  const hxCm = hasCrosstie ? Number((maxIndexGap * adjacentCtc).toFixed(2)) : 0;
   const maxUnsupportedClearDistCm = Number(maxUnsupportedClear.toFixed(2));
   const allowedGap = requireEveryBarSupported ? 1 : 2;
   const passed =
     maxIndexGap <= allowedGap &&
     maxUnsupportedClearDistCm <= 15.0 + 1e-6 &&
-    (maxHxCm === undefined || hxCm <= maxHxCm + 1e-6);
+    (!hasCrosstie || maxHxCm === undefined || hxCm <= maxHxCm + 1e-6);
 
   return {
     barCount: n,
@@ -533,6 +531,7 @@ export function evaluateRowLateralSupport(params: {
     supportedIndices: supported,
     maxIndexGap,
     maxUnsupportedClearDistCm,
+    hasCrosstie,
     hxCm,
     passed,
   };
